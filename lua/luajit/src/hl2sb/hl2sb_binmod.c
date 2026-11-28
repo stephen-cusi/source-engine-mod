@@ -96,6 +96,40 @@ static const char *HL2SB_BinModPrefix( lua_State *L )
 	return "sv";
 }
 
+#ifndef _WIN32
+static int HL2SB_IsBinaryModuleInstalled( lua_State *L )
+{
+	size_t length;
+	const char *name;
+	const int type = lua_type( L, 1 );
+	if ( type != LUA_TSTRING )
+		return luaL_error( L, "bad argument #1 to 'IsBinaryModuleInstalled' (string expected, got %s)",
+			lua_typename( L, type == LUA_TNONE ? LUA_TNIL : type ) );
+	name = lua_tolstring( L, 1, &length );
+	if ( !length )
+		return luaL_error( L, "bad argument #1 to 'IsBinaryModuleInstalled' (string cannot be empty)" );
+
+	lua_getglobal( L, "file" );
+	lua_getfield( L, -1, "Exists" );
+	lua_pushfstring( L, "lua/bin/gm%s_%s_%s%s",
+		HL2SB_BinModPrefix( L ), name, HL2SB_BinModSuffix(), HL2SB_BinModExt() );
+	lua_pushliteral( L, "MOD" );
+	lua_call( L, 2, 1 );
+	return 1;
+}
+
+LUA_API void HL2SB_InstallBinaryModuleQuery( lua_State *L )
+{
+	lua_getglobal( L, "util" );
+	if ( lua_istable( L, -1 ) )
+	{
+		lua_pushcfunction( L, HL2SB_IsBinaryModuleInstalled );
+		lua_setfield( L, -2, "IsBinaryModuleInstalled" );
+	}
+	lua_pop( L, 1 );
+}
+#endif
+
 /* Pass the module path as the sole Lua argument to gmod13_open. */
 static int HL2SB_BinModLoader( lua_State *L )
 {
