@@ -916,10 +916,6 @@ void luasrc_init_gameui (void) {
     lua_pop( LGameUI, 1 );
   extern void HL2SB_InstallMenuUtilBindings( lua_State *state );
   HL2SB_InstallMenuUtilBindings( LGameUI );
-#ifndef _WIN32
-  if ( luasrc_dofile( LGameUI, LUA_ROOT "/hl2sb/compat/binary_modules.lua" ) != 0 )
-    luasrc_LuaWarnMsgF( "HL2SB: menu binary module paths failed to load\n" );
-#endif
 
   if ( luasrc_dofile( LGameUI, LUA_PATH_EXTENSIONS "/client/globals.lua" ) != 0 )
     luasrc_LuaWarnMsgF( "HL2SB: menu client globals failed to load\n" );
@@ -952,6 +948,11 @@ void luasrc_init_gameui (void) {
     if (luasrc_dofile(LGameUI, menuFiles[i]) != 0)
       luasrc_LuaWarnMsgF("HL2SB: main menu module failed to load: %s\n", menuFiles[i]);
   }
+
+#ifndef _WIN32
+  // The util extension installs its own binary module query while loading.
+  HL2SB_InstallBinaryModuleQuery( LGameUI );
+#endif
 
   extern void HL2SB_MenuInstallTimer( lua_State *state );
   HL2SB_MenuInstallTimer( LGameUI );

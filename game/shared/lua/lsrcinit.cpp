@@ -5286,7 +5286,13 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
   lua_pushinteger( L, 1 );  lua_setglobal( L, "TEXT_FILTER_GAME_CONTENT" );
   lua_pushinteger( L, 2 );  lua_setglobal( L, "TEXT_FILTER_CHAT" );
   lua_pushinteger( L, 3 );  lua_setglobal( L, "TEXT_FILTER_NAME" );
+#else
+  // Retain the old shared-script defaults where the client filter is unavailable.
+  lua_pushinteger( L, 1 );  lua_setglobal( L, "TEXT_FILTER_CHAT" );
+  lua_pushinteger( L, 2 );  lua_setglobal( L, "TEXT_FILTER_NAME" );
 #endif
+  lua_pushinteger( L, 0 );  lua_setglobal( L, "TEXT_FILTER_GAMECONTENT" );
+  lua_pushinteger( L, 3 );  lua_setglobal( L, "TEXT_FILTER_ALL" );
 
   HL2SB_RegisterGlobalValues(L);
   luaL_register(L, "_G", lua_metatable_funcs);
@@ -5299,8 +5305,7 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
   lua_setglobal( L, "Msg" );
   lua_pushcfunction( L, lua_MsgN );
   lua_setglobal( L, "MsgN" );
-  /* HL2SB (sbrust): GMod 的 MsgC -- 真彩色控制台输出。内容仓的
-  ** hl2sb_gmod_msgc.lua 垫片只在 C 绑定缺失时兜底，此处注册后它自动让位。 */
+  // MsgC sends the caller's colors directly to the console.
   lua_pushcfunction( L, lua_MsgC );
   lua_setglobal( L, "MsgC" );
 

@@ -449,7 +449,7 @@ void HL2SB_RegisterLegacyGlobalEnums( lua_State *L )
         lua_pushinteger( L, globals[i].value );
         lua_setglobal( L, globals[i].name );
     }
-#ifdef CLIENT_DLL
+    // Shared Lua can refer to these docking constants on either game realm.
     static const struct { const char *name; int value; } dockGlobals[] = {
         { "NODOCK", vgui::Panel::DOCK_NONE }, { "FILL", vgui::Panel::DOCK_FILL },
         { "LEFT", vgui::Panel::DOCK_LEFT }, { "RIGHT", vgui::Panel::DOCK_RIGHT },
@@ -460,7 +460,6 @@ void HL2SB_RegisterLegacyGlobalEnums( lua_State *L )
         lua_pushinteger( L, dockGlobals[i].value );
         lua_setglobal( L, dockGlobals[i].name );
     }
-#endif
     static const struct { const char *name; int value; } sensorBones[] = {
         { "HIP", 0 }, { "SPINE", 1 }, { "SHOULDER", 2 }, { "HEAD", 3 },
         { "SHOULDER_LEFT", 4 }, { "ELBOW_LEFT", 5 }, { "WRIST_LEFT", 6 }, { "HAND_LEFT", 7 },
@@ -504,6 +503,15 @@ void HL2SB_RegisterLegacyGlobalEnums( lua_State *L )
 LUALIB_API int luaopen_SharedEnumerations( lua_State *L )
 {
     HL2SB_RegisterLegacyGlobalEnums( L );
+
+    // Keep the alternate render spellings exposed by previous game content.
+    lua_getglobal( L, "RENDERGROUP_BOTH" );
+    lua_setglobal( L, "RENDERGROUP_TWOPASS" );
+    lua_pushinteger( L, kRenderEnvironmental );
+    lua_setglobal( L, "RENDERMODE_ENVIRONMENTAL" );
+    lua_pushinteger( L, kRenderTransAlphaAdd );
+    lua_setglobal( L, "RENDERMODE_TRANSALPHAADD" );
+
     static const struct { const char *name; int value; } materialGlobals[] = {
         { "MAT_ANTLION", 65 }, { "MAT_BLOODYFLESH", 66 },
         { "MAT_CONCRETE", 67 }, { "MAT_DIRT", 68 },
@@ -561,19 +569,24 @@ LUALIB_API int luaopen_SharedEnumerations( lua_State *L )
     // engine does not also seize the generic NORMAL / GLOW / NONE globals that
     // belong to other enums.
     //---------------------------------------------------------------------
+#define HL2SB_RENDER_MODE( value, name ) \
+    lua_pushenum_nobare( L, value, name ); \
+    lua_pushinteger( L, value ); \
+    lua_setglobal( L, #value )
     LUA_SET_ENUM_LIB_BEGIN( L, "RENDER_MODE" );
-    lua_pushenum_nobare( L, kRenderNormal, "NORMAL" );
-    lua_pushenum_nobare( L, kRenderTransColor, "TRANSPARENT_COLOR" );
-    lua_pushenum_nobare( L, kRenderTransTexture, "TRANSPARENT_TEXTURE" );
-    lua_pushenum_nobare( L, kRenderGlow, "GLOW" );
-    lua_pushenum_nobare( L, kRenderTransAlpha, "TRANSPARENT_ALPHA" );
-    lua_pushenum_nobare( L, kRenderTransAdd, "TRANSPARENT_ADD" );
+    HL2SB_RENDER_MODE( kRenderNormal, "NORMAL" );
+    HL2SB_RENDER_MODE( kRenderTransColor, "TRANSPARENT_COLOR" );
+    HL2SB_RENDER_MODE( kRenderTransTexture, "TRANSPARENT_TEXTURE" );
+    HL2SB_RENDER_MODE( kRenderGlow, "GLOW" );
+    HL2SB_RENDER_MODE( kRenderTransAlpha, "TRANSPARENT_ALPHA" );
+    HL2SB_RENDER_MODE( kRenderTransAdd, "TRANSPARENT_ADD" );
     lua_pushenum_nobare( L, kRenderEnvironmental, "ENVIRONMENTAL" );
     lua_pushenum_nobare( L, kRenderTransAddFrameBlend, "TRANSPARENT_ADD_FRAME_BLEND" );
     lua_pushenum_nobare( L, kRenderTransAlphaAdd, "TRANSPARENT_ALPHA_ADD" );
-    lua_pushenum_nobare( L, kRenderWorldGlow, "WORLD_GLOW" );
+    HL2SB_RENDER_MODE( kRenderWorldGlow, "WORLD_GLOW" );
     lua_pushenum_nobare( L, kRenderNone, "NONE" );
     LUA_SET_ENUM_LIB_END( L );
+#undef HL2SB_RENDER_MODE
 
     //---------------------------------------------------------------------
     // HL2SB: GMod's PLAYER_ANIMATION table.
@@ -603,34 +616,39 @@ LUALIB_API int luaopen_SharedEnumerations( lua_State *L )
     lua_pushenum_nobare( L, PLAYER_LEAVE_AIMING, "LEAVE_AIMING" );
     LUA_SET_ENUM_LIB_END( L );
 
+#define HL2SB_RENDER_EFFECT( value, name ) \
+    lua_pushenum( L, value, name ); \
+    lua_pushinteger( L, value ); \
+    lua_setglobal( L, #value )
     LUA_SET_ENUM_LIB_BEGIN( L, "RENDER_EFFECTS" );
-    lua_pushenum( L, kRenderFxNone, "NONE" );
-    lua_pushenum( L, kRenderFxPulseSlow, "PULSE_SLOW" );
-    lua_pushenum( L, kRenderFxPulseFast, "PULSE_FAST" );
-    lua_pushenum( L, kRenderFxPulseSlowWide, "PULSE_SLOW_WIDE" );
-    lua_pushenum( L, kRenderFxPulseFastWide, "PULSE_FAST_WIDE" );
-    lua_pushenum( L, kRenderFxFadeSlow, "FADE_SLOW" );
-    lua_pushenum( L, kRenderFxFadeFast, "FADE_FAST" );
-    lua_pushenum( L, kRenderFxSolidSlow, "SOLID_SLOW" );
-    lua_pushenum( L, kRenderFxSolidFast, "SOLID_FAST" );
-    lua_pushenum( L, kRenderFxStrobeSlow, "STROBE_SLOW" );
-    lua_pushenum( L, kRenderFxStrobeFast, "STROBE_FAST" );
-    lua_pushenum( L, kRenderFxStrobeFaster, "STROBE_FASTER" );
-    lua_pushenum( L, kRenderFxFlickerSlow, "FLICKER_SLOW" );
-    lua_pushenum( L, kRenderFxFlickerFast, "FLICKER_FAST" );
-    lua_pushenum( L, kRenderFxNoDissipation, "NO_DISSIPATION" );
-    lua_pushenum( L, kRenderFxDistort, "DISTORT" );
-    lua_pushenum( L, kRenderFxHologram, "HOLOGRAM" );
-    lua_pushenum( L, kRenderFxExplode, "EXPLODE" );
-    lua_pushenum( L, kRenderFxGlowShell, "GLOW_SHELL" );
-    lua_pushenum( L, kRenderFxClampMinScale, "CLAMP_MIN_SCALE" );
-    lua_pushenum( L, kRenderFxEnvRain, "ENVIRONMENT_RAIN" );
-    lua_pushenum( L, kRenderFxEnvSnow, "ENVIRONMENT_SNOW" );
-    lua_pushenum( L, kRenderFxSpotlight, "SPOTLIGHT" );
-    lua_pushenum( L, kRenderFxRagdoll, "RAGDOLL" );
-    lua_pushenum( L, kRenderFxPulseFastWider, "PULSE_FAST_WIDER" );
+    HL2SB_RENDER_EFFECT( kRenderFxNone, "NONE" );
+    HL2SB_RENDER_EFFECT( kRenderFxPulseSlow, "PULSE_SLOW" );
+    HL2SB_RENDER_EFFECT( kRenderFxPulseFast, "PULSE_FAST" );
+    HL2SB_RENDER_EFFECT( kRenderFxPulseSlowWide, "PULSE_SLOW_WIDE" );
+    HL2SB_RENDER_EFFECT( kRenderFxPulseFastWide, "PULSE_FAST_WIDE" );
+    HL2SB_RENDER_EFFECT( kRenderFxFadeSlow, "FADE_SLOW" );
+    HL2SB_RENDER_EFFECT( kRenderFxFadeFast, "FADE_FAST" );
+    HL2SB_RENDER_EFFECT( kRenderFxSolidSlow, "SOLID_SLOW" );
+    HL2SB_RENDER_EFFECT( kRenderFxSolidFast, "SOLID_FAST" );
+    HL2SB_RENDER_EFFECT( kRenderFxStrobeSlow, "STROBE_SLOW" );
+    HL2SB_RENDER_EFFECT( kRenderFxStrobeFast, "STROBE_FAST" );
+    HL2SB_RENDER_EFFECT( kRenderFxStrobeFaster, "STROBE_FASTER" );
+    HL2SB_RENDER_EFFECT( kRenderFxFlickerSlow, "FLICKER_SLOW" );
+    HL2SB_RENDER_EFFECT( kRenderFxFlickerFast, "FLICKER_FAST" );
+    HL2SB_RENDER_EFFECT( kRenderFxNoDissipation, "NO_DISSIPATION" );
+    HL2SB_RENDER_EFFECT( kRenderFxDistort, "DISTORT" );
+    HL2SB_RENDER_EFFECT( kRenderFxHologram, "HOLOGRAM" );
+    HL2SB_RENDER_EFFECT( kRenderFxExplode, "EXPLODE" );
+    HL2SB_RENDER_EFFECT( kRenderFxGlowShell, "GLOW_SHELL" );
+    HL2SB_RENDER_EFFECT( kRenderFxClampMinScale, "CLAMP_MIN_SCALE" );
+    HL2SB_RENDER_EFFECT( kRenderFxEnvRain, "ENVIRONMENT_RAIN" );
+    HL2SB_RENDER_EFFECT( kRenderFxEnvSnow, "ENVIRONMENT_SNOW" );
+    HL2SB_RENDER_EFFECT( kRenderFxSpotlight, "SPOTLIGHT" );
+    HL2SB_RENDER_EFFECT( kRenderFxRagdoll, "RAGDOLL" );
+    HL2SB_RENDER_EFFECT( kRenderFxPulseFastWider, "PULSE_FAST_WIDER" );
     lua_pushenum( L, kRenderFxMax, "MAX" );
     LUA_SET_ENUM_LIB_END( L );
+#undef HL2SB_RENDER_EFFECT
 
     LUA_SET_ENUM_LIB_BEGIN( L, "COLLISION_GROUP" );
     lua_pushenum( L, COLLISION_GROUP_NONE, "NONE" );
@@ -869,6 +887,10 @@ LUALIB_API int luaopen_SharedEnumerations( lua_State *L )
     lua_pushenum_nobare( L, MATERIAL_CULLMODE_CCW, "COUNTER_CLOCKWISE" );
     lua_pushenum_nobare( L, MATERIAL_CULLMODE_CW,  "CLOCKWISE" );
     LUA_SET_ENUM_LIB_END( L );
+    lua_pushinteger( L, MATERIAL_CULLMODE_CCW );
+    lua_setglobal( L, "MATERIAL_CULLMODE_CCW" );
+    lua_pushinteger( L, MATERIAL_CULLMODE_CW );
+    lua_setglobal( L, "MATERIAL_CULLMODE_CW" );
 
     // GMod's STENCIL_COMPARISON_FUNCTION.  Values are the StencilComparisonFunction_t
     // members (STENCILCOMPARISONFUNCTION_NEVER == 1); the Lua stub said NEVER == 0,
@@ -976,6 +998,14 @@ LUALIB_API int luaopen_SharedEnumerations( lua_State *L )
     lua_pushenum( L, USE_SET, "SET" );
     lua_pushenum( L, USE_TOGGLE, "TOGGLE" );
     LUA_SET_ENUM_LIB_END( L );
+    lua_pushinteger( L, USE_OFF );
+    lua_setglobal( L, "USE_OFF" );
+    lua_pushinteger( L, USE_ON );
+    lua_setglobal( L, "USE_ON" );
+    lua_pushinteger( L, USE_SET );
+    lua_setglobal( L, "USE_SET" );
+    lua_pushinteger( L, USE_TOGGLE );
+    lua_setglobal( L, "USE_TOGGLE" );
 
     LUA_SET_ENUM_LIB_BEGIN( L, "DAMAGE_TYPE" );
     lua_pushenum( L, DMG_GENERIC, "GENERIC" );

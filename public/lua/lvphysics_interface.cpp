@@ -1568,6 +1568,7 @@ static const luaL_Reg IPhysicsObjectmeta[] = {
 LUALIB_API int luaopen_IPhysicsObject (lua_State *L) {
   lua_pushinteger(L, IMotionEvent::SIM_NOTHING); lua_setglobal(L, "SIM_NOTHING");
   lua_pushinteger(L, IMotionEvent::SIM_LOCAL_ACCELERATION); lua_setglobal(L, "SIM_LOCAL_ACCELERATION");
+  lua_pushinteger(L, IMotionEvent::SIM_LOCAL_ACCELERATION); lua_setglobal(L, "SIM_PHYSICS");
   lua_pushinteger(L, IMotionEvent::SIM_LOCAL_FORCE); lua_setglobal(L, "SIM_LOCAL_FORCE");
   lua_pushinteger(L, IMotionEvent::SIM_GLOBAL_ACCELERATION); lua_setglobal(L, "SIM_GLOBAL_ACCELERATION");
   lua_pushinteger(L, IMotionEvent::SIM_GLOBAL_FORCE); lua_setglobal(L, "SIM_GLOBAL_FORCE");
