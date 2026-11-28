@@ -12,7 +12,6 @@
 #include "text_message.h"
 #include "vguicenterprint.h"
 #include "vgui/ILocalize.h"
-#include "ihudlcd.h"
 
 ConVar cl_showtextmsg( "cl_showtextmsg", "1", 0, "Enable/disable text messages printing on the screen." );
 
@@ -382,15 +381,6 @@ void CHudChat::ChatPrintf( int iPlayerIndex, const char *fmt, ... )
 	
 	if ( !*pmsg )
 		return;
-
-	if ( *pmsg < 32 )
-	{
-		hudlcd->AddChatLine( pmsg + 1 );
-	}
-	else
-	{
-		hudlcd->AddChatLine( pmsg );
-	}
 
 	CHudChatLine *line = (CHudChatLine *)FindUnusedChatLine();
 	if ( !line )

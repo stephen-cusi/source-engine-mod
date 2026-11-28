@@ -13,7 +13,6 @@
 #include <vgui_controls/AnimationController.h>
 
 #include "dod_hud_playerstatus_ammo.h"
-#include "ihudlcd.h"
 
 float GetScale( int nIconWidth, int nIconHeight, int nWidth, int nHeight )
 {
@@ -108,11 +107,6 @@ CDoDHudAmmo::CDoDHudAmmo( vgui::Panel *parent, const char *name ) : vgui::Panel(
 	vgui::surface()->DrawSetTextureFile( m_iAdditiveWhiteID, "vgui/white_additive", true, false );
 
 	m_clrIcon = Color( 255, 255, 255, 255 );
-
-	hudlcd->SetGlobalStat( "(ammo_primary)", "0" );
-	hudlcd->SetGlobalStat( "(ammo_secondary)", "0" );
-	hudlcd->SetGlobalStat( "(weapon_print_name)", "" );
-	hudlcd->SetGlobalStat( "(weapon_name)", "" );
 }
 
 //-----------------------------------------------------------------------------
@@ -143,14 +137,8 @@ void CDoDHudAmmo::OnThink()
 	C_BaseCombatWeapon *wpn = GetActiveWeapon();
 	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
 
-	hudlcd->SetGlobalStat( "(weapon_print_name)", wpn ? wpn->GetPrintName() : " " );
-	hudlcd->SetGlobalStat( "(weapon_name)", wpn ? wpn->GetName() : " " );
-
     if ( !wpn || !player || !wpn->UsesPrimaryAmmo() )
 	{
-		hudlcd->SetGlobalStat( "(ammo_primary)", "n/a" );
-		hudlcd->SetGlobalStat( "(ammo_secondary)", "n/a" );
-
 		SetPaintEnabled( false );
 		SetPaintBackgroundEnabled( false );
 		return;
@@ -175,9 +163,6 @@ void CDoDHudAmmo::OnThink()
 		// we use clip ammo, so the second ammo is the total ammo
 		ammo2 = player->GetAmmoCount( wpn->GetPrimaryAmmoType() );
 	}
-
-	hudlcd->SetGlobalStat( "(ammo_primary)", VarArgs( "%d", ammo1 ) );
-	hudlcd->SetGlobalStat( "(ammo_secondary)", VarArgs( "%d", ammo2 ) );
 
 	if ( wpn == m_hCurrentActiveWeapon )
 	{

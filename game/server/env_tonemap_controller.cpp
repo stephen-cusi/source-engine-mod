@@ -11,12 +11,6 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-ConVar mat_hdr_tonemapscale( "mat_hdr_tonemapscale", "1.0", FCVAR_CHEAT, "The HDR tonemap scale. 1 = Use autoexposure, 0 = eyes fully closed, 16 = eyes wide open." );
-
-// 0 - eyes fully closed / fully black
-// 1 - nominal 
-// 16 - eyes wide open / fully white
-
 //-----------------------------------------------------------------------------
 // Purpose: Entity that controls player's tonemap
 //-----------------------------------------------------------------------------
@@ -32,8 +26,6 @@ public:
 	void	UpdateTonemapScaleBlend( void );
 
 	// Inputs
-	void	InputSetTonemapScale( inputdata_t &inputdata );
-	void	InputBlendTonemapScale( inputdata_t &inputdata );
 	void	InputSetTonemapRate( inputdata_t &inputdata );
 	void	InputSetAutoExposureMin( inputdata_t &inputdata );
 	void	InputSetAutoExposureMax( inputdata_t &inputdata );
@@ -43,11 +35,6 @@ public:
 	void	InputSetBloomScaleRange( inputdata_t &inputdata );
 
 private:
-	float	m_flBlendTonemapStart;		// HDR Tonemap at the start of the blend
-	float	m_flBlendTonemapEnd;		// Target HDR Tonemap at the end of the blend
-	float	m_flBlendEndTime;			// Time at which the blend ends
-	float	m_flBlendStartTime;			// Time at which the blend started
-
 	CNetworkVar( bool, m_bUseCustomAutoExposureMin );
 	CNetworkVar( bool, m_bUseCustomAutoExposureMax );
 	CNetworkVar( bool, m_bUseCustomBloomScale );
@@ -60,10 +47,6 @@ private:
 LINK_ENTITY_TO_CLASS( env_tonemap_controller, CEnvTonemapController );
 
 BEGIN_DATADESC( CEnvTonemapController )
-	DEFINE_FIELD( m_flBlendTonemapStart, FIELD_FLOAT ),
-	DEFINE_FIELD( m_flBlendTonemapEnd, FIELD_FLOAT ),
-	DEFINE_FIELD( m_flBlendEndTime, FIELD_TIME ),
-	DEFINE_FIELD( m_flBlendStartTime, FIELD_TIME ),
 	DEFINE_FIELD( m_bUseCustomAutoExposureMin, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_bUseCustomAutoExposureMax, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_flCustomAutoExposureMin, FIELD_FLOAT ),
@@ -75,8 +58,6 @@ BEGIN_DATADESC( CEnvTonemapController )
 	DEFINE_THINKFUNC( UpdateTonemapScaleBlend ),
 
 	// Inputs
-	DEFINE_INPUTFUNC( FIELD_FLOAT, "SetTonemapScale", InputSetTonemapScale ),
-	DEFINE_INPUTFUNC( FIELD_STRING, "BlendTonemapScale", InputBlendTonemapScale ),
 	DEFINE_INPUTFUNC( FIELD_FLOAT, "SetTonemapRate", InputSetTonemapRate ),
 	DEFINE_INPUTFUNC( FIELD_FLOAT, "SetAutoExposureMin", InputSetAutoExposureMin ),
 	DEFINE_INPUTFUNC( FIELD_FLOAT, "SetAutoExposureMax", InputSetAutoExposureMax ),
@@ -114,49 +95,6 @@ int CEnvTonemapController::UpdateTransmitState()
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Set the tonemap scale to the specified value
-//-----------------------------------------------------------------------------
-void CEnvTonemapController::InputSetTonemapScale( inputdata_t &inputdata )
-{
-	float flRemapped = inputdata.value.Float();
-	mat_hdr_tonemapscale.SetValue( flRemapped );
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Blend the tonemap scale to the specified value
-//-----------------------------------------------------------------------------
-void CEnvTonemapController::InputBlendTonemapScale( inputdata_t &inputdata )
-{
-	char parseString[255];
-	Q_strncpy(parseString, inputdata.value.String(), sizeof(parseString));
-
-	// Get the target tonemap scale
-	char *pszParam = strtok(parseString," ");
-	if ( !pszParam || !pszParam[0] )
-	{
-		Warning("%s (%s) received BlendTonemapScale input without a target tonemap scale. Syntax: <target tonemap scale> <blend time>\n", GetClassname(), GetDebugName() );
-		return;
-	}
-	m_flBlendTonemapEnd = atof( pszParam );
-
-	// Get the blend time
-	pszParam = strtok(NULL," ");
-	if ( !pszParam || !pszParam[0] )
-	{
-		Warning("%s (%s) received BlendTonemapScale input without a blend time. Syntax: <target tonemap scale> <blend time>\n", GetClassname(), GetDebugName() );
-		return;
-	}
-	m_flBlendEndTime = gpGlobals->curtime + atof( pszParam );
-
-	m_flBlendStartTime = gpGlobals->curtime;
-	m_flBlendTonemapStart = mat_hdr_tonemapscale.GetFloat();
-
-	// Start thinking
-	SetNextThink( gpGlobals->curtime + 0.1 );
-	SetThink( &CEnvTonemapController::UpdateTonemapScaleBlend );
-}
-
-//-----------------------------------------------------------------------------
 // Purpose: set a base and minimum bloom scale
 //-----------------------------------------------------------------------------
 void CEnvTonemapController::InputSetBloomScaleRange( inputdata_t &inputdata )
@@ -186,21 +124,10 @@ void CEnvTonemapController::InputSetTonemapRate( inputdata_t &inputdata )
 	}
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Blend the tonemap scale to the specified value
-//-----------------------------------------------------------------------------
+// Keep the think name for saves made during an active tonemap blend.
 void CEnvTonemapController::UpdateTonemapScaleBlend( void )
-{ 
-	float flRemapped = RemapValClamped( gpGlobals->curtime, m_flBlendStartTime, m_flBlendEndTime, m_flBlendTonemapStart, m_flBlendTonemapEnd );
-	mat_hdr_tonemapscale.SetValue( flRemapped );
-
-	//Msg("Setting tonemap scale to %f (curtime %f, %f -> %f)\n", flRemapped, gpGlobals->curtime, m_flBlendStartTime, m_flBlendEndTime ); 
-
-	// Stop when we're out of the blend range
-	if ( gpGlobals->curtime >= m_flBlendEndTime )
-		return;
-
-	SetNextThink( gpGlobals->curtime + 0.1 );
+{
+	SetThink( NULL );
 }
 
 //-----------------------------------------------------------------------------

@@ -11,7 +11,6 @@
 #include "hud_bitmapnumericdisplay.h"
 #include "iclientmode.h"
 #include "c_dod_player.h"
-#include "ihudlcd.h"
 
 #include <vgui/ISurface.h>
 #include <vgui_controls/AnimationController.h>
@@ -87,11 +86,6 @@ CHudAmmo::CHudAmmo( const char *pElementName ) : vgui::Panel( NULL, "HudAmmo" ),
 	m_clrIcon = Color(255,255,255,255);
 
 	SetHiddenBits( HIDEHUD_HEALTH | HIDEHUD_PLAYERDEAD | HIDEHUD_WEAPONSELECTION );
-
-	hudlcd->SetGlobalStat( "(ammo_primary)", "0" );
-	hudlcd->SetGlobalStat( "(ammo_secondary)", "0" );
-	hudlcd->SetGlobalStat( "(weapon_print_name)", "" );
-	hudlcd->SetGlobalStat( "(weapon_name)", "" );
 }
 
 //-----------------------------------------------------------------------------
@@ -122,15 +116,9 @@ void CHudAmmo::OnThink()
 {
 	C_BaseCombatWeapon *wpn = GetActiveWeapon();
 
-	hudlcd->SetGlobalStat( "(weapon_print_name)", wpn ? wpn->GetPrintName() : " " );
-	hudlcd->SetGlobalStat( "(weapon_name)", wpn ? wpn->GetName() : " " );
-
 	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
 	if (!wpn || !player || !wpn->UsesPrimaryAmmo())
 	{
-		hudlcd->SetGlobalStat( "(ammo_primary)", "n/a" );
-		hudlcd->SetGlobalStat( "(ammo_secondary)", "n/a" );
-
 		SetPaintEnabled(false);
 		SetPaintBackgroundEnabled(false);
 		return;
@@ -155,9 +143,6 @@ void CHudAmmo::OnThink()
 		// we use clip ammo, so the second ammo is the total ammo
 		ammo2 = player->GetAmmoCount(wpn->GetPrimaryAmmoType());
 	}
-
-	hudlcd->SetGlobalStat( "(ammo_primary)", VarArgs( "%d", ammo1 ) );
-	hudlcd->SetGlobalStat( "(ammo_secondary)", VarArgs( "%d", ammo2 ) );
 
 	if (wpn == m_hCurrentActiveWeapon)
 	{

@@ -10,7 +10,7 @@
 // Integration points (all called from the client DLL):
 //   CHLClient::Init          -> HL2SB_AudioConnect
 //   CHLClient::HudUpdate     -> HL2SB_AudioFramePump
-//   CHLClient::LevelShutdown -> HL2SB_AudioLevelShutdown
+//   luasrc_shutdown         -> HL2SB_AudioLevelShutdown
 //   CHLClient::Shutdown      -> HL2SB_AudioShutdown
 //   public/lsounds.cpp       -> HL2SB_AudioPlayFile / HL2SB_AudioPlayURL
 //   lsrcinit.cpp client pass -> luaopen_AudioChannel (IGModAudioChannel metatable)

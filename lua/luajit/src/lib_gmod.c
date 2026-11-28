@@ -2457,8 +2457,6 @@ static char *glua_rewrite_baseclass(const char *src)
 **     tagged with the realm, and optionally leaves the message on the stack
 **   - a run failure goes through the interface's protected-call slot, then the
 **     same reporting path
-**   - the globals SCRIPTNAME and SCRIPTPATH are cleared before the chunk runs
-**     so a script cannot read a stale value from the previous one
 */
 extern int opglua_report_lua_error(void *callback, const char *message, const char *side);
 
@@ -2527,10 +2525,6 @@ static int glua_run_ex(CLuaInterface *self, const char *filename, const char *pa
 
   if (!run) return 1;
 
-  /* The reference clears the two script-identity globals around the run. */
-  lua_pushnil(L); lua_setfield(L, LUA_GLOBALSINDEX, "SCRIPTNAME");
-  lua_pushnil(L); lua_setfield(L, LUA_GLOBALSINDEX, "SCRIPTPATH");
-
   if (!ci_slot_CallFunctionProtected(self, 0, LUA_MULTRET, false)) {
     const char *msg = lua_tostring(L, -1);
     glua_log("IFACE::RunString RUNTIME-ERROR fn=%s: %s", filename ? filename : "(null)",
@@ -2541,9 +2535,6 @@ static int glua_run_ex(CLuaInterface *self, const char *filename, const char *pa
   }
 
   if (noReturns) lua_settop(L, base);
-
-  lua_pushnil(L); lua_setfield(L, LUA_GLOBALSINDEX, "SCRIPTNAME");
-  lua_pushnil(L); lua_setfield(L, LUA_GLOBALSINDEX, "SCRIPTPATH");
 
   glua_log_v("IFACE::RunString OK fn=%s", filename ? filename : "(null)");
   return 1;

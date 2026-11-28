@@ -27,7 +27,6 @@
 #include "cl_demo.h"
 #include "toolframework/itoolframework.h"
 #include "toolframework/itoolsystem.h"
-#include "inputsystem/iinputsystem.h"
 #include "gl_cvars.h"
 #include "filesystem_engine.h"
 #include "tier0/cpumonitoring.h"
@@ -50,12 +49,6 @@ void Sys_ShutdownGame( void );
 int Sys_InitGame( CreateInterfaceFn appSystemFactory, 
 			char const* pBaseDir, void *pwnd, int bIsDedicated );
 
-// Sleep time when not focus. Set to 0 to not sleep even if app doesn't have focus.
-ConVar engine_no_focus_sleep( "engine_no_focus_sleep", "50", FCVAR_ARCHIVE );
-
-// sleep time when not focus
-#define NOT_FOCUS_SLEEP	50				
-
 #define DEFAULT_FPS_MAX	300
 #define DEFAULT_FPS_MAX_S "300"
 static int s_nDesiredFPSMax = DEFAULT_FPS_MAX;
@@ -73,6 +66,8 @@ static void fps_max_callback( IConVar *var, const char *pOldValue, float flOldVa
 	}
 }
 ConVar fps_max( "fps_max", DEFAULT_FPS_MAX_S, FCVAR_NOT_CONNECTED, "Frame rate limiter, cannot be set while connected to a server.", fps_max_callback );
+static ConVar fps_max_menu( "fps_max_menu", "60", FCVAR_ARCHIVE, "Frame rate limit while disconnected from a server. Set to 0 to disable.", true, 0.0f, false, 0.0f );
+static ConVar fps_max_nofocus( "fps_max_nofocus", "20", FCVAR_ARCHIVE, "Frame rate limit while the game window is inactive. Set to 0 to disable.", true, 0.0f, false, 0.0f );
 
 // When set, this ConVar (typically driven from the advanced video settings) will drive fps_max (see above) to
 // half of the refresh rate, if the user hasn't otherwise set fps_max (via console, commandline etc)
@@ -258,6 +253,17 @@ bool CEngine::FilterTime( float dt )
 	}
 
 	float fps = fps_max.GetFloat();
+#ifndef SWDS
+	// Menu throttling follows the sign-on state.
+	const float menuFPS = fps_max_menu.GetFloat();
+	if ( engineClient && !engineClient->IsConnected() && menuFPS > 0.0f && ( menuFPS < fps || fps == 0.0f ) )
+		fps = MAX( 30.0f, menuFPS );
+#endif
+
+	const float noFocusFPS = fps_max_nofocus.GetFloat();
+	if ( !sv.IsDedicated() && !game->IsActiveApp() && noFocusFPS > 0.0f && ( noFocusFPS < fps || fps == 0.0f ) )
+		fps = MAX( 10.0f, noFocusFPS );
+
 	if ( fps > 0.0f )
 	{
 		// Limit fps to withing tolerable range
@@ -290,23 +296,7 @@ bool CEngine::FilterTime( float dt )
 void CEngine::Frame( void )
 {
 	const bool bFrameProfile = Host_IsFrameProfileActive();
-	double flFocusWait = 0.0;
 	double flIOWait = 0.0;
-	// yield the CPU for a little while when paused, minimized, or not the focus
-	// FIXME:  Move this to main windows message pump?
-	if ( IsPC() && !game->IsActiveApp() && !sv.IsDedicated() && engine_no_focus_sleep.GetInt() > 0 )
-	{
-		VPROF_BUDGET( "Sleep", VPROF_BUDGETGROUP_SLEEPING );
-#if defined( RAD_TELEMETRY_ENABLED )
-		if( !g_Telemetry.Level )
-#endif
-		{
-			const double flStart = bFrameProfile ? Sys_FloatTime() : 0.0;
-			g_pInputSystem->SleepUntilInput( engine_no_focus_sleep.GetInt() );
-			if ( bFrameProfile )
-				flFocusWait = Sys_FloatTime() - flStart;
-		}
-	}
 
 	if ( m_flPreviousTime == 0 )
 	{
@@ -403,7 +393,7 @@ void CEngine::Frame( void )
 	}
 
 	if ( bFrameProfile )
-		Host_RecordFrameProfileWait( m_flCurrentTime - flLimiterStart, flFocusWait, flIOWait );
+		Host_RecordFrameProfileWait( m_flCurrentTime - flLimiterStart, 0.0, flIOWait );
 
 #ifdef VPROF_ENABLED
 	PreUpdateProfile( m_flFrameTime );

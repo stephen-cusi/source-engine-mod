@@ -1605,7 +1605,7 @@ LUALIB_API int luaopen_net( lua_State *L )
 #endif // CLIENT_DLL
 
 //-----------------------------------------------------------------------------
-// HL2SB: drop the read state on a Lua state reset.
+// Drop the in-flight read and unfinished writes on a Lua state reset.
 //
 // The dispatch window around luasrc_shutdown()/luasrc_init() simply has no
 // readers: nothing is dispatched until the new level's scripts hook in again
@@ -1615,7 +1615,11 @@ LUALIB_API int luaopen_net( lua_State *L )
 LUA_API void luasrc_net_reset( void )
 {
 	Net_SetRead( NULL );
-#ifndef CLIENT_DLL
+#ifdef CLIENT_DLL
+	g_cnetActive = false;
+#else
+	g_netActive = false;
+	g_netUnreliable = false;
 	s_UserMessageActive = false;
 	s_UserMessageRecipients.Reset();
 #endif

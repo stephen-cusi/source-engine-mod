@@ -48,6 +48,9 @@ extern "C" __declspec( dllimport ) unsigned short __stdcall
 #include "basescripted.h"
 #include "weapon_hl2mpbase_scriptedweapon.h"
 #include "ammodef.h"
+#ifdef CLIENT_DLL
+#include "../../client/lua/lgmodaudio.h"
+#endif
 #include "luamanager.h"
 #include "mountaddons.h"
 
@@ -1676,6 +1679,28 @@ void luasrc_init (void) {
   Msg( "Lua initialized (" LUA_VERSION ")\n" );
 }
 
+static CAmmoDef *s_pLuaAmmoDef;
+static CUtlVector<Ammo_t> s_LuaAmmoBaseline;
+
+static void ResetLuaAmmoTypes()
+{
+  if (!s_pLuaAmmoDef)
+    return;
+
+  const int baselineCount = s_LuaAmmoBaseline.Count();
+  for (int i = baselineCount; i < s_pLuaAmmoDef->m_nAmmoIndex; ++i)
+  {
+    Ammo_t &ammo = s_pLuaAmmoDef->m_AmmoType[i];
+    delete[] ammo.pName;
+    V_memset( &ammo, 0, sizeof( ammo ) );
+  }
+  for (int i = 1; i < baselineCount; ++i)
+    s_pLuaAmmoDef->m_AmmoType[i] = s_LuaAmmoBaseline[i];
+  s_pLuaAmmoDef->m_nAmmoIndex = baselineCount;
+  s_LuaAmmoBaseline.RemoveAll();
+  s_pLuaAmmoDef = NULL;
+}
+
 void luasrc_shutdown (void) {
   if (!g_bLuaInitialized)
 	  return;
@@ -1751,7 +1776,13 @@ void luasrc_shutdown (void) {
 #endif
   extern void HL2SB_CleanupShutdown( lua_State *state );
   HL2SB_CleanupShutdown( L );
+#ifdef CLIENT_DLL
+  // LevelShutdown and ShutDown hooks may queue new async sound loads.
+  // Drain their registry references while the old VM is still live.
+  HL2SB_AudioLevelShutdown();
+#endif
   lua_close(L);
+  ResetLuaAmmoTypes();
 
   // HL2SB: ported from Experiment: Source.  luaopen_ACTIVITY owns the activity
   // list under the Lua SDK (see the LUA_SDK branch of REGISTER_SHARED_ACTIVITY in
@@ -5367,6 +5398,14 @@ void luasrc_ApplyAmmoTypes (CAmmoDef *pAmmoDef)
 {
   if (!pAmmoDef || !L || !g_bLuaInitialized)
     return;
+
+  // GetAmmoDef is process-scoped, while these registrations belong to a map's
+  // Lua state. Preserve the native entries, including any builtin overrides.
+  if (!s_pLuaAmmoDef)
+  {
+    s_pLuaAmmoDef = pAmmoDef;
+    s_LuaAmmoBaseline.AddMultipleToTail( pAmmoDef->m_nAmmoIndex, pAmmoDef->m_AmmoType );
+  }
 
   lua_getglobal(L, "ammo");
 

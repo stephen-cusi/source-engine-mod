@@ -76,10 +76,6 @@ public:
 	virtual C_BaseCombatWeapon *GetWeaponInSlot( int iSlot, int iSlotPos );
 	virtual void SelectWeaponSlot( int iSlot );
 
-#ifdef LUA_SDK
-	virtual C_BaseCombatWeapon	*GetNextActivePos( int iSlot, int iSlotPos );
-#endif
-
 	virtual C_BaseCombatWeapon	*GetSelectedWeapon( void )
 	{ 
 		return m_hSelectedWeapon;
@@ -130,13 +126,19 @@ private:
 	void ActivateFastswitchWeaponDisplay( C_BaseCombatWeapon *pWeapon );
 	void ActivateWeaponHighlight( C_BaseCombatWeapon *pWeapon );
 	float GetWeaponBoxAlpha( bool bSelected );
-	int GetLastPosInSlot( int iSlot ) const;
-
 #ifdef LUA_SDK
+	struct BucketWeapon_t
+	{
+		C_BaseCombatWeapon *pWeapon;
+		int iPosition;
+	};
+
+	int CollectBucketWeapons( int iSlot, BucketWeapon_t ( &weapons )[MAX_WEAPONS] ) const;
+	void DrawWeaponBucket( int iSlot, C_BaseCombatWeapon *pSelectedWeapon, int xpos, int boxWide, int selectedTall, Color selectedColor );
+	C_BaseCombatWeapon *FindNextWeaponInBucket( int iSlot, C_BaseCombatWeapon *pCurrentWeapon );
 	int GetNumberOfWeaponsInSlotPos( int iSlot, int iPos ) const;
-	int GetNumberOfSelectableWeaponsInSlotPos( int iSlot, int iPos );
-	C_BaseCombatWeapon *GetLastWeaponInSlotPos( int iSlot, int iPos );
-	C_BaseCombatWeapon *GetLastSelectableWeaponInSlotPos( int iSlot, int iPos );
+#else
+	int GetLastPosInSlot( int iSlot ) const;
 #endif
     
 	void FastWeaponSwitch( int iWeaponSlot );
@@ -708,6 +710,18 @@ void CHudWeaponSelection::Paint()
 			ypos  = 0;
 
 			int iActiveSlot = (pSelectedWeapon ? pSelectedWeapon->GetSlot() : -1);
+#ifdef LUA_SDK
+			bool visibleSlots[MAX_WEAPON_SLOTS] = {};
+			for ( int weapon = 0; weapon < MAX_WEAPONS; ++weapon )
+			{
+				C_BaseCombatWeapon *pWeapon = pPlayer->GetWeapon( weapon );
+				if ( !pWeapon || !pWeapon->VisibleInWeaponSelection() )
+					continue;
+				const int slot = pWeapon->GetSlot();
+				if ( slot >= 0 && slot < MAX_WEAPON_SLOTS && !visibleSlots[slot] && pWeapon->GetPosition() >= 0 )
+					visibleSlots[slot] = true;
+			}
+#endif
 
 			// draw the bucket set
 			// iterate over all the weapon slots
@@ -715,6 +729,9 @@ void CHudWeaponSelection::Paint()
 			{
 				if ( i == iActiveSlot )
 				{
+#ifdef LUA_SDK
+					DrawWeaponBucket( i, pSelectedWeapon, xpos, largeBoxWide, largeBoxTall, selectedColor );
+#else
 					bool bDrawBucketNumber = true;
 					int iLastPos = GetLastPosInSlot( i );
 
@@ -739,7 +756,6 @@ void CHudWeaponSelection::Paint()
 
 					for (int slotpos = 0; slotpos <= iLastPos; slotpos++)
 					{
-#if !defined ( LUA_SDK )
 						C_BaseCombatWeapon *pWeapon = GetWeaponInSlot( i, slotpos );
 						if ( !pWeapon )
 						{
@@ -764,63 +780,19 @@ void CHudWeaponSelection::Paint()
 						// move down to the next bucket
 						ypos += (largeBoxTall + m_flBoxGap);
 						bDrawBucketNumber = false;
-#else
-						int iWeaponsInSlotPos = GetNumberOfWeaponsInSlotPos( i, slotpos );
-
-						if ( iWeaponsInSlotPos == 0 )
-						{
-							// HL2SB / GMod: never draw empty position boxes in the
-							// active bucket.  GMod packs weapons tightly; drawing
-							// gaps for SlotPos holes (SMG at 0, nyan gun at 5)
-							// pushed the icon off the bottom of the screen.
-							continue;
-						}
-						else
-						{
-							for ( int j = 0; j < MAX_WEAPONS; j++ )
-							{
-								C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
-
-								if ( !player )
-									continue;
-
-								C_BaseCombatWeapon *pWeapon = player->GetWeapon(j);
-								
-								if ( pWeapon == NULL )
-									continue;
-
-								if ( pWeapon->GetSlot() == i && pWeapon->GetPosition() == slotpos )
-								{
-									bool bSelected = (pWeapon == pSelectedWeapon);
-									// HL2SB GMod style: the slot number sits on
-									// the selected weapon's large box, not on
-									// whatever weapon happens to draw first.
-									int iNumber = ( bSelected && bDrawBucketNumber ) ? i + 1 : -1;
-									DrawLargeWeaponBox( pWeapon,
-														bSelected,
-														xpos,
-														ypos,
-														largeBoxWide,
-														largeBoxTall,
-														bSelected ? selectedColor : m_BoxColor,
-														GetWeaponBoxAlpha( bSelected ),
-														iNumber );
-									if ( bSelected )
-										bDrawBucketNumber = false;
-
-									ypos += ( ( bSelected ? largeBoxTall : m_flUnselectedBoxTall ) + m_flBoxGap );
-								}
-							}
-						}
-#endif
 					}
-					
+#endif
+
 					xpos += largeBoxWide;
 				}
 				else
 				{
-					// check to see if there is a weapons in this bucket
+					// Check for weapons even when every SlotPos in this bucket is high.
+#ifdef LUA_SDK
+					if ( visibleSlots[i] )
+#else
 					if ( GetFirstPos( i ) )
+#endif
 					{
 						// draw has weapon in slot
 						DrawBox(xpos, ypos, m_flSmallBoxSize, m_flSmallBoxSize, m_BoxColor, m_flAlphaOverride, i + 1);
@@ -1742,6 +1714,7 @@ void CHudWeaponSelection::CycleToPrevWeapon( void )
 	}
 }
 
+#ifndef LUA_SDK
 //-----------------------------------------------------------------------------
 // Purpose: returns the # of the last weapon in the specified slot
 //-----------------------------------------------------------------------------
@@ -1768,7 +1741,7 @@ int CHudWeaponSelection::GetLastPosInSlot( int iSlot ) const
 	return iMaxSlotPos;
 }
 
-#ifdef LUA_SDK
+#else
 //-----------------------------------------------------------------------------
 // Purpose: returns the # of the weapons in the specified position
 //-----------------------------------------------------------------------------
@@ -1793,35 +1766,6 @@ int CHudWeaponSelection::GetNumberOfWeaponsInSlotPos( int iSlot, int iPos ) cons
 	}
 
 	return iWeaponsInSlotPos;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: returns the # of the selectable weapons in the specified position
-//-----------------------------------------------------------------------------
-int CHudWeaponSelection::GetNumberOfSelectableWeaponsInSlotPos( int iSlot, int iPos )
-{
-	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
-	int iSelectableWeaponsInSlotPos;
-
-	if ( !player )
-		return -1;
-
-	iSelectableWeaponsInSlotPos = 0;
-	for ( int i = 0; i < MAX_WEAPONS; i++ )
-	{
-		C_BaseCombatWeapon *pWeapon = player->GetWeapon(i);
-		
-		if ( pWeapon == NULL )
-			continue;
-
-		if ( CanBeSelectedInHUD( pWeapon ) )
-		{
-			if ( pWeapon->GetSlot() == iSlot && pWeapon->GetPosition() == iPos )
-				iSelectableWeaponsInSlotPos++;
-		}
-	}
-
-	return iSelectableWeaponsInSlotPos;
 }
 #endif
 
@@ -1849,135 +1793,85 @@ C_BaseCombatWeapon *CHudWeaponSelection::GetWeaponInSlot( int iSlot, int iSlotPo
 }
 
 #ifdef LUA_SDK
-//-----------------------------------------------------------------------------
-// Purpose: 
-//-----------------------------------------------------------------------------
-C_BaseCombatWeapon *CHudWeaponSelection::GetNextActivePos( int iSlot, int iSlotPos )
+int CHudWeaponSelection::CollectBucketWeapons( int iSlot, BucketWeapon_t ( &weapons )[MAX_WEAPONS] ) const
 {
-	if ( iSlotPos >= MAX_WEAPON_POSITIONS || iSlot >= MAX_WEAPON_SLOTS )
-		return NULL;
+	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
+	if ( !pPlayer )
+		return 0;
 
-	int iLowestPosition = MAX_WEAPON_POSITIONS;
-	C_BaseCombatWeapon *pNextWeapon = NULL;
-
-	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
-	if ( !player )
-		return NULL;
-	C_BaseCombatWeapon *pCurWeapon = IsInSelectionMode() ? GetSelectedWeapon() : NULL;
-	if ( pCurWeapon && ( pCurWeapon->GetSlot() != iSlot || pCurWeapon->GetPosition() != iSlotPos ) )
-		pCurWeapon = NULL;
-
-	int iWeaponsInSlotPos = GetNumberOfWeaponsInSlotPos( iSlot, iSlotPos );
-	if ( iWeaponsInSlotPos > 1 )
+	int count = 0;
+	for ( int i = 0; i < MAX_WEAPONS; ++i )
 	{
-		bool bCurrentWeaponFound = false;
-
-		for ( int i = 0; i < MAX_WEAPONS; i++ )
-		{
-			C_BaseCombatWeapon *pWeapon = player->GetWeapon(i);
-			if ( !pWeapon )
-				continue;
-
-			if ( CanBeSelectedInHUD( pWeapon ) )
-			{
-				int weaponSlot = pWeapon->GetSlot(), weaponPosition = pWeapon->GetPosition();
-
-				if ( weaponSlot == iSlot && weaponPosition == iSlotPos )
-				{
-					if ( !pCurWeapon )
-						return pWeapon;
-
-					if ( pWeapon == pCurWeapon )
-					{
-						bCurrentWeaponFound = true;
-					}
-					else if ( bCurrentWeaponFound )
-					{
-						return pWeapon;
-					}
-				}
-			}
-		}
-	}
-	for ( int i = 0; i < MAX_WEAPONS; i++ )
-	{
-		C_BaseCombatWeapon *pWeapon = player->GetWeapon( i );
-		if ( !pWeapon )
+		C_BaseCombatWeapon *pWeapon = pPlayer->GetWeapon( i );
+		if ( !pWeapon || pWeapon->GetSlot() != iSlot )
 			continue;
 
-		if ( CanBeSelectedInHUD( pWeapon ) && pWeapon->GetSlot() == iSlot )
-		{
-			// If this weapon is lower in the slot than the current lowest, and above our desired position, it's our new winner
-			if ( pWeapon->GetPosition() <= iLowestPosition && pWeapon->GetPosition() >= iSlotPos )
-			{
-				iLowestPosition = pWeapon->GetPosition();
-				pNextWeapon = pWeapon;
-			}
-		}
-	}
+		const int position = pWeapon->GetPosition();
+		if ( position < 0 )
+			continue;
 
-	return pNextWeapon;
+		// Keep inventory order for weapons with the same SlotPos, as the wheel does.
+		int row = count;
+		while ( row > 0 && weapons[row - 1].iPosition > position )
+		{
+			weapons[row] = weapons[row - 1];
+			--row;
+		}
+		weapons[row].pWeapon = pWeapon;
+		weapons[row].iPosition = position;
+		++count;
+	}
+	return count;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: returns the last weapon in the specified position
-//-----------------------------------------------------------------------------
-C_BaseCombatWeapon *CHudWeaponSelection::GetLastWeaponInSlotPos( int iSlot, int iPos )
+void CHudWeaponSelection::DrawWeaponBucket( int iSlot, C_BaseCombatWeapon *pSelectedWeapon, int xpos, int boxWide, int selectedTall, Color selectedColor )
 {
-	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
-	int iWeaponsInSlotPos = GetNumberOfWeaponsInSlotPos( iSlot, iPos );
+	BucketWeapon_t weapons[MAX_WEAPONS];
+	const int count = CollectBucketWeapons( iSlot, weapons );
+	if ( count == 0 || GetTall() <= 0 )
+		return;
 
-	if ( !player )
-		return NULL;
+	int selectedRow = 0;
+	while ( selectedRow + 1 < count && weapons[selectedRow].pWeapon != pSelectedWeapon )
+		++selectedRow;
 
-	int iWeaponsInSlotPosFound = 0;
-	for ( int i = 0; i < MAX_WEAPONS; i++ )
+	selectedTall = clamp( selectedTall, 1, GetTall() );
+	const float rowStep = Max( 1.0f, m_flUnselectedBoxTall + m_flBoxGap );
+	const int visibleRows = Min( count, 1 + (int)( ( GetTall() - selectedTall ) / rowStep ) );
+	const int firstRow = clamp( selectedRow - visibleRows / 2, 0, count - visibleRows );
+
+	// Show complete rows and keep the highlighted weapon in view as the list scrolls.
+	float ypos = 0.0f;
+	for ( int row = firstRow; row < firstRow + visibleRows; ++row )
 	{
-		C_BaseCombatWeapon *pWeapon = player->GetWeapon(i);
-		
-		if ( pWeapon == NULL )
-			continue;
-
-		if ( pWeapon->GetSlot() == iSlot && pWeapon->GetPosition() == iPos )
-			iWeaponsInSlotPosFound++;
-
-		if ( iWeaponsInSlotPosFound == iWeaponsInSlotPos )
-			return pWeapon;
+		C_BaseCombatWeapon *pWeapon = weapons[row].pWeapon;
+		const bool bSelected = pWeapon == pSelectedWeapon;
+		DrawLargeWeaponBox( pWeapon, bSelected, xpos, (int)ypos, boxWide, selectedTall,
+			bSelected ? selectedColor : m_BoxColor, GetWeaponBoxAlpha( bSelected ), bSelected ? iSlot + 1 : -1 );
+		ypos += bSelected ? selectedTall + m_flBoxGap : rowStep;
 	}
-
-	return NULL;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: returns the last selectable weapon in the specified position
-//-----------------------------------------------------------------------------
-C_BaseCombatWeapon *CHudWeaponSelection::GetLastSelectableWeaponInSlotPos( int iSlot, int iPos )
+C_BaseCombatWeapon *CHudWeaponSelection::FindNextWeaponInBucket( int iSlot, C_BaseCombatWeapon *pCurrentWeapon )
 {
-	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
-	int iSelectableWeaponsInSlotPos = GetNumberOfSelectableWeaponsInSlotPos( iSlot, iPos );
-
-	if ( !player )
-		return NULL;
-
-	int iSelectableWeaponsInSlotPosFound = 0;
-	for ( int i = 0; i < MAX_WEAPONS; i++ )
+	BucketWeapon_t weapons[MAX_WEAPONS];
+	const int count = CollectBucketWeapons( iSlot, weapons );
+	C_BaseCombatWeapon *pFirstWeapon = NULL;
+	bool bAfterCurrent = false;
+	for ( int row = 0; row < count; ++row )
 	{
-		C_BaseCombatWeapon *pWeapon = player->GetWeapon(i);
-		
-		if ( pWeapon == NULL )
-			continue;
-
+		C_BaseCombatWeapon *pWeapon = weapons[row].pWeapon;
 		if ( CanBeSelectedInHUD( pWeapon ) )
 		{
-			if ( pWeapon->GetSlot() == iSlot && pWeapon->GetPosition() == iPos )
-				iSelectableWeaponsInSlotPosFound++;
-
-			if ( iSelectableWeaponsInSlotPosFound == iSelectableWeaponsInSlotPos )
+			if ( bAfterCurrent )
 				return pWeapon;
+			if ( !pFirstWeapon )
+				pFirstWeapon = pWeapon;
 		}
+		if ( pWeapon == pCurrentWeapon )
+			bAfterCurrent = true;
 	}
-
-	return NULL;
+	return pFirstWeapon;
 }
 #endif
 
@@ -2131,7 +2025,7 @@ void CHudWeaponSelection::SelectWeaponSlot( int iSlot )
 		return;
 
 	// Don't try and read past our possible number of slots
-	if ( iSlot >= MAX_WEAPON_SLOTS )
+	if ( iSlot < 0 || iSlot >= MAX_WEAPON_SLOTS )
 		return;
 	
 	// Make sure the player's allowed to switch weapons
@@ -2162,33 +2056,20 @@ void CHudWeaponSelection::SelectWeaponSlot( int iSlot )
 
 	case HUDTYPE_BUCKETS:
 		{
+#ifdef LUA_SDK
+			C_BaseCombatWeapon *pCurrentWeapon = IsInSelectionMode() ? GetSelectedWeapon() : NULL;
+			C_BaseCombatWeapon *pActiveWeapon = FindNextWeaponInBucket( iSlot, pCurrentWeapon );
+#else
 			int slotPos = 0;
 			C_BaseCombatWeapon *pActiveWeapon = GetSelectedWeapon();
-
-			// start later in the list
 			if ( IsInSelectionMode() && pActiveWeapon && pActiveWeapon->GetSlot() == iSlot )
-			{
-#if !defined ( LUA_SDK )
 				slotPos = pActiveWeapon->GetPosition() + 1;
-#else
-				int weaponSlot = pActiveWeapon->GetSlot(), weaponPosition = pActiveWeapon->GetPosition();
-				int iWeaponsInSlotPos = GetNumberOfWeaponsInSlotPos( weaponSlot, weaponPosition );
-				// bool bLastWeaponInSlotPos = pActiveWeapon == GetLastWeaponInSlotPos( weaponSlot, weaponPosition );
-				bool bLastSelectableWeaponInSlotPos = pActiveWeapon == GetLastSelectableWeaponInSlotPos( weaponSlot, weaponPosition );
 
-				slotPos = pActiveWeapon->GetPosition() + ( ( iWeaponsInSlotPos > 1 &&
-															 // !bLastWeaponInSlotPos &&
-															 !bLastSelectableWeaponInSlotPos ) ? 0 : 1 );
-#endif
-			}
-
-			// find the weapon in this slot
 			pActiveWeapon = GetNextActivePos( iSlot, slotPos );
 			if ( !pActiveWeapon )
-			{
 				pActiveWeapon = GetNextActivePos( iSlot, 0 );
-			}
-			
+#endif
+
 			if ( pActiveWeapon != NULL )
 			{
 				if ( !IsInSelectionMode() )

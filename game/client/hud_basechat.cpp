@@ -20,7 +20,6 @@
 #include <KeyValues.h>
 #include "ienginevgui.h"
 #include "c_playerresource.h"
-#include "ihudlcd.h"
 #include "vgui/IInput.h"
 #include "vgui/ILocalize.h"
 #include "multiplay_gamerules.h"
@@ -1987,15 +1986,6 @@ void CBaseHudChat::ChatPrintf( int iPlayerIndex, int iFilter, const char *fmt, .
 	{
 		if ( !(iFilter & GetFilterFlags() ) )
 			return;
-	}
-
-	if ( *pmsg < 32 )
-	{
-		hudlcd->AddChatLine( pmsg + 1 );
-	}
-	else
-	{
-		hudlcd->AddChatLine( pmsg );
 	}
 
 	line->SetText( "" );

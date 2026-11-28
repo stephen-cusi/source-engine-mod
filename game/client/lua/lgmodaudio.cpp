@@ -1862,6 +1862,8 @@ static int QueueAudioLoad( lua_State *L, bool online )
 	const char *pszPath = luaL_checklstring( L, 1, &pathLength );
 	const char *pszFlags = luaL_checkstring( L, 2 );
 	luaL_checktype( L, 3, LUA_TFUNCTION );
+	if ( !g_bLuaInitialized )
+		return 0;
 
 	// flags: space separated (reference contract)
 	bool b3D = false, bMono = false, bNoPlay = false, bNoBlock = false;
