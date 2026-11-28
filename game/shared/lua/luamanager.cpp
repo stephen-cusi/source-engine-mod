@@ -68,6 +68,9 @@ bool HL2SB_IsDisabledWorkshopAddonPath( const char *path );
 // specification），MSVC 容忍所以 Windows 先过了。
 extern "C" void HL2SB_InstallBinaryModuleSearcher( lua_State *L, const char *pszGameDir );
 extern "C" void HL2SB_RunBinaryModuleCloses( lua_State *L );
+#ifndef _WIN32
+extern "C" void HL2SB_InstallBinaryModuleQuery( lua_State *L );
+#endif
 // HL2SB (sbrust): lua_shared 的 GMod 形状数据导出（g_pFullFileSystem / cvar）
 // 由这里在状态初始化时灌入真指针；同前，裸 extern "C" 不带 LUA_API。
 extern "C" void HL2SB_InitializeEngineInterfaces( void *pFileSystem, void *pCvar );
@@ -2750,6 +2753,123 @@ LUA_API int luasrc_dofile (lua_State *L, const char *filename) {
 extern void HL2SB_InstallNativeUserMessages( lua_State *L );
 #endif
 
+static int HL2SB_SetDefaultNextbotBase( lua_State *state )
+{
+    luaL_checktype( state, 1, LUA_TTABLE );
+    lua_getfield( state, 1, "Type" );
+    const char *type = lua_tostring( state, -1 );
+    const bool nextbot = type && !Q_strcmp( type, "nextbot" );
+    lua_pop( state, 1 );
+    if ( !nextbot )
+        return 0;
+
+    lua_getfield( state, 1, "Base" );
+    const bool hasBase = !lua_isnil( state, -1 );
+    lua_pop( state, 1 );
+    if ( !hasBase )
+    {
+        lua_pushliteral( state, "base_nextbot" );
+        lua_setfield( state, 1, "Base" );
+    }
+    return 0;
+}
+
+static void HL2SB_FinishGameplayLuaModules( lua_State *state )
+{
+    const int top = lua_gettop( state );
+    lua_getfield( state, LUA_REGISTRYINDEX, "HL2SB.GameplayLuaModulesReady" );
+    const bool ready = lua_toboolean( state, -1 ) != 0;
+    lua_pop( state, 1 );
+    if ( ready )
+        return;
+
+    lua_pushboolean( state, true );
+    lua_setfield( state, LUA_REGISTRYINDEX, "HL2SB.GameplayLuaModulesReady" );
+#ifndef _WIN32
+    HL2SB_InstallBinaryModuleQuery( state );
+#endif
+
+    lua_getglobal( state, "hook" );
+    if ( lua_istable( state, -1 ) )
+    {
+        lua_getfield( state, -1, "Add" );
+        if ( lua_isfunction( state, -1 ) )
+        {
+            lua_pushliteral( state, "PreRegisterSENT" );
+            lua_pushliteral( state, "HL2SBNextbotDefaultBase" );
+            lua_pushcfunction( state, HL2SB_SetDefaultNextbotBase );
+            luasrc_pcall( state, 3, 0, 0 );
+        }
+    }
+    lua_settop( state, top );
+
+#ifndef CLIENT_DLL
+    // Non-sandbox modes use the same cleanup categories before gamemode init.
+    static const char *const categories[] = {
+        "props", "ragdolls", "effects", "npcs", "constraints", "ropeconstraints", "sents", "vehicles"
+    };
+    lua_getglobal( state, "cleanup" );
+    if ( lua_istable( state, -1 ) )
+    {
+        lua_getfield( state, -1, "Register" );
+        if ( lua_isfunction( state, -1 ) )
+        {
+            for ( int i = 0; i < ARRAYSIZE( categories ); ++i )
+            {
+                lua_pushvalue( state, -1 );
+                lua_pushstring( state, categories[i] );
+                if ( luasrc_pcall( state, 1, 0, 0 ) != 0 )
+                    break;
+            }
+        }
+    }
+    lua_settop( state, top );
+#else
+    // Register the bundled aliases before the Lua bootstrap creates Derma fonts.
+    static const struct
+    {
+        const char *family;
+        const char *file;
+    } fonts[] = {
+        { "Roboto", "resource/Roboto-Regular.ttf" },
+        { "Roboto", "resource/Roboto-Bold.ttf" },
+        { "Roboto", "resource/Roboto-Italic.ttf" },
+        { "Roboto", "resource/Roboto-BoldItalic.ttf" },
+        { "Roboto", "resource/Roboto-Medium.ttf" },
+        { "Roboto", "resource/Roboto-MediumItalic.ttf" },
+        { "Roboto", "resource/Roboto-Light.ttf" },
+        { "Roboto", "resource/Roboto-LightItalic.ttf" },
+        { "Roboto", "resource/Roboto-Thin.ttf" },
+        { "Roboto", "resource/Roboto-ThinItalic.ttf" },
+        { "Roboto", "resource/Roboto-Black.ttf" },
+        { "Roboto", "resource/Roboto-BlackItalic.ttf" },
+        { "Roboto", "resource/Roboto-Condensed.ttf" },
+        { "Roboto", "resource/Roboto-BoldCondensed.ttf" },
+        { "Roboto", "resource/Roboto-BoldCondensedItalic.ttf" },
+        { "Roboto", "resource/Roboto-CondensedItalic.ttf" },
+        { "HalfLife2", "resource/halflife2.ttf" },
+        { "HL2MP", "resource/hl2mp.ttf" },
+        { "HL2SB", "resource/hl2sb.ttf" },
+        { "HL2EP2", "resource/hl2ep2.ttf" },
+        { "HL2cross", "resource/HL2crosshairs.ttf" },
+        { "cs", "resource/cs.ttf" },
+        { "cs", "resource/csd.ttf" },
+        { "Counter-Strike", "resource/cstrike.ttf" },
+        { "Akbar", "resource/akbar.ttf" },
+        { "Coolvetica", "resource/coolvetica.ttf" }
+    };
+    if ( vgui::surface() )
+    {
+        for ( int i = 0; i < ARRAYSIZE( fonts ); ++i )
+        {
+            if ( !vgui::surface()->AddCustomFontFile( fonts[i].family, fonts[i].file ) )
+                Msg( "[HL2SB] AddCustomFontFile failed for '%s' (%s) -- that family will fall back\n",
+                    fonts[i].family, fonts[i].file );
+        }
+    }
+#endif
+}
+
 // Original modules execute once per Lua state and follow their owning realm.
 static bool HL2SB_ShouldLoadModule( lua_State *state, const char *name )
 {
@@ -2959,6 +3079,8 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 		fn = g_pFullFileSystem->FindNext( fh );
 	}
 	g_pFullFileSystem->FindClose( fh );
+	if ( !Q_stricmp( path, LUA_PATH_MODULES ) )
+		HL2SB_FinishGameplayLuaModules( L );
 #ifndef CLIENT_DLL
 	// Native recipient handling replaces the legacy sender after module loading.
 	// The original usermessage receiver and addon scripts remain unchanged.

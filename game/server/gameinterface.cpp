@@ -1020,6 +1020,42 @@ bool CServerGameDLL::IsRestoring()
 }
 
 #ifdef LUA_SDK
+static int LuaShowSpawnsCommand( lua_State *L )
+{
+	lua_getglobal( L, "hook" );
+	if ( lua_istable( L, -1 ) )
+	{
+		lua_getfield( L, -1, "Run" );
+		if ( lua_isfunction( L, -1 ) )
+		{
+			lua_pushliteral( L, "ShowSpawns" );
+			lua_pushvalue( L, 1 );
+			lua_call( L, 2, 0 );
+		}
+	}
+	return 0;
+}
+
+static void RegisterLuaServerCommands( lua_State *state )
+{
+	const int top = lua_gettop( state );
+	lua_getglobal( state, "concommand" );
+	if ( lua_istable( state, -1 ) )
+	{
+		lua_getfield( state, -1, "Add" );
+		if ( lua_isfunction( state, -1 ) )
+		{
+			lua_pushliteral( state, "gm_showspawns" );
+			lua_pushcfunction( state, LuaShowSpawnsCommand );
+			lua_pushnil( state );
+			lua_pushliteral( state, "Open spawn menu" );
+			lua_pushinteger( state, FCVAR_DONTRECORD );
+			luasrc_pcall( state, 5, 0, 0 );
+		}
+	}
+	lua_settop( state, top );
+}
+
 static bool IsValidGamemodeSettingName( const char *name )
 {
  if ( !name || Q_strlen( name ) < 2 ) return false;
@@ -1112,6 +1148,7 @@ bool CServerGameDLL::LevelInit( const char *pMapName, char const *pMapEntities, 
 
 	luasrc_dofolder( L, LUA_PATH_GAME_SHARED );
 	luasrc_dofolder( L, LUA_PATH_GAME_SERVER );
+	RegisterLuaServerCommands( L );
 
 	// HL2SB: GMod's autorun stage (wiki: Lua_Loading_Order).  GMod runs
 	// lua/autorun/*.lua and then lua/autorun/server/** before the gamemode and

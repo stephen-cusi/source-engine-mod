@@ -8,6 +8,10 @@
 #include <crtmemdebug.h>
 // HL2SB: GMod's sound.PlayFile runtime (hooked into Init/HudUpdate/Shutdown).
 #include "lua/lgmodaudio.h"
+
+#ifdef HL2SB
+void HL2SB_InitClientLuaServices( struct lua_State *state );
+#endif
 #include "vgui_int.h"
 #include "clientmode.h"
 #include "iinput.h"
@@ -1962,6 +1966,9 @@ void CHLClient::LevelInitPreEntity( char const* pMapName )
 	// Without this an addon whose only entry point is lua/autorun/... simply did
 	// nothing at all, with no error.
 	luasrc_dofolder_sorted( L, LUA_PATH_AUTORUN, false );
+#ifdef HL2SB
+	HL2SB_InitClientLuaServices( L );
+#endif
 	luasrc_dofolder_sorted( L, LUA_PATH_AUTORUN_CLIENT, true );
 
 	// HL2SB: lua/drive/*.lua -- GMod's drive types (drive_base / drive_sandbox /
