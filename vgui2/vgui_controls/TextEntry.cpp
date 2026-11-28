@@ -42,6 +42,11 @@ using namespace vgui;
 // per-entry override outside the class layout shared by VGUI modules.
 static CUtlVector<TextEntry *> s_HiddenLanguageIndicators;
 
+static bool IsLanguageIndicatorVisible(TextEntry *entry)
+{
+	return s_HiddenLanguageIndicators.Find(entry) == s_HiddenLanguageIndicators.InvalidIndex();
+}
+
 void HL2SB_SetTextEntryLanguageVisible(TextEntry *entry, bool visible)
 {
 	const int index = s_HiddenLanguageIndicators.Find(entry);
@@ -455,7 +460,7 @@ void TextEntry::CursorToPixelSpace(int cursorPos, int &cx, int &cy)
 		x += getCharWidth(_font, ch);
 	}
 	
-	if ( m_bDrawLanguageIDAtLeft )
+	if ( m_bDrawLanguageIDAtLeft && IsLanguageIndicatorVisible(this) )
 	{
 		x += m_nLangInset;
 	}
@@ -475,6 +480,10 @@ int TextEntry::PixelToCursorSpace(int cx, int cy)
 	
 	int w, h;
 	GetSize(w, h);
+	if ( m_bDrawLanguageIDAtLeft && IsLanguageIndicatorVisible(this) )
+	{
+		cx -= m_nLangInset;
+	}
 	cx = clamp(cx, 0, w+100);
 	cy = clamp(cy, 0, h);
 
@@ -662,7 +671,12 @@ void TextEntry::PaintBackground()
 
 void TextEntry::PaintText(bool drawLanguageID)
 {
-	drawLanguageID = drawLanguageID && s_HiddenLanguageIndicators.Find(this) == s_HiddenLanguageIndicators.InvalidIndex();
+	PaintText(drawLanguageID, NULL);
+}
+
+void TextEntry::PaintText(bool drawLanguageID, const Color *languageTextColor)
+{
+	drawLanguageID = drawLanguageID && IsLanguageIndicatorVisible(this);
 
 	// draw background
 	Color col;
@@ -688,6 +702,7 @@ void TextEntry::PaintText(bool drawLanguageID)
 	m_nLangInset = 0;
 
 	int langlen = 0;
+	HFont languageFont = _smallfont;
 	wchar_t shortcode[ 5 ];
 	shortcode[ 0 ] = L'\0';
 
@@ -698,11 +713,26 @@ void TextEntry::PaintText(bool drawLanguageID)
 		if ( shortcode[ 0 ] != L'\0' &&
 			 wcsicmp( shortcode, L"EN" ) )
 		{
+			if ( languageTextColor )
+			{
+				const char *alias = "TextEntry.IMEIndicatorFont";
+				HFont compactFont = scheme()->GetIScheme( GetScheme() )->GetFont( alias, false );
+				if ( compactFont == INVALID_FONT )
+				{
+					// The client Lua root can inherit the engine's Tracker scheme.
+					const HScheme clientScheme = scheme()->GetScheme( "ClientScheme" );
+					if ( clientScheme )
+						compactFont = scheme()->GetIScheme( clientScheme )->GetFont( alias, false );
+				}
+				if ( compactFont != INVALID_FONT )
+					languageFont = compactFont;
+			}
+
 			m_nLangInset = 0;
 			langlen = wcslen( shortcode );
 			for ( int i = 0; i < langlen; ++i )
 			{
-				m_nLangInset += getCharWidth( _smallfont, shortcode[ i ] );
+				m_nLangInset += getCharWidth( languageFont, shortcode[ i ] );
 			}
 
 			m_nLangInset += 4;
@@ -939,7 +969,7 @@ void TextEntry::PaintText(bool drawLanguageID)
 
 		if ( m_bDrawLanguageIDAtLeft )
 		{
-			x = 0;
+			x = languageTextColor ? 2 : 0;
 		}
 		else
 		{
@@ -951,15 +981,16 @@ void TextEntry::PaintText(bool drawLanguageID)
 
 		surface()->DrawFilledRect( x, 2, x + m_nLangInset-2, tall - 2 );
 
-		saveBgColor[ 3 ] = 255;
-		surface()->DrawSetTextColor( saveBgColor );
+		Color badgeTextColor = languageTextColor ? *languageTextColor : saveBgColor;
+		badgeTextColor[ 3 ] = 255;
+		surface()->DrawSetTextColor( badgeTextColor );
 
 		x += 1;
 
-		surface()->DrawSetTextFont(_smallfont);
+		surface()->DrawSetTextFont( languageFont );
 		for ( int i = 0; i < langlen; ++i )
 		{
-			x += DrawChar( shortcode[ i ], _smallfont, i, x, remembery );
+			x += DrawChar( shortcode[ i ], languageFont, i, x, remembery );
 		}
 	}
 }
@@ -2582,14 +2613,12 @@ void TextEntry::ScrollRight()
 	if (!_horizScrollingAllowed)
 		return;
 
-	if (_multiline)	  
+	if (!_multiline)
 	{
-	}
-	// check if cursor is off the right side of window
-	else if (IsCursorOffRightSideOfWindow(_cursorPos))
-	{
-		_currentStartIndex++; //scroll over
-		ScrollRight(); // scroll again, check if cursor is in window yet 
+		while (_currentStartIndex < _cursorPos && IsCursorOffRightSideOfWindow(_cursorPos))
+		{
+			++_currentStartIndex;
+		}
 	}
 	
 	LayoutVerticalScrollBarSlider();
@@ -2610,6 +2639,10 @@ bool TextEntry::IsCursorOffRightSideOfWindow(int cursorPos)
 	int wx=GetWide()-1;	//width of inside of window is GetWide()-1
 	if ( wx <= 0 )
 		return false;
+	if ( !m_bDrawLanguageIDAtLeft && IsLanguageIndicatorVisible(this) )
+	{
+		wx -= m_nLangInset;
+	}
 
 	return (cx >= wx);
 }
@@ -4204,6 +4237,9 @@ void TextEntry::UpdateIMECandidates()
 			m_pIMECandidates->SetCurrentlyHighlightedItem( id );
 		}
 	}
+
+	// Candidate text can change without changing the number of menu items.
+	m_pIMECandidates->InvalidateLayout( true );
 }
 
 //-----------------------------------------------------------------------------

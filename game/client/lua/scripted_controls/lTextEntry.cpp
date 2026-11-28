@@ -23,6 +23,8 @@
 
 using namespace vgui;
 
+extern void HL2SB_LuaPanelSetHovered( lua_State *state, Panel *panel, bool hovered );
+
 //-----------------------------------------------------------------------------
 // Purpose: Constructor
 //-----------------------------------------------------------------------------
@@ -70,7 +72,7 @@ void LTextEntry::DrawNativeText(const Color &text, const Color &highlight, const
         lua_pop(m_lua_State, 2);
     } else m_DrawFontTall = surface()->GetFontTall(LuaFont_ResolveByName(m_lua_State, font));
     m_bDrawCustomCursor = true;
-    BaseClass::PaintText(true);
+    BaseClass::PaintText(true, &highlight);
     m_bDrawCustomCursor = false;
 }
 
@@ -84,6 +86,20 @@ bool LTextEntry::DrawCursor(int x, int y)
         surface()->DrawFilledRect(cx, cy, cx + 1, cy + m_DrawFontTall);
     }
     return drawn;
+}
+
+void LTextEntry::OnCursorEntered()
+{
+    BaseClass::OnCursorEntered();
+    HL2SB_LuaPanelSetHovered( m_lua_State, this, true );
+    HL2SB_CallLuaTextEntryMethod( "OnCursorEntered" );
+}
+
+void LTextEntry::OnCursorExited()
+{
+    BaseClass::OnCursorExited();
+    HL2SB_LuaPanelSetHovered( m_lua_State, this, false );
+    HL2SB_CallLuaTextEntryMethod( "OnCursorExited" );
 }
 
 

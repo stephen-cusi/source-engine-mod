@@ -185,19 +185,8 @@ class LTextEntry : public TextEntry
         HL2SB_CallLuaTextEntryMethod( "OnMouseWheeled", 1, delta );
     }
 
-    virtual void OnCursorEntered()
-    {
-        BaseClass::OnCursorEntered();
-
-        HL2SB_CallLuaTextEntryMethod( "OnCursorEntered" );
-    }
-
-    virtual void OnCursorExited()
-    {
-        BaseClass::OnCursorExited();
-
-        HL2SB_CallLuaTextEntryMethod( "OnCursorExited" );
-    }
+    virtual void OnCursorEntered();
+    virtual void OnCursorExited();
 
     virtual void OnCursorMoved( int x, int y )
     {

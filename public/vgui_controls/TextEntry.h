@@ -239,6 +239,7 @@ public:
 	void PaintText(bool drawLanguageID = true);
 
 protected:
+    void PaintText(bool drawLanguageID, const Color *languageTextColor);
 	virtual void ResetCursorBlink();
 	virtual void PerformLayout();  // layout the text in the window
 	virtual void ApplySchemeSettings(IScheme *pScheme);
