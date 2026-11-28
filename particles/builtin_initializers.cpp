@@ -1687,6 +1687,7 @@ class C_INIT_RandomColor : public CParticleOperatorInstance
 
 	virtual void InitParams( CParticleSystemDefinition *pDef, CDmxElement *pElement )
 	{
+		pDef->MarkNonPositionalControlPoint( m_nTintCP );
 		m_flNormColorMin[0] = (float) m_ColorMin[0] / 255.0f;
 		m_flNormColorMin[1] = (float) m_ColorMin[1] / 255.0f;
 		m_flNormColorMin[2] = (float) m_ColorMin[2] / 255.0f;
@@ -3369,7 +3370,11 @@ class C_INIT_InitialRepulsionVelocity : public CParticleOperatorInstance
 
 	virtual uint64 GetReadControlPointMask() const
 	{
-		return 1ULL << m_nControlPointNumber;
+		if ( m_bPerParticle )
+			return 0;
+
+		const uint64 nControlPointMask = 1ULL << m_nControlPointNumber;
+		return m_bInherit ? nControlPointMask | ( nControlPointMask << 1 ) : nControlPointMask;
 	}
 
 	void InitNewParticlesScalar( CParticleCollection *pParticles, int start_p,
@@ -3379,7 +3384,13 @@ class C_INIT_InitialRepulsionVelocity : public CParticleOperatorInstance
 	void InitParams( CParticleSystemDefinition *pDef, CDmxElement *pElement )
 	{
 		m_nCollisionGroupNumber = g_pParticleSystemMgr->Query()->GetCollisionGroupFromName( m_CollisionGroupName );
-		m_nControlPointNumber = max( 0, min( MAX_PARTICLE_CONTROL_POINTS-1, m_nControlPointNumber ) );
+		const int nLastControlPoint = MAX_PARTICLE_CONTROL_POINTS - ( !m_bPerParticle && m_bInherit ? 2 : 1 );
+		m_nControlPointNumber = clamp( m_nControlPointNumber, 0, nLastControlPoint );
+		if ( !m_bPerParticle && m_bInherit )
+		{
+			pDef->MarkNonPositionalControlPoint( m_nControlPointNumber );
+			pDef->MarkNonPositionalControlPoint( m_nControlPointNumber + 1 );
+		}
 	}
 
 	bool InitMultipleOverride ( void ) { return true; }
@@ -3753,6 +3764,7 @@ class C_INIT_RemapCPtoScalar : public CParticleOperatorInstance
 	virtual void InitParams( CParticleSystemDefinition *pDef, CDmxElement *pElement )
 	{
 		m_nField = int (clamp (m_nField, 0, 2));
+		pDef->MarkNonPositionalControlPoint( m_nCPInput );
 	}
 
 	int		m_nCPInput;                                                             

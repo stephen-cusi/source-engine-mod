@@ -3559,8 +3559,13 @@ struct LuaMeshVertex
 {
     Vector position;
     Vector normal;
+    Vector tangent;
+    Vector binormal;
     unsigned char color[4];
     float texcoord[8][4];
+    float userData[4];
+    float boneWeights[2];
+    unsigned char boneIndices[3];
 };
 
 struct LuaStaticMesh
@@ -3605,8 +3610,57 @@ static int LuaStaticMeshDraw(lua_State *state)
     LuaStaticMesh *object = static_cast<LuaStaticMesh *>(luaL_checkudata(state, 1, kLuaStaticMeshType));
     if (object->destroyed)
         return luaL_error(state, "attempt to draw a destroyed mesh");
+    if (object->mesh && NumBoneWeights(object->format))
+        return luaL_error(state, "use DrawSkinned for a mesh with bone weights");
     if (object->mesh)
         object->mesh->Draw();
+    return 0;
+}
+
+static int LuaStaticMeshDrawSkinned(lua_State *state)
+{
+    LuaStaticMesh *object = static_cast<LuaStaticMesh *>(luaL_checkudata(state, 1, kLuaStaticMeshType));
+    if (object->destroyed)
+        return luaL_error(state, "attempt to draw a destroyed mesh");
+    if (!object->mesh || !NumBoneWeights(object->format))
+        return LuaStaticMeshDraw(state);
+
+    luaL_checktype(state, 2, LUA_TTABLE);
+    const bool multiply = luaL_optboolean(state, 3, false);
+    const size_t tableLength = lua_objlen(state, 2);
+    if (tableLength >= NUM_MODEL_TRANSFORMS)
+        return luaL_argerror(state, 2, "too many bone matrices");
+    const int boneCount = static_cast<int>(tableLength);
+
+    VMatrix bones[NUM_MODEL_TRANSFORMS - 1];
+    for (int i = 0; i < boneCount; ++i)
+    {
+        lua_rawgeti(state, 2, i + 1);
+        bones[i] = luaL_checkvmatrix(state, -1);
+        lua_pop(state, 1);
+    }
+
+    CMatRenderContextPtr context(materials);
+    VMatrix modelMatrix;
+    context->GetMatrix(MATERIAL_MODEL, &modelMatrix);
+    VMatrix unusedBone;
+    unusedBone.Identity();
+    if (multiply)
+        unusedBone = modelMatrix;
+    for (int i = 0; i < NUM_MODEL_TRANSFORMS - 1; ++i)
+    {
+        const VMatrix bone = i >= boneCount ? unusedBone : (multiply ? modelMatrix * bones[i] : bones[i]);
+        context->LoadBoneMatrix(i + 1, bone.As3x4());
+    }
+
+    const int previousBoneCount = context->GetCurrentNumBones();
+    context->SetNumBoneWeights(NumBoneWeights(object->format));
+    context->MatrixMode(MATERIAL_MODEL);
+    context->PushMatrix();
+    object->mesh->Draw();
+    context->MatrixMode(MATERIAL_MODEL);
+    context->PopMatrix();
+    context->SetNumBoneWeights(previousBoneCount);
     return 0;
 }
 
@@ -3614,12 +3668,21 @@ static int LuaCreateStaticMesh(lua_State *state)
 {
     IMaterial *material = lua_isnoneornil(state, 1) ? NULL : luaL_checkmaterial(state, 1);
     const int boneWeights = luaL_optint(state, 2, 0);
-    if (boneWeights != 0)
-        return luaL_error(state, "skinned meshes are not supported");
+    if (boneWeights != 0 && boneWeights != 2)
+        return luaL_argerror(state, 2, "bone weight count must be 0 or 2");
+    if (material)
+        material->GetNumPasses(); // Precache the material before reading its vertex format.
+    VertexFormat_t format = material ? material->GetVertexFormat() :
+        (VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR | VERTEX_TEXCOORD_SIZE(0, 2));
+    if (!(format & VERTEX_POSITION))
+        return luaL_argerror(state, 1, "material has no vertex position data");
+    format &= ~(VERTEX_FORMAT_COMPRESSED | VERTEX_BONE_WEIGHT_MASK | VERTEX_BONE_INDEX);
+    if (boneWeights)
+        format |= VERTEX_BONEWEIGHT(2) | VERTEX_BONE_INDEX;
+
     LuaStaticMesh *object = static_cast<LuaStaticMesh *>(lua_newuserdata(state, sizeof(LuaStaticMesh)));
     object->mesh = NULL;
-    object->format = material ? material->GetVertexFormat() :
-        (VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR | VERTEX_TEXCOORD_SIZE(0, 2));
+    object->format = format;
     object->vertexCount = 0;
     object->destroyed = false;
     luaL_getmetatable(state, kLuaStaticMeshType);
@@ -3633,6 +3696,192 @@ static int s_LuaMeshLimit = 0;
 static int s_LuaMeshPrimitive = MATERIAL_TRIANGLES;
 static int s_LuaMeshCount = 0;
 static int s_LuaMeshWritten = 0;
+
+static void LuaInitMeshVertices(LuaMeshVertex *vertices, int vertexCount)
+{
+    Q_memset(vertices, 0, sizeof(LuaMeshVertex) * vertexCount);
+    for (int i = 0; i < vertexCount; ++i)
+    {
+        Q_memset(vertices[i].color, 255, sizeof(vertices[i].color));
+        vertices[i].boneWeights[0] = 1.0f;
+    }
+}
+
+static void LuaWriteMeshVertices(IMesh *mesh, MaterialPrimitiveType_t primitive, int count,
+    const LuaMeshVertex *vertices, int vertexCount, bool tableAttributes, bool skinned)
+{
+    CMeshBuilder builder;
+    builder.Begin(mesh, primitive, count);
+    const VertexFormat_t format = mesh->GetVertexFormat();
+    const bool tangent = tableAttributes && (format & VERTEX_TANGENT_T);
+    const bool binormal = tableAttributes && (format & VERTEX_TANGENT_S);
+    const bool userData = tableAttributes && UserDataSize(format) >= 4;
+    const bool boneData = skinned && NumBoneWeights(format) == 2;
+    for (int i = 0; i < vertexCount; ++i)
+    {
+        const LuaMeshVertex &vertex = vertices[i];
+        builder.Position3fv(vertex.position.Base());
+        builder.Normal3fv(vertex.normal.Base());
+        builder.Color4ubv(vertex.color);
+        if (tangent)
+            builder.TangentT3fv(vertex.tangent.Base());
+        if (binormal)
+            builder.TangentS3fv(vertex.binormal.Base());
+        if (userData)
+            builder.UserData(vertex.userData);
+        if (boneData)
+        {
+            builder.BoneWeight(0, vertex.boneWeights[0]);
+            builder.BoneWeight(1, vertex.boneWeights[1]);
+            for (int j = 0; j < 3; ++j)
+                builder.BoneMatrix(j, vertex.boneIndices[j]);
+            builder.BoneMatrix(3, 0);
+        }
+        for (int channel = 0; channel < 8; ++channel)
+        {
+            const float *uv = vertex.texcoord[channel];
+            switch (TexCoordSize(channel, format))
+            {
+            case 1: builder.TexCoord1f(channel, uv[0]); break;
+            case 2: builder.TexCoord2fv(channel, uv); break;
+            case 3: builder.TexCoord3fv(channel, uv); break;
+            case 4: builder.TexCoord4fv(channel, uv); break;
+            }
+        }
+        builder.AdvanceVertex();
+    }
+    builder.End();
+}
+
+static void LuaMeshReadField(lua_State *state, const char *name)
+{
+    lua_pushstring(state, name);
+    lua_rawget(state, -2);
+}
+
+static void LuaMeshReadVector(lua_State *state, const char *name, Vector &value)
+{
+    LuaMeshReadField(state, name);
+    if (!lua_isnil(state, -1))
+        value = luaL_checkvector(state, -1);
+    lua_pop(state, 1);
+}
+
+static float LuaMeshReadFloat(lua_State *state, const char *name)
+{
+    LuaMeshReadField(state, name);
+    const float value = static_cast<float>(luaL_optnumber(state, -1, 0));
+    lua_pop(state, 1);
+    return value;
+}
+
+static void LuaMeshReadBoneWeights(lua_State *state, LuaMeshVertex &vertex)
+{
+    LuaMeshReadField(state, "weights");
+    if (!lua_isnil(state, -1))
+    {
+        luaL_checktype(state, -1, LUA_TTABLE);
+        for (int i = 0; i < 3; ++i)
+        {
+            lua_rawgeti(state, -1, i + 1);
+            if (lua_isnil(state, -1))
+            {
+                lua_pop(state, 1);
+                break;
+            }
+            luaL_checktype(state, -1, LUA_TTABLE);
+            LuaMeshReadField(state, "bone");
+            const int bone = HL2SB_CheckRenderInteger(state, -1);
+            lua_pop(state, 1);
+            if (bone < 0 || bone >= NUM_MODEL_TRANSFORMS)
+                luaL_error(state, "invalid bone index in mesh weights");
+            const float weight = LuaMeshReadFloat(state, "weight");
+            if (!(weight >= 0 && weight <= 1))
+                luaL_error(state, "invalid weight in mesh weights");
+            vertex.boneIndices[i] = static_cast<unsigned char>(bone);
+            if (i < 2)
+                vertex.boneWeights[i] = weight;
+            lua_pop(state, 1);
+        }
+    }
+    lua_pop(state, 1);
+}
+
+static int LuaStaticMeshBuildFromTriangles(lua_State *state)
+{
+    LuaStaticMesh *object = static_cast<LuaStaticMesh *>(luaL_checkudata(state, 1, kLuaStaticMeshType));
+    if (object->destroyed)
+        return luaL_error(state, "attempt to build a destroyed mesh");
+    if (s_LuaMeshBuilding)
+        return luaL_error(state, "cannot build a mesh during mesh.Begin");
+    luaL_checktype(state, 2, LUA_TTABLE);
+    const size_t length = lua_objlen(state, 2);
+    if (length > 65535)
+        return luaL_argerror(state, 2, "too many mesh vertices");
+    const int vertexCount = static_cast<int>(length - length % 3);
+    if (vertexCount == 0)
+        return 0;
+    if (object->mesh && object->vertexCount != vertexCount)
+        return luaL_error(state, "rebuilt mesh must have the same vertex count");
+
+    LuaMeshVertex *vertices = static_cast<LuaMeshVertex *>(lua_newuserdata(state, sizeof(LuaMeshVertex) * vertexCount));
+    LuaInitMeshVertices(vertices, vertexCount);
+    for (int i = 0; i < vertexCount; ++i)
+    {
+        lua_rawgeti(state, 2, i + 1);
+        luaL_checktype(state, -1, LUA_TTABLE);
+        LuaMeshVertex &vertex = vertices[i];
+        LuaMeshReadVector(state, "pos", vertex.position);
+        LuaMeshReadVector(state, "normal", vertex.normal);
+        LuaMeshReadVector(state, "tangent", vertex.tangent);
+        LuaMeshReadVector(state, "binormal", vertex.binormal);
+        vertex.texcoord[0][0] = LuaMeshReadFloat(state, "u");
+        vertex.texcoord[0][1] = LuaMeshReadFloat(state, "v");
+        vertex.texcoord[1][0] = LuaMeshReadFloat(state, "u1");
+        vertex.texcoord[1][1] = LuaMeshReadFloat(state, "v1");
+        LuaMeshReadField(state, "color");
+        if (!lua_isnil(state, -1))
+        {
+            const lua_Color color = luaL_checkcolor(state, -1);
+            vertex.color[0] = color.r();
+            vertex.color[1] = color.g();
+            vertex.color[2] = color.b();
+            vertex.color[3] = color.a();
+        }
+        lua_pop(state, 1);
+        LuaMeshReadField(state, "userdata");
+        if (!lua_isnil(state, -1))
+        {
+            luaL_checktype(state, -1, LUA_TTABLE);
+            for (int j = 0; j < 4; ++j)
+            {
+                lua_rawgeti(state, -1, j + 1);
+                vertex.userData[j] = static_cast<float>(luaL_optnumber(state, -1, 0));
+                lua_pop(state, 1);
+            }
+        }
+        lua_pop(state, 1);
+        if (NumBoneWeights(object->format))
+            LuaMeshReadBoneWeights(state, vertex);
+        lua_pop(state, 1);
+    }
+
+    {
+        CMatRenderContextPtr context(materials);
+        IMesh *mesh = context->CreateStaticMesh(object->format, TEXTURE_GROUP_OTHER);
+        if (mesh)
+        {
+            LuaWriteMeshVertices(mesh, MATERIAL_TRIANGLES, vertexCount / 3, vertices, vertexCount, true,
+                NumBoneWeights(object->format) != 0);
+            if (object->mesh)
+                context->DestroyStaticMesh(object->mesh);
+            object->mesh = mesh;
+            object->vertexCount = vertexCount;
+            return 0;
+        }
+    }
+    return luaL_error(state, "could not create static mesh");
+}
 
 void HL2SB_AbortLuaMesh()
 {
@@ -3693,9 +3942,7 @@ static int mesh_Begin(lua_State *state)
     if (object && object->mesh && object->vertexCount != vertices)
         return luaL_error(state, "rebuilt mesh must have the same vertex count");
     s_LuaMeshVertices.SetCount(vertices);
-    Q_memset(s_LuaMeshVertices.Base(), 0, sizeof(LuaMeshVertex) * vertices);
-    for (int i = 0; i < vertices; ++i)
-        Q_memset(s_LuaMeshVertices[i].color, 255, 4);
+    LuaInitMeshVertices(s_LuaMeshVertices.Base(), vertices);
     s_LuaMeshPrimitive = primitive;
     s_LuaMeshCount = count;
     s_LuaMeshLimit = vertices;
@@ -3783,6 +4030,27 @@ static int mesh_Color32(lua_State *state)
     return 0;
 }
 
+static int mesh_BoneData(lua_State *state)
+{
+    LuaMeshVertex *vertex = LuaMeshCurrent(state);
+    if (!vertex)
+        return 0;
+    if (!s_LuaStaticMesh || !NumBoneWeights(s_LuaStaticMesh->format))
+        return luaL_error(state, "mesh has no bone weights");
+    const int slot = HL2SB_CheckRenderInteger(state, 1);
+    const int bone = HL2SB_CheckRenderInteger(state, 2);
+    luaL_argcheck(state, slot >= 0 && slot < 3, 1, "invalid vertex bone slot");
+    luaL_argcheck(state, bone >= 0 && bone < NUM_MODEL_TRANSFORMS, 2, "invalid bone matrix index");
+    if (slot < 2)
+    {
+        const float weight = static_cast<float>(luaL_checknumber(state, 3));
+        luaL_argcheck(state, weight >= 0 && weight <= 1, 3, "invalid vertex bone weight");
+        vertex->boneWeights[slot] = weight;
+    }
+    vertex->boneIndices[slot] = static_cast<unsigned char>(bone);
+    return 0;
+}
+
 static int mesh_AdvanceVertex(lua_State *state)
 {
     if (LuaMeshCurrent(state))
@@ -3814,29 +4082,8 @@ static int mesh_End(lua_State *state)
         context->GetDynamicMesh(false, NULL, NULL, g_pHL2SBLastBoundMaterial);
     if (mesh)
     {
-        CMeshBuilder builder;
-        builder.Begin(mesh, (MaterialPrimitiveType_t)s_LuaMeshPrimitive, s_LuaMeshCount);
-        for (int i = 0; i < vertices; ++i)
-        {
-            const LuaMeshVertex &vertex = s_LuaMeshVertices[i];
-            builder.Position3fv(vertex.position.Base());
-            builder.Normal3fv(vertex.normal.Base());
-            builder.Color4ubv(vertex.color);
-            const VertexFormat_t format = mesh->GetVertexFormat();
-            for (int channel = 0; channel < 8; ++channel)
-            {
-                const float *uv = vertex.texcoord[channel];
-                switch (TexCoordSize(channel, format))
-                {
-                case 1: builder.TexCoord1f(channel, uv[0]); break;
-                case 2: builder.TexCoord2fv(channel, uv); break;
-                case 3: builder.TexCoord3fv(channel, uv); break;
-                case 4: builder.TexCoord4fv(channel, uv); break;
-                }
-            }
-            builder.AdvanceVertex();
-        }
-        builder.End();
+        LuaWriteMeshVertices(mesh, (MaterialPrimitiveType_t)s_LuaMeshPrimitive, s_LuaMeshCount,
+            s_LuaMeshVertices.Base(), vertices, false, object && NumBoneWeights(object->format));
         if (object)
         {
             if (object->mesh)
@@ -3857,7 +4104,7 @@ static const luaL_Reg mesh_funcs[] = {
     {"Begin", mesh_Begin}, {"End", mesh_End},
     {"Position", mesh_Position}, {"Normal", mesh_Normal},
     {"TexCoord", mesh_TexCoord}, {"Color", mesh_Color},
-    {"Color32", mesh_Color32}, {"AdvanceVertex", mesh_AdvanceVertex},
+    {"Color32", mesh_Color32}, {"BoneData", mesh_BoneData}, {"AdvanceVertex", mesh_AdvanceVertex},
     {NULL, NULL}
 };
 
@@ -3916,6 +4163,8 @@ LUALIB_API int luaopen_render( lua_State *L )
         lua_pushcfunction(L, LuaStaticMeshGC); lua_setfield(L, -2, "__gc");
         lua_pushcfunction(L, LuaStaticMeshGC); lua_setfield(L, -2, "Destroy");
         lua_pushcfunction(L, LuaStaticMeshDraw); lua_setfield(L, -2, "Draw");
+        lua_pushcfunction(L, LuaStaticMeshDrawSkinned); lua_setfield(L, -2, "DrawSkinned");
+        lua_pushcfunction(L, LuaStaticMeshBuildFromTriangles); lua_setfield(L, -2, "BuildFromTriangles");
         lua_pushcfunction(L, LuaStaticMeshIsValid); lua_setfield(L, -2, "IsValid");
     }
     lua_pop(L, 1);

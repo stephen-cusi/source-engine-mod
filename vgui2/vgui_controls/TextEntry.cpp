@@ -1756,6 +1756,36 @@ void TextEntry::OnKeyCodeTyped(KeyCode code)
 				Undo();
 				break;
 			}
+		case KEY_BACKSPACE:
+		case KEY_DELETE:
+			{
+				if (!IsEditable())
+					break;
+
+				int start, end;
+				if (!GetSelectedRange(start, end))
+				{
+					int cursor = _cursorPos;
+					int startIndex = _currentStartIndex;
+					if (code == KEY_BACKSPACE)
+					{
+						GotoWordLeft();
+					}
+					else
+					{
+						GotoWordRight();
+						_currentStartIndex = startIndex;
+					}
+					if (cursor != _cursorPos)
+					{
+						_select[0] = cursor;
+						_select[1] = _cursorPos;
+						_cursorPos = cursor;
+					}
+				}
+				DeleteSelected();
+				break;
+			}
 		case KEY_RIGHT:
 			{
 				GotoWordRight();

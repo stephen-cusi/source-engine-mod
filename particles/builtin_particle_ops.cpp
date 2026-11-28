@@ -4294,6 +4294,7 @@ class C_OP_RemapCPtoScalar : public CParticleOperatorInstance
 	virtual void InitParams( CParticleSystemDefinition *pDef, CDmxElement *pElement )
 	{
 		m_nField = int (clamp (m_nField, 0, 2));
+		pDef->MarkNonPositionalControlPoint( m_nCPInput );
 	}
 
 	virtual void Operate( CParticleCollection *pParticles, float flStrength,  void *pContext ) const;

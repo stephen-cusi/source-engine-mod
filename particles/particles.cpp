@@ -442,6 +442,14 @@ bool CParticleSystemDefinition::IsPrecached() const
 	return m_bIsPrecached;
 }
 
+void CParticleSystemDefinition::MarkNonPositionalControlPoint( int nPoint )
+{
+	if ( nPoint >= 0 && nPoint < MAX_PARTICLE_CONTROL_POINTS )
+	{
+		m_nNonPositionalControlPointMask |= 1ULL << nPoint;
+	}
+}
+
 //-----------------------------------------------------------------------------
 // Helper methods to help with unserialization
 //-----------------------------------------------------------------------------
@@ -2364,9 +2372,11 @@ void CParticleCollection::BloatBoundsUsingControlPoint()
 	// so that we know they're in their correct position.
 	if ( m_nSimulatedFrames > 2 )
 	{
-		// Include control points in the bbox. 
-		for (int i = 0; i <= m_nHighestCP; ++i) {
-			if ( !m_pDef->ReadsControlPoint( i ) )
+		const uint64 nBoundsMask = m_pDef->m_nControlPointReadMask & ~m_pDef->m_nNonPositionalControlPointMask;
+		const int nLastControlPoint = MIN( m_nHighestCP, MAX_PARTICLE_CONTROL_POINTS - 1 );
+		for ( int i = 0; i <= nLastControlPoint; ++i )
+		{
+			if ( !( nBoundsMask & ( 1ULL << i ) ) )
 				continue;
 
 			const Vector& cp = GetControlPointAtCurrentTime(i);

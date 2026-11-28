@@ -70,7 +70,11 @@ bool CBaseCombatCharacter::Weapon_Switch( CBaseCombatWeapon *pWeapon, int viewmo
 			return false;
 	}
 
+#ifdef CLIENT_DLL
 	m_hActiveWeapon = pWeapon;
+#else
+	SetActiveWeapon( pWeapon );
+#endif
 
 	return pWeapon->Deploy( );
 }

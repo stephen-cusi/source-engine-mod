@@ -830,7 +830,7 @@ void ClientModeShared::PostRender()
 	ParticleMgr()->PostRender();
 }
 
-// Paint overlays after the windows, with a fresh surface drawing context.
+// Paint the overlay hook with a fresh surface drawing context.
 class CHL2SBLuaOverlay : public vgui::Panel
 {
 public:
@@ -856,10 +856,8 @@ protected:
 void ClientModeShared::PostRenderVGui()
 {
 #if defined( LUA_SDK )
-	// HL2SB (2026-10-08): GM:PostRenderVGUI() - fired after the VGUI paint
-	// pass, still inside the 2D context (the main view calls this from its
-	// Push2DView block).  GMod fires it unconditionally each frame; the guard
-	// keeps menu-realm noise out, same as every other 2D pump here.
+	// Fire the client overlay hooks in the 2D context. The main view places
+	// this pass before the visible game menu and after the normal UI otherwise.
 	{
 		extern bool g_bRenderingReflection;
 		if ( L != NULL && !g_bRenderingReflection && engine->IsInGame() )

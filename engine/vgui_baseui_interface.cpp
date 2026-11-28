@@ -27,6 +27,7 @@
 #include "demo.h"
 #include "sys_dll.h"
 #include "sound.h"
+#include "audio/snd_dma.h"
 #include "soundflags.h"
 #include "filesystem_engine.h"
 #include "igame.h"
@@ -2010,7 +2011,7 @@ void VGui_PlaySound( const char *pFileName )
 		params.origin = vDummyOrigin;
 		params.pitch = PITCH_NORM;
 		params.soundlevel = SNDLVL_IDLE;
-		params.flags = 0;
+		params.flags = SND_NO_DSP;
 		params.fvol = 1.0f;
 
 		S_StartSound( params );

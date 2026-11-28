@@ -68,6 +68,7 @@ class C_OP_InstantaneousEmitter : public CParticleOperatorInstance
 			m_nPerFrameNum = INT_MAX;
 		}
 		m_nScaleControlPointField = clamp( m_nScaleControlPointField, 0, 2 );
+		pDef->MarkNonPositionalControlPoint( m_nScaleControlPoint );
 	}
 
 	virtual void StopEmission( CParticleCollection *pParticles, void *pContext, bool bInfiniteOnly ) const

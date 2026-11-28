@@ -1339,6 +1339,12 @@ void CViewRender::Render( vrect_t *rect )
 		view2d.height			= rect->height;
 
 		render->Push2DView( view2d, 0, NULL, GetFrustum() );
+#if defined( LUA_SDK )
+		// Keep client overlay hooks behind the main menu while it is visible.
+		const bool overlayBeforeMenu = !UseVR() && enginevgui->IsGameUIVisible();
+		if ( overlayBeforeMenu )
+			g_pClientMode->PostRenderVGui();
+#endif
 		render->VGui_Paint( PAINT_UIPANELS | PAINT_CURSOR );
 #if defined( LUA_SDK )
 		if ( engine->IsInGame() )
@@ -1346,8 +1352,11 @@ void CViewRender::Render( vrect_t *rect )
 			extern void HL2SB_PanelPaintDrawOnTop();
 			HL2SB_PanelPaintDrawOnTop();
 		}
-#endif
+		if ( !overlayBeforeMenu )
+			g_pClientMode->PostRenderVGui();
+#else
 		g_pClientMode->PostRenderVGui();
+#endif
 		render->PopView( GetFrustum() );
 	}
 }

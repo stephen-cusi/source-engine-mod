@@ -5,6 +5,7 @@
 //===========================================================================//
 
 #include "audio_pch.h"
+#include "snd_dma.h"
 #include "const.h"
 #include "cdll_int.h"
 #include "client_class.h"
@@ -4763,17 +4764,12 @@ int S_AlterChannel( int soundsource, int entchannel, CSfxTable *sfx, int vol, in
 	return ( bSuccess ) ? ( TRUE ) : ( FALSE );
 }
 
-// set channel flags during initialization based on 
-// source name
+// Set channel flags during initialization based on playback flags and source name.
 
-void S_SetChannelWavtype( channel_t *target_chan, CSfxTable *pSfx )
+void S_SetChannelWavtype( channel_t *target_chan, CSfxTable *pSfx, int flags )
 {	
-	// if 1st or 2nd character of name is CHAR_DRYMIX, sound should be mixed dry with no dsp (ie: music)
-
-	if ( TestSoundChar(pSfx->getname(), CHAR_DRYMIX) )
-		target_chan->flags.bdry = true;
-	else
-		target_chan->flags.bdry = false;
+	// A dry playback request or a dry-mix sound prefix bypasses environmental DSP.
+	target_chan->flags.bdry = ( flags & SND_NO_DSP ) != 0 || TestSoundChar( pSfx->getname(), CHAR_DRYMIX );
 
 	if ( TestSoundChar(pSfx->getname(), CHAR_FAST_PITCH) )
 		target_chan->flags.bfast_pitch = true;
@@ -5141,7 +5137,7 @@ int S_StartDynamicSound( StartSoundParams_t& params )
 
 	target_chan->dist_mult = SNDLVL_TO_DIST_MULT( params.soundlevel );
 
-	S_SetChannelWavtype( target_chan, params.pSfx );
+	S_SetChannelWavtype( target_chan, params.pSfx, params.flags );
 
 	target_chan->master_vol = vol;
 	target_chan->soundsource = params.soundsource;
@@ -5505,7 +5501,7 @@ int S_StartStaticSound( StartSoundParams_t& params )
 
 	ch->dist_mult = SNDLVL_TO_DIST_MULT( params.soundlevel );
 	
-	S_SetChannelWavtype( ch, params.pSfx );
+	S_SetChannelWavtype( ch, params.pSfx, params.flags );
 
 	ch->basePitch = params.pitch;
 	ch->soundsource = params.soundsource;

@@ -2022,6 +2022,7 @@ public:
 
 	// Control point read
 	void MarkReadsControlPoint( int nPoint );
+	void MarkNonPositionalControlPoint( int nPoint );
 	bool ReadsControlPoint( int nPoint ) const;
 
 private:
@@ -2118,6 +2119,9 @@ public:
 	bool m_bIsPrecached : 1;
 	bool m_bAlwaysPrecache : 1;
 
+private:
+	uint64 m_nNonPositionalControlPointMask;
+
 	friend class CParticleCollection;
 	friend class CParticleSystemMgr;
 };
@@ -2129,6 +2133,7 @@ public:
 inline CParticleSystemDefinition::CParticleSystemDefinition( void )
 {
 	m_nControlPointReadMask = 0;
+	m_nNonPositionalControlPointMask = 0;
 	m_nInitialAttributeReadMask = 0;
 	m_nPerParticleInitializedAttributeMask = 0;
 	m_nPerParticleUpdatedAttributeMask = 0;
