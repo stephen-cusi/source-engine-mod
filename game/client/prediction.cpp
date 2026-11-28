@@ -61,6 +61,11 @@ static ConVar	cl_predictionentitydump( "cl_pdump", "-1", FCVAR_CHEAT, "Dump info
 static ConVar	cl_predictionentitydumpbyclass( "cl_pclass", "", FCVAR_CHEAT, "Dump entity by prediction classname." );
 static ConVar	cl_pred_optimize( "cl_pred_optimize", "2", 0, "Optimize for not copying data if didn't receive a network update (1), and also for not repredicting if there were no errors (2)." );
 
+// The client exposes one prediction instance. Keep the last acknowledgement's
+// latch state here so the prediction instance layout stays unchanged.
+static bool s_bAckRequiresFullLatchReset;
+static CUtlVector<EHANDLE> s_PredictionErrorEntities;
+
 #endif
 
 extern IGameMovement *g_pGameMovement;
@@ -445,6 +450,8 @@ void CPrediction::PostNetworkDataReceived( int commands_acknowledged )
 
 	m_nServerCommandsAcknowledged += commands_acknowledged;
 	m_bPreviousAckHadErrors = false;
+	s_bAckRequiresFullLatchReset = false;
+	s_PredictionErrorEntities.RemoveAll();
 
 	bool entityDumped = false;
 
@@ -482,6 +489,10 @@ void CPrediction::PostNetworkDataReceived( int commands_acknowledged )
 				if ( ent->PostNetworkDataReceived( m_nServerCommandsAcknowledged ) )
 				{
 					m_bPreviousAckHadErrors = true;
+					const C_BaseCombatWeapon *pWeapon = ent->MyCombatWeaponPointer();
+					const C_BaseCombatCharacter *pOwner = pWeapon ? pWeapon->GetOwner() : NULL;
+					s_bAckRequiresFullLatchReset |= !pOwner || !pOwner->IsPlayer();
+					s_PredictionErrorEntities.AddToTail( ent );
 				}
 			}
 
@@ -1501,18 +1512,22 @@ int CPrediction::ComputeFirstCommandToExecute( bool received_new_world_update, i
 				// If an entity gets a prediction error, then we want to clear out its interpolated variables
 				// so we don't mix different samples at the same timestamps. We subtract 1 tick interval here because
 				// if we don't, we'll have 3 interpolation entries with the same timestamp as this predicted
-				// frame, so we won't be able to interpolate (which leads to jerky movement in the player when
-				// ANY entity like your gun gets a prediction error).
+				// frame. Keep the player's interpolation samples when only a player-owned weapon differed.
 				double flPrev = gpGlobals->curtime;
 				gpGlobals->curtime = ( pLocalPlayer->m_nTickBase - 1 ) * TICK_INTERVAL;
-				
-				for ( int i = 0; i < predictables->GetPredictableCount(); i++ )
+
+				const bool bFullReset = s_bAckRequiresFullLatchReset && !pLocalPlayer->GetObserverTarget();
+				for ( int i = 0; i < predictables->GetPredictableCount(); ++i )
 				{
-					C_BaseEntity *entity = predictables->GetPredictable( i );
-					if ( entity )
+					C_BaseEntity *pEntity = predictables->GetPredictable( i );
+					if ( pEntity && ( bFullReset || s_PredictionErrorEntities.HasElement( EHANDLE( pEntity ) ) ) )
 					{
-						entity->ResetLatched();
+						pEntity->ResetLatched();
 					}
+				}
+				if ( cl_showerror.GetInt() >= 1 )
+				{
+					ConMsg( "[Tick %d] %s latch reset\n", gpGlobals->tickcount, bFullReset ? "Full" : "Partial" );
 				}
 
 				gpGlobals->curtime = flPrev;
@@ -1525,6 +1540,8 @@ int CPrediction::ComputeFirstCommandToExecute( bool received_new_world_update, i
 	// Always reset these values now that we handled them
 	m_nCommandsPredicted			= 0;
 	m_bPreviousAckHadErrors			= false;
+	s_bAckRequiresFullLatchReset = false;
+	s_PredictionErrorEntities.RemoveAll();
 	m_nServerCommandsAcknowledged	= 0;
 #endif
 	return destination_slot;
