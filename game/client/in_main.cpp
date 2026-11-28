@@ -1216,24 +1216,6 @@ void CInput::CreateMove ( int sequence_number, float input_sample_frametime, boo
 		//  speed.
 		ScaleMovements( cmd );
 
-		// HL2SB diag (2026-09-25): one-shot input state probe -- cmd->mousedx
-		// reached the server as 0 while the view kept turning, so either
-		// MouseMove never runs (this probe proves the gate state) or the
-		// view turns through another path entirely.
-		{
-			static bool s_bInputProbe = false;
-			if ( !s_bInputProbe )
-			{
-				s_bInputProbe = true;
-				ConVarRef rawinput( "m_rawinput" );
-				Msg( "[HL2SB physgun] input probe: mouseActive=%d camIntercept=%d m_rawinput=%d cursorVisible=%d\n",
-					m_fMouseActive ? 1 : 0,
-					m_fCameraInterceptingMouse ? 1 : 0,
-					rawinput.IsValid() ? rawinput.GetBool() : -1,
-					vgui::surface()->IsCursorVisible() ? 1 : 0 );
-			}
-		}
-
 		// Allow mice and other controllers to add their inputs
 		ControllerMove( input_sample_frametime, cmd );
 #ifdef SIXENSE

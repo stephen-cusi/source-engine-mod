@@ -150,7 +150,9 @@ ConVar gm_snapgrid( "gm_snapgrid", "0", FCVAR_ARCHIVE | FCVAR_REPLICATED, "Physg
 // the default flip; a fresh non-archived name starts clean).  The only
 // remaining function is the beam entity's debug renderer - all visual
 // probes were removed.
+#ifdef CLIENT_DLL
 ConVar hl2sb_physgun_beamdebug( "hl2sb_physgun_beamdebug", "0", FCVAR_NONE, "Physgun: draw the physgun_beam entity's diagnostic renderer" );
+#endif
 
 IPhysicsObject *GetPhysObjFromPhysicsBone( CBaseEntity *pEntity, short physicsbone )
 {

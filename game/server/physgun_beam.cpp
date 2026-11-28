@@ -21,8 +21,6 @@
 #include "cbase.h"
 #include "physgun_beam.h"
 
-extern ConVar hl2sb_physgun_beamdebug;	// HL2SB (2026-10-03): defined in weapon_physgun.cpp
-
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
