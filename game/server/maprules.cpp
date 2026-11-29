@@ -287,6 +287,9 @@ private:
 };
 
 LINK_ENTITY_TO_CLASS( game_text, CGameText );
+#ifdef HL2SB
+LINK_ENTITY_TO_CLASS( game_text_tf, CGameText );
+#endif
 
 // Save parms as a block.  Will break save/restore if the structure changes, but this entity didn't ship with Half-Life, so
 // it can't impact saved Half-Life games.
