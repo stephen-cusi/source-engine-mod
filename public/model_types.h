@@ -30,6 +30,9 @@
 // Not a studio flag, but used to flag model as using shadow depth material override
 #define STUDIO_SSAODEPTHTEXTURE			0x08000000
 
+// Draw this studio model without its decals.
+#define STUDIO_SKIP_DECALS				0x10000000
+
 // Not a studio flag, but used to flag model as using shadow depth material override
 #define STUDIO_SHADOWDEPTHTEXTURE		0x40000000
 

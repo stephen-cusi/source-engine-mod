@@ -47,6 +47,9 @@ C_FuncReflectiveGlass* GetReflectiveGlassList()
 //-----------------------------------------------------------------------------
 C_FuncReflectiveGlass::C_FuncReflectiveGlass()
 {
+#ifdef LUA_SDK
+	SetClassname( "func_reflective_glass" );
+#endif
 	g_ReflectiveGlassList.Insert( this );
 }
 

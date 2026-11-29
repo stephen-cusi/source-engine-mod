@@ -15,6 +15,7 @@
 #include "lauxlib.h"
 #include "lsql.h"
 #include "activitylist.h"
+#include "model_types.h"
 
 // HL2SB: game.AddParticles() below drives the particle system manager directly.
 #include "particles/particles.h"
@@ -5137,42 +5138,11 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
   lua_pop( L, 1 );
 
   //-----------------------------------------------------------------------------
-  // HL2SB: Source's StudioRender flags, exposed with the ENGINE's own values
-  // (public/model_types.h:16-18) rather than literals that could drift.
-  //
-  // modules/halo.lua:14 is
-  //     bit.bor( STUDIO_RENDER, STUDIO_SKIP_DECALS or 0 )
-  // and failed with "bad argument #1 to 'bor' (number expected, got nil)".
-  // STUDIO_SKIP_DECALS is genuinely not defined in this engine's model_types.h,
-  // and halo.lua already tolerates that with "or 0", so it is NOT faked here.
-  //-----------------------------------------------------------------------------
-  // Values from public/model_types.h:16-18.  The #ifndef fallbacks matter: the
-  // first version of this block was wrapped in #ifdef STUDIO_RENDER and the
-  // whole thing compiled OUT, because model_types.h is not in this translation
-  // unit's include chain -- so the flags were never pushed and modules/halo.lua
-  // kept failing with "bad argument #1 to 'bor' (number expected, got nil)".
-#ifndef STUDIO_RENDER
-#define STUDIO_RENDER 0x00000001
-#endif
-#ifndef STUDIO_VIEWXFORMATTACHMENTS
-#define STUDIO_VIEWXFORMATTACHMENTS 0x00000002
-#endif
-#ifndef STUDIO_DRAWTRANSLUCENTSUBMODELS
-#define STUDIO_DRAWTRANSLUCENTSUBMODELS 0x00000004
-#endif
-// HL2SB (2026-10-03): the shadow/depth draw flags that reference addons test
-// inside RenderOverride (First Person Body gates its projected-shadow copies
-// with bit.band on these); values from public/model_types.h:31,34.
-#ifndef STUDIO_SSAODEPTHTEXTURE
-#define STUDIO_SSAODEPTHTEXTURE 0x08000000
-#endif
-#ifndef STUDIO_SHADOWDEPTHTEXTURE
-#define STUDIO_SHADOWDEPTHTEXTURE 0x40000000
-#endif
-
+  // Native draw flags also used by Lua rendering passes, including halo masks.
   lua_pushinteger( L, STUDIO_RENDER );                   lua_setglobal( L, "STUDIO_RENDER" );
   lua_pushinteger( L, STUDIO_VIEWXFORMATTACHMENTS );     lua_setglobal( L, "STUDIO_VIEWXFORMATTACHMENTS" );
   lua_pushinteger( L, STUDIO_DRAWTRANSLUCENTSUBMODELS ); lua_setglobal( L, "STUDIO_DRAWTRANSLUCENTSUBMODELS" );
+  lua_pushinteger( L, STUDIO_SKIP_DECALS );              lua_setglobal( L, "STUDIO_SKIP_DECALS" );
   lua_pushinteger( L, STUDIO_SSAODEPTHTEXTURE );         lua_setglobal( L, "STUDIO_SSAODEPTHTEXTURE" );
   lua_pushinteger( L, STUDIO_SHADOWDEPTHTEXTURE );       lua_setglobal( L, "STUDIO_SHADOWDEPTHTEXTURE" );
 

@@ -896,6 +896,19 @@ void CWeaponGravityGun::TraceLine( trace_t *ptr )
 	UTIL_TraceLine( start, end, MASK_SHOT_HULL | CONTENTS_AUX, pOwner, COLLISION_GROUP_NONE, ptr );
 }
 
+static bool HL2SB_PhysgunCanDriveEntity( CBaseEntity *pEntity )
+{
+#ifdef CLIENT_DLL
+	const bool bIsNextBot = pEntity->IsNextBot();
+#else
+	const bool bIsNextBot = pEntity->MyNextBotPointer() != NULL;
+#endif
+	const MoveType_t moveType = pEntity->GetMoveType();
+	return pEntity->IsNPC() || pEntity->MyNPCPointer() != NULL || bIsNextBot ||
+		( ( moveType == MOVETYPE_STEP || moveType == MOVETYPE_NOCLIP ) &&
+		  dynamic_cast< CBaseScripted * >( pEntity ) != NULL );
+}
+
 //-----------------------------------------------------------------------------
 // HL2SB (2026-09-29, GMod reference): GMod does NOT force-drive held objects.
 // It computes the target pose every frame and GATES the move with sweeps
@@ -1120,7 +1133,16 @@ void CWeaponGravityGun::EffectUpdate( void )
 			// same trace gate as props -- before this an NPC could be shoved
 			// through walls and into the floor (the report).
 			npcTarget = HL2SB_PhysgunGateTarget( pObject, npcTarget );
-			pObject->Teleport( &npcTarget, &angles, NULL );
+			if ( pObject->IsPlayer() )
+			{
+				pObject->Teleport( &npcTarget, &angles, NULL );
+			}
+			else
+			{
+				// Continuous held movement keeps the entity's interpolation history.
+				pObject->SetAbsOrigin( npcTarget );
+				pObject->SetAbsAngles( angles );
+			}
 			pObject->SetAbsVelocity( vec3_origin );
 			m_movementLength = ( npcTarget - pObject->GetLocalOrigin() ).Length();
 			return;
@@ -1510,14 +1532,13 @@ void CWeaponGravityGun::AttachObject( CBaseEntity *pObject, IPhysicsObject *pPhy
 	// 以及无刚体的世界装饰绝对不可抓取。
 	// 允许抓取的实体必须满足：
 	// 1) 拥有 MOVETYPE_VPHYSICS 且带有有效物理对象；
-	// 2) 或者属于真 NPC / NextBot（通过 IsNPC 或 MyNPCPointer 判断）；
+	// 2) 或者属于 NPC / NextBot 或自行移动的脚本实体；
 	// 3) 或者属于被 gamemode 显式放行的玩家。
 	bool bHasBody = ( pPhysics != NULL && pObject->GetMoveType() == MOVETYPE_VPHYSICS );
-	bool bIsNPC = pObject->IsNPC() || pObject->MyNPCPointer() != NULL || pObject->MyNextBotPointer() != NULL ||
-		( dynamic_cast< CBaseScripted * >( pObject ) != NULL && pObject->GetMoveType() == MOVETYPE_STEP );
+	bool bCanDrive = HL2SB_PhysgunCanDriveEntity( pObject );
 	bool bIsPlayer = pObject->IsPlayer();
 
-	if ( !bHasBody && !bIsNPC && !bIsPlayer )
+	if ( !bHasBody && !bCanDrive && !bIsPlayer )
 	{
 		m_hObject = NULL;
 		return;
@@ -1526,7 +1547,7 @@ void CWeaponGravityGun::AttachObject( CBaseEntity *pObject, IPhysicsObject *pPhy
 	if ( bIsPlayer )
 		m_bDraggingNPC = bForceAllow && !bHasBody;
 	else
-		m_bDraggingNPC = bIsNPC && !bHasBody;
+		m_bDraggingNPC = bCanDrive && !bHasBody;
 
 	// GMod style: the held object keeps its WORLD orientation, E+mouse rotates
 	m_heldWorldAngles = pObject->GetAbsAngles();
@@ -1584,8 +1605,7 @@ void CWeaponGravityGun::AttachObject( CBaseEntity *pObject, IPhysicsObject *pPhy
 		VectorITransform( end, bodyToWorld, m_vecHoldPos.GetForModify() );
 		return;
 	}
-	if ( pObject->IsNPC() || pObject->IsNextBot() ||
-		( dynamic_cast< CBaseScripted * >( pObject ) != NULL && pObject->GetMoveType() == MOVETYPE_STEP ) )
+	if ( HL2SB_PhysgunCanDriveEntity( pObject ) )
 	{
 		pObject->WorldToEntitySpace( end, &m_vecHoldPos.GetForModify() );
 		return;

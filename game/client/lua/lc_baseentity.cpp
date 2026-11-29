@@ -136,20 +136,24 @@ static int CBaseEntity_DrawModel (lua_State *L) {
   // Scripted ENT:Draw and RenderOverride callbacks are dispatched by the
   // renderer through CBaseScripted::DrawModel, not by this Lua binding.
 
-  // Studio drawing cannot consume a brush or sprite model header.
   const model_t *pModel = pEntity->GetModel();
-  if ( pModel == NULL || modelinfo->GetModelType( pModel ) != mod_studio )
+  if ( pModel == NULL )
   {
     lua_pushinteger( L, 0 );
     return 1;
   }
 
   int nResult = 0;
-  C_BaseAnimating *pAnim = dynamic_cast<C_BaseAnimating *>(pEntity);
-  if (pAnim != NULL)
-    nResult = pAnim->InternalDrawModel(nFlags);
-  else
+  const int modelType = modelinfo->GetModelType( pModel );
+  if ( modelType == mod_brush )
+  {
     nResult = pEntity->DrawModel(nFlags);
+  }
+  else if ( modelType == mod_studio )
+  {
+    C_BaseAnimating *pAnim = dynamic_cast<C_BaseAnimating *>(pEntity);
+    nResult = pAnim ? pAnim->InternalDrawModel( nFlags ) : pEntity->DrawModel( nFlags );
+  }
 
   lua_pushinteger(L, nResult);
   return 1;
