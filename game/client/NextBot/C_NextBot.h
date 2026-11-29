@@ -49,6 +49,8 @@ public:
 	// dispatches ENTITY:RenderOverride() / ENTITY:DrawTranslucent() / ENTITY:Draw();
 	// GetRenderGroup() answers the script's ENT.RenderGroup field.
 	virtual void OnDataChanged( DataUpdateType_t updateType );
+	virtual void SetDestroyedOnRecreateEntities( void ) OVERRIDE;
+	virtual void UpdateOnRemove( void ) OVERRIDE;
 	virtual RenderGroup_t GetRenderGroup( void );
 	virtual int DrawModel( int flags );
 	virtual bool IsNextBot() { return true; }
@@ -102,6 +104,7 @@ private:
 	bool m_bLuaInitialized;		// ENT:Initialize() has been dispatched
 	bool m_bInLuaDraw;			// inside a Lua draw hook (self:DrawModel() re-entry guard)
 	bool m_bLuaRenderGroupRead;	// ENT.RenderGroup has been read (it is a constant)
+	bool m_bLuaFullUpdate;		// Removal is part of a full entity rebuild.
 	int  m_nLuaRenderGroup;		// ... and its value, -1 when the script has none
 	bool m_bLuaDrawsItself;		// script provides RenderOverride/Draw/DrawTranslucent
 	bool PushLuaScriptTable( void );	// leaves the script's ENT table on the stack

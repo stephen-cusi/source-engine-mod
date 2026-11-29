@@ -48,6 +48,7 @@ C_NextBotCombatCharacter::C_NextBotCombatCharacter()
 	m_bLuaInitialized = false;
 	m_bInLuaDraw = false;
 	m_bLuaRenderGroupRead = false;
+	m_bLuaFullUpdate = false;
 	m_nLuaRenderGroup = -1;
 	m_bLuaDrawsItself = false;
 
@@ -572,6 +573,46 @@ void C_NextBotCombatCharacter::OnDataChanged( DataUpdateType_t updateType )
 		}
 	}
 #endif
+}
+
+
+void C_NextBotCombatCharacter::SetDestroyedOnRecreateEntities( void )
+{
+	m_bLuaFullUpdate = true;
+	BaseClass::SetDestroyedOnRecreateEntities();
+}
+
+#ifdef LUA_SDK
+static int LuaNextBot_CallOnRemove( lua_State *state )
+{
+	// Resolve through the live entity, including any per-instance override.
+	lua_getfield( state, 1, "OnRemove" );
+	if ( lua_isfunction( state, -1 ) )
+	{
+		lua_pushvalue( state, 1 );
+		lua_pushvalue( state, 2 );
+		lua_call( state, 2, 0 );
+	}
+	return 0;
+}
+#endif
+
+void C_NextBotCombatCharacter::UpdateOnRemove( void )
+{
+#ifdef LUA_SDK
+	if ( m_bLuaInitialized )
+	{
+		m_bLuaInitialized = false;
+		if ( L != NULL && lua_checkstack( L, 32 ) )
+		{
+			lua_pushcfunction( L, LuaNextBot_CallOnRemove );
+			lua_pushanimating( L, this );
+			lua_pushboolean( L, m_bLuaFullUpdate );
+			luasrc_pcall_named( L, 2, 0, 0, "Entity", "OnRemove" );
+		}
+	}
+#endif
+	BaseClass::UpdateOnRemove();
 }
 
 
