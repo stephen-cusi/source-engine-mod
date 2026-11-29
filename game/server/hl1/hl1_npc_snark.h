@@ -43,6 +43,11 @@ public:
 
 	virtual bool IsValidEnemy( CBaseEntity *pEnemy );
 
+#if defined( HL2SB )
+	float GetDamage() override { return m_flDamage; }
+	void SetDamage( float damage ) override { m_flDamage = damage; }
+#endif
+
 private:
 	Class_T	m_iMyClass;
 	float	m_flDie;
@@ -51,6 +56,9 @@ private:
 	float	m_flNextHit;
 	Vector	m_posPrev;
 	EHANDLE m_hOwner;
+#if defined( HL2SB )
+	float m_flDamage;
+#endif
 };
 
 

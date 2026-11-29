@@ -31,6 +31,13 @@
 #include	"ai_behavior_follow.h"
 #include	"ai_navigator.h"
 #include	"decals.h"
+#if defined( HL2SB )
+#include	"filesystem.h"
+#endif
+#if defined( LUA_SDK )
+#include	"luamanager.h"
+#include	"lbaseentity_shared.h"
+#endif
 
 
 #define		ROACH_IDLE				0
@@ -85,6 +92,8 @@ public:
 
 LINK_ENTITY_TO_CLASS( monster_cockroach, CNPC_Roach );
 
+static const char *const s_pCockroachModel = "models/roach.mdl";
+
 //BEGIN_DATADESC( CNPC_Roach )
 
 //	DEFINE_FUNCTION( RoachTouch ),
@@ -97,9 +106,18 @@ LINK_ENTITY_TO_CLASS( monster_cockroach, CNPC_Roach );
 //=========================================================
 void CNPC_Roach::Spawn()
 {
+#if defined( HL2SB )
+	// The model and its animation sequences come from mounted Half-Life: Source content.
+	if ( !filesystem->FileExists( s_pCockroachModel, "GAME" ) )
+	{
+		UTIL_Remove( this );
+		return;
+	}
+#endif
+
 	Precache( );
 
-	SetModel( "models/roach.mdl" );
+	SetModel( s_pCockroachModel );
 	UTIL_SetSize( this, Vector( -1, -1, 0 ), Vector( 1, 1, 2 ) );
 
 	SetSolid( SOLID_BBOX );
@@ -131,7 +149,7 @@ void CNPC_Roach::Spawn()
 //=========================================================
 void CNPC_Roach::Precache()
 {
-	PrecacheModel("models/roach.mdl");
+	PrecacheModel( s_pCockroachModel );
 
 	PrecacheScriptSound( "Roach.Walk" );
 	PrecacheScriptSound( "Roach.Die" );
@@ -350,17 +368,8 @@ void CNPC_Roach::Look ( int iDistance )
 			{
 				// don't add the Enemy's relationship to the conditions. We only want to worry about conditions when
 				// we see monsters other than the Enemy.
-				switch ( IRelationType ( pSightEnt ) )
-				{
-				case	D_FR:		
+				if ( IRelationType( pSightEnt ) == D_FR )
 					SetCondition( COND_SEE_FEAR );
-					break;
-				case	D_NU:
-					break;
-				default:
-					Msg ( "%s can't asses %s\n", GetClassname(), pSightEnt->GetClassname() );
-					break;
-				}
 			}
 		}
 	}
@@ -460,6 +469,21 @@ void CNPC_Roach::Event_Killed( const CTakeDamageInfo &info )
 	}
 	
 	CSoundEnt::InsertSound ( SOUND_WORLD, GetAbsOrigin(), 128, 1 );
+
+#if defined( LUA_SDK )
+	// This NPC removes itself without the standard ragdoll death path.
+	if ( L != NULL )
+	{
+		BEGIN_LUA_CALL_HOOK( "OnNPCKilled" );
+			lua_pushentity( L, this );
+			lua_pushentity( L, info.GetAttacker() );
+			lua_pushentity( L, info.GetInflictor() );
+		END_LUA_CALL_HOOK( 3, 0 );
+	}
+#endif
+#if defined( HL2SB )
+	SendOnKilledGameEvent( info );
+#endif
 
 	UTIL_Remove( this );
 }

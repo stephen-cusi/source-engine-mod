@@ -27,8 +27,14 @@
 #include "engine/IEngineSound.h"
 #include "hl1_npc_ichthyosaur.h"
 
+#if defined( HL2SB )
+// Both ichthyosaurs are available in the sandbox and have separate health settings.
+ConVar sk_hl1ichthyosaur_health( "sk_hl1ichthyosaur_health", "200" );
+ConVar sk_ichthyosaur_shake( "sk_ichthyosaur_shake", "35" );
+#else
 extern ConVar sk_ichthyosaur_health;
-ConVar sk_ichthyosaur_shake ( "sk_ichthyosaur_shake", "0" );
+ConVar sk_ichthyosaur_shake( "sk_ichthyosaur_shake", "0" );
+#endif
 
 #define	ICH_SWIM_SPEED_WALK		150
 #define	ICH_SWIM_SPEED_RUN		400
@@ -213,7 +219,11 @@ void CNPC_Ichthyosaur_HL1::Spawn( void )
 	m_flGroundSpeed			= ICH_SWIM_SPEED_RUN;
 
 	m_bloodColor		= BLOOD_COLOR_YELLOW;
+#if defined( HL2SB )
+	m_iHealth			= sk_hl1ichthyosaur_health.GetFloat();
+#else
 	m_iHealth			= sk_ichthyosaur_health.GetFloat();
+#endif
 	m_iMaxHealth		= m_iHealth;
 	m_flFieldOfView		= -0.707;	// 270 degrees
 	

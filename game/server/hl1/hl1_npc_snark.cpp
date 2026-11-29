@@ -20,9 +20,15 @@
 #include "SoundEmitterSystem/isoundemittersystembase.h"
 
 
+#if defined( HL2SB )
+ConVar sk_snark_health( "sk_snark_health", "2" );
+ConVar sk_snark_dmg_bite( "sk_snark_dmg_bite", "10" );
+ConVar sk_snark_dmg_pop( "sk_snark_dmg_pop", "5" );
+#else
 ConVar sk_snark_health		( "sk_snark_health",				"0" );
 ConVar sk_snark_dmg_bite	( "sk_snark_dmg_bite",				"0" );
 ConVar sk_snark_dmg_pop		( "sk_snark_dmg_pop",				"0" );
+#endif
 
 
 LINK_ENTITY_TO_CLASS( monster_snark, CSnark);
@@ -39,6 +45,9 @@ BEGIN_DATADESC( CSnark )
 	DEFINE_FIELD( m_posPrev, FIELD_POSITION_VECTOR ),
 	DEFINE_FIELD( m_hOwner, FIELD_EHANDLE ),
 	DEFINE_FIELD( m_iMyClass, FIELD_INTEGER ),
+#if defined( HL2SB )
+	DEFINE_FIELD( m_flDamage, FIELD_FLOAT ),
+#endif
 
 	DEFINE_ENTITYFUNC( SuperBounceTouch ),
 	DEFINE_THINKFUNC( HuntThink ),
@@ -115,7 +124,13 @@ void CSnark::Spawn( void )
 
 	m_flNextBounceSoundTime = gpGlobals->curtime;// reset each time a snark is spawned.
 
+#if defined( HL2SB )
+	// The error model has no Snark run sequence when Half-Life: Source is unmounted.
+	CStudioHdr *pStudioHdr = GetModelPtr();
+	SetSequence( pStudioHdr && WSQUEAK_RUN < pStudioHdr->GetNumSeq() ? WSQUEAK_RUN : 0 );
+#else
 	SetSequence( WSQUEAK_RUN );
+#endif
 	ResetSequenceInfo( );
 
 	m_iMyClass = CLASS_NONE;
@@ -254,7 +269,19 @@ void CSnark::HuntThink( void )
 	vecFlat.z = 0;
 	VectorNormalize( vecFlat );
 
+#if defined( HL2SB )
+	static ConVarRef aiDisabled( "ai_disabled" );
+	CBaseEntity *pEnemy = GetEnemy();
+	if ( pEnemy )
+	{
+		Disposition_t disposition = IRelationType( pEnemy );
+		if ( aiDisabled.GetBool() || ( disposition != D_HT && disposition != D_FR ) )
+			SetEnemy( NULL );
+	}
+	if ( !aiDisabled.GetBool() && ( GetEnemy() == NULL || !GetEnemy()->IsAlive() ) )
+#else
 	if ( GetEnemy() == NULL || !GetEnemy()->IsAlive() )
+#endif
 	{
 		// find target, bounce a bit towards it.
 		GetSenses()->Look( 1024 );
