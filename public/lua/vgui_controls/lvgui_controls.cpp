@@ -9,6 +9,8 @@
 #include "lua.hpp"
 #include "lControls.h"
 #include "lPanel.h"
+#include "luamanager.h"
+#include "vgui_int.h"
 #include "vgui/IInput.h"
 #include "vgui/IPanel.h"
 #include "vgui/ISurface.h"
@@ -185,11 +187,29 @@ static int lua_vgui_GetKeyboardFocus (lua_State *L) {
   return 1;
 }
 
+static int lua_vgui_GetWorldPanel (lua_State *L) {
+  Panel *root = lua_toboolean(L, lua_upvalueindex(1))
+    ? VGui_GetGameUIPanel() : VGui_GetClientLuaRootPanel();
+  lua_pushpanel(L, root);
+  return 1;
+}
+
+static int lua_vgui_GetHoveredPanel (lua_State *L) {
+  if (!vgui::input() || !vgui::ipanel()) return 0;
+  VPANEL hovered = vgui::input()->GetMouseOver();
+  if (!hovered) return 0;
+  Panel *panel = vgui::ipanel()->GetPanel(hovered, vgui::GetControlsModuleName());
+  if (!panel) return 0;
+  lua_pushpanel(L, panel);
+  return 1;
+}
+
 static const luaL_Reg vgui_funcs[] = {
   {"Create", lua_vgui_Create},
   {"GetAll", lua_vgui_GetAll},
   {"FocusedHasParent", lua_vgui_FocusedHasParent},
   {"GetKeyboardFocus", lua_vgui_GetKeyboardFocus},
+  {"GetHoveredPanel", lua_vgui_GetHoveredPanel},
   {"CursorVisible", lua_vgui_CursorVisible},
   {NULL, NULL}
 };
@@ -218,6 +238,9 @@ LUALIB_API int luaopen_vgui (lua_State *L) {
   // EditablePanel retains scripted callbacks and owns its keyboard subfocus.
   lua_getglobal(L, "vgui");
   if (lua_istable(L, -1)) {
+    lua_pushboolean(L, L == LGameUI);
+    lua_pushcclosure(L, lua_vgui_GetWorldPanel, 1);
+    lua_setfield(L, -2, "GetWorldPanel");
     lua_pushcfunction(L, HL2SB_LuaCreateHTML);
     lua_setfield(L, -2, "HTML");
     lua_pushcfunction(L, HL2SB_LuaCreateEditablePanel);

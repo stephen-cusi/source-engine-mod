@@ -221,6 +221,31 @@ static bool LuaFileExists (const char *pszPath) {
   return g_pFullFileSystem && g_pFullFileSystem->FileExists( pszPath, "MOD" );
 }
 
+bool luasrc_FindVirtualClassScript( const char *canonical, char *filename, int size )
+{
+  static const char gamemodesPrefix[] = "gamemodes/";
+  static const char classRoot[] = "/entities/";
+  if ( Q_strnicmp( canonical, gamemodesPrefix, sizeof( gamemodesPrefix ) - 1 ) )
+    return false;
+
+  const char *gamemodeEnd = strchr( canonical + sizeof( gamemodesPrefix ) - 1, '/' );
+  if ( !gamemodeEnd || Q_strnicmp( gamemodeEnd, classRoot, sizeof( classRoot ) - 1 ) )
+    return false;
+
+  const char *classPath = gamemodeEnd + sizeof( classRoot ) - 1;
+  if ( Q_strnicmp( classPath, "weapons/", 8 ) && Q_strnicmp( classPath, "entities/", 9 ) &&
+       Q_strnicmp( classPath, "effects/", 8 ) )
+    return false;
+
+  char candidate[MAX_PATH];
+  Q_snprintf( candidate, sizeof( candidate ), "lua/%s", classPath );
+  if ( !LuaFileExists( candidate ) )
+    return false;
+
+  Q_strncpy( filename, candidate, size );
+  return true;
+}
+
 //-----------------------------------------------------------------------------
 // HL2SB: collapse "a/./b" and "a/../b".  Relative resolution is what makes
 // include( "../autorun/x.lua" ) work at all, but the literal path it builds
@@ -372,6 +397,11 @@ static int HL2SB_IncludeFile (lua_State *L, bool execute) {
     LuaMakeRelative(normalized, sizeof(normalized));
     if (LuaFileExists(normalized)) {
       Q_strncpy(filename, normalized, sizeof(filename));
+      found = true;
+      break;
+    }
+    // A gamemode class may include a sibling supplied by an addon in lua/.
+    if (luasrc_FindVirtualClassScript(normalized, filename, sizeof(filename))) {
       found = true;
       break;
     }
@@ -938,7 +968,6 @@ void luasrc_init_gameui (void) {
     // HL2SB: the reference menu init requires the draw module; DNumberScratch
     // (inside every DNumSlider) paints itself with draw.RoundedBoxEx.
     LUA_PATH_MODULES "/draw.lua",
-    LUA_PATH_MODULES "/gmod_vgui.lua",    // vgui.Create / vgui.Register
     NULL
   };
 

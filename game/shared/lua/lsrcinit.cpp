@@ -588,7 +588,7 @@ LUALIB_API int (luaopen_NPC_shared) (lua_State *L);
 LUALIB_API int (luaopen_NextBot_shared) (lua_State *L);
 
 #ifndef CLIENT_DLL
-// HL2SB (mc_swep audit B2): GMod's server-only `resource` library --
+// The server side of GMod's `resource` library.
 // resource.AddFile / resource.AddSingleFile queue a file for client download
 // by writing its (backslash-normalised) path into the engine's
 // "downloadables" network string table, which connecting clients already
@@ -720,10 +720,23 @@ static int luasrc_resource_AddWorkshop (lua_State *L)
 	return 0;
 }
 
+#else
+// Shared addon scripts can call the file APIs in both game realms.
+static int luasrc_resource_IgnoreFile (lua_State *)
+{
+	return 0;
+}
+#endif
+
 static const luaL_Reg luasrc_resourcelib[] = {
+#ifdef CLIENT_DLL
+	{ "AddFile", luasrc_resource_IgnoreFile },
+	{ "AddSingleFile", luasrc_resource_IgnoreFile },
+#else
 	{ "AddFile", luasrc_resource_AddFile },
 	{ "AddSingleFile", luasrc_resource_AddSingleFile },
 	{ "AddWorkshop", luasrc_resource_AddWorkshop },
+#endif
 	{ NULL, NULL }
 };
 
@@ -732,7 +745,6 @@ LUALIB_API int luaopen_resource (lua_State *L)
 	luaL_register( L, "resource", luasrc_resourcelib );
 	return 1;
 }
-#endif
 
 static const luaL_Reg luasrclibs[] = {
   // HL2SB: ported from Experiment: Source.  Fills _E with the shared enums.
@@ -877,9 +889,8 @@ static const luaL_Reg luasrclibs[] = {
   {LUA_CLIENTENUMNAME, luaopen_ClientEnumerations},
 #else
   {LUA_SERVERENUMNAME, luaopen_ServerEnumerations},
-  // HL2SB (mc_swep audit B2): GMod's server-only downloadables library.
-  { "resource", luaopen_resource },
 #endif
+  { "resource", luaopen_resource },
   {LUA_MASKLIBNAME, luaopen_MASK},
   {LUA_MATHLIBLIBNAME, luaopen_mathlib},
   {LUA_MATRIXLIBNAME, luaopen_matrix3x4_t},
@@ -4682,6 +4693,8 @@ static int luasrc_AddCSLuaFile( lua_State *pL ) {
       HL2SB_CSNormalizeDots( szCandidate, szNorm, sizeof( szNorm ) );
       if ( g_pFullFileSystem != NULL && g_pFullFileSystem->FileExists( szNorm, "MOD" ) )
         Q_strncpy( szResolved, szNorm, sizeof( szResolved ) );
+      else
+        luasrc_FindVirtualClassScript( szNorm, szResolved, sizeof( szResolved ) );
     }
   }
 

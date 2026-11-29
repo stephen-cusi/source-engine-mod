@@ -806,6 +806,7 @@ void       luasrc_AutoRefreshTick (void);
 LUA_API int   (luasrc_dostring) (lua_State *L, const char *string);
 LUA_API int   (luasrc_dofile) (lua_State *L, const char *filename);
 LUA_API void  (luasrc_dofolder) (lua_State *L, const char *path);
+bool luasrc_FindVirtualClassScript( const char *canonical, char *filename, int size );
 
 // HL2SB: GMod-faithful folder loader for lua/autorun -- recursive and executed in
 // alphabetical order, which is what GMod guarantees and luasrc_dofolder does not.

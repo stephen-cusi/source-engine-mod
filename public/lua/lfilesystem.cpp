@@ -1611,12 +1611,6 @@ static int file_Find (lua_State *L) {
 	char szPrefix[ 16 ];
 	int nPathIDs = HL2SB_ResolveFindPathID( lua_tostring( L, 2 ), szPrefix, sizeof( szPrefix ) );
 
-	char szPattern[ MAX_PATH ];
-	if ( nFolder > 0 )
-		Q_snprintf( szPattern, sizeof( szPattern ), "%s%s/%s", szPrefix, szFolder, szGlob );
-	else
-		Q_snprintf( szPattern, sizeof( szPattern ), "%s%s", szPrefix, szGlob );
-
 	// GMod: "A table of found files, or nil if the path is invalid."  The two
 	// nils are the point of the check -- GMod's own Lua everywhere guards with
 	// `if ( !files ) then return end`, and an empty table sails straight past
@@ -1654,34 +1648,44 @@ static int file_Find (lua_State *L) {
 
 	IFileSystem *pFS = HL2SB_FileSystem();
 
-	// Rebuilt per hit as <folder>/<name> for the size and time sorts.
-	char szFolderFull[ MAX_PATH ];
-	if ( nFolder > 0 )
-		Q_snprintf( szFolderFull, sizeof( szFolderFull ), "%s%s/", szPrefix, szFolder );
-	else
-		V_strncpy( szFolderFull, szPrefix, sizeof( szFolderFull ) );
-
 	bool bNeedStats = ( s_eFindSort >= SORT_TIME_ASC );
 
 	CUtlVector< HL2SBFindItem_t > items;
 
 	const char *requestedPath = lua_tostring( L, 2 );
-	const int nRoots = requestedPath && !V_stricmp( requestedPath, "LUA" ) ? 2 : 1;
+	const char *roots[4] = { szPrefix };
+	int nRoots = 1;
+	char szModeRoot[MAX_PATH];
+	if ( requestedPath && !V_stricmp( requestedPath, "LUA" ) )
+	{
+		roots[nRoots++] = "gamemodes/";
+		const char *const classFolders[] = { "weapons", "entities", "effects" };
+		for ( int i = 0; i < ARRAYSIZE( classFolders ); ++i )
+		{
+			const int length = V_strlen( classFolders[i] );
+			if ( V_strnicmp( szFolder, classFolders[i], length ) ||
+				 ( szFolder[length] != '/' && szFolder[length] != '\0' ) )
+				continue;
+
+			// Preserve the virtual Lua paths used by class scripts and their addons.
+			const char *activeMode = gamemode.GetString();
+			if ( activeMode[0] && V_stricmp( activeMode, LUA_BASE_GAMEMODE ) )
+			{
+				Q_snprintf( szModeRoot, sizeof( szModeRoot ), "gamemodes/%s/entities/", activeMode );
+				roots[nRoots++] = szModeRoot;
+			}
+			roots[nRoots++] = "gamemodes/" LUA_BASE_GAMEMODE "/entities/";
+			break;
+		}
+	}
+
 	for ( int iRoot = 0; iRoot < nRoots; ++iRoot )
 	{
-		if ( iRoot == 1 )
-		{
-			if ( nFolder > 0 )
-			{
-				Q_snprintf( szPattern, sizeof( szPattern ), "gamemodes/%s/%s", szFolder, szGlob );
-				Q_snprintf( szFolderFull, sizeof( szFolderFull ), "gamemodes/%s/", szFolder );
-			}
-			else
-			{
-				Q_snprintf( szPattern, sizeof( szPattern ), "gamemodes/%s", szGlob );
-				V_strncpy( szFolderFull, "gamemodes/", sizeof( szFolderFull ) );
-			}
-		}
+		char szFolderFull[MAX_PATH];
+		Q_snprintf( szFolderFull, sizeof( szFolderFull ), "%s%s%s",
+			roots[iRoot], szFolder, nFolder > 0 ? "/" : "" );
+		char szPattern[MAX_PATH];
+		Q_snprintf( szPattern, sizeof( szPattern ), "%s%s", szFolderFull, szGlob );
 	for ( int iPathID = 0; iPathID < nPathIDs; iPathID++ )
 	{
 		FileFindHandle_t fh;
