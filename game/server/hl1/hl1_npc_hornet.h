@@ -8,7 +8,13 @@
 #ifndef NPC_HORNET_H
 #define NPC_HORNET_H
 
+#if defined( HL2SB )
+#include "ai_basenpc.h"
+typedef CAI_BaseNPC CHornetBaseNPC;
+#else
 #include "hl1_ai_basenpc.h"
+typedef CHL1BaseNPC CHornetBaseNPC;
+#endif
 
 //=========================================================
 // Hornets
@@ -27,9 +33,9 @@ extern int iHornetPuff;
 //=========================================================
 // Hornet - this is the projectile that the Alien Grunt fires.
 //=========================================================
-class CNPC_Hornet : public CHL1BaseNPC
+class CNPC_Hornet : public CHornetBaseNPC
 {
-	DECLARE_CLASS( CNPC_Hornet, CHL1BaseNPC );
+	DECLARE_CLASS( CNPC_Hornet, CHornetBaseNPC );
 public:
 
 	void Spawn( void );

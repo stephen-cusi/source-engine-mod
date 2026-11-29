@@ -29,6 +29,10 @@
 #include	"ammodef.h"
 #include    "te.h"
 #include    "hl1_npc_hornet.h"
+#if defined( HL2SB )
+#include	"filesystem.h"
+#include	"SoundEmitterSystem/isoundemittersystembase.h"
+#endif
 
 int iHornetTrail;
 int iHornetPuff;
@@ -37,6 +41,22 @@ LINK_ENTITY_TO_CLASS( hornet, CNPC_Hornet );
 
 extern ConVar sk_npc_dmg_hornet;
 extern ConVar sk_plr_dmg_hornet;
+
+#if defined( HL2SB )
+extern ISoundEmitterSystemBase *soundemitterbase;
+
+static const char *const s_pszHornetModel = "models/hornet.mdl";
+
+static bool HasHornetModel()
+{
+	return filesystem->FileExists( s_pszHornetModel, "GAME" );
+}
+
+static bool HasHornetSound( const char *name )
+{
+	return soundemitterbase->GetSoundIndex( name ) >= 0;
+}
+#endif
 
 BEGIN_DATADESC( CNPC_Hornet )
 	DEFINE_FIELD( m_flStopAttack, FIELD_TIME ),
@@ -90,7 +110,22 @@ void CNPC_Hornet::Spawn( void )
 		m_flFlySpeed = HORNET_ORANGE_SPEED;
 	}
 
+#if defined( HL2SB )
+	if ( HasHornetModel() )
+		SetModel( s_pszHornetModel );
+	else
+		AddEFlags( EFL_FORCE_CHECK_TRANSMIT ); // The trail follows a model-less entity.
+
+	// Lua launchers can supply the initial velocity before Spawn.
+	if ( GetAbsVelocity().IsZero() && !GetBaseVelocity().IsZero() )
+	{
+		SetAbsVelocity( GetBaseVelocity() );
+		SetBaseVelocity( vec3_origin );
+		RemoveFlag( FL_BASEVELOCITY );
+	}
+#else
 	SetModel( "models/hornet.mdl" );
+#endif
 	UTIL_SetSize( this, Vector( -4, -4, -4 ), Vector( 4, 4, 4 ) );
 
 	SetTouch( &CNPC_Hornet::DieTouch );
@@ -107,7 +142,10 @@ void CNPC_Hornet::Spawn( void )
 	}
 	
 	SetNextThink( gpGlobals->curtime + 0.1f );
-	ResetSequenceInfo();
+#if defined( HL2SB )
+	if ( GetModelIndex() )
+#endif
+		ResetSequenceInfo();
 
 	m_vecEnemyLKP = vec3_origin;
 }
@@ -115,13 +153,25 @@ void CNPC_Hornet::Spawn( void )
 
 void CNPC_Hornet::Precache()
 {
+#if defined( HL2SB )
+	if ( HasHornetModel() )
+		PrecacheModel( s_pszHornetModel );
+#else
 	PrecacheModel("models/hornet.mdl");
+#endif
 
 	iHornetPuff = PrecacheModel( "sprites/muz1.vmt" );
 	iHornetTrail = PrecacheModel("sprites/laserbeam.vmt");
 
+#if defined( HL2SB )
+	if ( HasHornetSound( "Hornet.Die" ) )
+		PrecacheScriptSound( "Hornet.Die" );
+	if ( HasHornetSound( "Hornet.Buzz" ) )
+		PrecacheScriptSound( "Hornet.Buzz" );
+#else
 	PrecacheScriptSound( "Hornet.Die" );
 	PrecacheScriptSound( "Hornet.Buzz" );
+#endif
 }	
 
 //=========================================================
@@ -129,7 +179,8 @@ void CNPC_Hornet::Precache()
 //=========================================================
 Disposition_t CNPC_Hornet::IRelationType( CBaseEntity *pTarget )
 {
-	if ( pTarget->GetModelIndex() == GetModelIndex() )
+	if ( pTarget->ClassMatches( "hornet" ) ||
+		( GetModelIndex() && pTarget->GetModelIndex() == GetModelIndex() ) )
 	{
 		return D_NU;
 	}
@@ -171,8 +222,13 @@ void CNPC_Hornet::DieTouch ( CBaseEntity *pOther )
 		return;
 	}
 
-	CPASAttenuationFilter filter( this );
-	EmitSound( filter, entindex(), "Hornet.Die" );
+#if defined( HL2SB )
+	if ( HasHornetSound( "Hornet.Die" ) )
+#endif
+	{
+		CPASAttenuationFilter filter( this );
+		EmitSound( filter, entindex(), "Hornet.Die" );
+	}
 			
 	CTakeDamageInfo info( this, GetOwnerEntity(), m_flDamage, DMG_BULLET );
 	CalculateBulletDamageForce( &info, GetAmmoDef()->Index("Hornet"), GetAbsVelocity(), GetAbsOrigin() );
@@ -250,7 +306,8 @@ void CNPC_Hornet::TrackTouch ( CBaseEntity *pOther )
 		return;
 	}
 
-	if ( pOther == GetOwnerEntity() || pOther->GetModelIndex() == GetModelIndex() )
+	if ( pOther == GetOwnerEntity() || pOther->ClassMatches( "hornet" ) ||
+		( GetModelIndex() && pOther->GetModelIndex() == GetModelIndex() ) )
 	{// bumped into the guy that shot it.
 		//SetSolid( SOLID_NOT );
 		return;
@@ -332,7 +389,11 @@ void CNPC_Hornet::TrackTarget ( void )
 	// measure how far the turn is, the wider the turn, the slow we'll go this time.
 	flDelta = DotProduct ( vecFlightDir, vecDirToEnemy );
 	
-	if ( flDelta < 0.5 )
+	if ( flDelta < 0.5
+#if defined( HL2SB )
+		&& HasHornetSound( "Hornet.Buzz" )
+#endif
+		)
 	{// hafta turn wide again. play sound
 		CPASAttenuationFilter filter( this );
 		EmitSound( filter, entindex(), "Hornet.Buzz" );
@@ -389,8 +450,13 @@ void CNPC_Hornet::TrackTarget ( void )
 				128				// brightness
 			);
 
-			CPASAttenuationFilter filter2( this );
-			EmitSound( filter2, entindex(), "Hornet.Buzz" );
+#if defined( HL2SB )
+			if ( HasHornetSound( "Hornet.Buzz" ) )
+#endif
+			{
+				CPASAttenuationFilter filter2( this );
+				EmitSound( filter2, entindex(), "Hornet.Buzz" );
+			}
 			SetAbsVelocity( GetAbsVelocity() * 2 );
 			SetNextThink( gpGlobals->curtime + 1.0f );
 			// don't attack again
