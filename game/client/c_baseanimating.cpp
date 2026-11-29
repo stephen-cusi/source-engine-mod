@@ -70,6 +70,8 @@
 #include "lua/hl2sb_flexmanipulator.h"
 #include "tier0/memdbgon.h"
 
+extern bool HL2SB_IsNetworkedRagdoll( C_BaseAnimating *pEntity );
+
 static ConVar cl_SetupAllBones( "cl_SetupAllBones", "0" );
 ConVar r_sequence_debug( "r_sequence_debug", "" );
 
@@ -2023,7 +2025,13 @@ void C_BaseAnimating::StandardBlendingRules( CStudioHdr *hdr, Vector pos[], Quat
 
 	IBoneSetup boneSetup( hdr, boneMask, poseparam );
 	boneSetup.InitPose( pos, q );
-	boneSetup.AccumulatePose( pos, q, GetSequence(), fCycle, 1.0, currentTime, m_pIk );
+	// The ragdoll supplies its physical bone matrices. Use the model's bind
+	// pose for the remaining bones without applying base or autoplay animation.
+	const bool bRagdoll = IsRagdoll() || HL2SB_IsNetworkedRagdoll( this );
+	if ( !bRagdoll )
+	{
+		boneSetup.AccumulatePose( pos, q, GetSequence(), fCycle, 1.0, currentTime, m_pIk );
+	}
 
 	// debugoverlay->AddTextOverlay( GetAbsOrigin() + Vector( 0, 0, 64 ), 0, 0, "%30s %6.2f : %6.2f", hdr->pSeqdesc( GetSequence() )->pszLabel( ), fCycle, 1.0 );
 
@@ -2031,9 +2039,12 @@ void C_BaseAnimating::StandardBlendingRules( CStudioHdr *hdr, Vector pos[], Quat
 
 	AccumulateLayers( boneSetup, pos, q, currentTime );
 
-	CIKContext auto_ik;
-	auto_ik.Init( hdr, GetRenderAngles(), GetRenderOrigin(), currentTime, gpGlobals->framecount, boneMask );
-	boneSetup.CalcAutoplaySequences( pos, q, currentTime, &auto_ik );
+	if ( !bRagdoll )
+	{
+		CIKContext auto_ik;
+		auto_ik.Init( hdr, GetRenderAngles(), GetRenderOrigin(), currentTime, gpGlobals->framecount, boneMask );
+		boneSetup.CalcAutoplaySequences( pos, q, currentTime, &auto_ik );
+	}
 
 	if ( hdr->numbonecontrollers() )
 	{

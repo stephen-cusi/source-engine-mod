@@ -832,6 +832,13 @@ IMPLEMENT_CLIENTCLASS_DT(C_ServerRagdollAttached, DT_Ragdoll_Attached, CRagdollP
 	RecvPropVector(RECVINFO(m_attachmentPointRagdollSpace) ),
 END_RECV_TABLE()
 
+bool HL2SB_IsNetworkedRagdoll( C_BaseAnimating *pEntity )
+{
+	const ClientClass *pClass = pEntity->GetClientClass();
+	return pClass == &__g_C_ServerRagdollClientClass ||
+		pClass == &__g_C_ServerRagdollAttachedClientClass;
+}
+
 void C_ServerRagdollAttached::OnDataChanged( DataUpdateType_t updateType )
 {
 	BaseClass::OnDataChanged( updateType );
