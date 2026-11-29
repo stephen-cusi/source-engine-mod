@@ -254,6 +254,151 @@ static CUtlString g_cnetName;
 static bool g_cnetActive = false;
 static bool g_cnetReliable = true;
 
+namespace
+{
+const char kUserMessageReader[] = "bf_read";
+
+struct UserMessageReader
+{
+	bf_read *buffer;
+	int start;
+};
+
+UserMessageReader *CheckUserMessageReader( lua_State *state )
+{
+	UserMessageReader *reader = static_cast<UserMessageReader *>( luaL_checkudata( state, 1, kUserMessageReader ) );
+	luaL_argcheck( state, reader->buffer != NULL, 1, "usermessage reader has expired" );
+	return reader;
+}
+
+int UserMessageReset( lua_State *state )
+{
+	UserMessageReader *reader = CheckUserMessageReader( state );
+	reader->buffer->Reset();
+	reader->buffer->Seek( reader->start );
+	return 0;
+}
+
+int UserMessageReadInteger( lua_State *state )
+{
+	const int bits = (int)lua_tointeger( state, lua_upvalueindex( 1 ) );
+	lua_pushinteger( state, CheckUserMessageReader( state )->buffer->ReadSBitLong( bits ) );
+	return 1;
+}
+
+int UserMessageReadFloat( lua_State *state )
+{
+	lua_pushnumber( state, CheckUserMessageReader( state )->buffer->ReadFloat() );
+	return 1;
+}
+
+int UserMessageReadBool( lua_State *state )
+{
+	lua_pushboolean( state, CheckUserMessageReader( state )->buffer->ReadOneBit() != 0 );
+	return 1;
+}
+
+int UserMessageReadEntity( lua_State *state )
+{
+	const int index = CheckUserMessageReader( state )->buffer->ReadShort();
+	lua_pushentity( state, index > 0 && index < MAX_EDICTS ? C_BaseEntity::Instance( index ) : NULL );
+	return 1;
+}
+
+int UserMessageReadVector( lua_State *state )
+{
+	Vector value;
+	CheckUserMessageReader( state )->buffer->ReadBitVec3Coord( value );
+	lua_pushvector( state, value );
+	return 1;
+}
+
+int UserMessageReadAngle( lua_State *state )
+{
+	QAngle value;
+	CheckUserMessageReader( state )->buffer->ReadBitAngles( value );
+	lua_pushangle( state, value );
+	return 1;
+}
+
+int UserMessageReadString( lua_State *state )
+{
+	char value[MAX_USER_MSG_DATA + 1];
+	int length = 0;
+	CheckUserMessageReader( state )->buffer->ReadString( value, sizeof( value ), false, &length );
+	lua_pushlstring( state, value, length );
+	return 1;
+}
+
+void RegisterUserMessageReader( lua_State *state )
+{
+	if ( luaL_newmetatable( state, kUserMessageReader ) )
+	{
+		static const luaL_Reg functions[] = {
+			{ "Reset", UserMessageReset }, { "ReadFloat", UserMessageReadFloat },
+			{ "ReadBool", UserMessageReadBool }, { "ReadEntity", UserMessageReadEntity },
+			{ "ReadVector", UserMessageReadVector }, { "ReadAngle", UserMessageReadAngle },
+			{ "ReadString", UserMessageReadString }, { NULL, NULL }
+		};
+		luaL_register( state, NULL, functions );
+		static const char *const names[] = { "ReadChar", "ReadShort", "ReadLong" };
+		static const int widths[] = { 8, 16, 32 };
+		for ( int i = 0; i < ARRAYSIZE( names ); ++i )
+		{
+			lua_pushinteger( state, widths[i] );
+			lua_pushcclosure( state, UserMessageReadInteger, 1 );
+			lua_setfield( state, -2, names[i] );
+		}
+		lua_pushvalue( state, -1 );
+		lua_setfield( state, -2, "__index" );
+		lua_pushliteral( state, "bf_read" );
+		lua_setfield( state, -2, "__type" );
+	}
+	lua_pop( state, 1 );
+}
+
+bool DispatchLegacyUserMessage( lua_State *state, bf_read &message )
+{
+	if ( message.GetNumBitsLeft() < HL2SB_NET_HEADER_BITS )
+		return false;
+	bf_read payload = message;
+	const char *transport = HL2SB_NetworkIDToString( (unsigned short)payload.ReadUBitLong( HL2SB_NET_HEADER_BITS ) );
+	if ( !transport || Q_stricmp( transport, "hl2sb_umsg" ) != 0 )
+		return false;
+
+	// Keep the existing HL2SB transport header for older servers. The Lua
+	// handler sees the same native reader interface as a legacy usermessage.
+	payload.SetAssertOnOverflow( false );
+	const int start = payload.GetNumBitsRead();
+	char messageName[MAX_USER_MSG_DATA + 1];
+	if ( !payload.ReadString( messageName, sizeof( messageName ) ) )
+		return true;
+
+	const int top = lua_gettop( state );
+	lua_getglobal( state, "usermessage" );
+	if ( lua_istable( state, -1 ) )
+	{
+		lua_getfield( state, -1, "IncomingMessage" );
+		if ( lua_isfunction( state, -1 ) )
+		{
+			lua_pushstring( state, messageName );
+			UserMessageReader *reader = static_cast<UserMessageReader *>( lua_newuserdata( state, sizeof( UserMessageReader ) ) );
+			reader->buffer = &payload;
+			reader->start = start;
+			luaL_getmetatable( state, kUserMessageReader );
+			lua_setmetatable( state, -2 );
+			// Root the reader across the callback, then invalidate the borrowed buffer.
+			lua_pushvalue( state, -1 );
+			lua_insert( state, top + 1 );
+			luasrc_pcall( state, 2, 0, 0 );
+			reader->buffer = NULL;
+		}
+	}
+	lua_settop( state, top );
+	return true;
+}
+}
+
 // Reference behavior: the C side never calls receivers directly; it calls Lua
 // net.Incoming( length ), which reads the header and dispatches to whatever
 // Lua has installed (default: net.Receivers).  length covers the 16-bit id
@@ -265,6 +410,9 @@ static void MsgFunc_LuaNet( bf_read &msg )
 		luasrc_LuaInfoMsgF( "[net] no lua state for receive\n" );
 		return;
 	}
+
+	if ( DispatchLegacyUserMessage( L, msg ) )
+		return;
 
 	Net_SetRead( &msg );
 
@@ -788,6 +936,7 @@ static const luaL_Reg net_funcs[] = {
 LUALIB_API int luaopen_net( lua_State *L )
 {
 	HL2SB_RegisterNetConstants( L );
+	RegisterUserMessageReader( L );
 	// net.Receive / net.Receivers / net.Incoming are created by the Lua
 	// extension (includes/extensions/net.lua), like the reference library.
 	// The client also arms the "LuaNet" usermessage hook here: nothing else
@@ -813,7 +962,7 @@ static bool g_netActive = false;
 static bool g_netUnreliable = false;
 
 // Legacy usermessages have their own composition state, independent of net.
-// Keep the existing client transport while resolving recipients natively.
+// The envelope remains compatible with clients using the older Lua receiver.
 static char s_UserMessageBuffer[MAX_USER_MSG_DATA];
 static bf_write s_UserMessageWrite;
 static CRecipientFilter s_UserMessageRecipients;
@@ -949,6 +1098,9 @@ static int umsg_WriteAngle( lua_State *L )
 
 void HL2SB_InstallNativeUserMessages( lua_State *L )
 {
+	// Add the legacy envelope before clients receive their initial string table.
+	HL2SB_AddNetworkString( "hl2sb_umsg" );
+
 	static const luaL_Reg functions[] = {
 		{ "Start", umsg_Start }, { "End", umsg_End },
 		{ "Bool", umsg_WriteBool }, { "Float", umsg_WriteFloat },

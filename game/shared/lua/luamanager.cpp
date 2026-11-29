@@ -946,6 +946,8 @@ void luasrc_init_gameui (void) {
     lua_pop( LGameUI, 1 );
   extern void HL2SB_InstallMenuUtilBindings( lua_State *state );
   HL2SB_InstallMenuUtilBindings( LGameUI );
+  extern void HL2SB_RegisterAchievements( lua_State *state, bool menu );
+  HL2SB_RegisterAchievements( LGameUI, true );
 
   if ( luasrc_dofile( LGameUI, LUA_PATH_EXTENSIONS "/client/globals.lua" ) != 0 )
     luasrc_LuaWarnMsgF( "HL2SB: menu client globals failed to load\n" );
@@ -964,7 +966,6 @@ void luasrc_init_gameui (void) {
     LUA_PATH_MODULES "/concommand.lua",   // concommand.Create
     LUA_PATH_EXTENSIONS "/util.lua",
     LUA_ROOT "/includes/util/sql.lua",
-    LUA_PATH_MODULES "/language.lua",
     // HL2SB: the reference menu init requires the draw module; DNumberScratch
     // (inside every DNumSlider) paints itself with draw.RoundedBoxEx.
     LUA_PATH_MODULES "/draw.lua",
@@ -982,6 +983,9 @@ void luasrc_init_gameui (void) {
   // The util extension installs its own binary module query while loading.
   HL2SB_InstallBinaryModuleQuery( LGameUI );
 #endif
+
+  extern void HL2SB_InstallMenuLanguageRefresh( lua_State *state );
+  HL2SB_InstallMenuLanguageRefresh( LGameUI );
 
   extern void HL2SB_MenuInstallTimer( lua_State *state );
   HL2SB_MenuInstallTimer( LGameUI );

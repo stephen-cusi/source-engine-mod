@@ -5343,37 +5343,10 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
 
   HL2SB_RegisterConsoleGlobals( L );
 
-  /* HL2SB: GMod's `achievements` table, as a STUB.
-  **
-  ** GMod's achievements library lives in gamemodes/base/gamemode/cl_achievements.lua
-  ** and is not part of what was imported here, so the global was simply absent.
-  ** GMod's stock sent_ball names it in ENT:Use:
-  **     activator:SendLua( "achievements.EatBall()" )
-  **
-  ** NOTE: This stub does NOT fix that call, and nothing here claims it does:
-  ** Entity:SendLua is a no-op in this fork -- it warns once and returns
-  ** (lbaseentity_shared.cpp:2433-2441, "this engine has no client Lua-channel")
-  ** -- so the string is never evaluated on either realm and a missing
-  ** `achievements` table would never have thrown from this entity.  The
-  ** previous comment claimed a console error every time a ball was eaten; that
-  ** was wrong, and so is any "fixes the error path" claim.
-  **
-  ** It is kept because it is harmless and gives GMod scripts/addons that index
-  ** the global directly something to call, exactly as the `sql` stub above does.
-  ** It records nothing: there is no achievement store and no overlay to award
-  ** anything in.  Script may replace the whole table.
-  */
-  if ( luaL_loadstring( L,
-    "achievements = achievements or {}\n"
-    "setmetatable( achievements, { __index = function() return function() end end } )\n" ) == 0 )
-  {
-    lua_pcall( L, 0, 0, 0 );
-  }
-  else
-  {
-    luasrc_LuaWarnMsgF( "[HL2SB] lsrcinit: achievements stub failed to compile: %s\n", lua_tostring( L, -1 ) );
-    lua_pop( L, 1 );
-  }
+#ifdef CLIENT_DLL
+  extern void HL2SB_RegisterAchievements( lua_State *state, bool menu );
+  HL2SB_RegisterAchievements( L, false );
+#endif
 
   // The original Lua bootstrap installs named type reporting over the raw primitive.
 
