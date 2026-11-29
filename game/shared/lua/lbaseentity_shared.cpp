@@ -1124,6 +1124,20 @@ static int CBaseEntity_GetBaseAnimating (lua_State *L) {
   return 1;
 }
 
+static int CBaseEntity_MuzzleFlash (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  if ( CBaseCombatCharacter *pCharacter = pEntity->MyCombatCharacterPointer() )
+    pCharacter->DoMuzzleFlash();
+  return 0;
+}
+
+static int CBaseEntity_SetAnimation (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  if ( CBasePlayer *pPlayer = ToBasePlayer( pEntity ) )
+    pPlayer->SetAnimation( (PLAYER_ANIM)luaL_checkint( L, 2 ) );
+  return 0;
+}
+
 static int CBaseEntity_LookupBone (lua_State *L) {
   CBaseEntity *pEntity = lua_toentity( L, 1 );
   CBaseAnimating *pAnimating = pEntity ? pEntity->GetBaseAnimating() : NULL;
@@ -5124,9 +5138,8 @@ static int CBaseEntity___index (lua_State *L) {
   const char *field = luaL_checkstring(L, 2);
   if (Q_strcmp(field, "m_bAllowPrecache") == 0)
     lua_pushboolean(L, pEntity->m_bAllowPrecache);
-  else if (pEntity->IsWeapon() && Q_strcmp(field, "Owner") == 0) {
-    // Script fields take precedence over the weapon's implicit holder.
-    // Ordinary entities reach the normal field lookup below.
+  else if (Q_strcmp(field, "Owner") == 0) {
+    // Explicit script fields take precedence over the legacy entity owner.
     if ( lua_isrefvalid( L, pEntity->m_nTableReference ) )
     {
       lua_getref( L, pEntity->m_nTableReference );
@@ -7345,6 +7358,8 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetFlexWeight", CBaseEntity_SetFlexWeight},
   {"GetFlexWeight", CBaseEntity_GetFlexWeight},
   {"GetBaseAnimating", CBaseEntity_GetBaseAnimating},
+  {"MuzzleFlash", CBaseEntity_MuzzleFlash},
+  {"SetAnimation", CBaseEntity_SetAnimation},
   {"GetBaseEntity", CBaseEntity_GetBaseEntity},
   {"GetBaseVelocity", CBaseEntity_GetBaseVelocity},
   {"GetCheckUntouch", CBaseEntity_GetCheckUntouch},

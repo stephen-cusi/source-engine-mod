@@ -942,9 +942,8 @@ static int CBaseAnimating___index (lua_State *L) {
     HL2SB_PushNullEntityIndex( L, lua_tostring( L, 2 ) );
     return 1;
   }
-  // Only weapons have an implicit Owner field. Ordinary entities use their
-  // script fields, including nil when no Owner has been assigned.
-  if ( pEntity->IsWeapon() && lua_tostring( L, 2 ) != NULL && Q_stricmp( lua_tostring( L, 2 ), "Owner" ) == 0 )
+  // Explicit script fields take precedence over the legacy entity owner.
+  if ( lua_tostring( L, 2 ) != NULL && Q_strcmp( lua_tostring( L, 2 ), "Owner" ) == 0 )
   {
     if ( lua_isrefvalid( L, pEntity->m_nTableReference ) )
     {
