@@ -1038,6 +1038,11 @@ void NextBotGroundLocomotion::UpdateGroundConstraint( void )
 
 			GetBot()->OnLandOnGround( ground.m_pEnt );
 		}
+		else if ( m_ground.Get() == NULL && ground.m_pEnt == m_nextBot->GetGroundEntity() )
+		{
+			// Preserve ground assigned before locomotion ran so custom physics does not clear it.
+			m_ground = ground.m_pEnt;
+		}
 	}
 	else
 	{
