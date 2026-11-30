@@ -178,6 +178,16 @@ CPropJeep::CPropJeep( void )
 	m_flAmmoCrateCloseTime = 0;
 }
 
+#ifdef HL2SB
+void CPropJeep::ParseMapData( CEntityMapData *pMapData )
+{
+	// Map-placed buggies default to armed. An explicit EnableGun key can
+	// override this, and Spawn checks that the model supports the cannon.
+	m_bHasGun = true;
+	BaseClass::ParseMapData( pMapData );
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------

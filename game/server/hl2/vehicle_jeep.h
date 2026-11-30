@@ -62,6 +62,9 @@ public:
 	}
 
 	// CBaseEntity
+#ifdef HL2SB
+	void			ParseMapData( CEntityMapData *pMapData ) override;
+#endif
 	void			Think(void);
 	void			Precache( void );
 	void			Spawn( void ); 
