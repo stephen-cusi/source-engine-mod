@@ -13,11 +13,29 @@
 #include "npcevent.h"
 
 #ifdef HL2SB
+#include "hl2sb_pickupnotice.h"
 #include "igameevents.h"
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
+
+#ifdef HL2SB
+static void SendAmmoPickupNotice( CBasePlayer *pPlayer, const char *pszAmmoName, int nGiven )
+{
+	if ( !pPlayer || nGiven <= 0 || HL2SB_IsPickupNoticeSuppressed( pPlayer ) )
+		return;
+
+	IGameEvent *event = gameeventmanager->CreateEvent( "item_pickup" );
+	if ( event )
+	{
+		event->SetInt( "userid", pPlayer->GetUserID() );
+		event->SetString( "item", UTIL_VarArgs( "%s_ammo", pszAmmoName ) );
+		event->SetInt( "amount", nGiven );
+		gameeventmanager->FireEvent( event );
+	}
+}
+#endif
 
 //---------------------------------------------------------
 // Applies ammo quantity scale.
@@ -39,19 +57,7 @@ int ITEM_GiveAmmo( CBasePlayer *pPlayer, float flCount, const char *pszAmmoName,
 	int iGave = pPlayer->GiveAmmo( flCount, iAmmoType, bSuppressSound );
 
 #ifdef HL2SB
-	// HL2SB: notify the client HUD of the ammo pickup with the actual amount the
-	// player received (drives the GMod pickup bar).
-	if ( iGave > 0 )
-	{
-		IGameEvent *event = gameeventmanager->CreateEvent( "item_pickup" );
-		if ( event )
-		{
-			event->SetInt( "userid", pPlayer->GetUserID() );
-			event->SetString( "item", UTIL_VarArgs( "%s_ammo", pszAmmoName ) );
-			event->SetInt( "amount", iGave );
-			gameeventmanager->FireEvent( event );
-		}
-	}
+	SendAmmoPickupNotice( pPlayer, pszAmmoName, iGave );
 #endif
 
 	return iGave;
@@ -942,7 +948,11 @@ void CItem_AmmoCrate::HandleAnimEvent( animevent_t *pEvent )
 				}
 			}
 
-			if ( m_hActivator->GiveAmmo( m_nAmmoAmounts[m_nAmmoType], m_nAmmoIndex ) != 0 )
+			const int nGiven = m_hActivator->GiveAmmo( m_nAmmoAmounts[m_nAmmoType], m_nAmmoIndex );
+#ifdef HL2SB
+			SendAmmoPickupNotice( m_hActivator, m_lpzAmmoNames[m_nAmmoType], nGiven );
+#endif
+			if ( nGiven != 0 )
 			{
 				SetBodygroup( 1, false );
 			}
