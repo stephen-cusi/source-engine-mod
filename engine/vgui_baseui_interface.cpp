@@ -52,6 +52,7 @@
 #include "vgui_texturebudgetpanel.h"
 #include "vgui_budgetpanel.h"
 #include "ivideomode.h"
+#include "hl2sb_startup_screen.h"
 #include "sourcevr/isourcevirtualreality.h"
 #include "cl_pluginhelpers.h"
 #include "cl_main.h" // CL_IsHL2Demo()
@@ -573,9 +574,100 @@ bool CEngineVGui::SetVGUIDirectories()
 	return true;
 }
 
+#ifdef CreateFont
+#undef CreateFont
+#endif
+
 //-----------------------------------------------------------------------------
 // Setup the base vgui panels
 //-----------------------------------------------------------------------------
+bool HL2SB_UseStartupScreen()
+{
+	const char *mod = COM_GetModDirectory();
+	return IsPC() && !g_bTextMode &&
+		( !Q_strnicmp( mod, "hl2sb", 5 ) || !Q_stricmp( mod, "hl2box" ) ) &&
+		!CommandLine()->HasParm( "-startuploadingsource" ) &&
+		!CommandLine()->HasParm( "-nostartuploading" ) &&
+		!CommandLine()->HasParm( "-noshaderapi" ) &&
+		!CommandLine()->HasParm( "-debugstartupscreen" );
+}
+
+namespace
+{
+class CHL2SBStartupPanel : public vgui::Panel
+{
+public:
+	explicit CHL2SBStartupPanel( const wchar_t *status )
+		: vgui::Panel( NULL, "HL2SBStartupProgress" ), m_status( status ), m_painted( false )
+	{
+		SetPaintBackgroundEnabled( false );
+		SetPaintBorderEnabled( false );
+		SetMouseInputEnabled( false );
+		SetKeyBoardInputEnabled( false );
+	}
+
+	void Paint() override
+	{
+		m_painted = true;
+		int width, height;
+		GetSize( width, height );
+		const HL2SBStartupLayout layout( width, height );
+		vgui::ISurface *surface = vgui::surface();
+		static vgui::HFont font = surface->CreateFont();
+		static int fontSize = 0;
+		if ( fontSize != layout.statusFontSize )
+		{
+			fontSize = layout.statusFontSize;
+			if ( !surface->SetFontGlyphSet( font, "Tahoma", fontSize, 400, 0, 0,
+				vgui::ISurface::FONTFLAG_ANTIALIAS | vgui::ISurface::FONTFLAG_DROPSHADOW ) )
+			{
+				font = vgui::scheme()->GetIScheme( GetScheme() )->GetFont( "Default", false );
+			}
+		}
+		if ( font == vgui::INVALID_FONT )
+			return;
+		int textWidth, textHeight;
+		surface->GetTextSize( font, m_status, textWidth, textHeight );
+		surface->DrawSetTextFont( font );
+		surface->DrawSetTextColor( 225, 225, 225, 255 );
+		surface->DrawSetTextPos( layout.centerX - textWidth / 2, layout.statusY - textHeight / 2 );
+		surface->DrawPrintText( m_status, wcslen( m_status ) );
+	}
+
+	bool WasPainted() const { return m_painted; }
+
+private:
+	const wchar_t *const m_status;
+	bool m_painted;
+};
+}
+
+void HL2SB_DrawStartupProgress( int percent, const wchar_t *status )
+{
+	if ( !HL2SB_UseStartupScreen() )
+		return;
+
+	int width, height;
+	g_pMaterialSystem->GetBackBufferDimensions( width, height );
+	if ( width <= 0 || height <= 0 )
+		return;
+
+	CHL2SBStartupPanel panel( status );
+	panel.SetBounds( 0, 0, width, height );
+	panel.SetVisible( true );
+	vgui::ipanel()->Solve( panel.GetVPanel() );
+	CMatRenderContextPtr renderContext( g_pMaterialSystem );
+	renderContext->PushRenderTargetAndViewport( NULL, 0, 0, width, height );
+	HL2SB_DrawStartupBackdrop( renderContext, width, height, percent );
+	vgui::surface()->PaintTraverseEx( panel.GetVPanel() );
+	renderContext->PopRenderTargetAndViewport();
+	g_pMaterialSystem->SwapBuffers();
+	if ( panel.WasPainted() )
+		COM_TimestampedLog( "HL2SB startup screen: presented %d%% (%ls)", percent, status );
+	if ( percent == 100 )
+		HL2SB_ReleaseStartupBackdrop();
+}
+
 void CEngineVGui::Init()
 {
 	COM_TimestampedLog( "Loading gameui.dll" );
@@ -646,6 +738,8 @@ void CEngineVGui::Init()
 	// Start the App running
 	vgui::ivgui()->Start();
 	vgui::ivgui()->SetSleep(false);
+
+	HL2SB_DrawStartupProgress( 16, L"Initializing VGUI" );
 
 	// setup base panel for the whole VGUI System
 	// The root panel for everything ( NULL parent makes it a child of the embedded panel )

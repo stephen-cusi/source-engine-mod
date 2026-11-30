@@ -32,6 +32,11 @@ struct InputEvent_t;
 //-----------------------------------------------------------------------------
 extern IMatSystemSurface *g_pMatSystemSurface;
 
+#ifndef SWDS
+bool HL2SB_UseStartupScreen();
+void HL2SB_DrawStartupProgress( int percent, const wchar_t *status );
+#endif
+
 // enumeration of level loading progress bar spots
 enum LevelLoadingProgress_e
 {

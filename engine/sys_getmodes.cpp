@@ -44,6 +44,8 @@ typedef void *HDC;
 #include "jpeglib/jpeglib.h"
 #include <setjmp.h>
 #include "vgui/ISurface.h"
+#include "vgui_baseui_interface.h"
+#include "hl2sb_startup_screen.h"
 #include "vgui_controls/Controls.h"
 #include "gl_shader.h"
 #include "sys_dll.h"
@@ -854,10 +856,143 @@ void CVideoMode_Common::DrawStartupVideo()
 //-----------------------------------------------------------------------------
 // Purpose: Renders the startup graphic into the HWND
 //-----------------------------------------------------------------------------
+#ifndef SWDS
+namespace
+{
+	const int STARTUP_ATLAS_SIZE = 256;
+	const int STARTUP_MARK_SIZE = 248;
+	IMaterial *s_pStartupMaterial;
+	ITexture *s_pStartupAtlas;
+
+	bool IsStartupMarkSample( float x, float y )
+	{
+		const float radiusSquared = x * x + y * y;
+		if ( radiusSquared >= 0.389f * 0.389f && radiusSquared <= 0.5f * 0.5f )
+			return true;
+
+		// The two crosses use equal-width arms rotated 45 degrees.
+		const float dx = fabsf( x ) - 0.161f;
+		const float u = fabsf( dx + y ) * 0.70710678f;
+		const float v = fabsf( dx - y ) * 0.70710678f;
+		return ( u <= 0.140f && v <= 0.056f ) || ( u <= 0.056f && v <= 0.140f );
+	}
+
+	void CreateStartupBackdrop()
+	{
+		CUtlVector<byte> rgba;
+		rgba.SetCount( STARTUP_ATLAS_SIZE * STARTUP_ATLAS_SIZE * 4 );
+		V_memset( rgba.Base(), 0, rgba.Count() );
+		for ( int y = 0; y < STARTUP_MARK_SIZE; ++y )
+		{
+			for ( int x = 0; x < STARTUP_MARK_SIZE; ++x )
+			{
+				int coverage = 0;
+				for ( int sampleY = 0; sampleY < 2; ++sampleY )
+					for ( int sampleX = 0; sampleX < 2; ++sampleX )
+						coverage += IsStartupMarkSample(
+							( x + 0.25f + 0.5f * sampleX ) / STARTUP_MARK_SIZE - 0.5f,
+							( y + 0.25f + 0.5f * sampleY ) / STARTUP_MARK_SIZE - 0.5f );
+				byte *pixel = &rgba[( y * STARTUP_ATLAS_SIZE + x ) * 4];
+				pixel[0] = pixel[1] = pixel[2] = 185;
+				pixel[3] = coverage * 255 / 4;
+			}
+		}
+
+		// Solid palette samples sit below the logo in the same texture.
+		const byte colors[][4] = { { 50, 95, 142, 255 }, { 152, 159, 171, 255 }, { 32, 145, 40, 255 } };
+		for ( int index = 0; index < ARRAYSIZE( colors ); ++index )
+			V_memcpy( &rgba[( 252 * STARTUP_ATLAS_SIZE + 4 + index ) * 4], colors[index], 4 );
+
+		const char *textureName = "__hl2sb_startup_splash";
+		s_pStartupAtlas = g_pMaterialSystem->CreateNamedTextureFromBitsEx( textureName, TEXTURE_GROUP_OTHER,
+			STARTUP_ATLAS_SIZE, STARTUP_ATLAS_SIZE, 1, IMAGE_FORMAT_RGBA8888, rgba.Count(), rgba.Base(),
+			TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_NOMIP | TEXTUREFLAGS_NOLOD | TEXTUREFLAGS_EIGHTBITALPHA );
+		if ( !s_pStartupAtlas )
+			return;
+		s_pStartupAtlas->AddRef();
+
+		KeyValues *settings = new KeyValues( "UnlitGeneric" );
+		settings->SetString( "$basetexture", textureName );
+		settings->SetInt( "$translucent", 1 );
+		settings->SetInt( "$ignorez", 1 );
+		settings->SetInt( "$nofog", 1 );
+		settings->SetInt( "$nocull", 1 );
+		settings->SetInt( "$no_fullbright", 1 );
+		settings->SetInt( "$gammacolorread", 1 );
+		settings->SetInt( "$linearwrite", 1 );
+		s_pStartupMaterial = g_pMaterialSystem->CreateMaterial( "__hl2sb_startup_plate", settings );
+	}
+
+	void DrawStartupColorRect( int x, int y, int width, int height, int colorIndex )
+	{
+		const int sample = 4 + colorIndex;
+		DrawScreenSpaceRectangle( s_pStartupMaterial, x, y, width, height, sample, 252, sample, 252,
+			STARTUP_ATLAS_SIZE, STARTUP_ATLAS_SIZE );
+	}
+}
+
+void HL2SB_DrawStartupBackdrop( IMatRenderContext *renderContext, int width, int height, int percent )
+{
+	if ( !s_pStartupMaterial && !s_pStartupAtlas )
+		CreateStartupBackdrop();
+
+	renderContext->DepthRange( 0, 1 );
+	renderContext->SetToneMappingScaleLinear( Vector( 1, 1, 1 ) );
+	renderContext->ClearColor3ub( 50, 95, 142 );
+	renderContext->ClearBuffers( true, true, true );
+	if ( IsErrorMaterial( s_pStartupMaterial ) )
+		return;
+
+	const HL2SBStartupLayout layout( width, height );
+	const int barLeft = layout.centerX - layout.barWidth / 2;
+	DrawStartupColorRect( 0, 0, width, height, 0 );
+	DrawScreenSpaceRectangle( s_pStartupMaterial, layout.centerX - layout.markSize / 2,
+		layout.markTop, layout.markSize, layout.markSize, 0, 0, STARTUP_MARK_SIZE - 1, STARTUP_MARK_SIZE - 1,
+		STARTUP_ATLAS_SIZE, STARTUP_ATLAS_SIZE );
+	DrawStartupColorRect( barLeft, layout.barTop, layout.barWidth, layout.barHeight, 1 );
+	DrawStartupColorRect( barLeft + layout.barInset, layout.barTop + layout.barInset,
+		( layout.barWidth - 2 * layout.barInset ) * percent / 100, layout.barHeight - 2 * layout.barInset, 2 );
+}
+
+void HL2SB_ReleaseStartupBackdrop()
+{
+	if ( s_pStartupMaterial )
+	{
+		s_pStartupMaterial->Release();
+		s_pStartupMaterial = NULL;
+	}
+	if ( s_pStartupAtlas )
+	{
+		s_pStartupAtlas->Release();
+		s_pStartupAtlas = NULL;
+	}
+}
+#endif
+
 void CVideoMode_Common::DrawStartupGraphic()
 {
     if ( IsX360() )
         return;
+
+#ifndef SWDS
+	if ( HL2SB_UseStartupScreen() )
+	{
+		CMatRenderContextPtr renderContext( g_pMaterialSystem );
+		const int width = GetModeStereoWidth();
+		const int height = GetModeStereoHeight();
+		renderContext->Viewport( 0, 0, width, height );
+		for ( int buffer = 0; buffer < 2; ++buffer )
+		{
+			HL2SB_DrawStartupBackdrop( renderContext, width, height, 5 );
+			g_pMaterialSystem->SwapBuffers();
+		}
+#ifdef DX_TO_GL_ABSTRACTION
+		g_pMaterialSystem->DoStartupShaderPreloading();
+#endif
+		COM_TimestampedLog( "HL2SB startup screen: first frame" );
+		return;
+	}
+#endif
 
 	char debugstartup = CommandLine()->FindParm("-debugstartupscreen");
 

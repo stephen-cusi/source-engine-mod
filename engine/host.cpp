@@ -4571,8 +4571,10 @@ void Host_Init( bool bDedicated )
 
 		TRACEINIT( TextMessageInit(), TextMessageShutdown() );
 
+		HL2SB_DrawStartupProgress( 22, L"Initializing HUD" );
 		TRACEINIT( ClientDLL_Init(), ClientDLL_Shutdown() );
 
+		HL2SB_DrawStartupProgress( 55, L"Initializing renderer" );
 		TRACEINIT( SCR_Init(), SCR_Shutdown() );
 
 		TRACEINIT( R_Init(), R_Shutdown() ); 
@@ -4599,6 +4601,8 @@ void Host_Init( bool bDedicated )
 	}
 
 #ifndef SWDS
+	if ( !bDedicated )
+		HL2SB_DrawStartupProgress( 73, L"Loading configuration and audio" );
 	Host_ReadConfiguration();
 	TRACEINIT( S_Init(), S_Shutdown() );
 #endif
@@ -4695,6 +4699,7 @@ void Host_Init( bool bDedicated )
 	{
 		if ( !MapReslistGenerator().IsEnabled() )
 		{
+			HL2SB_DrawStartupProgress( 88, L"Preparing sound cache" );
 			// only build caches if we aren't' generating reslists (you need reslists to make the caches)
 			extern void CheckCacheBuild();
 			CheckCacheBuild();
@@ -4702,7 +4707,15 @@ void Host_Init( bool bDedicated )
 	}
 #endif
 
+#ifndef SWDS
+	if ( !bDedicated )
+		HL2SB_DrawStartupProgress( 96, L"Finishing startup" );
+#endif
 	Host_PostInit();
+#ifndef SWDS
+	if ( !bDedicated )
+		HL2SB_DrawStartupProgress( 100, L"Ready" );
+#endif
 	EndLoadingUpdates( );
 	CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
 	pRenderContext->SetNonInteractiveTempFullscreenBuffer( NULL, MATERIAL_NON_INTERACTIVE_MODE_STARTUP );
