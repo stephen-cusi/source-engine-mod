@@ -384,7 +384,11 @@ void CWeaponAR2::FireNPCPrimaryAttack(CBaseCombatCharacter *pOperator, bool bUse
 		vecShootDir = npc->GetActualShootTrajectory(vecShootOrigin);
 	}
 
+#ifdef HL2SB
+	WeaponSound( SINGLE_NPC );
+#else
 	WeaponSoundRealtime(SINGLE_NPC);
+#endif
 
 	CSoundEnt::InsertSound(SOUND_COMBAT | SOUND_CONTEXT_GUNFIRE, pOperator->GetAbsOrigin(), SOUNDENT_VOLUME_MACHINEGUN, 0.2, pOperator, SOUNDENT_CHANNEL_WEAPON, pOperator->GetEnemy());
 

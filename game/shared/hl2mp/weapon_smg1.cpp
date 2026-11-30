@@ -212,7 +212,11 @@ CWeaponSMG1::CWeaponSMG1()
 void CWeaponSMG1::FireNPCPrimaryAttack(CBaseCombatCharacter *pOperator, Vector &vecShootOrigin, Vector &vecShootDir)
 {
 	// FIXME: use the returned number of bullets to account for >10hz firerate
+#ifdef HL2SB
+	WeaponSound( SINGLE_NPC );
+#else
 	WeaponSoundRealtime(SINGLE_NPC);
+#endif
 
 	CSoundEnt::InsertSound(SOUND_COMBAT | SOUND_CONTEXT_GUNFIRE, pOperator->GetAbsOrigin(), SOUNDENT_VOLUME_MACHINEGUN, 0.2, pOperator, SOUNDENT_CHANNEL_WEAPON, pOperator->GetEnemy());
 	pOperator->FireBullets(1, vecShootOrigin, vecShootDir, VECTOR_CONE_PRECALCULATED,
