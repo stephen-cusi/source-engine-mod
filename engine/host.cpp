@@ -4813,6 +4813,9 @@ bool Host_Changelevel( bool loadfromsavedgame, const char *mapname, const char *
 #endif
 
 #ifndef SWDS
+	// Reuse the server loading screen for local single-player map changes.
+	if ( !sv.IsDedicated() && !sv.IsMultiplayer() )
+		EngineVGui()->EnabledProgressBarForNextLoad();
 	SCR_BeginLoadingPlaque();
 
 	// stop sounds (especially looping!)

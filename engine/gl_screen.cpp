@@ -231,7 +231,7 @@ void SCR_UpdateScreen( void )
 
 	if ( scr_disabled_for_loading )
 	{
-		if ( !Host_IsSinglePlayerGame() )
+		if ( !Host_IsSinglePlayerGame() || HL2SB_IsMapLoadingBrowserActive() )
 		{
 			V_RenderVGuiOnly();
 		}

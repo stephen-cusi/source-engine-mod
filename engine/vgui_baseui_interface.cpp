@@ -1219,6 +1219,11 @@ void HL2SB_SetMapLoadingServerDetails( const char *name, const char *map, int ma
 	g_nMapLoadingMaxPlayers = maxPlayers;
 }
 
+bool HL2SB_IsMapLoadingBrowserActive()
+{
+	return g_pMapLoadingBrowser != NULL;
+}
+
 bool CEngineVGui::HideGameUI()
 {
 	if ( m_bNotAllowedToHideGameUI )

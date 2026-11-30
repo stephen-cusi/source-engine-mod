@@ -9,6 +9,7 @@
 #define VGUI_BASEUI_INTERFACE_H
 
 void HL2SB_SetMapLoadingServerDetails( const char *name, const char *map, int maxPlayers );
+bool HL2SB_IsMapLoadingBrowserActive();
 
 #ifdef _WIN32
 #pragma once
