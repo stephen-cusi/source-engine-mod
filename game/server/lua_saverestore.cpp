@@ -1,0 +1,389 @@
+#include "cbase.h"
+#include "lua_saverestore.h"
+#include "isaverestore.h"
+#include "saverestoretypes.h"
+#include "luamanager.h"
+#include "lbaseentity_shared.h"
+#include "basescripted.h"
+#include "mathlib/lvector.h"
+
+#include "tier0/memdbgon.h"
+
+namespace
+{
+	const int MAX_LUA_SAVE_BLOCK_DEPTH = 64;
+	const unsigned LUA_ENTITY_TABLE_TAG = 0x4253544c;
+
+	struct LuaSave
+	{
+		ISave *stream;
+		int depth;
+		int blockStart[MAX_LUA_SAVE_BLOCK_DEPTH];
+	};
+
+	struct LuaRestore
+	{
+		IRestore *stream;
+		int depth;
+		int end;
+		int blockEnd[MAX_LUA_SAVE_BLOCK_DEPTH];
+	};
+
+	LuaSave &CheckSave( lua_State *state )
+	{
+		LuaSave *context = static_cast<LuaSave *>( luaL_checkudata( state, 1, "ISave" ) );
+		if ( !context->stream )
+			luaL_error( state, "ISave is valid only during its save callback" );
+		return *context;
+	}
+
+	LuaRestore &CheckRestore( lua_State *state, int bytes = 0 )
+	{
+		LuaRestore *context = static_cast<LuaRestore *>( luaL_checkudata( state, 1, "IRestore" ) );
+		if ( !context->stream )
+			luaL_error( state, "IRestore is valid only during its restore callback" );
+		const int end = context->depth > 0 ? context->blockEnd[context->depth - 1] : context->end;
+		if ( bytes > end - context->stream->GetReadPos() )
+			luaL_error( state, "IRestore tried to read past the end of a save block" );
+		return *context;
+	}
+
+	int SaveStartBlock( lua_State *state )
+	{
+		LuaSave &context = CheckSave( state );
+		if ( context.depth == MAX_LUA_SAVE_BLOCK_DEPTH )
+			return luaL_error( state, "ISave blocks are nested too deeply" );
+		context.stream->StartBlock( luaL_checkstring( state, 2 ) );
+		context.blockStart[context.depth++] = context.stream->GetWritePos();
+		return 0;
+	}
+
+	int SaveEndBlock( lua_State *state )
+	{
+		LuaSave &context = CheckSave( state );
+		if ( context.depth == 0 )
+			return luaL_error( state, "ISave has no open block" );
+		if ( context.stream->GetWritePos() - context.blockStart[context.depth - 1] > 0xffff )
+			return luaL_error( state, "ISave block is too large" );
+		context.stream->EndBlock();
+		--context.depth;
+		return 0;
+	}
+
+	int SaveInt( lua_State *state )
+	{
+		const int value = static_cast<int>( luaL_checkinteger( state, 2 ) );
+		CheckSave( state ).stream->WriteInt( &value );
+		return 0;
+	}
+
+	int SaveFloat( lua_State *state )
+	{
+		const float value = static_cast<float>( luaL_checknumber( state, 2 ) );
+		CheckSave( state ).stream->WriteFloat( &value );
+		return 0;
+	}
+
+	int SaveBool( lua_State *state )
+	{
+		const bool value = lua_toboolean( state, 2 ) != 0;
+		CheckSave( state ).stream->WriteBool( &value );
+		return 0;
+	}
+
+	int SaveString( lua_State *state )
+	{
+		const char *value = luaL_checkstring( state, 2 );
+		CheckSave( state ).stream->WriteString( value );
+		return 0;
+	}
+
+	int SaveEntity( lua_State *state )
+	{
+		CBaseEntity *entity = lua_toentity( state, 2 );
+		CheckSave( state ).stream->WriteEntityPtr( &entity );
+		return 0;
+	}
+
+	int SaveVector( lua_State *state )
+	{
+		CheckSave( state ).stream->WriteVector( luaL_checkvector( state, 2 ) );
+		return 0;
+	}
+
+	int SaveAngle( lua_State *state )
+	{
+		const QAngle &angle = luaL_checkangle( state, 2 );
+		CheckSave( state ).stream->WriteVector( Vector( angle.x, angle.y, angle.z ) );
+		return 0;
+	}
+
+	int RestoreStartBlock( lua_State *state )
+	{
+		LuaRestore &context = CheckRestore( state, sizeof( SaveRestoreRecordHeader_t ) );
+		if ( context.depth == MAX_LUA_SAVE_BLOCK_DEPTH )
+			return luaL_error( state, "IRestore blocks are nested too deeply" );
+		SaveRestoreRecordHeader_t header;
+		context.stream->ReadHeader( &header );
+		CheckRestore( state, header.size );
+		context.blockEnd[context.depth++] = context.stream->GetReadPos() + header.size;
+		lua_pushstring( state, context.stream->StringFromHeaderSymbol( header.symbol ) );
+		return 1;
+	}
+
+	int RestoreEndBlock( lua_State *state )
+	{
+		LuaRestore &context = CheckRestore( state );
+		if ( context.depth == 0 )
+			return luaL_error( state, "IRestore has no open block" );
+		context.stream->SetReadPos( context.blockEnd[--context.depth] );
+		return 0;
+	}
+
+	int RestoreInt( lua_State *state )
+	{
+		lua_pushinteger( state, CheckRestore( state, sizeof( int ) ).stream->ReadInt() );
+		return 1;
+	}
+
+	int RestoreFloat( lua_State *state )
+	{
+		float value = 0;
+		CheckRestore( state, sizeof( value ) ).stream->ReadFloat( &value );
+		lua_pushnumber( state, value );
+		return 1;
+	}
+
+	int RestoreBool( lua_State *state )
+	{
+		char value = 0;
+		CheckRestore( state, sizeof( value ) ).stream->ReadData( &value, sizeof( value ), sizeof( value ) );
+		lua_pushboolean( state, value != 0 );
+		return 1;
+	}
+
+	int RestoreString( lua_State *state )
+	{
+		LuaRestore &context = CheckRestore( state, 1 );
+		const int end = context.depth > 0 ? context.blockEnd[context.depth - 1] : context.end;
+		CSaveRestoreData *data = static_cast<CSaveRestoreData *>( context.stream->GetGameSaveRestoreInfo() );
+		const char *begin = data->AccessCurPos();
+		const char *terminator = static_cast<const char *>( memchr( begin, '\0', end - data->GetCurPos() ) );
+		if ( !terminator )
+			return luaL_error( state, "IRestore string has no terminator in this block" );
+		lua_pushlstring( state, begin, terminator - begin );
+		context.stream->SetReadPos( data->GetCurPos() + static_cast<int>( terminator - begin ) + 1 );
+		return 1;
+	}
+
+	int RestoreEntity( lua_State *state )
+	{
+		CBaseEntity *entity = NULL;
+		CheckRestore( state, sizeof( int ) ).stream->ReadEntityPtr( &entity );
+		lua_pushentity( state, entity );
+		return 1;
+	}
+
+	int RestoreVector( lua_State *state )
+	{
+		Vector value;
+		CheckRestore( state, sizeof( value ) ).stream->ReadVector( &value, 1, sizeof( value ) );
+		lua_pushvector( state, value );
+		return 1;
+	}
+
+	int RestoreAngle( lua_State *state )
+	{
+		Vector value;
+		CheckRestore( state, sizeof( value ) ).stream->ReadVector( &value, 1, sizeof( value ) );
+		lua_pushangle( state, QAngle( value.x, value.y, value.z ) );
+		return 1;
+	}
+
+	bool PushSaveRestoreFunction( const char *name )
+	{
+		if ( !L || !lua_checkstack( L, 8 ) )
+			return false;
+		lua_getglobal( L, "saverestore" );
+		if ( lua_istable( L, -1 ) )
+		{
+			lua_getfield( L, -1, name );
+			lua_remove( L, -2 );
+			if ( lua_isfunction( L, -1 ) )
+				return true;
+		}
+		lua_pop( L, 1 );
+		return false;
+	}
+
+	void RunSaveRestoreFunction( const char *name )
+	{
+		if ( PushSaveRestoreFunction( name ) )
+			luasrc_pcall( L, 0, 0, 0 );
+	}
+
+	bool SaveLuaData( const char *function, ISave &stream, CBaseEntity *entity = NULL )
+	{
+		if ( !PushSaveRestoreFunction( function ) )
+			return false;
+
+		LuaSave *context = static_cast<LuaSave *>( lua_newuserdata( L, sizeof( LuaSave ) ) );
+		context->stream = &stream;
+		context->depth = 0;
+		luaL_getmetatable( L, "ISave" );
+		lua_setmetatable( L, -2 );
+		lua_insert( L, -2 );
+		const int retained = lua_gettop( L ) - 1;
+		if ( entity )
+			lua_pushentity( L, entity );
+		lua_pushvalue( L, retained );
+		const bool ok = luasrc_pcall( L, entity ? 2 : 1, 0, 0 ) == 0 && context->depth == 0;
+		while ( context->depth > 0 )
+		{
+			stream.EndBlock();
+			--context->depth;
+		}
+		context->stream = NULL;
+		lua_pop( L, 1 );
+		return ok;
+	}
+
+	bool RestoreLuaData( const char *function, IRestore &stream, int end, CBaseEntity *entity = NULL )
+	{
+		if ( !PushSaveRestoreFunction( function ) )
+			return false;
+
+		LuaRestore *context = static_cast<LuaRestore *>( lua_newuserdata( L, sizeof( LuaRestore ) ) );
+		context->stream = &stream;
+		context->depth = 0;
+		context->end = end;
+		luaL_getmetatable( L, "IRestore" );
+		lua_setmetatable( L, -2 );
+		lua_insert( L, -2 );
+		const int retained = lua_gettop( L ) - 1;
+		if ( entity )
+			lua_pushentity( L, entity );
+		lua_pushvalue( L, retained );
+		const bool ok = luasrc_pcall( L, entity ? 2 : 1, 0, 0 ) == 0 && context->depth == 0;
+		context->stream = NULL;
+		lua_pop( L, 1 );
+		return ok;
+	}
+
+	void RegisterStream( lua_State *state, const char *name, const luaL_Reg *methods )
+	{
+		luaL_newmetatable( state, name );
+		luaL_register( state, NULL, methods );
+		lua_pushvalue( state, -1 );
+		lua_setfield( state, -2, "__index" );
+		lua_pushstring( state, name );
+		lua_setfield( state, -2, "__type" );
+		lua_pop( state, 1 );
+	}
+
+	class CLuaSaveRestoreBlockHandler : public CDefSaveRestoreBlockHandler
+	{
+	public:
+		const char *GetBlockName() OVERRIDE { return "HL2SBLua"; }
+
+		void PreSave( CSaveRestoreData * ) OVERRIDE { RunSaveRestoreFunction( "PreSave" ); }
+		void PreRestore() OVERRIDE { RunSaveRestoreFunction( "PreRestore" ); }
+
+		void Save( ISave *save ) OVERRIDE
+		{
+			int length = 0;
+			const int header = save->GetWritePos();
+			save->WriteInt( &length );
+			const int begin = save->GetWritePos();
+			const bool saved = SaveLuaData( "SaveGlobal", *save );
+			if ( !saved )
+				save->SetWritePos( begin );
+			save->StartBlock( "EndGlobal" );
+			save->EndBlock();
+			const int end = save->GetWritePos();
+			length = end - begin;
+			save->SetWritePos( header );
+			save->WriteInt( &length );
+			save->SetWritePos( end );
+
+			if ( saved )
+			{
+				BEGIN_LUA_CALL_HOOK( "Saved" );
+				END_LUA_CALL_HOOK( 0, 0 );
+			}
+		}
+
+		void Restore( IRestore *restore, bool createPlayers ) OVERRIDE
+		{
+			// The incoming level supplies campaign globals. Its destination's old
+			// map state must not replace those globals on a return visit.
+			if ( gpGlobals->eLoadType == MapLoad_Transition && createPlayers )
+				return;
+			CSaveRestoreData *data = static_cast<CSaveRestoreData *>( restore->GetGameSaveRestoreInfo() );
+			if ( data->BytesAvailable() < static_cast<int>( sizeof( int ) ) )
+				return;
+			const int length = restore->ReadInt();
+			if ( length < static_cast<int>( sizeof( SaveRestoreRecordHeader_t ) ) || length > data->BytesAvailable() )
+				return;
+			const int end = restore->GetReadPos() + length;
+			if ( !RestoreLuaData( "LoadGlobal", *restore, end ) )
+				return;
+
+			BEGIN_LUA_CALL_HOOK( "Restored" );
+			END_LUA_CALL_HOOK( 0, 0 );
+		}
+	};
+}
+
+int luaopen_SaveRestore( lua_State *state )
+{
+	static const luaL_Reg saveMethods[] = {
+		{ "StartBlock", SaveStartBlock }, { "EndBlock", SaveEndBlock }, { "WriteInt", SaveInt },
+		{ "WriteFloat", SaveFloat }, { "WriteBool", SaveBool }, { "WriteString", SaveString },
+		{ "WriteEntity", SaveEntity }, { "WriteVector", SaveVector }, { "WriteAngle", SaveAngle },
+		{ NULL, NULL }
+	};
+	static const luaL_Reg restoreMethods[] = {
+		{ "StartBlock", RestoreStartBlock }, { "EndBlock", RestoreEndBlock }, { "ReadInt", RestoreInt },
+		{ "ReadFloat", RestoreFloat }, { "ReadBool", RestoreBool }, { "ReadString", RestoreString },
+		{ "ReadEntity", RestoreEntity }, { "ReadVector", RestoreVector }, { "ReadAngle", RestoreAngle },
+		{ NULL, NULL }
+	};
+	RegisterStream( state, "ISave", saveMethods );
+	RegisterStream( state, "IRestore", restoreMethods );
+	return 0;
+}
+
+ISaveRestoreBlockHandler *HL2SB_GetLuaSaveRestoreBlockHandler()
+{
+	static CLuaSaveRestoreBlockHandler handler;
+	return &handler;
+}
+
+void HL2SB_SaveLuaEntity( CBaseEntity *entity, ISave &save )
+{
+	if ( !L || entity->m_nTableReference < 0 || !lua_isrefvalid( L, entity->m_nTableReference ) )
+		return;
+
+	const int begin = save.GetWritePos();
+	save.WriteInt( &LUA_ENTITY_TABLE_TAG );
+	if ( !SaveLuaData( "SaveEntity", save, entity ) )
+		save.SetWritePos( begin );
+}
+
+void HL2SB_RestoreLuaEntity( CBaseEntity *entity, IRestore &restore, int entityEnd )
+{
+	const int begin = restore.GetReadPos();
+	CSaveRestoreData *data = static_cast<CSaveRestoreData *>( restore.GetGameSaveRestoreInfo() );
+	if ( entityEnd > data->SizeBuffer() || entityEnd - begin < static_cast<int>( sizeof( LUA_ENTITY_TABLE_TAG ) ) )
+		return;
+	if ( static_cast<unsigned>( restore.ReadInt() ) != LUA_ENTITY_TABLE_TAG )
+	{
+		restore.SetReadPos( begin );
+		return;
+	}
+
+	if ( CBaseScripted *scripted = dynamic_cast<CBaseScripted *>( entity ) )
+		scripted->BindAfterRestore();
+	RestoreLuaData( "LoadEntity", restore, entityEnd, entity );
+}

@@ -48,7 +48,7 @@ public:
 	// ENT:Initialize -- that is the ents.Create path (GMod runs Initialize at
 	// Spawn, after the script has set a model).  The Spawn path keeps the
 	// default true.
-	void	InitScriptedEntity( bool bCallInitialize = true );
+	void	InitScriptedEntity( bool bCallInitialize = true, bool bRestoring = false );
 
 	void	StartTouch( CBaseEntity *pOther );
 	void	Touch( CBaseEntity *pOther ); 
@@ -85,6 +85,10 @@ public:
 	virtual void VPhysicsUpdate( IPhysicsObject *pPhysics );
 
 #ifndef CLIENT_DLL
+	int Save( ISave &save ) OVERRIDE;
+	void BindAfterRestore();
+	void OnRestore() OVERRIDE;
+
 	// HL2SB GMod compat: ENT:PhysicsCollide( data, physObj ) -- the callback
 	// weapon_nyangun's bomb entity explodes from.
 	virtual void	VPhysicsCollision( int index, gamevcollisionevent_t *pEvent );

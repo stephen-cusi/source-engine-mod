@@ -191,6 +191,7 @@ public:
 	bool	AllowDamage( CBaseEntity *pVictim, const CTakeDamageInfo &info );
 
 	void	PlayerSpawn( CBasePlayer *pPlayer );
+	void	PlayerSpawn( CBasePlayer *pPlayer, bool bTransition );
 	void	PlayerThink( CBasePlayer *pPlayer );
 	bool	FPlayerCanRespawn( CBasePlayer *pPlayer );
 	float	FlPlayerSpawnTime( CBasePlayer *pPlayer );

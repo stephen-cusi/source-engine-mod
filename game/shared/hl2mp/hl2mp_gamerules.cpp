@@ -534,6 +534,11 @@ void CHL2MPRules::PlayerThink( CBasePlayer *pPlayer )
 
 void CHL2MPRules::PlayerSpawn( CBasePlayer *pPlayer )
 {
+	PlayerSpawn( pPlayer, false );
+}
+
+void CHL2MPRules::PlayerSpawn( CBasePlayer *pPlayer, bool bTransition )
+{
 	// Spawn loadouts are inventory initialization, not world pickups. Restore
 	// the caller's notice preference even when Lua handles the spawn early.
 	struct SpawnPickupNotices
@@ -553,11 +558,13 @@ void CHL2MPRules::PlayerSpawn( CBasePlayer *pPlayer )
 
 	BEGIN_LUA_CALL_HOOK( "PlayerSpawn" );
 		lua_pushplayer( L, pPlayer );
-	END_LUA_CALL_HOOK( 1, 1 );
+		lua_pushboolean( L, bTransition );
+	END_LUA_CALL_HOOK( 2, 1 );
 
 	RETURN_LUA_NONE();
 
-	BaseClass::PlayerSpawn( pPlayer );
+	if ( !bTransition )
+		BaseClass::PlayerSpawn( pPlayer );
 }
 
 bool CHL2MPRules::FPlayerCanRespawn( CBasePlayer *pPlayer )

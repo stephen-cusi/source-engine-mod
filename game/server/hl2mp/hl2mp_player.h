@@ -57,6 +57,9 @@ public:
 
 	virtual void Precache( void );
 	virtual void Spawn( void );
+#ifdef HL2SB
+	void OnRestore() OVERRIDE;
+#endif
 	virtual void PostThink( void );
 	const QAngle &GetRenderAngles();
 	virtual void PreThink( void );

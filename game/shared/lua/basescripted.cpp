@@ -314,7 +314,7 @@ static int HL2SB_EntityTableIsValid (lua_State *L)
 	return 1;
 }
 
-void CBaseScripted::InitScriptedEntity( bool bCallInitialize )
+void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 {
 #if defined ( LUA_SDK )
 #if 0
@@ -329,7 +329,8 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize )
 #ifdef CLIENT_DLL
 	SetNextClientThink( gpGlobals->curtime );
 #endif
-	SetNextThink( gpGlobals->curtime );
+	if ( !bRestoring )
+		SetNextThink( gpGlobals->curtime );
 
 	SetTouch( &CBaseScripted::Touch );
 #ifndef CLIENT_DLL
@@ -469,7 +470,7 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize )
 	// Apply type defaults once, before script setup. A later Spawn must retain
 	// explicit state configured between ents.Create and Spawn, including hands
 	// attached to a viewmodel by the original Player:SetupHands.
-	if ( lua_istable( L, -1 ) && !bSeeded )
+	if ( !bRestoring && lua_istable( L, -1 ) && !bSeeded )
 	{
 		luasrc_PushScriptField( L, -1, "Type" );
 		const bool hasType = lua_type( L, -1 ) == LUA_TSTRING;
@@ -560,6 +561,61 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize )
 	}
 #endif
 }
+
+#ifndef CLIENT_DLL
+int CBaseScripted::Save( ISave &save )
+{
+	// These dispatchers belong to the Lua binding, which is rebuilt on
+	// restore. Keep them out of the datamap stream so old saves still load.
+	const auto think = m_pfnThink;
+	const auto touch = m_pfnTouch;
+	const auto use = m_pfnUse;
+	if ( think == static_cast<decltype( m_pfnThink )>( &CBaseScripted::Think ) )
+		m_pfnThink = NULL;
+	if ( touch == static_cast<decltype( m_pfnTouch )>( &CBaseScripted::Touch ) )
+		m_pfnTouch = NULL;
+	if ( use == static_cast<decltype( m_pfnUse )>( &CBaseScripted::UseHandler ) )
+		m_pfnUse = NULL;
+
+	const int result = BaseClass::Save( save );
+	m_pfnThink = think;
+	m_pfnTouch = touch;
+	m_pfnUse = use;
+	return result;
+}
+
+void CBaseScripted::BindAfterRestore()
+{
+#ifdef LUA_SDK
+	if ( L && ( m_nTableReference < 0 || !lua_isrefvalid( L, m_nTableReference ) ) )
+		InitScriptedEntity( false, true );
+#endif
+}
+
+void CBaseScripted::OnRestore()
+{
+	BaseClass::OnRestore();
+
+#ifdef LUA_SDK
+	if ( !L )
+		return;
+
+	// The previous Lua realm was destroyed. Rebind the class while retaining
+	// the movement, collision and think state restored by the engine.
+	BindAfterRestore();
+
+	// gmod_hands registers its viewmodel hook in Initialize, once per realm.
+	if ( FClassnameIs( this, "gmod_hands" ) )
+	{
+		BEGIN_LUA_CALL_ENTITY_METHOD( "Initialize" );
+		END_LUA_CALL_ENTITY_METHOD( 0, 0 );
+	}
+
+	BEGIN_LUA_CALL_ENTITY_METHOD( "OnRestore" );
+	END_LUA_CALL_ENTITY_METHOD( 0, 0 );
+#endif
+}
+#endif
 
 #ifdef CLIENT_DLL
 //-----------------------------------------------------------------------------

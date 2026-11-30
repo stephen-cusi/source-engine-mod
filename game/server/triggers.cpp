@@ -1502,7 +1502,7 @@ void CChangeLevel::InputChangeLevel( inputdata_t &inputdata )
 #ifdef HL2SB
 	else
 	{
-		CBasePlayer *pPlayer = inputdata.pActivator->IsPlayer() ? (CBasePlayer *)inputdata.pActivator : NULL;
+		CBasePlayer *pPlayer = ToBasePlayer( inputdata.pActivator );
 		if ( pPlayer && ( !pPlayer->IsAlive() || pPlayer->GetBonusChallenge() > 0 ) )
 			return;
 	}
@@ -1589,9 +1589,6 @@ void CChangeLevel::WarnAboutActiveLead( void )
 
 void CChangeLevel::ChangeLevelNow( CBaseEntity *pActivator )
 {
-	CBaseEntity	*pLandmark;
-	levellist_t	levels[16];
-
 	Assert(!FStrEq(m_szMapName, ""));
 
 	// Some people are firing these multiple times in a frame, disable
@@ -1601,43 +1598,44 @@ void CChangeLevel::ChangeLevelNow( CBaseEntity *pActivator )
 	m_bTouched = true;
 
 #ifdef HL2SB
-	CBasePlayer *pPlayer = (pActivator && pActivator->IsPlayer()) ? ToBasePlayer( pActivator ) : UTIL_GetLocalPlayer();
-	if( !pPlayer )
+	CBasePlayer *pPlayer = ToBasePlayer( pActivator );
+	if ( !pPlayer && gpGlobals->maxClients == 1 )
+		pPlayer = UTIL_GetLocalPlayer();
+	if ( !pPlayer && gpGlobals->maxClients == 1 )
 		return;
 
-	// This object will get removed in the call to engine->ChangeLevel, copy the params into "safe" memory
-	Q_strncpy(st_szNextMap, m_szMapName, sizeof(st_szNextMap));
-	engine->ChangeLevel( st_szNextMap, NULL );	
+	const bool bHasLandmark = m_szLandmarkName[0] != '\0';
+	// The landmark save/restore path is available only in single player.
+	const bool bUseLandmark = gpGlobals->maxClients == 1 && bHasLandmark;
 #else
 	CBaseEntity *pPlayer = (pActivator && pActivator->IsPlayer()) ? pActivator : UTIL_GetLocalPlayer();
+	const bool bHasLandmark = true;
+	const bool bUseLandmark = true;
 #endif
 
-	int transitionState = InTransitionVolume(pPlayer, m_szLandmarkName);
-	if ( transitionState == TRANSITION_VOLUME_SCREENED_OUT )
+	if ( bHasLandmark )
 	{
-		DevMsg( 2, "Player isn't in the transition volume %s, aborting\n", m_szLandmarkName );
-		return;
-	}
-
-	// look for a landmark entity		
-	pLandmark = FindLandmark( m_szLandmarkName );
-
-	if ( !pLandmark )
-		return;
-
-	// no transition volumes, check PVS of landmark
-	if ( transitionState == TRANSITION_VOLUME_NOT_FOUND )
-	{
-		byte pvs[MAX_MAP_CLUSTERS/8];
-		int clusterIndex = engine->GetClusterForOrigin( pLandmark->GetAbsOrigin() );
-		engine->GetPVSForCluster( clusterIndex, sizeof(pvs), pvs );
-		if ( pPlayer )
+		const int transitionState = pPlayer ? InTransitionVolume( pPlayer, m_szLandmarkName ) : TRANSITION_VOLUME_NOT_FOUND;
+		if ( transitionState == TRANSITION_VOLUME_SCREENED_OUT )
 		{
+			DevMsg( 2, "Player isn't in the transition volume %s, aborting\n", m_szLandmarkName );
+			return;
+		}
+
+		CBaseEntity *pLandmark = FindLandmark( m_szLandmarkName );
+		if ( !pLandmark )
+			return;
+
+		// Without a transition volume the player must still be in the landmark's PVS.
+		if ( pPlayer && transitionState == TRANSITION_VOLUME_NOT_FOUND )
+		{
+			byte pvs[MAX_MAP_CLUSTERS/8];
+			int clusterIndex = engine->GetClusterForOrigin( pLandmark->GetAbsOrigin() );
+			engine->GetPVSForCluster( clusterIndex, sizeof( pvs ), pvs );
 			Vector vecSurroundMins, vecSurroundMaxs;
 			pPlayer->CollisionProp()->WorldSpaceSurroundingBounds( &vecSurroundMins, &vecSurroundMaxs );
 			bool playerInPVS = engine->CheckBoxInPVS( vecSurroundMins, vecSurroundMaxs, pvs, sizeof( pvs ) );
 
-			//Assert( playerInPVS );
 			if ( !playerInPVS )
 			{
 				Warning( "Player isn't in the landmark's (%s) PVS, aborting\n", m_szLandmarkName );
@@ -1661,10 +1659,8 @@ void CChangeLevel::ChangeLevelNow( CBaseEntity *pActivator )
 
 	m_OnChangeLevel.FireOutput(pActivator, this);
 
-	NotifyEntitiesOutOfTransition();
-
-
-////	Msg( "Level touches %d levels\n", ChangeList( levels, 16 ) );
+	if ( bHasLandmark )
+		NotifyEntitiesOutOfTransition();
 	if ( g_debug_transitions.GetInt() )
 	{
 		Msg( "CHANGE LEVEL: %s %s\n", st_szNextMap, st_szNextSpot );
@@ -1673,7 +1669,7 @@ void CChangeLevel::ChangeLevelNow( CBaseEntity *pActivator )
 	// If we're debugging, don't actually change level
 	if ( g_debug_transitions.GetInt() == 0 )
 	{
-		engine->ChangeLevel( st_szNextMap, st_szNextSpot );
+		engine->ChangeLevel( st_szNextMap, bUseLandmark ? st_szNextSpot : NULL );
 	}
 	else
 	{

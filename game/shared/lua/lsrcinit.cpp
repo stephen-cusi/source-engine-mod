@@ -37,6 +37,9 @@ extern CSteamGameServerAPIContext *steamgameserverapicontext;
 // a Vector-declared variable, a 0..255 Color otherwise) and the vector/color
 // accessors it and sent_ball need.
 #include "luamanager.h"
+#ifndef CLIENT_DLL
+#include "lua_saverestore.h"
+#endif
 
 // First Person Body reads this setting in its shadow update.
 static ConVar cl_drawownshadow("cl_drawownshadow", "0", FCVAR_ARCHIVE, "Render the local player's shadow");
@@ -861,6 +864,9 @@ static const luaL_Reg luasrclibs[] = {
   // Commit, LastError -- is Lua in lua/includes/util/sql.lua, which
   // includes/init.lua loads right after util.lua, so this must open first.
   {"sql", luaopen_Sql},
+#ifndef CLIENT_DLL
+  {"SaveRestore", luaopen_SaveRestore},
+#endif
   // HL2SB: ported from Experiment: Source.  `Entities` is merged onto the same
   // global table as the Team Sandbox era `ents` (Create/GetByIndex).
   {LUA_ENTITIESLIBNAME, luaopen_Entities},

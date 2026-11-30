@@ -108,7 +108,14 @@ void ClientActive( edict_t *pEdict, bool bLoadGame )
 
 	CHL2MP_Player *pPlayer = ToHL2MPPlayer( CBaseEntity::Instance( pEdict ) );
 #ifdef HL2SB
-	if( pPlayer )
+	if ( !pPlayer )
+		return;
+
+	// The save/restore path already placed the player and restored the loadout.
+	// A normal Spawn would run the sandbox spawn and loadout hooks again.
+	if ( bLoadGame )
+		pPlayer->InitialSpawn();
+	else
 		FinishClientPutInServer( pPlayer );
 #else
 	FinishClientPutInServer( pPlayer );

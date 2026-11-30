@@ -191,7 +191,55 @@ BEGIN_DATADESC( CHL2MP_Player )
 	DEFINE_FIELD( m_flAmmoStartCharge, FIELD_FLOAT ),
 	DEFINE_FIELD( m_flPlayAftershock, FIELD_FLOAT ),
 	DEFINE_FIELD( m_flNextAmmoBurn, FIELD_FLOAT ),
+#ifdef HL2SB
+	DEFINE_FIELD( m_hHands, FIELD_EHANDLE ),
+#endif
 END_DATADESC()
+
+#ifdef HL2SB
+void CHL2MP_Player::OnRestore()
+{
+	BaseClass::OnRestore();
+
+#ifdef LUA_SDK
+	if ( !L )
+		return;
+
+	// Older saves did not save the player's handle and could contain a second
+	// pair from the spawn that used to run after restore.
+	for ( CBaseEntity *pHands = NULL; ( pHands = gEntList.FindEntityByClassname( pHands, "gmod_hands" ) ) != NULL; )
+	{
+		if ( pHands->GetOwnerEntity() != this || m_hHands.Get() == pHands )
+			continue;
+		if ( !m_hHands.Get() )
+			m_hHands = pHands;
+		else
+			UTIL_Remove( pHands );
+	}
+
+	// Notify Lua of a campaign transition without running the native respawn
+	// path. Sandbox then skips its loadout and can reattach the tracked hands.
+	if ( gpGlobals->eLoadType == MapLoad_Transition && HL2MPRules() )
+		HL2MPRules()->PlayerSpawn( this, true );
+
+	if ( IsAlive() && !m_hHands.Get() && GetViewModel( 0, false ) )
+	{
+		lua_pushplayer( L, this );
+		lua_getfield( L, -1, "SetupHands" );
+		if ( lua_isfunction( L, -1 ) )
+		{
+			lua_pushvalue( L, -2 );
+			luasrc_pcall( L, 1, 0, 0 );
+		}
+		else
+		{
+			lua_pop( L, 1 );
+		}
+		lua_pop( L, 1 );
+	}
+#endif
+}
+#endif
 
 // HL2SB (2026-09-27): the hardcoded per-team random model lists
 // (g_ppszRandomCitizenModels / g_ppszRandomCombineModels) are gone.  The player

@@ -17,6 +17,9 @@
 #include "mathlib/mathlib.h"
 #include "engine/IEngineSound.h"
 #include "saverestoretypes.h"
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+#include "lua_saverestore.h"
+#endif
 #include "saverestore_utlvector.h"
 #include "model_types.h"
 #include "igamesystem.h"
@@ -2373,7 +2376,7 @@ public:
 private:
 	friend int CreateEntityTransitionList( CSaveRestoreData *pSaveData, int levelMask );
 	bool SaveInitEntities( CSaveRestoreData *pSaveData );	
-	bool DoRestoreEntity( CBaseEntity *pEntity, IRestore *pRestore );
+	bool DoRestoreEntity( CBaseEntity *pEntity, IRestore *pRestore, int saveBytes );
 	Vector ModelSpaceLandmark( int modelIndex );
 	int RestoreEntity( CBaseEntity *pEntity, IRestore *pRestore, entitytable_t *pEntInfo );
 
@@ -2492,6 +2495,9 @@ void CEntitySaveRestoreBlockHandler::Save( ISave *pSave )
 
 			pSaveData->SetCurrentEntityContext( pEnt );
 			pEnt->Save( *pSave );
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+			HL2SB_SaveLuaEntity( pEnt, *pSave );
+#endif
 			pSaveData->SetCurrentEntityContext( NULL );
 
 			pEntInfo->size = pSave->GetWritePos() - pEntInfo->location;	// Size of entity block is data size written to block
@@ -2872,7 +2878,7 @@ CBaseEntity *CEntitySaveRestoreBlockHandler::FindGlobalEntity( string_t classnam
 
 //---------------------------------
 
-bool CEntitySaveRestoreBlockHandler::DoRestoreEntity( CBaseEntity *pEntity, IRestore *pRestore )
+bool CEntitySaveRestoreBlockHandler::DoRestoreEntity( CBaseEntity *pEntity, IRestore *pRestore, int saveBytes )
 {
 	MDLCACHE_CRITICAL_SECTION();
 
@@ -2880,6 +2886,10 @@ bool CEntitySaveRestoreBlockHandler::DoRestoreEntity( CBaseEntity *pEntity, IRes
 	
 	hEntity = pEntity;
 
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	const CSaveRestoreData *data = static_cast<const CSaveRestoreData *>( pRestore->GetGameSaveRestoreInfo() );
+	const int entityEnd = saveBytes > 0 && saveBytes <= data->BytesAvailable() ? pRestore->GetReadPos() + saveBytes : 0;
+#endif
 	pRestore->GetGameSaveRestoreInfo()->SetCurrentEntityContext( pEntity );
 	pEntity->Restore( *pRestore );
 	pRestore->GetGameSaveRestoreInfo()->SetCurrentEntityContext( NULL );
@@ -2893,6 +2903,10 @@ bool CEntitySaveRestoreBlockHandler::DoRestoreEntity( CBaseEntity *pEntity, IRes
 	{
 		pEntity->Precache( );
 	}
+#ifdef LUA_SDK
+	if ( hEntity.Get() )
+		HL2SB_RestoreLuaEntity( pEntity, *pRestore, entityEnd );
+#endif
 #endif
 
 	// Above calls may have resulted in self destruction
@@ -2916,7 +2930,7 @@ Vector CEntitySaveRestoreBlockHandler::ModelSpaceLandmark( int modelIndex )
 
 int CEntitySaveRestoreBlockHandler::RestoreEntity( CBaseEntity *pEntity, IRestore *pRestore, entitytable_t *pEntInfo )
 {
-	if ( !DoRestoreEntity( pEntity, pRestore ) )
+	if ( !DoRestoreEntity( pEntity, pRestore, pEntInfo->size ) )
 		return 0;
 
 #if !defined( CLIENT_DLL )		
@@ -3001,7 +3015,7 @@ int CEntitySaveRestoreBlockHandler::RestoreGlobalEntity( CBaseEntity *pEntity, C
 		return 0;
 	}
 	
-	if ( !DoRestoreEntity( pEntity, &restoreHelper ) )
+	if ( !DoRestoreEntity( pEntity, &restoreHelper, pEntInfo->size ) )
 	{
 		pEntity = NULL;
 	}

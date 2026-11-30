@@ -133,6 +133,7 @@ extern ConVar tf_mm_servermode;
 
 #ifdef LUA_SDK
 #include "luamanager.h"
+#include "lua_saverestore.h"
 #include "luacachefile.h"
 #include "mountaddons.h"
 #include "hl2sb_gma.h"
@@ -753,6 +754,9 @@ bool CServerGameDLL::DLLInit( CreateInterfaceFn appSystemFactory,
 	g_pGameSaveRestoreBlockSet->AddBlockHandler( GetCommentarySaveRestoreBlockHandler() );
 	g_pGameSaveRestoreBlockSet->AddBlockHandler( GetEventQueueSaveRestoreBlockHandler() );
 	g_pGameSaveRestoreBlockSet->AddBlockHandler( GetAchievementSaveRestoreBlockHandler() );
+#ifdef LUA_SDK
+	g_pGameSaveRestoreBlockSet->AddBlockHandler( HL2SB_GetLuaSaveRestoreBlockHandler() );
+#endif
 
 	// The string system must init first + shutdown last
 	IGameSystem::Add( GameStringSystem() );
@@ -837,6 +841,9 @@ void CServerGameDLL::DLLShutdown( void )
 	// Due to dependencies, these are not autogamesystems
 	ModelSoundsCacheShutdown();
 
+#ifdef LUA_SDK
+	g_pGameSaveRestoreBlockSet->RemoveBlockHandler( HL2SB_GetLuaSaveRestoreBlockHandler() );
+#endif
 	g_pGameSaveRestoreBlockSet->RemoveBlockHandler( GetAchievementSaveRestoreBlockHandler() );
 	g_pGameSaveRestoreBlockSet->RemoveBlockHandler( GetCommentarySaveRestoreBlockHandler() );
 	g_pGameSaveRestoreBlockSet->RemoveBlockHandler( GetEventQueueSaveRestoreBlockHandler() );
@@ -1929,6 +1936,10 @@ int	CServerGameDLL::CreateEntityTransitionList( CSaveRestoreData *s, int a)
 		g_pGameSaveRestoreBlockSet->CallBlockHandlerRestore( GetPhysSaveRestoreBlockHandler(), base, &restoreHelper, false );
 		g_pGameSaveRestoreBlockSet->CallBlockHandlerRestore( GetAISaveRestoreBlockHandler(), base, &restoreHelper, false );
 	}
+#ifdef LUA_SDK
+	if ( a & FENTTABLE_PLAYER )
+		g_pGameSaveRestoreBlockSet->CallBlockHandlerRestore( HL2SB_GetLuaSaveRestoreBlockHandler(), base, &restoreHelper, false );
+#endif
 
 	GetPhysSaveRestoreBlockHandler()->PostRestore();
 	GetAISaveRestoreBlockHandler()->PostRestore();
