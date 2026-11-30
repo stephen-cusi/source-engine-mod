@@ -1759,6 +1759,13 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 	// client, every tracer branch swallowed, and only the first shot's bounce
 	// arriving (before the prediction suppress kicked in).
 	bDoServerEffects = false;
+#ifdef HL2SB
+	// The player shot message has a 6-bit shooter index and retraces against
+	// a different client collision filter. Send the helicopter's actual
+	// server trace so its index cannot alias to a player and their muzzle.
+	if ( ClassMatches( "npc_helicopter" ) )
+		bDoServerEffects = true;
+#endif
 #endif
 
 #if defined( GAME_DLL )

@@ -408,6 +408,13 @@ public:
 
 	virtual void SetTransmit( CCheckTransmitInfo *pInfo, bool bAlways );
 	virtual const char *GetTracerType( void );
+#ifdef HL2SB
+	int GetTracerAttachment() override
+	{
+		// Attachment 1 is the gun pivot. FireGun starts the trace at the muzzle.
+		return m_nGunTipAttachment > 0 ? m_nGunTipAttachment : TRACER_DONT_USE_ATTACHMENT;
+	}
+#endif
 
 	virtual void DoImpactEffect( trace_t &tr, int nDamageType );
 	virtual void DoMuzzleFlash( void );
