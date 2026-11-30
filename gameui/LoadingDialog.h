@@ -62,6 +62,7 @@ private:
 	float	m_flLastSecondaryProgressUpdateTime;
 	float	m_flSecondaryProgressStartTime;
 	bool	m_bShowingVACInfo;
+	bool	m_bUsingGModLayout;
 	bool	m_bCenter;
 	bool	m_bConsoleStyle;
 	float	m_flProgressFraction;	

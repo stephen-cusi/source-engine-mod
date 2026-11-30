@@ -1719,6 +1719,10 @@ void CCreateMultiplayerGameDialog::CreateGame()
 	);
 
 	engine->ClientCmd_Unrestricted(szMapCommand);
+
+	// Retire the picker before the queued map command takes over the popup layer.
+	SetFadeEffectDisableOverride( true );
+	Close();
 }
 
 //-----------------------------------------------------------------------------

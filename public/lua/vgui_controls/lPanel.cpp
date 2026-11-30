@@ -56,6 +56,7 @@
 #include "../../../game/client/lua/servo/servo_backend.h"
 #include "../../../game/client/lua/servo/servo_ime_menu.h"
 #include "html_backend_abi.h"
+#include "hl2sb_menu_lifecycle.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -3599,6 +3600,178 @@ public:
     BaseClass::OpenURL(target.c_str(), NULL);
   }
 };
+
+#if defined(_WIN32)
+namespace
+{
+// This view has no registered JavaScript functions or RunLua handler. Its
+// stock page only receives data from the loading session.
+class CHL2SBMapLoadingHTML : public CHL2SBLuaHTML
+{
+public:
+  explicit CHL2SBMapLoadingHTML(lua_State *state)
+    : CHL2SBLuaHTML(NULL, "HL2SBMapLoadingBrowser", state)
+  {
+    MakePopup(false, false);
+    SetMouseInputEnabled(false);
+    SetKeyBoardInputEnabled(false);
+    SetVisible(false);
+    FitScreen();
+  }
+
+  void Update(const HL2SBMapLoadingDetails &details, const char *status)
+  {
+    const char *mapName = details.mapName && details.mapName[0] ? details.mapName : "";
+    if (m_mapName != mapName && *mapName) {
+      m_mapName = mapName;
+      m_details = "if(window.GameDetails)GameDetails(";
+      AppendString(m_details, details.serverName);
+      m_details += ',';
+      AppendString(m_details, details.serverURL);
+      m_details += ',';
+      AppendString(m_details, mapName);
+      char players[32];
+      Q_snprintf(players, sizeof(players), ",%d,", details.maxPlayers);
+      m_details += players;
+      AppendString(m_details, details.steamID);
+      m_details += ',';
+      AppendString(m_details, details.gameMode);
+      char volume[24];
+      Q_snprintf(volume, sizeof(volume), ",%.2f,", details.volume);
+      m_details += volume;
+      AppendString(m_details, details.language);
+      m_details += ',';
+      const char *mode = details.gameMode ? details.gameMode : "";
+      AppendString(m_details, !Q_stricmp(mode, "sandbox") ? "Sandbox" : mode);
+      m_details += ");";
+    }
+    if (status && m_status != status) {
+      m_status = status;
+      const bool downloading = !Q_strncmp(status, "Downloading ", 12);
+      m_progress = downloading ? "if(window.DownloadingFile)DownloadingFile(" :
+                                 "if(window.SetStatusChanged)SetStatusChanged(";
+      AppendString(m_progress, downloading ? status + 12 : status);
+      m_progress += ");";
+    }
+    if (m_filesTotal != details.filesTotal || m_filesNeeded != details.filesNeeded) {
+      m_filesTotal = details.filesTotal;
+      m_filesNeeded = details.filesNeeded;
+      char files[160];
+      m_downloads.clear();
+      if (m_filesNeeded >= 0) {
+        Q_snprintf(files, sizeof(files), "if(window.SetFilesNeeded)SetFilesNeeded(%d);", m_filesNeeded);
+        m_downloads += files;
+      }
+      if (m_filesTotal >= 0) {
+        Q_snprintf(files, sizeof(files), "if(window.SetFilesTotal)SetFilesTotal(%d);", m_filesTotal);
+        m_downloads += files;
+      }
+    }
+  }
+
+  void OnThink() override
+  {
+    FitScreen();
+    CHL2SBLuaHTML::OnThink();
+    if (!m_loading) {
+      Send(m_details);
+      Send(m_downloads);
+      Send(m_progress);
+    }
+  }
+
+  void Paint() override
+  {
+    // The stock loading wrapper paints this solid background while DHTML
+    // prepares its first frame and underneath a transparent document.
+    int width, height;
+    GetSize(width, height);
+    surface()->DrawSetColor(30, 30, 30, 255);
+    surface()->DrawFilledRect(0, 0, width, height);
+    if (!m_loading && m_servoTexture)
+      CHL2SBLuaHTML::Paint();
+  }
+
+private:
+  static void AppendString(std::string &script, const char *value)
+  {
+    static const char hex[] = "0123456789abcdef";
+    script += '"';
+    for (const unsigned char *p = reinterpret_cast<const unsigned char *>(value); p && *p; ++p) {
+      if (*p < 32 || *p == '"' || *p == '\\') {
+        script += "\\x";
+        script += hex[*p >> 4];
+        script += hex[*p & 15];
+      } else {
+        script += static_cast<char>(*p);
+      }
+    }
+    script += '"';
+  }
+
+  void FitScreen()
+  {
+    int width, height;
+    surface()->GetScreenSize(width, height);
+    SetBounds(0, 0, width, height);
+  }
+
+  void Send(std::string &script)
+  {
+    if (!script.empty()) {
+      RunJavascript(script.c_str());
+      script.clear();
+    }
+  }
+
+  std::string m_mapName, m_status, m_details, m_progress, m_downloads;
+  int m_filesTotal = -1;
+  int m_filesNeeded = -1;
+};
+
+DHANDLE<CHL2SBMapLoadingHTML> s_mapLoadingHTML;
+}
+#endif
+
+vgui::VPANEL HL2SB_CreateMapLoadingBrowser(lua_State *state)
+{
+#if defined(_WIN32)
+  if (!state || !HL2SB_UseCEF() || !filesystem->FileExists("html/loading.html", "GAME") ||
+      !HL2SB_InitializeCEF())
+    return 0;
+  CHL2SBMapLoadingHTML *panel = new CHL2SBMapLoadingHTML(state);
+  if (!panel->m_cef) {
+    delete panel;
+    return 0;
+  }
+  s_mapLoadingHTML = panel;
+  panel->LoadURL("asset://garrysmod/html/loading.html");
+  return panel->GetVPanel();
+#else
+  return 0;
+#endif
+}
+
+void HL2SB_UpdateMapLoadingBrowser(const HL2SBMapLoadingDetails &details, const char *status)
+{
+#if defined(_WIN32)
+  if (s_mapLoadingHTML.Get())
+    s_mapLoadingHTML->Update(details, status);
+#endif
+}
+
+void HL2SB_DestroyMapLoadingBrowser()
+{
+#if defined(_WIN32)
+  CHL2SBMapLoadingHTML *panel = s_mapLoadingHTML.Get();
+  s_mapLoadingHTML = NULL;
+  if (panel) {
+    panel->SetVisible(false);
+    panel->SetParent(static_cast<Panel *>(NULL));
+    panel->MarkForDeletion();
+  }
+#endif
+}
 
 void HL2SB_HTMLBackendShutdown()
 {

@@ -322,6 +322,7 @@ bool CClientState::ProcessServerInfo( SVC_ServerInfo *msg )
 		Disconnect( "CBaseClientState::ProcessServerInfo failed", true );
 		return false;
 	}
+	HL2SB_SetMapLoadingServerDetails( msg->m_szHostName, msg->m_szMapName, msg->m_nMaxClients );
 #ifndef _XBOX
 	if ( demoplayer->IsPlayingBack() )
 	{

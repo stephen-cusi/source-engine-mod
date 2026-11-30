@@ -9,6 +9,7 @@
 #include "LoadingDialog.h"
 #include "EngineInterface.h"
 #include "IGameUIFuncs.h"
+#include "filesystem.h"
 
 #include <vgui/IInput.h>
 #include <vgui/ISurface.h>
@@ -31,6 +32,12 @@
 
 using namespace vgui;
 
+static bool IsHL2SBLoadingDialog()
+{
+	const char *gameName = ModInfo().GetGameName();
+	return !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" );
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Constructor
 //-----------------------------------------------------------------------------
@@ -47,8 +54,8 @@ CLoadingDialog::CLoadingDialog( vgui::Panel *parent ) : Frame(parent, "LoadingDi
 		SetTitle( "#GameUI_Loading", true );
 	}
 
-	// center the loading dialog, unless we have another dialog to show in the background
-	m_bCenter = !GameUI().HasLoadingBackgroundDialog();
+	// Sandbox keeps the progress panel in the corner even without a browser background.
+	m_bCenter = !IsHL2SBLoadingDialog() && !GameUI().HasLoadingBackgroundDialog();
 
 	m_bShowingSecondaryProgress = false;
 	m_flSecondaryProgress = 0.0f;
@@ -162,6 +169,7 @@ void CLoadingDialog::PaintBackground()
 void CLoadingDialog::SetupControlSettings( bool bForceShowProgressText )
 {
 	m_bShowingVACInfo = false;
+	m_bUsingGModLayout = false;
 
 	if ( GameUI().IsConsoleUI() )
 	{
@@ -170,7 +178,24 @@ void CLoadingDialog::SetupControlSettings( bool bForceShowProgressText )
 		return;
 	}
 
-	if ( ModInfo().IsSinglePlayerOnly() && !bForceShowProgressText )
+	const char *gmodSettings = "resource/LoadingDialogGMod.res";
+	if ( IsHL2SBLoadingDialog() )
+	{
+		if ( g_pFullFileSystem->FileExists( gmodSettings ) )
+		{
+			LoadControlSettings( gmodSettings );
+		}
+		else
+		{
+			// Match the mounted layout on packages which omit the loose resource.
+			SetSize( 400, 75 );
+			m_pInfoLabel->SetBounds( 12, 4, 376, 32 );
+			m_pProgress->SetBounds( 10, 41, 304, 24 );
+			m_pCancelButton->SetBounds( 324, 41, 66, 24 );
+		}
+		m_bUsingGModLayout = true;
+	}
+	else if ( ModInfo().IsSinglePlayerOnly() && !bForceShowProgressText )
 	{
 		LoadControlSettings("Resource/LoadingDialogNoBannerSingle.res");
 	}
@@ -192,7 +217,19 @@ void CLoadingDialog::Open()
 {
 	if ( !m_bConsoleStyle )
 	{
-		SetTitle( "#GameUI_Loading", true );
+		if ( m_bUsingGModLayout && m_bCenter )
+		{
+			// A new connection may replace a failure dialog before it is dismissed.
+			SetupControlSettings( false );
+			m_bShowingSecondaryProgress = false;
+			m_pProgress2->SetVisible( false );
+		}
+		m_bCenter = !IsHL2SBLoadingDialog() && !GameUI().HasLoadingBackgroundDialog();
+		if ( m_bUsingGModLayout )
+			SetTitleBarVisible( false );
+		else
+			SetTitle( "#GameUI_Loading", true );
+		InvalidateLayout();
 	}
 
 	HideOtherDialogs( true );
@@ -201,7 +238,7 @@ void CLoadingDialog::Open()
 	if ( !m_bConsoleStyle )
 	{
 		m_pProgress->SetVisible( true );
-		if ( !ModInfo().IsSinglePlayerOnly() )
+		if ( m_bUsingGModLayout || !ModInfo().IsSinglePlayerOnly() )
 		{
 			m_pInfoLabel->SetVisible( true );
 		}
@@ -224,6 +261,13 @@ void CLoadingDialog::SetupControlSettingsForErrorDisplay( const char *settingsFi
 	}
 
 	m_bCenter = true;
+	if ( m_bUsingGModLayout )
+	{
+		SetTitleBarVisible( true );
+		SetMenuButtonVisible( false );
+		SetMinimizeButtonVisible( false );
+		SetMaximizeButtonVisible( false );
+	}
 	SetTitle("#GameUI_Disconnected", true);
 	m_pInfoLabel->SetText("");
 	LoadControlSettings( settingsFile );
@@ -250,9 +294,11 @@ void CLoadingDialog::HideOtherDialogs( bool bHide )
 		{
 			// if we have a loading background dialog, hide any other dialogs by moving the full-screen background dialog to the
 			// front, then moving ourselves in front of it
+			vgui::surface()->RestrictPaintToSinglePanel( NULL );
+			vgui::input()->SetAppModalSurface( GetVPanel() );
 			GameUI().ShowLoadingBackgroundDialog();
 			vgui::ipanel()->MoveToFront( GetVPanel() );
-			vgui::input()->SetAppModalSurface( GetVPanel() );
+			vgui::surface()->MovePopupToFront( GetVPanel() );
 		}
 		else
 		{
@@ -527,7 +573,7 @@ bool CLoadingDialog::SetProgressPoint( float fraction )
 		return IsX360();
 	}
 
-	if ( !m_bShowingVACInfo && gameuifuncs->IsConnectedToVACSecureServer() )
+	if ( !m_bUsingGModLayout && !m_bShowingVACInfo && gameuifuncs->IsConnectedToVACSecureServer() )
 	{
 		SetupControlSettings( false );
 	}
@@ -595,6 +641,10 @@ void CLoadingDialog::SetSecondaryProgressText(const char *statusText)
 //-----------------------------------------------------------------------------
 void CLoadingDialog::OnClose()
 {
+	// The progress overlay and its background leave in the same frame.
+	if ( GameUI().HasLoadingBackgroundDialog() || ( m_bUsingGModLayout && !m_bCenter ) )
+		SetFadeEffectDisableOverride( true );
+
 	// remove any rendering restrictions
 	HideOtherDialogs( false );
 

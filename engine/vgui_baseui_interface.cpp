@@ -40,6 +40,8 @@
 #include "icolorcorrectiontools.h"
 #include "tier0/icommandline.h"
 #include "client.h"
+#include "download.h"
+#include "networkstringtabledefs.h"
 #include "server.h"
 #include "sys.h" // Sys_GetRegKeyValue()
 #include "vgui_drawtreepanel.h"
@@ -1191,6 +1193,32 @@ void VGui_CloseMenuTransientDialogs()
 		lifecycle->CloseTransientDialogs();
 }
 
+namespace
+{
+IHL2SBMapLoadingBrowser *g_pMapLoadingBrowser = NULL;
+char g_szMapLoadingServer[256];
+char g_szMapLoadingMap[128];
+int g_nMapLoadingMaxPlayers = 0;
+
+void VGui_StopMapLoadingBrowser()
+{
+	if ( !g_pMapLoadingBrowser )
+		return;
+	staticGameUIFuncs->SetLoadingBackgroundDialog( NULL );
+	g_pMapLoadingBrowser->Stop();
+	g_pMapLoadingBrowser = NULL;
+}
+}
+
+void HL2SB_SetMapLoadingServerDetails( const char *name, const char *map, int maxPlayers )
+{
+	if ( !g_pMapLoadingBrowser )
+		return;
+	Q_strncpy( g_szMapLoadingServer, name, sizeof( g_szMapLoadingServer ) );
+	Q_strncpy( g_szMapLoadingMap, map, sizeof( g_szMapLoadingMap ) );
+	g_nMapLoadingMaxPlayers = maxPlayers;
+}
+
 bool CEngineVGui::HideGameUI()
 {
 	if ( m_bNotAllowedToHideGameUI )
@@ -1325,9 +1353,13 @@ LoadingProgressDescription_t g_ListenServerLoadingProgressDescriptions[] =
 	{ PROGRESS_PROCESSSERVERINFO,			75,		0,		NULL },
 	{ PROGRESS_PROCESSSTRINGTABLE,			77,		12,		NULL },	// 16
 	{ PROGRESS_SIGNONNEW,					84,		0,		NULL },
+	{ PROGRESS_CLIENTLOADMAP,				84,		0,		"Loading the map..." },
+	{ PROGRESS_SERVERCACHE,					85,		0,		"Loading server cache content..." },
 	{ PROGRESS_SENDCLIENTINFO,				88,		0,		NULL },
 	{ PROGRESS_SENDSIGNONDATA,				91,		0,		"#LoadingProgress_SignonDataLocal" },
 	{ PROGRESS_SIGNONSPAWN,					94,		0,		NULL },
+	{ PROGRESS_CLIENTLUA_STARTUP,			95,		0,		"Starting Lua..." },
+	{ PROGRESS_CLIENTLUA_STARTED,			96,		0,		"Lua Started!" },
 	{ PROGRESS_FULLYCONNECTED,				97,		0,		NULL },
 	{ PROGRESS_READYTOPLAY,					99,		0,		NULL },
 	{ PROGRESS_HIGHESTITEM,					100,	0,		NULL },
@@ -1344,9 +1376,13 @@ LoadingProgressDescription_t g_RemoteConnectLoadingProgressDescriptions[] =
 	{ PROGRESS_PROCESSSTRINGTABLE,			25,		11,		NULL },
 	{ PROGRESS_LOADWORLDMODEL,				45,		7,		"#LoadingProgress_LoadMap" },
 	{ PROGRESS_SIGNONNEW,					75,		0,		NULL },
+	{ PROGRESS_CLIENTLOADMAP,				79,		0,		"Loading the map..." },
+	{ PROGRESS_SERVERCACHE,					80,		0,		"Loading server cache content..." },
 	{ PROGRESS_SENDCLIENTINFO,				80,		0,		"#LoadingProgress_SendClientInfo" },
 	{ PROGRESS_SENDSIGNONDATA,				85,		0,		"#LoadingProgress_SignonData" },
 	{ PROGRESS_SIGNONSPAWN,					90,		0,		NULL },
+	{ PROGRESS_CLIENTLUA_STARTUP,			95,		0,		"Starting Lua..." },
+	{ PROGRESS_CLIENTLUA_STARTED,			96,		0,		"Lua Started!" },
 	{ PROGRESS_FULLYCONNECTED,				95,		0,		NULL },
 	{ PROGRESS_READYTOPLAY,					99,		0,		NULL },
 	{ PROGRESS_HIGHESTITEM,					100,	0,		NULL },
@@ -1401,7 +1437,26 @@ void CEngineVGui::OnLevelLoadingStarted()
 
 	// we've starting loading a level/connecting to a server
 	VGui_CloseMenuTransientDialogs();
-	SetLuaDownloadStatus( false );
+	SetLuaDownloadStatus( false, false );
+	VGui_StopMapLoadingBrowser();
+	g_szMapLoadingServer[0] = g_szMapLoadingMap[0] = '\0';
+	g_nMapLoadingMaxPlayers = 0;
+	if ( m_bShowProgressDialog )
+	{
+		CreateInterfaceFn factory = ClientDLL_GetFactory();
+		g_pMapLoadingBrowser = factory ? static_cast<IHL2SBMapLoadingBrowser *>(
+			factory( HL2SB_MAP_LOADING_BROWSER_VERSION, NULL ) ) : NULL;
+		if ( g_pMapLoadingBrowser )
+		{
+			static_assert( sizeof( decltype( g_pMapLoadingBrowser->Start() ) ) == sizeof( void * ),
+				"The map loading browser must return a pointer-sized VGUI handle" );
+			const vgui::VPANEL panel = g_pMapLoadingBrowser->Start();
+			if ( panel )
+				staticGameUIFuncs->SetLoadingBackgroundDialog( panel );
+			else
+				g_pMapLoadingBrowser = NULL;
+		}
+	}
 	staticGameUIFuncs->OnLevelLoadingStarted( m_bShowProgressDialog );
 	m_flLoadingProgress = 0.0f;
 	m_szLoadingStatus[0] = '\0';
@@ -1440,8 +1495,11 @@ void CEngineVGui::OnLevelLoadingFinished()
 	if (!staticGameUIFuncs)
 		return;
 
-	SetLuaDownloadStatus( false );
+	SetLuaDownloadStatus( false, false );
+	if ( gfExtendedError )
+		VGui_StopMapLoadingBrowser();
 	staticGameUIFuncs->OnLevelLoadingFinished( gfExtendedError, gszDisconnectReason, gszExtendedDisconnectReason );
+	VGui_StopMapLoadingBrowser();
 	m_eLastProgressPoint = PROGRESS_NONE;
 
 	// clear any error message
@@ -1519,7 +1577,8 @@ void CEngineVGui::ShowErrorMessage()
 	if (!staticGameUIFuncs || !gfExtendedError)
 		return;
 
-	SetLuaDownloadStatus( false );
+	SetLuaDownloadStatus( false, false );
+	VGui_StopMapLoadingBrowser();
 	staticGameUIFuncs->OnLevelLoadingFinished( gfExtendedError, gszDisconnectReason, gszExtendedDisconnectReason );
 	m_eLastProgressPoint = PROGRESS_NONE;
 
@@ -1572,6 +1631,8 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 
 	// calculate partial progress
 	float flPerc = desc.nPercent / 100.0f;
+	if ( progress == PROGRESS_FULLYCONNECTED && m_eLastProgressPoint == PROGRESS_CLIENTLUA_STARTED )
+		flPerc = MAX( flPerc, 0.97f );
 	if ( desc.nRepeat > 1 && m_nLastProgressPointRepeatCount )
 	{
 		// cap the repeat count
@@ -1587,6 +1648,15 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 	// the bias allows the loading bar to have an optional reserved initial band
 	// isolated from the normal progress descriptions
 	flPerc = flPerc * ( 1.0f - m_ProgressBias ) + m_ProgressBias;
+
+	// Once signon advances, the earlier transfer notice must not cover the new phase.
+	if ( m_bLuaDownloadStatus &&
+		 ( progress == PROGRESS_CLIENTLOADMAP || progress == PROGRESS_CLIENTLUA_STARTUP ) )
+	{
+		m_bLuaDownloadStatus = false;
+		m_flLuaDownloadCompleteUntil = 0.0;
+		staticGameUIFuncs->SetShowProgressText( m_bShowProgressTextBeforeLuaDownload );
+	}
 
 	UpdateLoadingProgress( flPerc, desc.pszDesc );
 
@@ -1702,6 +1772,37 @@ void CEngineVGui::UpdateLoadingProgress( float progress, const char *status )
 
 void CEngineVGui::DrawLoadingProgress( float progress, const char *status )
 {
+	if ( g_pMapLoadingBrowser )
+	{
+		const bool local = sv.IsActive();
+		const ConVarRef localName( "hostname" );
+		const ConVarRef localMap( "host_map" );
+		const ConVarRef mode( "gamemode" );
+		const ConVarRef volume( "snd_musicvolume" );
+		char mapName[128], language[64], localizedStatus[256];
+		V_FileBase( g_szMapLoadingMap[0] ? g_szMapLoadingMap :
+			( local && localMap.IsValid() ? localMap.GetString() : "" ), mapName, sizeof( mapName ) );
+		engineClient->GetUILanguage( language, sizeof( language ) );
+		const bool downloading = status && !Q_strncmp( status, "Downloading ", 12 );
+		if ( g_pVGuiLocalize && status && status[0] == '#' )
+		{
+			const wchar_t *translation = g_pVGuiLocalize->Find( status );
+			if ( translation )
+			{
+				V_UnicodeToUTF8( translation, localizedStatus, sizeof( localizedStatus ) );
+				status = localizedStatus;
+			}
+		}
+		const HL2SBMapLoadingDetails details = {
+			g_szMapLoadingServer[0] ? g_szMapLoadingServer : ( localName.IsValid() ? localName.GetString() : "" ),
+			"", mapName, "", mode.IsValid() ? mode.GetString() : "sandbox", language,
+			g_nMapLoadingMaxPlayers ? g_nMapLoadingMaxPlayers : ( local ? sv.GetMaxClients() : 0 ),
+			volume.IsValid() ? volume.GetFloat() : 1.0f,
+			cl.m_pDownloadableFileTable ? cl.m_pDownloadableFileTable->GetNumStrings() : -1,
+			cl.m_pDownloadableFileTable ? CL_GetDownloadQueueSize() + ( downloading ? 1 : 0 ) : -1
+		};
+		g_pMapLoadingBrowser->Update( details, status );
+	}
 	if ( staticGameUIFuncs->UpdateProgressBar( progress, status ) )
 	{
 		// re-render vgui on screen

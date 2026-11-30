@@ -141,6 +141,30 @@ static CHL2SBMenuLifecycle s_MenuLifecycle;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CHL2SBMenuLifecycle, IHL2SBMenuLifecycle,
 	HL2SB_MENU_LIFECYCLE_VERSION, s_MenuLifecycle );
 
+vgui::VPANEL HL2SB_CreateMapLoadingBrowser( lua_State *state );
+void HL2SB_UpdateMapLoadingBrowser( const HL2SBMapLoadingDetails &details, const char *status );
+void HL2SB_DestroyMapLoadingBrowser();
+
+class CHL2SBMapLoadingBrowser : public IHL2SBMapLoadingBrowser
+{
+public:
+	vgui::VPANEL Start() override
+	{
+		HL2SB_DestroyMapLoadingBrowser();
+		return HL2SB_CreateMapLoadingBrowser( LGameUI );
+	}
+
+	void Update( const HL2SBMapLoadingDetails &details, const char *status ) override
+	{
+		HL2SB_UpdateMapLoadingBrowser( details, status );
+	}
+
+	void Stop() override { HL2SB_DestroyMapLoadingBrowser(); }
+};
+static CHL2SBMapLoadingBrowser s_MapLoadingBrowser;
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CHL2SBMapLoadingBrowser, IHL2SBMapLoadingBrowser,
+	HL2SB_MAP_LOADING_BROWSER_VERSION, s_MapLoadingBrowser );
+
 static std::map<std::string, unsigned int> s_MenuPermanentPermissions;
 static std::map<std::string, unsigned int> s_MenuTemporaryPermissions;
 static bool s_MenuPermissionsLoaded = false;

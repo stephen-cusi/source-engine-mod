@@ -436,6 +436,13 @@ void CClientState::SendServerCmdKeyValues( KeyValues *pKeyValues )
 
 extern IVEngineClient *engineClient;
 
+static bool UsesGModLoadingPhases()
+{
+	const char *mod = COM_GetModDirectory();
+	return ( !demoplayer || !demoplayer->IsPlayingBack() ) &&
+		( !Q_strnicmp( mod, "hl2sb", 5 ) || !Q_stricmp( mod, "hl2box" ) );
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: A svc_signonnum has been received, perform a client side setup
 // Output : void CL_SignonReply
@@ -516,9 +523,14 @@ bool CClientState::SetSignonState ( int state, int count )
 				char mapname[256];
 				CL_SetupMapName( modelloader->GetName( host_state.worldmodel ), mapname, sizeof( mapname ) );
 
+				const bool bReportLuaStartup = UsesGModLoadingPhases();
+				if ( bReportLuaStartup )
+					EngineVGui()->UpdateProgressBar( PROGRESS_CLIENTLUA_STARTUP );
 				COM_TimestampedLog( "LevelInitPreEntity: start %d", state );
 				g_ClientDLL->LevelInitPreEntity(mapname);
 				COM_TimestampedLog( "LevelInitPreEntity: end %d", state );
+				if ( bReportLuaStartup )
+					EngineVGui()->UpdateProgressBar( PROGRESS_CLIENTLUA_STARTED );
 
 				phonehome->Message( IPhoneHome::PHONE_MSG_MAPSTART, mapname );
 
@@ -2010,6 +2022,10 @@ void CClientState::FinishSignonState_New()
 		return;
 	}
 
+	const bool bReportLoadingPhases = UsesGModLoadingPhases();
+	if ( bReportLoadingPhases )
+		EngineVGui()->UpdateProgressBar( PROGRESS_CLIENTLOADMAP );
+
 	// We're going to force-touch a lot of textures and resources below, we don't want the streaming system to try and
 	// pull these in as if they were being used for normal rendering.
 	materials->SuspendTextureStreaming();
@@ -2053,6 +2069,9 @@ void CClientState::FinishSignonState_New()
 	// CL_FullyConnected. This fixes reloading materials that are unused, and trying to reload materials that are no
 	// longer pure, but would be unloaded in fully connected anyway.
 	CL_CheckForPureServerWhitelist( m_pPendingPureFileReloads );
+
+	if ( bReportLoadingPhases )
+		EngineVGui()->UpdateProgressBar( PROGRESS_SERVERCACHE );
 
 	CL_InstallAndInvokeClientStringTableCallbacks();
 

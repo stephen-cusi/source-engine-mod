@@ -62,6 +62,7 @@
 
 #include <vgui/Cursor.h>
 #include <KeyValues.h>
+#include <vgui/IInput.h>
 #include <vgui/ILocalize.h>
 #include <vgui/IPanel.h>
 #include <vgui/IScheme.h>
@@ -235,6 +236,12 @@ void CGameUI::PostInit()
 //-----------------------------------------------------------------------------
 void CGameUI::SetLoadingBackgroundDialog( vgui::VPANEL panel )
 {
+	if ( g_hLoadingBackgroundDialog && g_hLoadingBackgroundDialog != panel )
+	{
+		HideLoadingBackgroundDialog();
+		if ( g_hLoadingDialog.Get() && vgui::input()->GetAppModalSurface() == g_hLoadingDialog->GetVPanel() )
+			vgui::input()->SetAppModalSurface( NULL );
+	}
 	g_hLoadingBackgroundDialog = panel;
 }
 
@@ -1184,6 +1191,7 @@ void CGameUI::ShowLoadingBackgroundDialog()
 		vgui::ipanel()->PerformApplySchemeSettings( g_hLoadingBackgroundDialog );
 		vgui::ipanel()->SetVisible( g_hLoadingBackgroundDialog, true );		
 		vgui::ipanel()->MoveToFront( g_hLoadingBackgroundDialog );
+		vgui::surface()->MovePopupToFront( g_hLoadingBackgroundDialog );
 		vgui::ipanel()->SendMessage( g_hLoadingBackgroundDialog, new KeyValues( "activate" ), staticPanel->GetVPanel() );
 	}
 }
@@ -1195,8 +1203,8 @@ void CGameUI::HideLoadingBackgroundDialog()
 {
 	if ( g_hLoadingBackgroundDialog )
 	{
-		vgui::ipanel()->SetParent( g_hLoadingBackgroundDialog, NULL );
 		vgui::ipanel()->SetVisible( g_hLoadingBackgroundDialog, false );		
+		vgui::ipanel()->SetParent( g_hLoadingBackgroundDialog, NULL );
 		vgui::ipanel()->MoveToBack( g_hLoadingBackgroundDialog );
 		vgui::ipanel()->SendMessage( g_hLoadingBackgroundDialog, new KeyValues( "deactivate" ), staticPanel->GetVPanel() );
 	}
