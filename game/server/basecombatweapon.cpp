@@ -203,6 +203,10 @@ CBaseEntity* CBaseCombatWeapon::Respawn( void )
 
 	if ( pNewWeapon )
 	{
+#ifdef HL2SB
+		extern void HL2SB_InheritMapCreationID( CBaseEntity *pOriginal, CBaseEntity *pReplacement );
+		HL2SB_InheritMapCreationID( this, pNewWeapon );
+#endif
 		pNewWeapon->AddEffects( EF_NODRAW );// invisible for now
 		pNewWeapon->SetTouch( NULL );// no touch
 		pNewWeapon->SetThink( &CBaseCombatWeapon::AttemptToMaterialize );

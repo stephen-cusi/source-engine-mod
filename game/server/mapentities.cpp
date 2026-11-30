@@ -278,6 +278,14 @@ bool HL2SB_IsEntityCreatedByMap( CBaseEntity *pEntity )
 // Reserve IDs while parsing, before spawn hierarchy sorting or callbacks.
 // Filtered map entries keep their slot so cleanup preserves surviving IDs.
 static CUtlVector<CBaseHandle> s_HL2SBMapCreationOrder;
+#ifdef HL2SB
+struct HL2SBRespawnedMapEntity_t
+{
+	EHANDLE hEntity;
+	int nMapCreationID;
+};
+static CUtlVector<HL2SBRespawnedMapEntity_t> s_HL2SBRespawnedMapEntities;
+#endif
 static const int HL2SB_FIRST_MAP_CREATION_ID = 1235;
 static int s_nHL2SBMapCreationID = HL2SB_FIRST_MAP_CREATION_ID - 1;
 
@@ -292,6 +300,9 @@ public:
 	void LevelShutdownPostEntity()
 	{
 		s_HL2SBMapCreationOrder.RemoveAll();
+#ifdef HL2SB
+		s_HL2SBRespawnedMapEntities.RemoveAll();
+#endif
 	}
 };
 static CHL2SBMapCreationSystem s_HL2SBMapCreationSystem;
@@ -319,9 +330,34 @@ int HL2SB_MapCreationID( CBaseEntity *pEntity )
 		if ( list[i] == handle )
 			return HL2SB_FIRST_MAP_CREATION_ID + i;
 	}
+#ifdef HL2SB
+	FOR_EACH_VEC( s_HL2SBRespawnedMapEntities, i )
+	{
+		if ( s_HL2SBRespawnedMapEntities[i].hEntity.Get() == pEntity )
+			return s_HL2SBRespawnedMapEntities[i].nMapCreationID;
+	}
+#endif
 	return -1;
 }
 
+#ifdef HL2SB
+void HL2SB_InheritMapCreationID( CBaseEntity *pOriginal, CBaseEntity *pReplacement )
+{
+	const int nMapCreationID = HL2SB_MapCreationID( pOriginal );
+	if ( nMapCreationID == -1 )
+		return;
+
+	// The held original and its replacement both retain the map pickup's ID.
+	for ( int i = s_HL2SBRespawnedMapEntities.Count() - 1; i >= 0; --i )
+	{
+		if ( !s_HL2SBRespawnedMapEntities[i].hEntity.Get() )
+			s_HL2SBRespawnedMapEntities.FastRemove( i );
+	}
+	HL2SBRespawnedMapEntity_t &entry = s_HL2SBRespawnedMapEntities[s_HL2SBRespawnedMapEntities.AddToTail()];
+	entry.hEntity = pReplacement;
+	entry.nMapCreationID = nMapCreationID;
+}
+#endif
 
 
 void SpawnAllEntities( int nEntities, HierarchicalSpawn_t *pSpawnList, bool bActivateEntities )

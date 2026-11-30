@@ -1325,60 +1325,9 @@ void CC_Player_NoClip( void )
 static ConCommand noclip("noclip", CC_Player_NoClip, "Toggle. Player becomes non-solid and flies.");
 
 //------------------------------------------------------------------------------
-// Noclip (legit - ignores sv_allow_noclip, no sv_cheats requirement)
+// Keep existing keybinds on the same permission checks as noclip.
 //------------------------------------------------------------------------------
-void CC_Player_LegitNoClip( void )
-{
-	CBasePlayer *pPlayer = ToBasePlayer( UTIL_GetCommandClient() ); 
-	if ( !pPlayer )
-		return;
-
-	CPlayerState *pl = pPlayer->PlayerData();
-	Assert( pl );
-
-	if (pPlayer->GetMoveType() != MOVETYPE_NOCLIP)
-	{
-		EnableNoClip( pPlayer );
-		return;
-	}
-
-	pPlayer->RemoveEFlags( EFL_NOCLIP_ACTIVE );
-	pPlayer->SetMoveType( MOVETYPE_WALK );
-
-	Vector oldorigin = pPlayer->GetAbsOrigin();
-	ClientPrint( pPlayer, HUD_PRINTCENTER, "Noclip OFF\n" );
-	if ( !TestEntityPosition( pPlayer ) )
-	{
-		Vector forward, right, up;
-
-		AngleVectors ( pl->v_angle, &forward, &right, &up);
-		
-		// Try to move into the world
-		if ( !FindPassableSpace( pPlayer, forward, 1, oldorigin ) )
-		{
-			if ( !FindPassableSpace( pPlayer, right, 1, oldorigin ) )
-			{
-				if ( !FindPassableSpace( pPlayer, right, -1, oldorigin ) )		// left
-				{
-					if ( !FindPassableSpace( pPlayer, up, 1, oldorigin ) )	// up
-					{
-						if ( !FindPassableSpace( pPlayer, up, -1, oldorigin ) )	// down
-						{
-							if ( !FindPassableSpace( pPlayer, forward, -1, oldorigin ) )	// back
-							{
-								Msg( "Can't find the world\n" );
-							}
-						}
-					}
-				}
-			}
-		}
-
-		pPlayer->SetAbsOrigin( oldorigin );
-	}
-}
-
-static ConCommand LegitNoClip("LegitNoclip", CC_Player_LegitNoClip, "Legit Noclip (ignores sv_allow_noclip)." );
+static ConCommand LegitNoClip( "LegitNoclip", CC_Player_NoClip, "Alias for noclip." );
 
 
 //------------------------------------------------------------------------------

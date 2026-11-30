@@ -49,15 +49,16 @@ private:
 DECLARE_HUDELEMENT( CHudBattery );
 DECLARE_HUD_MESSAGE( CHudBattery, Battery );
 
-// HL2SB (2026-09-28): GMod's aux-suit-power switch (see game/shared/ammodef.cpp).
-extern ConVar gmod_suit;
-
 //-----------------------------------------------------------------------------
 // Purpose: Constructor
 //-----------------------------------------------------------------------------
 CHudBattery::CHudBattery( const char *pElementName ) : BaseClass(NULL, "HudSuit"), CHudElement( pElementName )
 {
+#ifdef HL2SB
+	SetHiddenBits( HIDEHUD_HEALTH | HIDEHUD_PLAYERDEAD | HIDEHUD_NEEDSUIT );
+#else
 	SetHiddenBits( HIDEHUD_HEALTH | HIDEHUD_NEEDSUIT );
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -95,10 +96,11 @@ void CHudBattery::VidInit( void )
 //-----------------------------------------------------------------------------
 bool CHudBattery::ShouldDraw( void )
 {
-	// HL2SB (2026-09-28): part of the aux suit power system -- dormant while
-	// gmod_suit is 0 (the default), so the battery bar must not paint either.
-	if ( !gmod_suit.GetBool() )
+#ifdef HL2SB
+	// This HUD element displays armor. Auxiliary suit power has its own HUD.
+	if ( m_iNewBat == 0 )
 		return false;
+#endif
 
 	bool bNeedsDraw = ( m_iBat != m_iNewBat ) || ( GetAlpha() > 0 );
 

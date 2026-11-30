@@ -995,6 +995,14 @@ float CHL2MPRules::FlItemRespawnTime( CItem *pItem )
 #if defined ( LUA_SDK )
 //=========================================================
 //=========================================================
+static bool ShouldRespawnMapPickup( CBaseEntity *pEntity )
+{
+	extern int HL2SB_MapCreationID( CBaseEntity *pEntity );
+	ConVarRef weaponRespawn( "mp_weaponrespawn" );
+	return weaponRespawn.IsValid() && weaponRespawn.GetInt() > 0 &&
+		HL2SB_MapCreationID( pEntity ) != -1;
+}
+
 void CHL2MPRules::PlayerGotItem( CBasePlayer *pPlayer, CItem *pItem )
 {
 	BEGIN_LUA_CALL_HOOK( "PlayerGotItem" );
@@ -1007,10 +1015,7 @@ void CHL2MPRules::PlayerGotItem( CBasePlayer *pPlayer, CItem *pItem )
 //=========================================================
 int CHL2MPRules::ItemShouldRespawn( CItem *pItem )
 {
-	extern int HL2SB_MapCreationID( CBaseEntity *pEntity );
-	ConVarRef weaponRespawn( "mp_weaponrespawn" );
-	if ( !weaponRespawn.IsValid() || weaponRespawn.GetInt() <= 0 ||
-		 HL2SB_MapCreationID( pItem ) == -1 )
+	if ( !ShouldRespawnMapPickup( pItem ) )
 		return GR_ITEM_RESPAWN_NO;
 
 	return BaseClass::ItemShouldRespawn( pItem );
@@ -1078,6 +1083,10 @@ int CHL2MPRules::WeaponShouldRespawn( CBaseCombatWeapon *pWeapon )
 #endif
 
 #ifndef CLIENT_DLL
+#if defined ( LUA_SDK )
+	if ( !ShouldRespawnMapPickup( pWeapon ) )
+		return GR_WEAPON_RESPAWN_NO;
+#endif
 	if ( pWeapon->HasSpawnFlags( SF_NORESPAWN ) )
 	{
 		return GR_WEAPON_RESPAWN_NO;
@@ -1641,9 +1650,8 @@ float CHL2MPRules::GetMapRemainingTime()
 //-----------------------------------------------------------------------------
 void CHL2MPRules::Precache( void )
 {
-#if !defined ( LUA_SDK )
 	CBaseEntity::PrecacheScriptSound( "AlyxEmp.Charge" );
-#else
+#if defined ( LUA_SDK )
 	BEGIN_LUA_CALL_HOOK( "Precache" );
 	END_LUA_CALL_HOOK( 0, 0 );
 #endif
