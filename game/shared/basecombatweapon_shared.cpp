@@ -839,15 +839,12 @@ void CBaseCombatWeapon::MakeTracer( const Vector &vecTracerSrc, const trace_t &t
 
 	const char *pszTracerName = GetTracerType();
 
-	// HL2SB (2026-09-23): tracers are OPT-IN, same gate as
-	// CBaseEntity::MakeTracer.  No bullet.TracerName (handled by the
-	// HL2SB_HasShotTracerName branch above) AND no weapon/NPC declaration
-	// (GetTracerType() empty - stock weapons) means this shot asked for no
-	// tracer, and the default ammo-style tracer must draw NOTHING.  Weapons
-	// that declare one (floor turret "AR2Tracer", ...) still pass.
+	// Native NPC weapon shots can use the ammo's stock tracer.
 	if ( pszTracerName == NULL || pszTracerName[0] == '\0' )
 	{
-		return;
+		if ( !HL2SB_UseDefaultShotTracer() )
+			return;
+		pszTracerName = NULL;
 	}
 
 	Vector vNewSrc = vecTracerSrc;

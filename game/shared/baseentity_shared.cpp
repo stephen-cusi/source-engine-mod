@@ -1661,6 +1661,7 @@ typedef CTraceFilterSimpleList CBulletsTraceFilter;
 // per-entity bookkeeping.
 //-----------------------------------------------------------------------------
 static char s_szHL2SB_BulletTracerName[ 64 ] = { 0 };
+static bool s_bHL2SB_NextBulletFromLua = false;
 
 // Defined in weapon_hl2mpbase_scriptedweapon.cpp (the dispatch needs the
 // scripted weapon class): wiki WEAPON:GetTracerOrigin() of the shooter's
@@ -1675,10 +1676,33 @@ extern bool HL2SB_GetWeaponTracerOrigin( CBaseEntity *pShooter, Vector &vecOut )
 // onto seal6-c4 while weapon_nyangun was firing).  The local shooter's tracer is
 // drawn from MakeTracer() during prediction (bDoServerEffects is true on the
 // client), so this shot-scoped name is what makes rainbow tracers appear.
-static char s_szHL2SB_ShotTracerName[ 64 ] = { 0 };
+class CScopedBulletTracer
+{
+public:
+	CScopedBulletTracer( const char *pszName, bool bAllowDefault )
+		: name( pszName ), allowDefault( bAllowDefault ), previous( current )
+	{
+		current = this;
+	}
+
+	~CScopedBulletTracer()
+	{
+		current = previous;
+	}
+
+	const char *const name;
+	const bool allowDefault;
+	static const CScopedBulletTracer *current;
+
+private:
+	const CScopedBulletTracer *const previous;
+};
+
+const CScopedBulletTracer *CScopedBulletTracer::current = NULL;
 
 void HL2SB_SetNextBulletTracerName( const char *pszName )
 {
+	s_bHL2SB_NextBulletFromLua = true;
 	// Too long to carry: keep nothing rather than a truncated name, which would
 	// resolve to a different string-table entry (or none) on the receiving side.
 	if ( pszName != NULL && Q_strlen( pszName ) >= (int)sizeof( s_szHL2SB_BulletTracerName ) )
@@ -1689,17 +1713,14 @@ void HL2SB_SetNextBulletTracerName( const char *pszName )
 	Q_strncpy( s_szHL2SB_BulletTracerName, ( pszName != NULL ) ? pszName : "", sizeof( s_szHL2SB_BulletTracerName ) );
 }
 
-const char *HL2SB_ConsumeBulletTracerName( void )
-{
-	static char s_szConsumed[ 64 ];
-	Q_strncpy( s_szConsumed, s_szHL2SB_BulletTracerName, sizeof( s_szConsumed ) );
-	s_szHL2SB_BulletTracerName[ 0 ] = '\0';
-	return s_szConsumed;
-}
-
 bool HL2SB_HasShotTracerName( void )
 {
-	return s_szHL2SB_ShotTracerName[ 0 ] != '\0';
+	return CScopedBulletTracer::current && CScopedBulletTracer::current->name[ 0 ] != '\0';
+}
+
+bool HL2SB_UseDefaultShotTracer( void )
+{
+	return CScopedBulletTracer::current && CScopedBulletTracer::current->allowDefault;
 }
 
 void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
@@ -1722,9 +1743,12 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 	// HL2SB: consume the tracer effect name a scripted weapon published for this
 	// shot (see HL2SB_SetNextBulletTracerName).  Consumed unconditionally, even
 	// on paths that never use it, so a stale name can never attach itself to a
-	// later shot.  Also parked in the shot-scoped buffer MakeTracer() reads.
-	const char *pszScriptedTracerName = HL2SB_ConsumeBulletTracerName();
-	Q_strncpy( s_szHL2SB_ShotTracerName, pszScriptedTracerName, sizeof( s_szHL2SB_ShotTracerName ) );
+	// later shot. Native non-player shots can use the ammo's default tracer.
+	char szScriptedTracerName[ sizeof( s_szHL2SB_BulletTracerName ) ];
+	Q_strncpy( szScriptedTracerName, s_szHL2SB_BulletTracerName, sizeof( szScriptedTracerName ) );
+	s_szHL2SB_BulletTracerName[ 0 ] = '\0';
+	const bool bAllowDefaultTracer = IsServer() && !IsPlayer() && !s_bHL2SB_NextBulletFromLua;
+	s_bHL2SB_NextBulletFromLua = false;
 
 #if defined( GAME_DLL ) && defined( LUA_SDK )
 	// HL2SB GMod compat (2026-10-03): hook.Run( "EntityFireBullets", ent, bullet )
@@ -1748,24 +1772,10 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 	const bool bHasScriptedTracerSrc = HL2SB_GetWeaponTracerOrigin( this, vecScriptedTracerSrc );
 
 #if defined( HL2MP ) && defined( GAME_DLL ) && !defined( CLIENT_DLL )
-	// HL2SB: server-side HL2MP players ship the shot as a TE instead of doing
-	// server effects (the receiving client draws it).  The CLIENT must KEEP
-	// bDoServerEffects = true: during prediction it draws its own impacts and
-	// tracers locally (DoImpactEffect + MakeTracer -> UTIL_Tracer ->
-	// DispatchEffect), which is exactly GMod's contract -- you see your own
-	// shots from prediction, everyone else's from the TE.  This build's client
-	// compiles with GAME_DLL defined, so without the !CLIENT_DLL guard the
-	// local shooter drew NOTHING: the measured session showed serverFx=0 on the
-	// client, every tracer branch swallowed, and only the first shot's bounce
-	// arriving (before the prediction suppress kicked in).
-	bDoServerEffects = false;
-#ifdef HL2SB
-	// The player shot message has a 6-bit shooter index and retraces against
-	// a different client collision filter. Send the helicopter's actual
-	// server trace so its index cannot alias to a player and their muzzle.
-	if ( ClassMatches( "npc_helicopter" ) )
-		bDoServerEffects = true;
-#endif
+	// The player shot message reconstructs predicted player shots and only
+	// carries a player index. NPCs and map guns use their server trace and
+	// their own MakeTracer and DoImpactEffect overrides.
+	bDoServerEffects = !IsPlayer();
 #endif
 
 #if defined( GAME_DLL )
@@ -2164,6 +2174,7 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 				}
 #endif //#ifdef PORTAL
 
+				CScopedBulletTracer tracerContext( szScriptedTracerName, bAllowDefaultTracer );
 				MakeTracer( vecTracerSrc, Tracer, pAmmoDef->TracerType(info.m_iAmmoType) );
 
 #ifdef PORTAL
@@ -2208,10 +2219,6 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 		iSeed++;
 	}
 
-	// HL2SB: the shot is done; do not let this name bleed into a later
-	// MakeTracer() from a different FireBullets() that never published one.
-	s_szHL2SB_ShotTracerName[ 0 ] = '\0';
-
 #if defined( HL2MP ) && defined( GAME_DLL )
 	if ( bDoServerEffects == false )
 	{
@@ -2240,7 +2247,7 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 		TE_HL2MPFireBullets( entindex(),
 							 ( bHasScriptedTracerSrc ) ? vecScriptedTracerSrc : tr.startpos,
 							 info.m_vecDirShooting, info.m_iAmmoType, iEffectSeed, info.m_iShots, info.m_vecSpread.x, bDoTracers, bDoImpacts,
-							 ( pszScriptedTracerName[ 0 ] != '\0' ) ? pszScriptedTracerName : GetTracerType(),
+							 ( szScriptedTracerName[ 0 ] != '\0' ) ? szScriptedTracerName : GetTracerType(),
 							 ( pFiringWeapon != NULL ) ? pFiringWeapon->entindex() : 0 );
 	}
 #endif
@@ -2457,9 +2464,9 @@ void CBaseEntity::MakeTracer( const Vector &vecTracerSrc, const trace_t &tr, int
 	// clients; this is the local shooter's half of the same contract.
 	const char *pszTracerName = GetTracerType();
 
-	if ( s_szHL2SB_ShotTracerName[ 0 ] != '\0' )
+	if ( HL2SB_HasShotTracerName() )
 	{
-		pszTracerName = s_szHL2SB_ShotTracerName;
+		pszTracerName = CScopedBulletTracer::current->name;
 	}
 
 	// HL2SB diagnostic: per-shot, unbounded InfoMsg (NOT WarnOnce -- in the
@@ -2477,18 +2484,15 @@ void CBaseEntity::MakeTracer( const Vector &vecTracerSrc, const trace_t &tr, int
 #endif
 		iTracerType,
 		( pszTracerName != NULL ) ? pszTracerName : "(null)",
-		s_szHL2SB_ShotTracerName,
+		HL2SB_HasShotTracerName() ? CScopedBulletTracer::current->name : "",
 		( GetTracerType() != NULL ) ? GetTracerType() : "(null)" );
 
-	// HL2SB (2026-09-23): tracers are OPT-IN.  An empty name means the shot
-	// declared no tracer (bullet.TracerName unset and no weapon TracerType) and
-	// the default ammo-style tracer draws nothing - only weapons that ask
-	// (cf_beast TracerName="Tracer", weapon_nyangun, ...) get tracer visuals.
-	// The InfoMsg above still logs the call with name='' so the skip stays
-	// observable in ds_debug.log.
+	// Native NPC and map-entity shots fall back to the ammo's tracer style.
 	if ( pszTracerName == NULL || pszTracerName[0] == '\0' )
 	{
-		return;
+		if ( !HL2SB_UseDefaultShotTracer() )
+			return;
+		pszTracerName = NULL; // UTIL_Tracer selects the stock effect for NULL.
 	}
 
 	// HL2SB GMod compat: an explicit tracer name is a request to draw THAT

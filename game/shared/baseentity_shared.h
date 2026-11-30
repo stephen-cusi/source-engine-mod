@@ -316,8 +316,8 @@ extern bool CheckEmitReasonablePhysicsSpew();
 // shot even when the shooter's "active weapon" lookup is stale or lagging, which
 // is one of the ways the Nyan Gun's rainbow tracer went missing; consuming it
 // also means a stock weapon's shot can never inherit somebody else's name.
-void HL2SB_SetNextBulletTracerName( const char *pszName );   // NULL or "" clears it
-const char *HL2SB_ConsumeBulletTracerName( void );           // valid until the next consume
+void HL2SB_SetNextBulletTracerName( const char *pszName );   // Lua shot; NULL or "" clears the name
 bool HL2SB_HasShotTracerName( void );                        // true during the FireBullets() that carried one
+bool HL2SB_UseDefaultShotTracer( void );                     // native non-player shot on the server
 
 #endif // BASEENTITY_SHARED_H
