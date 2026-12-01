@@ -20,7 +20,12 @@
 #include "hl2sb_framestats_cat.h"
 #include "tier1/utlstring.h"
 #ifdef CLIENT_DLL
+#include "filesystem.h"
 #include "ienginevgui.h"
+#include "tier1/utlbuffer.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -679,8 +684,172 @@ public:
 };
 
 static CUtlDict< ConVar*, unsigned short > m_ConVarDatabase;
+static constexpr int kLuaClientFlag = 1 << 26;
 #ifdef CLIENT_DLL
 static CUtlDict< ConVar*, unsigned short > m_GameUIConVarDatabase;
+
+static const char kClientConVarArchive[] = "cfg/client.vdf";
+static const char kClientConVarArchiveTemp[] = "cfg/client.vdf.tmp";
+static const char kClientConVarArchivePathID[] = "DEFAULT_WRITE_PATH";
+static CUtlDict< CUtlString > s_ArchivedClientConVars;
+static bool s_bClientConVarArchiveLoaded = false;
+static bool s_bClientConVarArchiveDirty = false;
+
+static bool IsArchivedLuaClientConVar( const ConVar &variable )
+{
+	return variable.IsFlagSet( kLuaClientFlag ) && variable.IsFlagSet( FCVAR_ARCHIVE ) &&
+		!variable.IsFlagSet( FCVAR_REPLICATED | FCVAR_NEVER_AS_STRING );
+}
+
+static void SkipClientConVarArchiveSpace( CUtlBuffer &buffer )
+{
+	do
+	{
+		buffer.EatWhiteSpace();
+	} while ( buffer.EatCPPComment() );
+}
+
+static bool ReadClientConVarArchiveString( CUtlBuffer &buffer, CUtlString &value )
+{
+	SkipClientConVarArchiveSpace( buffer );
+	CUtlCharConversion *conversion = GetCStringCharConversion();
+	const int length = buffer.PeekDelimitedStringLength( conversion );
+	if ( length <= 0 )
+		return false;
+
+	CUtlVector< char > string;
+	string.SetCount( length );
+	buffer.GetDelimitedString( conversion, string.Base(), length );
+	value = string.Base();
+	return buffer.IsValid();
+}
+
+static bool ParseClientConVarArchive( CUtlBuffer &buffer )
+{
+	// A flat CVars VDF stores strings. Keep the original text of numeric values.
+	CUtlString name;
+	if ( !ReadClientConVarArchiveString( buffer, name ) || V_stricmp( name.Get(), "CVars" ) )
+		return false;
+	SkipClientConVarArchiveSpace( buffer );
+	if ( buffer.GetChar() != '{' )
+		return false;
+
+	while ( buffer.IsValid() )
+	{
+		SkipClientConVarArchiveSpace( buffer );
+		const char *next = static_cast< const char * >( buffer.PeekGet( 1, 0 ) );
+		if ( next && *next == '}' )
+			return true;
+		CUtlString value;
+		if ( !ReadClientConVarArchiveString( buffer, name ) || name.IsEmpty() ||
+			 !ReadClientConVarArchiveString( buffer, value ) )
+			return false;
+
+		const int index = s_ArchivedClientConVars.Find( name.Get() );
+		if ( index == s_ArchivedClientConVars.InvalidIndex() )
+			s_ArchivedClientConVars.Insert( name.Get(), value );
+		else
+		{
+			s_ArchivedClientConVars[ index ].Set( value.Get() );
+			s_bClientConVarArchiveDirty = true;
+		}
+	}
+	return false;
+}
+
+static void LoadClientConVarArchive()
+{
+	if ( s_bClientConVarArchiveLoaded || !filesystem )
+		return;
+	s_bClientConVarArchiveLoaded = true;
+
+	CUtlBuffer buffer( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	if ( filesystem->ReadFile( kClientConVarArchive, kClientConVarArchivePathID, buffer ) &&
+		 !ParseClientConVarArchive( buffer ) )
+	{
+		s_ArchivedClientConVars.RemoveAll();
+		s_bClientConVarArchiveDirty = false;
+	}
+}
+
+static void RestoreArchivedLuaClientConVar( ConVar &variable )
+{
+	if ( !IsArchivedLuaClientConVar( variable ) )
+		return;
+	LoadClientConVarArchive();
+	const int index = s_ArchivedClientConVars.Find( variable.GetName() );
+	if ( index != s_ArchivedClientConVars.InvalidIndex() )
+		variable.SetValue( s_ArchivedClientConVars[ index ].Get() );
+}
+
+static void CaptureClientConVarArchive( const CUtlDict< ConVar*, unsigned short > &variables )
+{
+	FOR_EACH_DICT( variables, i )
+	{
+		const ConVar &variable = *variables[ i ];
+		if ( !IsArchivedLuaClientConVar( variable ) )
+			continue;
+
+		const char *name = variable.GetName();
+		const char *value = variable.GetString();
+		const int index = s_ArchivedClientConVars.Find( name );
+		if ( index == s_ArchivedClientConVars.InvalidIndex() )
+			s_ArchivedClientConVars.Insert( name, CUtlString( value ) );
+		else if ( V_strcmp( s_ArchivedClientConVars[ index ].Get(), value ) )
+			s_ArchivedClientConVars[ index ].Set( value );
+		else
+			continue;
+		s_bClientConVarArchiveDirty = true;
+	}
+}
+
+static void SaveClientConVarArchive()
+{
+	if ( !s_bClientConVarArchiveLoaded || !filesystem )
+		return;
+
+	CaptureClientConVarArchive( m_ConVarDatabase );
+	CaptureClientConVarArchive( m_GameUIConVarDatabase );
+	if ( !s_bClientConVarArchiveDirty )
+		return;
+
+	CUtlBuffer buffer( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	CUtlCharConversion *conversion = GetCStringCharConversion();
+	buffer.PutString( "\"CVars\"\n{\n" );
+	FOR_EACH_DICT( s_ArchivedClientConVars, i )
+	{
+		buffer.PutChar( '\t' );
+		buffer.PutDelimitedString( conversion, s_ArchivedClientConVars.GetElementName( i ) );
+		buffer.PutString( "\t\t" );
+		buffer.PutDelimitedString( conversion, s_ArchivedClientConVars[ i ].Get() );
+		buffer.PutChar( '\n' );
+	}
+	buffer.PutString( "}\n" );
+
+	bool saved = filesystem->WriteFile( kClientConVarArchiveTemp, kClientConVarArchivePathID, buffer );
+	if ( saved )
+	{
+#ifdef _WIN32
+		// The filesystem rename cannot replace an existing file on Windows.
+		char source[MAX_PATH];
+		if ( filesystem->RelativePathToFullPath( kClientConVarArchiveTemp, kClientConVarArchivePathID,
+			 source, sizeof(source) ) )
+		{
+			CUtlString destination( source );
+			destination.SetLength( destination.Length() - 4 ); // ".tmp"
+			saved = MoveFileExA( source, destination.Get(), MOVEFILE_REPLACE_EXISTING ) != 0;
+		}
+		else
+			saved = false;
+#else
+		saved = filesystem->RenameFile( kClientConVarArchiveTemp, kClientConVarArchive, kClientConVarArchivePathID );
+#endif
+	}
+	if ( saved )
+		s_bClientConVarArchiveDirty = false;
+	else
+		filesystem->RemoveFile( kClientConVarArchiveTemp, kClientConVarArchivePathID );
+}
 
 // A menu control may retain a variable across every gameplay state.
 static void HL2SB_RetainMenuConVar( lua_State *state, const char *name )
@@ -773,7 +942,6 @@ static int luasrc_ConVar (lua_State *L) {
   else
     pDefault = luaL_checkstring( L, 2 );  // numbers auto-convert
 
-  const int luaClientFlag = 1 << 26;
   const int luaServerFlag = 1 << 27;
   int flags = luaL_optint( L, 3, 0 );
   if ( !( flags & FCVAR_DONTRECORD ) )
@@ -782,12 +950,12 @@ static int luasrc_ConVar (lua_State *L) {
   if ( flags & FCVAR_REPLICATED )
     flags &= ~FCVAR_ARCHIVE;
 #endif
-  flags &= ~( FCVAR_CLIENTDLL | FCVAR_GAMEDLL | luaClientFlag | luaServerFlag );
+  flags &= ~( FCVAR_CLIENTDLL | FCVAR_GAMEDLL | kLuaClientFlag | luaServerFlag );
 #ifdef CLIENT_DLL
   if ( L == LGameUI )
     flags &= ~FCVAR_ARCHIVE;
   else
-    flags |= FCVAR_CLIENTDLL | FCVAR_SERVER_CAN_EXECUTE | luaClientFlag;
+    flags |= FCVAR_CLIENTDLL | FCVAR_SERVER_CAN_EXECUTE | kLuaClientFlag;
 #else
   flags |= FCVAR_GAMEDLL | luaServerFlag;
 #endif
@@ -818,6 +986,9 @@ static int luasrc_ConVar (lua_State *L) {
 #endif
     lookup = m_ConVarDatabase.Insert( pName, pConVar );
   Assert( lookup != m_ConVarDatabase.InvalidIndex() );
+#ifdef CLIENT_DLL
+  RestoreArchivedLuaClientConVar( *pConVar );
+#endif
   lua_pushconvar(L, pConVar);
   return 1;
 }
@@ -878,6 +1049,9 @@ static int luasrc_GetConVar_Internal (lua_State *L) {
 
 void ResetConVarDatabase( void )
 {
+#ifdef CLIENT_DLL
+	SaveClientConVarArchive();
+#endif
 	m_ConVarLookupCache.RemoveAll();  // owns nothing
 	for ( int i=m_ConVarDatabase.First(); i != m_ConVarDatabase.InvalidIndex(); i=m_ConVarDatabase.Next( i ) )
 	{
@@ -892,6 +1066,8 @@ void ResetConVarDatabase( void )
 #ifdef CLIENT_DLL
 void ResetGameUIConVarDatabase( void )
 {
+    if ( ::L == NULL )
+        SaveClientConVarArchive();
     m_ConVarLookupCache.RemoveAll();
     for ( int i = m_GameUIConVarDatabase.First(); i != m_GameUIConVarDatabase.InvalidIndex();
           i = m_GameUIConVarDatabase.Next( i ) )
