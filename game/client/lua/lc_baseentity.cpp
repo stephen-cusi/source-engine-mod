@@ -385,12 +385,9 @@ static int CBaseEntity_IsWorld (lua_State *L) {
 }
 
 static int CBaseEntity_IsOnFire (lua_State *L) {
-  C_BaseEntity *pEntity = luaL_checkentity( L, 1 );
-  bool bOnFire = ( pEntity->GetFlags() & FL_ONFIRE ) != 0;
-  if ( !bOnFire )
-  {
-    bOnFire = ( dynamic_cast< C_EntityFlame * >( pEntity->GetEffectEntity() ) != NULL );
-  }
+  C_BaseEntity *pEntity = lua_toentity( L, 1 );
+  const bool bOnFire = pEntity && ( ( pEntity->GetFlags() & FL_ONFIRE ) != 0 ||
+    dynamic_cast< C_EntityFlame * >( pEntity->GetEffectEntity() ) != NULL );
   lua_pushboolean( L, bOnFire );
   return 1;
 }

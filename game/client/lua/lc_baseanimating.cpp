@@ -1489,19 +1489,7 @@ static int CBaseAnimating_IsBoneCacheValid (lua_State *L) {
   return 1;
 }
 
-// HL2SB (2026-10-16) GMod compat: tolerant self for the two predicates the
-// property menu's filters call on every entity, including worldspawn (the
-// ignite filter's CanEntityBeSetOnFire reaches GetClass/IsNPC first, but the
-// extinguish filter and other consumers walk any hovered entity).  GMod win64
-// client.dll 0x18011DC50 IsOnFire / 0x18011DE80 IsRagdoll: non-animating self
-// -> push false, never raise (their bodies open with the 0x138 GetBaseAnimating
-// check and fall into a lua_pushboolean(false) tail).
-static int CBaseAnimating_IsOnFire (lua_State *L) {
-  C_BaseAnimating *pEntity = lua_toanimating(L, 1);
-  lua_pushboolean(L, pEntity != NULL && pEntity->IsOnFire());
-  return 1;
-}
-
+// The GMod predicate returns false for non-animating entities.
 static int CBaseAnimating_IsRagdoll (lua_State *L) {
   C_BaseAnimating *pEntity = lua_toanimating(L, 1);
   lua_pushboolean(L, pEntity != NULL && pEntity->IsRagdoll());
@@ -2327,7 +2315,6 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"InvalidateMdlCache", CBaseAnimating_InvalidateMdlCache},
   {"IsActivityFinished", CBaseAnimating_IsActivityFinished},
   {"IsBoneCacheValid", CBaseAnimating_IsBoneCacheValid},
-  {"IsOnFire", CBaseAnimating_IsOnFire},
   {"IsRagdoll", CBaseAnimating_IsRagdoll},
   {"IsSelfAnimating", CBaseAnimating_IsSelfAnimating},
   {"IsSequenceFinished", CBaseAnimating_IsSequenceFinished},
