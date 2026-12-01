@@ -900,6 +900,30 @@ ShadowType_t C_HL2MP_Player::ShadowCastType( void )
 }
 
 
+void C_HL2MP_Player::GetShadowRenderBounds( Vector &mins, Vector &maxs, ShadowType_t shadowType )
+{
+	static ConVarRef gamemode( "gamemode" );
+	if ( !gamemode.IsValid() || Q_stricmp( gamemode.GetString(), "sandbox" ) != 0 )
+	{
+		BaseClass::GetShadowRenderBounds( mins, maxs, shadowType );
+		return;
+	}
+
+	if ( shadowType == SHADOWS_SIMPLE )
+	{
+		mins = CollisionProp()->OBBMins();
+		maxs = CollisionProp()->OBBMaxs();
+		return;
+	}
+
+	// Leave room for the player's posed silhouette in the projected shadow.
+	GetRenderBounds( mins, maxs );
+	const Vector padding( 28.0f, 28.0f, 0.0f );
+	mins -= padding;
+	maxs += padding;
+}
+
+
 const QAngle& C_HL2MP_Player::GetRenderAngles()
 {
 	if ( IsRagdoll() )

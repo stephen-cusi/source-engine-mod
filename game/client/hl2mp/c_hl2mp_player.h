@@ -43,6 +43,7 @@ public:
 
 	// Should this object cast shadows?
 	virtual ShadowType_t		ShadowCastType( void );
+	void GetShadowRenderBounds( Vector &mins, Vector &maxs, ShadowType_t shadowType ) override;
 	virtual C_BaseAnimating *BecomeRagdollOnClient();
 	virtual const QAngle& GetRenderAngles();
 	virtual bool ShouldDraw( void );
