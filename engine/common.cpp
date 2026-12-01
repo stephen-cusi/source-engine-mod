@@ -928,6 +928,7 @@ void COM_InitFilesystem( const char *pFullModPath )
 
 	initInfo.m_bLowViolence = g_bLowViolence;
 	initInfo.m_bMountHDContent = BLoadHDContent( initInfo.m_pDirectoryName, GetBaseDirectory() );
+	initInfo.m_bRespectAddonDisableList = true;
 
 	// Load gameinfo.txt and setup all the search paths, just like the tools do.
 	FileSystem_LoadSearchPaths( initInfo );

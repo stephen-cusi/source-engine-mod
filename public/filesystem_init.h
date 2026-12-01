@@ -158,6 +158,7 @@ public:
 
 	bool m_bMountHDContent;
 	bool m_bLowViolence;
+	bool m_bRespectAddonDisableList;
 
 // Outputs.
 public:

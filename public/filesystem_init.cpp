@@ -25,6 +25,7 @@
 #include "tier1/strtools.h"
 #include "tier1/utlbuffer.h"
 #include "filesystem_init.h"
+#include "hl2sb_addonlist.h"
 #include "tier0/icommandline.h"
 #include "KeyValues.h"
 #include "appframework/IAppSystemGroup.h"
@@ -225,6 +226,7 @@ CFSSearchPathsInit::CFSSearchPathsInit()
 	m_pLanguage = NULL;
 	m_ModPath[0] = 0;
 	m_bMountHDContent = m_bLowViolence = false;
+	m_bRespectAddonDisableList = false;
 }
 
 
@@ -539,6 +541,33 @@ static int SortStricmp( char * const * sz1, char * const * sz2 )
 	return V_stricmp( *sz1, *sz2 );
 }
 
+static void FileSystem_ReadDisabledAddons( const char *modPath, CUtlStringList &disabledAddons )
+{
+	char path[MAX_PATH];
+	V_ComposeFileName( modPath, "addons_disabled.txt", path, sizeof( path ) );
+	FILE *file = fopen( path, "rb" );
+	if ( !file )
+		return;
+
+	char line[256];
+	while ( fgets( line, sizeof( line ), file ) )
+	{
+		if ( const char *name = HL2SB_ParseDisabledAddonName( line ) )
+			disabledAddons.CopyAndAddToTail( name );
+	}
+	fclose( file );
+}
+
+static bool FileSystem_IsAddonDisabled( const char *name, const CUtlStringList &disabledAddons )
+{
+	FOR_EACH_VEC( disabledAddons, index )
+	{
+		if ( !V_stricmp( name, disabledAddons[index] ) )
+			return true;
+	}
+	return false;
+}
+
 FSReturnCode_t FileSystem_LoadSearchPaths( CFSSearchPathsInit &initInfo )
 {
 	if ( !initInfo.m_pFileSystem || !initInfo.m_pDirectoryName )
@@ -558,6 +587,16 @@ FSReturnCode_t FileSystem_LoadSearchPaths( CFSSearchPathsInit &initInfo )
 
 	// The MOD directory is always the one that contains gameinfo.txt
 	Q_strncpy( initInfo.m_ModPath, initInfo.m_pDirectoryName, sizeof( initInfo.m_ModPath ) );
+
+	char addonWildcard[MAX_PATH] = "";
+	CUtlStringList disabledAddons;
+	const bool skipAddons = CommandLine()->FindParm( "-noaddons" ) != 0;
+	if ( initInfo.m_bRespectAddonDisableList )
+	{
+		V_MakeAbsolutePath( addonWildcard, sizeof( addonWildcard ), "addons/*", initInfo.m_pDirectoryName );
+		if ( !skipAddons )
+			FileSystem_ReadDisabledAddons( initInfo.m_pDirectoryName, disabledAddons );
+	}
 
 	#define GAMEINFOPATH_TOKEN		"|gameinfo_path|"
 	#define BASESOURCEPATHS_TOKEN	"|all_source_engine_paths|"
@@ -631,6 +670,15 @@ FSReturnCode_t FileSystem_LoadSearchPaths( CFSSearchPathsInit &initInfo )
 			Error( "FileSystem_AddLoadedSearchPath - Can't resolve pathname for '%s'", szAbsSearchPath );
 		V_StripTrailingSlash( szAbsSearchPath );
 
+		// Keep enabled addons in gameinfo order and apply the disable list before mounting.
+#ifdef _WIN32
+		const bool isAddonWildcard = !V_stricmp( szAbsSearchPath, addonWildcard );
+#else
+		const bool isAddonWildcard = !V_strcmp( szAbsSearchPath, addonWildcard );
+#endif
+		if ( isAddonWildcard && skipAddons )
+			continue;
+
 		// Don't bother doing any wildcard expansion unless it has wildcards.  This avoids the weird
 		// thing with xxx_dir.vpk files being referred to simply as xxx.vpk.
 		if ( V_stristr( pLocation, "?") == NULL && V_stristr( pLocation, "*") == NULL )
@@ -645,9 +693,10 @@ FSReturnCode_t FileSystem_LoadSearchPaths( CFSSearchPathsInit &initInfo )
 			{
 				do 
 				{
-
 					// We only know how to mount VPK's and directories
-					if ( pszFoundShortName[0] != '.' && ( initInfo.m_pFileSystem->FindIsDirectory( findHandle ) || V_stristr( pszFoundShortName, ".vpk" ) ) )
+					if ( pszFoundShortName[0] != '.' &&
+						( initInfo.m_pFileSystem->FindIsDirectory( findHandle ) || V_stristr( pszFoundShortName, ".vpk" ) ) &&
+						( !isAddonWildcard || !FileSystem_IsAddonDisabled( pszFoundShortName, disabledAddons ) ) )
 					{
 						char szAbsName[MAX_PATH];
 						V_ExtractFilePath( szAbsSearchPath, szAbsName, sizeof( szAbsName ) );

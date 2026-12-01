@@ -7,6 +7,7 @@
 #include "cbase.h"
 #include "filesystem.h"
 #include "luamanager.h"
+#include "hl2sb_addonlist.h"
 #include "hl2sb_gma.h"
 #include "tier0/icommandline.h"
 
@@ -23,8 +24,8 @@ extern ConVar hl2sb_dev_msgs;
 // insensitive, '#' comments and blank lines ignored.  An addon named there is
 // NOT MOUNTED, and that is what "disabled" means for the Lua side -- every
 // loader reaches addon content through the mounted search paths, so an
-// unmounted addon simply does not exist.  Read once per process: mounting
-// happens at init and the list can only change between runs anyway.
+// unmounted addon is absent from the game search paths. Each realm checks
+// the file's modification time because the main menu can change it.
 //-----------------------------------------------------------------------------
 static bool s_bDisabledAddonsLoaded = false;
 static CUtlVector< CUtlString > s_DisabledAddons;
@@ -32,7 +33,20 @@ static CUtlVector< CUtlString > s_DisabledAddons;
 // staleness check below.
 static time_t s_nDisabledAddonsFileTime = 0;
 
-static void HL2SB_AddonsDisabledPath( char *pOut, int nOutSize );
+static void HL2SB_AddonsPath( const char *relativePath, char *path, int pathSize )
+{
+	char gamePath[MAX_PATH] = "";
+#ifdef CLIENT_DLL
+	const char *gameDirectory = engine->GetGameDirectory();
+	if ( gameDirectory )
+		V_strncpy( gamePath, gameDirectory, sizeof( gamePath ) );
+#else
+	engine->GetGameDir( gamePath, sizeof( gamePath ) );
+#endif
+	path[0] = '\0';
+	if ( gamePath[0] )
+		V_ComposeFileName( gamePath, relativePath, path, pathSize );
+}
 
 static void HL2SB_LoadDisabledAddons( void )
 {
@@ -45,7 +59,12 @@ static void HL2SB_LoadDisabledAddons( void )
 	// ("npc_scp173" unknown / gm_spawn no such class) while the client loaded
 	// them fine -- a per-realm split that survived any number of map restarts.
 	// The file's mtime is the shared invalidation signal both realms can see.
-	time_t fileTime = g_pFullFileSystem->GetFileTime( "addons_disabled.txt", "MOD" );
+	char path[MAX_PATH];
+	HL2SB_AddonsPath( "addons_disabled.txt", path, sizeof( path ) );
+	if ( !path[0] )
+		return;
+
+	time_t fileTime = g_pFullFileSystem->GetFileTime( path, "MOD" );
 	if ( s_bDisabledAddonsLoaded && fileTime == s_nDisabledAddonsFileTime )
 		return;
 
@@ -58,78 +77,26 @@ static void HL2SB_LoadDisabledAddons( void )
 	s_bDisabledAddonsLoaded = true;
 	s_nDisabledAddonsFileTime = fileTime;
 
-	// Read through the filesystem (pathID MOD) so "where is the mod dir" is
-	// the ENGINE's answer, not ours.  The old form built the path from
-	// GetGameDirectory() and fopen()ed it -- the prime suspect for "the menu
-	// disabled an addon but it still loads": a wrong/relative gamedir or the
-	// CWD juggling in MountAddons silently failed the open and every addon
-	// stayed enabled.  The fopen form stays as a fallback.
-	FileHandle_t fhFile = g_pFullFileSystem->Open( "addons_disabled.txt", "r", "MOD" );
+	// Use the active mod's file so an addon's search path cannot shadow it.
+	FileHandle_t fhFile = g_pFullFileSystem->Open( path, "r" );
 	if ( fhFile == FILESYSTEM_INVALID_HANDLE )
 	{
-		char szFull[ 512 ];
-		HL2SB_AddonsDisabledPath( szFull, sizeof( szFull ) );
-		FILE *fp = ( szFull[0] != '\0' ) ? fopen( szFull, "r" ) : NULL;
-		if ( fp == NULL )
-		{
-			if ( hl2sb_dev_msgs.GetBool() )
-			Msg( "[HL2SB] addons: no addons_disabled.txt found (nothing disabled)\n" );
-			return;
-		}
-
 		if ( hl2sb_dev_msgs.GetBool() )
-		Msg( "[HL2SB] addons: reading disabled list from %s (fallback fopen)\n", szFull );
-
-		char szLine[ 256 ];
-		while ( fgets( szLine, sizeof( szLine ), fp ) != NULL )
-		{
-			char *p = szLine;
-			while ( *p == ' ' || *p == '\t' )
-				++p;
-			if ( *p == '\0' || *p == '\r' || *p == '\n' || *p == '#' || *p == ';' )
-				continue;
-
-			char *pEnd = p + Q_strlen( p );
-			while ( pEnd > p && ( pEnd[-1] == '\r' || pEnd[-1] == '\n' || pEnd[-1] == ' ' || pEnd[-1] == '\t' ) )
-				--pEnd;
-			*pEnd = '\0';
-
-			if ( *p != '\0' )
-			{
-				CUtlString &entry = s_DisabledAddons[ s_DisabledAddons.AddToTail() ];
-				entry = p;
-				if ( hl2sb_dev_msgs.GetBool() )
-				Msg( "[HL2SB] addons: '%s' disabled by addons_disabled.txt - not mounted\n", p );
-			}
-		}
-
-		fclose( fp );
+			Msg( "[HL2SB] addons: no addons_disabled.txt found (nothing disabled)\n" );
 		return;
 	}
 
 	if ( hl2sb_dev_msgs.GetBool() )
-	Msg( "[HL2SB] addons: reading disabled list from addons_disabled.txt (MOD)\n" );
+		Msg( "[HL2SB] addons: reading disabled list from %s\n", path );
 
 	char szLine[ 256 ];
 	while ( g_pFullFileSystem->ReadLine( szLine, sizeof( szLine ), fhFile ) != NULL )
 	{
-		char *p = szLine;
-		while ( *p == ' ' || *p == '\t' )
-			++p;
-		if ( *p == '\0' || *p == '\r' || *p == '\n' || *p == '#' || *p == ';' )
-			continue;
-
-		char *pEnd = p + Q_strlen( p );
-		while ( pEnd > p && ( pEnd[-1] == '\r' || pEnd[-1] == '\n' || pEnd[-1] == ' ' || pEnd[-1] == '\t' ) )
-			--pEnd;
-		*pEnd = '\0';
-
-		if ( *p != '\0' )
+		if ( const char *name = HL2SB_ParseDisabledAddonName( szLine ) )
 		{
-			CUtlString &entry = s_DisabledAddons[ s_DisabledAddons.AddToTail() ];
-			entry = p;
+			s_DisabledAddons.AddToTail( CUtlString( name ) );
 			if ( hl2sb_dev_msgs.GetBool() )
-			Msg( "[HL2SB] addons: '%s' disabled by addons_disabled.txt - not mounted\n", p );
+				Msg( "[HL2SB] addons: '%s' disabled by addons_disabled.txt - not mounted\n", name );
 		}
 	}
 
@@ -176,30 +143,11 @@ static bool HL2SB_AddonsInMap( void )
 #endif
 }
 
-static void HL2SB_AddonsDisabledPath( char *pOut, int nOutSize )
-{
-	char gamePath[ 512 ] = { 0 };
-#ifdef CLIENT_DLL
-	const char *pszGameDir = engine->GetGameDirectory();
-	Q_strncpy( gamePath, ( pszGameDir != NULL ) ? pszGameDir : "", sizeof( gamePath ) );
-#else
-	engine->GetGameDir( gamePath, sizeof( gamePath ) );
-#endif
-
-	if ( !gamePath[0] )
-	{
-		pOut[0] = '\0';
-		return;
-	}
-
-	Q_snprintf( pOut, nOutSize, "%s/addons_disabled.txt", gamePath );
-}
-
 // Rewrites the list file from s_DisabledAddons (sorted, commented header).
 static void HL2SB_WriteDisabledAddons( void )
 {
-	char szFull[ 512 ];
-	HL2SB_AddonsDisabledPath( szFull, sizeof( szFull ) );
+	char szFull[MAX_PATH];
+	HL2SB_AddonsPath( "addons_disabled.txt", szFull, sizeof( szFull ) );
 	if ( !szFull[0] )
 		return;
 
@@ -242,7 +190,8 @@ bool HL2SB_AddonsApplyLive( void )
 
 bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 {
-	if ( pszAddonName == NULL || pszAddonName[0] == '\0' )
+	if ( !pszAddonName || !pszAddonName[0] || strpbrk( pszAddonName, "/\\:" ) ||
+		!V_strcmp( pszAddonName, "." ) || !V_strcmp( pszAddonName, ".." ) )
 		return false;
 
 	HL2SB_LoadDisabledAddons();
@@ -272,38 +221,39 @@ bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 		return false;
 	}
 
-	char relativepath[ 512 ];
-	Q_snprintf( relativepath, sizeof( relativepath ), LUA_PATH_ADDONS "/%s", pszAddonName );
+	if ( CommandLine()->FindParm( "-noaddons" ) != 0 )
+		return false;
+
+	char relativePath[MAX_PATH];
+	V_snprintf( relativePath, sizeof( relativePath ), LUA_PATH_ADDONS "/%s", pszAddonName );
+	char addonPath[MAX_PATH];
+	HL2SB_AddonsPath( relativePath, addonPath, sizeof( addonPath ) );
+	if ( !addonPath[0] )
+		return false;
 
 	if ( bEnabled )
 	{
 		// Mirror MountAddons() exactly, then let the GMA pass pick up an
 		// archive the user just re-enabled (mounting is idempotent).
-		if ( !HL2SB_IsWorkshopAddonDirectory( pszAddonName ) )
+		if ( filesystem->IsDirectory( addonPath ) && !HL2SB_IsWorkshopAddonDirectory( pszAddonName ) )
 		{
-			filesystem->AddSearchPath( relativepath, "MOD", PATH_ADD_TO_TAIL );
-			filesystem->AddSearchPath( relativepath, "GAME", PATH_ADD_TO_TAIL );
+			filesystem->AddSearchPath( addonPath, "MOD", PATH_ADD_TO_TAIL );
+			filesystem->AddSearchPath( addonPath, "GAME", PATH_ADD_TO_TAIL );
 		}
 		HL2SB_MountGMAAddons();
 	}
 	else
 	{
-		// Folder addons come from MountAddons() (MOD, plus GAME when the GMA
-		// pass used to extract) -- and .gma archives are mounted directly as
-		// "addons/<name>.gma".  Take both forms off so nothing keeps resolving
-		// out of a disabled addon.
-		bool bRemoved = filesystem->RemoveSearchPath( relativepath, "MOD" );
-		filesystem->RemoveSearchPath( relativepath, "GAME" );
+		// The prop browser also registers the directory under the addon title.
+		filesystem->RemoveSearchPath( addonPath, "MOD" );
+		filesystem->RemoveSearchPath( addonPath, "GAME" );
+		filesystem->RemoveSearchPath( addonPath, pszAddonName );
 
 		char szArchiveRelative[ 512 ];
 		Q_snprintf( szArchiveRelative, sizeof( szArchiveRelative ), LUA_PATH_ADDONS "/%s.gma", pszAddonName );
-		if ( filesystem->RemoveSearchPath( szArchiveRelative, "MOD" ) )
-			bRemoved = true;
+		filesystem->RemoveSearchPath( szArchiveRelative, "MOD" );
 		filesystem->RemoveSearchPath( szArchiveRelative, "GAME" );
 		HL2SB_UnmountWorkshopAddon( pszAddonName );
-
-		if ( !bRemoved && !filesystem->IsDirectory( relativepath, "MOD" ) )
-			bRemoved = true;    // nothing was mounted: nothing to do
 	}
 
 	Msg( "[HL2SB] addons: '%s' %s now\n", pszAddonName, bEnabled ? "mounted" : "unmounted" );
