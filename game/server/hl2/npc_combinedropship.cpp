@@ -197,7 +197,7 @@ private:
 private:
 	int m_nSmokeTrailCount;
 	EHANDLE m_hLastInflictor;
-	float m_flLastHitTime;
+	int m_nLastHitTick;
 };
 
 //=============================================================================
@@ -412,7 +412,7 @@ BEGIN_DATADESC( CCombineDropshipContainer )
 
 	DEFINE_FIELD( m_nSmokeTrailCount,	FIELD_INTEGER ),
 	DEFINE_FIELD( m_hLastInflictor,		FIELD_EHANDLE ),
-	DEFINE_FIELD( m_flLastHitTime,		FIELD_TIME ),
+	DEFINE_FIELD( m_nLastHitTick,		FIELD_TICK ),
 
 END_DATADESC()
 
@@ -637,11 +637,11 @@ int CCombineDropshipContainer::OnTakeDamage( const CTakeDamageInfo &info )
 	{
 		// This check is necessary to prevent double-counting of rocket damage
 		// from the blast hitting both the dropship + the container
-		if ( (info.GetInflictor() != m_hLastInflictor) || (gpGlobals->curtime != m_flLastHitTime) )
+		if ( (info.GetInflictor() != m_hLastInflictor) || (gpGlobals->tickcount != m_nLastHitTick) )
 		{
 			m_iHealth -= (m_iMaxHealth / DROPSHIP_CRATE_ROCKET_HITS) + 1;
 			m_hLastInflictor = info.GetInflictor();
-			m_flLastHitTime = gpGlobals->curtime; 
+			m_nLastHitTick = gpGlobals->tickcount;
 		}
 	}
 	else

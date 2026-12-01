@@ -818,7 +818,7 @@ void CNPC_Alyx::GatherConditions()
 	{
 		CSound *pSound = GetBestSound(); 
 
-		if ( IsInAVehicle() == false )  // For now, don't do these animations while in the vehicle
+		if ( pSound && !IsInAVehicle() )
 		{
 			if( (pSound->SoundTypeNoContext() & SOUND_COMBAT) && (pSound->SoundContext() & SOUND_CONTEXT_EXPLOSION) )
 			{

@@ -319,7 +319,7 @@ private:
 	bool TestShadowState( const ShadowState_t& state, const ShadowShaderState_t &shaderState );
 
 	// Perform state block overrides
-	void PerformShadowStateOverrides( );
+	void PerformShadowStateOverrides( D3DCMPFUNC nDepthFunc );
 
 	// Applies the transition list
 	void ApplyTransitionList( int snapshot, int nFirstOp, int nOpCount );

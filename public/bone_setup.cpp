@@ -89,8 +89,8 @@ CBoneCache *CBoneCache::CreateResource( const bonecacheparams_t &params )
 	int cachedBoneCount = 0;
 	for ( int i = 0; i < params.pStudioHdr->numbones(); i++ )
 	{
-		// skip bones that aren't part of the boneMask (and aren't the root bone)
-		if (i != 0 && !(params.pStudioHdr->boneFlags(i) & params.boneMask))
+		// Bone setup only computes transforms for bones selected by this mask.
+		if ( !(params.pStudioHdr->boneFlags(i) & params.boneMask) )
 		{
 			studioToCachedIndex[i] = -1;
 			continue;

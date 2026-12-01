@@ -484,10 +484,9 @@ void CRopeManager::DrawRenderCache_NonQueued( bool bShadowDepth, RopeRenderData_
 			}
 		}
 
-		if ( materials->GetRenderContext()->GetCallQueue() != NULL && pBuildRopeQueuedData == NULL )
+		if ( pBuildRopeQueuedData == NULL && r_queued_ropes.GetBool() && pRenderContext->GetCallQueue() != NULL )
 		{
-			// We build ropes outside of queued mode for holidy lights
-			// But we don't want to render them
+			// The queued pass draws the ropes. This pass only emits the holiday lights.
 			continue;
 		}
 

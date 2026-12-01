@@ -1294,6 +1294,14 @@ void CInput::CreateMove ( int sequence_number, float input_sample_frametime, boo
 		{
 			cmd->buttons |= IN_BACK;
 		}
+		if ( cmd->sidemove > 0 )
+		{
+			cmd->buttons |= IN_MOVERIGHT;
+		}
+		else if ( cmd->sidemove < 0 )
+		{
+			cmd->buttons |= IN_MOVELEFT;
+		}
 	}
 
 	// Use new view angles if alive, otherwise user last angles we stored off.

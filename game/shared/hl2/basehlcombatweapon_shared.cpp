@@ -49,6 +49,20 @@ END_PREDICTION_DATA()
 
 ConVar sk_auto_reload_time( "sk_auto_reload_time", "3", FCVAR_REPLICATED );
 
+#ifdef HL2SB
+extern ConVar gmod_suit;
+#endif
+
+bool ShouldAutoReloadHolsteredWeapon( double flHolsterTime )
+{
+	const float flDelay = sk_auto_reload_time.GetFloat();
+#ifdef HL2SB
+	if ( !gmod_suit.GetBool() || flDelay <= 0.0f )
+		return false;
+#endif
+	return gpGlobals->curtime - flHolsterTime > flDelay;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
@@ -64,8 +78,7 @@ void CBaseHLCombatWeapon::ItemHolsterFrame( void )
 	if ( GetOwner()->GetActiveWeapon() == this )
 		return;
 
-	// If it's been longer than three seconds, reload
-	if ( ( gpGlobals->curtime - m_flHolsterTime ) > sk_auto_reload_time.GetFloat() )
+	if ( ShouldAutoReloadHolsteredWeapon( m_flHolsterTime ) )
 	{
 		// Just load the clip with no animations
 		FinishReload();

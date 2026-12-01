@@ -16,6 +16,8 @@
 #define CBaseHLCombatWeapon C_BaseHLCombatWeapon
 #endif
 
+bool ShouldAutoReloadHolsteredWeapon( double flHolsterTime );
+
 class CBaseHLCombatWeapon : public CBaseCombatWeapon
 {
 #if !defined( CLIENT_DLL )

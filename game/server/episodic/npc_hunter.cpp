@@ -1865,7 +1865,7 @@ void CNPC_Hunter::SetupGlobalModelData()
 
 	gm_nTopGunAttachment = LookupAttachment( "top_eye" );
 	gm_nBottomGunAttachment = LookupAttachment( "bottom_eye" );
-	gm_nStaggerYawPoseParam = LookupAttachment( "stagger_yaw" );
+	gm_nStaggerYawPoseParam = LookupPoseParameter( "stagger_yaw" );
 	
 	gm_nHeadCenterAttachment = LookupAttachment( "head_center" );
 	gm_nHeadBottomAttachment = LookupAttachment( "head_radius_measure" );

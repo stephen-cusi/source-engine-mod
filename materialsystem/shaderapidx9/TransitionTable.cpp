@@ -1469,7 +1469,7 @@ void CTransitionTable::ApplyTransition( TransitionList_t& list, int snapshot )
 	ApplyTransitionList( snapshot, nFirstOp, nOpCount );
 
 	// Semi-hacky code to override what the transitions are doing
-	PerformShadowStateOverrides();
+	PerformShadowStateOverrides( m_ShadowStateList[snapshot].m_ZFunc );
 
 	// Set the current snapshot id
 	m_CurrentShadowId = snapshot;
@@ -1800,6 +1800,11 @@ void CTransitionTable::OverrideDepthEnable( bool bEnable, bool bDepthEnable )
 		if ( m_CurrentState.m_bOverrideDepthEnable )
 		{
 			SetZEnable( D3DZB_TRUE );
+			const ShadowState_t *pState = CurrentShadowState();
+			if ( pState && !m_CurrentState.m_ForceDepthFuncEquals )
+			{
+				SetZFunc( pState->m_ZFunc );
+			}
 			SetRenderStateConstMacro( D3DRS_ZWRITEENABLE, m_CurrentState.m_OverrideZWriteEnable );
 #if defined( _X360 )
 			//SetRenderStateConstMacro( D3DRS_HIZWRITEENABLE, m_CurrentState.m_OverrideZWriteEnable ? D3DHIZ_AUTOMATIC : D3DHIZ_DISABLE );
@@ -1932,7 +1937,7 @@ void CTransitionTable::EnableLinearColorSpaceFrameBuffer( bool bEnable )
 //-----------------------------------------------------------------------------
 // Perform state block overrides
 //-----------------------------------------------------------------------------
-void CTransitionTable::PerformShadowStateOverrides( )
+void CTransitionTable::PerformShadowStateOverrides( D3DCMPFUNC nDepthFunc )
 {
 	VPROF("CTransitionTable::PerformShadowStateOverrides");
 	if ( m_CurrentState.m_OverrideBlendColor || m_CurrentState.m_OverrideBlendAlpha )
@@ -1953,6 +1958,11 @@ void CTransitionTable::PerformShadowStateOverrides( )
 	if ( m_CurrentState.m_bOverrideDepthEnable )
 	{
 		SetZEnable( D3DZB_TRUE );
+		// A depth-disabled snapshot may have skipped setting its compare function.
+		if ( !m_CurrentState.m_ForceDepthFuncEquals )
+		{
+			SetZFunc( nDepthFunc );
+		}
 		SetRenderStateConstMacro( D3DRS_ZWRITEENABLE, m_CurrentState.m_OverrideZWriteEnable );
 #if defined( _X360 )
 		//SetRenderStateConstMacro( D3DRS_HIZWRITEENABLE, m_CurrentState.m_OverrideZWriteEnable ? D3DHIZ_AUTOMATIC : D3DHIZ_DISABLE );
