@@ -3514,9 +3514,9 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"Spectate", CBasePlayer_Spectate},
   {"SpectateEntity", CBasePlayer_SpectateEntity},
   {"UnSpectate", CBasePlayer_UnSpectate},
+  {"SetNoTarget", CBasePlayer_SetNoTarget},
   {"ExitVehicle", CBasePlayer_ExitVehicle},
 #endif
-  {"SetNoTarget", CBasePlayer_SetNoTarget},
   {"GetVehicleEntity", CBasePlayer_GetVehicleEntity},
   {"GetOffset_m_Local", CBasePlayer_GetOffset_m_Local},
   {"GetPlayerLocalData", CBasePlayer_GetPlayerLocalData},
@@ -3575,9 +3575,9 @@ static const luaL_Reg CBasePlayermeta[] = {
 #ifndef CLIENT_DLL
   {"LastHitGroup", CBasePlayer_LastHitGroup},
   {"StripWeapon", CBasePlayer_StripWeapon},
+  {"StripAmmo", CBasePlayer_RemoveAllAmmo},
 #endif
   {"LeaveVehicle", CBasePlayer_LeaveVehicle},
-  {"StripAmmo", CBasePlayer_RemoveAllAmmo},
   {"LocalEyeAngles", CBasePlayer_LocalEyeAngles},
   {"MaxSpeed", CBasePlayer_MaxSpeed},
   {"MyCombatCharacterPointer", CBasePlayer_MyCombatCharacterPointer},
