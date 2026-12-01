@@ -1042,8 +1042,6 @@ void luasrc_init_gameui (void) {
     luasrc_LuaWarnMsgF("HL2SB: menu realm: default skin failed to load\n");
   if (luasrc_dofile(LGameUI, LUA_ROOT "/includes/vgui_base.lua") != 0)
     luasrc_LuaWarnMsgF("HL2SB: menu realm: VGUI control library failed to load\n");
-  if (luasrc_dofile(LGameUI, LUA_ROOT "/menu/crosshair_setup.lua") != 0)
-    luasrc_LuaWarnMsgF("HL2SB: menu realm: crosshair setup failed to load\n");
 
   // NOTE: the derma stack above is exactly the set the reference menu loader
   // pulls (panel extension, derma core, default skin, control library).  An
@@ -2997,8 +2995,7 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 	const int nTop = lua_gettop( L );
 	const bool moduleFolder = Q_stristr( path, "/includes/modules" ) != NULL;
 #ifdef CLIENT_DLL
-	const bool sourceMenu = L == LGameUI && !Q_stricmp( path, LUA_PATH_GAMEUI )
-		&& CommandLine()->HasParm( "-mainmenusource" );
+	const bool gameUIMenuFolder = L == LGameUI && !Q_stricmp( path, LUA_PATH_GAMEUI );
 #endif
     if ( moduleFolder && HL2SB_LoadBootstrapModule( L, LUA_ROOT "/includes/util.lua", "util.lua" ) != 0 )
         ++nFailed;
@@ -3064,8 +3061,9 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 	while ( fn )
 	{
 #ifdef CLIENT_DLL
-		// Keep the menu realm active without starting its HTML front end.
-		if ( sourceMenu && !Q_stricmp( fn, "zz_gmod_original_menu.lua" ) )
+		// Older content installs may still have these retired menu entry points.
+		if ( gameUIMenuFolder && ( !Q_stricmp( fn, "zz_gmod_original_menu.lua" ) ||
+			!Q_stricmp( fn, "hl2sb_menu_entry.lua" ) ) )
 		{
 			fn = g_pFullFileSystem->FindNext( fh );
 			continue;

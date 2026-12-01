@@ -187,6 +187,15 @@ static void CollectLinkedWorkshopGmas( const std::string &root, const char *id, 
 	}
 }
 
+struct MountedWorkshopArchive
+{
+	std::string path;
+	std::string id;
+	size_t fileStart;
+};
+
+static std::vector<MountedWorkshopArchive> GetMountedWorkshopArchives( const char *pathId = "GAME" );
+
 static std::vector<std::string> FindWorkshopIds( const std::string &directory, const char *pathId )
 {
 	std::vector<std::string> ids;
@@ -226,13 +235,20 @@ void HL2SB_UnmountWorkshopAddon( const char *name )
 	if ( !filesystem || !IsWorkshopId( name ) )
 		return;
 
-	CUtlVector< CUtlString > archives;
-	CollectWorkshopAddonGmas( name, archives );
-	CollectLinkedWorkshopGmas( CurrentLocalWorkshopRoot(), name, archives );
-	for ( int i = 0; i < archives.Count(); ++i )
+	// The archive can still be mounted after its link has been removed from disk.
+	const std::vector<MountedWorkshopArchive> gameArchives = GetMountedWorkshopArchives();
+	const std::vector<MountedWorkshopArchive> modArchives = GetMountedWorkshopArchives( "MOD" );
+	for ( const MountedWorkshopArchive &archive : gameArchives )
 	{
-		filesystem->RemoveSearchPath( archives[i].String(), "MOD" );
-		filesystem->RemoveSearchPath( archives[i].String(), "GAME" );
+		if ( archive.id != name )
+			continue;
+		filesystem->RemoveSearchPath( archive.path.c_str(), name );
+		filesystem->RemoveSearchPath( archive.path.c_str(), "GAME" );
+	}
+	for ( const MountedWorkshopArchive &archive : modArchives )
+	{
+		if ( archive.id == name )
+			filesystem->RemoveSearchPath( archive.path.c_str(), "MOD" );
 	}
 }
 
@@ -295,21 +311,28 @@ void HL2SB_MountGMAAddons()
 		filesystem->AddSearchPath( szArchiveRelative, "GAME", PATH_ADD_TO_TAIL );
 	}
 
+	// engine.GetAddons exposes these IDs as titles for stock file.Find calls.
+	for ( const MountedWorkshopArchive &archive : GetMountedWorkshopArchives() )
+	{
+		filesystem->MarkPathIDByRequestOnly( archive.id.c_str(), true );
+		filesystem->AddSearchPath( archive.path.c_str(), archive.id.c_str(), PATH_ADD_TO_TAIL );
+	}
+
 	if ( hl2sb_dev_msgs.GetBool() )
 	Msg( "[HL2SB] GMA: total %d archive(s), %.1f MB\n",
 		archives.Count(), (double)nTotalBytes / ( 1024.0 * 1024.0 ) );
 }
 
-void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex )
+static std::vector<MountedWorkshopArchive> GetMountedWorkshopArchives( const char *pathId )
 {
+	std::vector<MountedWorkshopArchive> archives;
 	const std::string root = CurrentLocalWorkshopRoot();
 	const size_t contentPrefixPosition = root.rfind( "/content/workshop/" );
-	const int size = filesystem->GetSearchPath( "GAME", true, NULL, 0 );
+	const int size = filesystem->GetSearchPath( pathId, true, NULL, 0 );
 	if ( size <= 0 )
-		return;
+		return archives;
 	std::vector<char> paths( size );
-	filesystem->GetSearchPath( "GAME", true, paths.data(), size );
-	std::vector<std::string> reportedIds;
+	filesystem->GetSearchPath( pathId, true, paths.data(), size );
 	for ( const char *start = paths.data(); *start; )
 	{
 		const char *end = strchr( start, ';' );
@@ -347,11 +370,23 @@ void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex )
 			continue;
 
 		const std::string id = path.substr( parentSlash + 1, archiveSlash - parentSlash - 1 );
-		if ( !IsWorkshopId( id.c_str() ) || std::find( reportedIds.begin(), reportedIds.end(), id ) != reportedIds.end() )
+		if ( IsWorkshopId( id.c_str() ) )
+			archives.push_back( { path, id, fileStart } );
+	}
+	return archives;
+}
+
+void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex )
+{
+	std::vector<std::string> reportedIds;
+	for ( const MountedWorkshopArchive &archive : GetMountedWorkshopArchives() )
+	{
+		const std::string &id = archive.id;
+		if ( std::find( reportedIds.begin(), reportedIds.end(), id ) != reportedIds.end() )
 			continue;
 
 		reportedIds.push_back( id );
-		const std::string file = path.substr( fileStart );
+		const std::string file = archive.path.substr( archive.fileStart );
 		lua_newtable( L );
 		lua_pushstring( L, id.c_str() ); lua_setfield( L, -2, "wsid" );
 		lua_pushstring( L, id.c_str() ); lua_setfield( L, -2, "title" );
