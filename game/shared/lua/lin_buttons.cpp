@@ -37,7 +37,8 @@ LUALIB_API int luaopen_IN (lua_State *L) {
     lua_pushenum(L, IN_RELOAD, "RELOAD");
     lua_pushenum(L, IN_ALT1, "ALT1");
     lua_pushenum(L, IN_ALT2, "ALT2");
-    lua_pushenum(L, IN_SCORE, "SCORE");
+    // TTT owns the global SCORE table. Keep _E.IN.SCORE and IN_SCORE.
+    lua_pushenum_nobare(L, IN_SCORE, "SCORE");
     lua_pushenum(L, IN_SPEED, "SPEED");
     lua_pushenum(L, IN_WALK, "WALK");
     lua_pushenum(L, IN_ZOOM, "ZOOM");

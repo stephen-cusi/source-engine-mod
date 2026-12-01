@@ -932,6 +932,34 @@ static int IPhysicsObject_GetGameFlags (lua_State *L) {
   return 1;
 }
 
+static unsigned short CheckPhysicsGameFlagMask (lua_State *L) {
+  const double value = luaL_checknumber(L, 2);
+  // Match GMod's signed 32-bit truncation before keeping the low 16 bits.
+  const int mask = value > static_cast<double>(INT_MIN) - 1.0 &&
+                   value < static_cast<double>(INT_MAX) + 1.0
+                   ? static_cast<int>(value) : INT_MIN;
+  return static_cast<unsigned short>(mask);
+}
+
+static int IPhysicsObject_HasGameFlag (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  const unsigned short mask = CheckPhysicsGameFlagMask(L);
+  lua_pushboolean(L, (object->GetGameFlags() & mask) != 0);
+  return 1;
+}
+
+static int IPhysicsObject_AddGameFlag (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  PhysSetGameFlags(object, CheckPhysicsGameFlagMask(L));
+  return 0;
+}
+
+static int IPhysicsObject_ClearGameFlag (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  PhysClearGameFlags(object, CheckPhysicsGameFlagMask(L));
+  return 0;
+}
+
 static int IPhysicsObject_GetGameIndex (lua_State *L) {
   lua_pushinteger(L, luaL_checkphysicsobject(L, 1)->GetGameIndex());
   return 1;
@@ -1474,10 +1502,12 @@ static const luaL_Reg IPhysicsObjectmeta[] = {
   {"AlignAngles", IPhysicsObject_AlignAngles},
   {"AddVelocity", IPhysicsObject_AddVelocity},
   {"AddAngleVelocity", IPhysicsObject_AddAngleVelocity},
+  {"AddGameFlag", IPhysicsObject_AddGameFlag},
   {"ApplyForceCenter", IPhysicsObject_ApplyForceCenter},
   {"ApplyForceOffset", IPhysicsObject_ApplyForceOffset},
   {"ApplyTorqueCenter", IPhysicsObject_ApplyTorqueCenter},
   {"BecomeHinged", IPhysicsObject_BecomeHinged},
+  {"ClearGameFlag", IPhysicsObject_ClearGameFlag},
   {"BecomeTrigger", IPhysicsObject_BecomeTrigger},
   {"CalculateAngularDrag", IPhysicsObject_CalculateAngularDrag},
   {"CalculateForceOffset", IPhysicsObject_CalculateForceOffset},
@@ -1496,6 +1526,7 @@ static const luaL_Reg IPhysicsObjectmeta[] = {
   {"GetDamping", IPhysicsObject_GetDamping},
   {"GetEnergy", IPhysicsObject_GetEnergy},
   {"GetGameFlags", IPhysicsObject_GetGameFlags},
+  {"HasGameFlag", IPhysicsObject_HasGameFlag},
   {"GetGameIndex", IPhysicsObject_GetGameIndex},
   {"GetImplicitVelocity", IPhysicsObject_GetImplicitVelocity},
   {"GetInertia", IPhysicsObject_GetInertia},

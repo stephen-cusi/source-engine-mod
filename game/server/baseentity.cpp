@@ -1488,8 +1488,9 @@ int CBaseEntity::OnTakeDamage( const CTakeDamageInfo &info )
 		}
 		else
 		{
-			if ( info.GetInflictor() && (GetMoveType() == MOVETYPE_WALK || GetMoveType() == MOVETYPE_STEP) && 
-				!info.GetAttacker()->IsSolidFlagSet(FSOLID_TRIGGER) )
+			CBaseEntity *pAttacker = info.GetAttacker();
+			if ( info.GetInflictor() && (GetMoveType() == MOVETYPE_WALK || GetMoveType() == MOVETYPE_STEP) &&
+				( !pAttacker || !pAttacker->IsSolidFlagSet( FSOLID_TRIGGER ) ) )
 			{
 				Vector vecDir, vecInflictorCentroid;
 				vecDir = WorldSpaceCenter( );
@@ -1593,24 +1594,54 @@ void CBaseEntity::TakeDamage( const CTakeDamageInfo &inputInfo )
 		// applied and returning true blocks the whole event; PostEntityTakeDamage
 		// runs afterwards and reports the result of the damage handler.
 
-		BEGIN_LUA_CALL_HOOK( "EntityTakeDamage" );
-			lua_pushentity( L, this );
+		const EHANDLE hTarget( this );
+		if ( L != NULL && hTarget.Get() == this && lua_checkstack( L, 32 ) )
+		{
+			const bool bHadAttacker = info.GetAttacker() != NULL;
+			const bool bHadInflictor = info.GetInflictor() != NULL;
+			// Keep the mutable userdata below the protected call so nested damage
+			// gets its own copy and we can apply all edits before OnTakeDamage.
 			lua_pushdamageinfo( L, info );
-		END_LUA_CALL_HOOK( 2, 1 );
+			const int damageIndex = lua_gettop( L );
+			BEGIN_LUA_CALL_HOOK( "EntityTakeDamage" );
+				lua_pushentity( L, this );
+				lua_pushvalue( L, damageIndex );
+			END_LUA_CALL_HOOK( 2, 1 );
 
-		bool bBlocked = ( lua_toboolean( L, -1 ) != 0 );
-		lua_pop( L, 1 );
+			const bool bBlocked = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
+			info = lua_todamageinfo( L, damageIndex );
+			lua_pop( L, 2 );
 
-		if ( bBlocked )
-			return;
+			if ( bBlocked || hTarget.Get() != this || IsMarkedForDeletion() )
+				return;
+
+			// Native damage handlers can assume that a source is present. Attribute
+			// sources cleared by Lua or deleted during the hook to the world.
+			const bool bLostAttacker = bHadAttacker && !info.GetAttacker();
+			const bool bLostInflictor = bHadInflictor && !info.GetInflictor();
+			if ( bLostAttacker || bLostInflictor )
+			{
+				CBaseEntity *pWorld = GetWorldEntity();
+				if ( !pWorld || pWorld->IsMarkedForDeletion() )
+					return;
+
+				if ( bLostAttacker )
+					info.SetAttacker( pWorld );
+				if ( bLostInflictor )
+					info.SetInflictor( pWorld );
+			}
+		}
 
 		const int iDamageResult = OnTakeDamage( info );
 
-		BEGIN_LUA_CALL_HOOK( "PostEntityTakeDamage" );
-			lua_pushentity( L, this );
-			lua_pushdamageinfo( L, info );
-			lua_pushboolean( L, iDamageResult != 0 );
-		END_LUA_CALL_HOOK( 3, 0 );
+		if ( L != NULL && hTarget.Get() == this && lua_checkstack( L, 32 ) )
+		{
+			BEGIN_LUA_CALL_HOOK( "PostEntityTakeDamage" );
+				lua_pushentity( L, this );
+				lua_pushdamageinfo( L, info );
+				lua_pushboolean( L, iDamageResult != 0 );
+			END_LUA_CALL_HOOK( 3, 0 );
+		}
 #else
 		OnTakeDamage( info );
 #endif

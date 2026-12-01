@@ -67,6 +67,7 @@ public:
 	void				RemoveAmmo( int iCount, int iAmmoIndex );
 	void				RemoveAmmo( int iCount, const char *szName );
 	void				RemoveAllAmmo( );
+	void				RemoveAllAmmo( bool bNotifyAmmoChanged );
 	int					GetAmmoCount( int iAmmoIndex ) const;
 	int					GetAmmoCount( char *szName ) const;
 

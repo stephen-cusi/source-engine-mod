@@ -210,6 +210,7 @@ public:
 	virtual void		RemoveAmmo( int iCount, int iAmmoIndex );
 	virtual void		RemoveAmmo( int iCount, const char *szName );
 	void				RemoveAllAmmo( );
+	void				RemoveAllAmmo( bool bNotifyAmmoChanged );
 	virtual int			GetAmmoCount( int iAmmoIndex ) const;
 	int					GetAmmoCount( char *szName ) const;
 

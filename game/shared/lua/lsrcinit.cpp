@@ -39,6 +39,7 @@ extern CSteamGameServerAPIContext *steamgameserverapicontext;
 #include "luamanager.h"
 #ifndef CLIENT_DLL
 #include "lua_saverestore.h"
+#include "multiplay_gamerules.h"
 #endif
 
 // First Person Body reads this setting in its shadow update.
@@ -1514,6 +1515,27 @@ static int lua_game_AddParticles (lua_State *L) {
 // non-empty level name seen and fall back to it whenever the live source is
 // empty, so the name observed through Lua stays stable across the shutdown.
 static char s_szLuaLastMap[MAX_PATH] = "";
+
+#ifndef CLIENT_DLL
+static int lua_game_GetMapNext( lua_State *L )
+{
+  CMultiplayRules *rules = dynamic_cast<CMultiplayRules *>( GameRules() );
+  if ( !rules )
+    return 0;
+
+  char map[MAX_MAP_NAME];
+  rules->GetNextLevelName( map, sizeof( map ) );
+  lua_pushstring( L, map );
+  return 1;
+}
+
+static int lua_game_LoadNextMap( lua_State *L )
+{
+  if ( CMultiplayRules *rules = dynamic_cast<CMultiplayRules *>( GameRules() ) )
+    rules->ChangeLevel();
+  return 0;
+}
+#endif
 
 static int lua_game_GetMap (lua_State *L) {
   // The realms disagree on where the map name lives: the client has
@@ -5134,6 +5156,8 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
     lua_pushcfunction( L, lua_game_GetAmmoMax );   lua_setfield( L, -2, "GetAmmoMax" );
     lua_pushcfunction( L, lua_game_GetTimeScale ); lua_setfield( L, -2, "GetTimeScale" );
 #ifndef CLIENT_DLL
+    lua_pushcfunction( L, lua_game_GetMapNext ); lua_setfield( L, -2, "GetMapNext" );
+    lua_pushcfunction( L, lua_game_LoadNextMap ); lua_setfield( L, -2, "LoadNextMap" );
     lua_pushcfunction( L, lua_game_SetTimeScale ); lua_setfield( L, -2, "SetTimeScale" );
 #endif
     lua_pushcfunction( L, HL2SB_LuaGameCleanUpMap ); lua_setfield( L, -2, "CleanUpMap" );

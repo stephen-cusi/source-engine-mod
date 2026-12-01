@@ -164,9 +164,31 @@ void CBaseCombatCharacter::RemoveAmmo( int iCount, const char *szName )
 //-----------------------------------------------------------------------------
 void CBaseCombatCharacter::RemoveAllAmmo( )
 {
+	RemoveAllAmmo( false );
+}
+
+void CBaseCombatCharacter::RemoveAllAmmo( bool bNotifyAmmoChanged )
+{
+#if defined( LUA_SDK )
+	CHandle<CBasePlayer> hPlayer( bNotifyAmmoChanged ? ToBasePlayer( this ) : NULL );
+	extern void HL2SB_LuaPlayerAmmoChanged( CBasePlayer *pPlayer, int iAmmoType, int iOld, int iNew );
+#endif
 	for ( int i = 0; i < MAX_AMMO_SLOTS; i++ )
 	{
+#if defined( LUA_SDK )
+		CBasePlayer *pPlayer = hPlayer.Get();
+		const int iOld = pPlayer ? m_iAmmo[i] : 0;
+#endif
 		m_iAmmo.Set( i, 0 );
+#if defined( LUA_SDK )
+		if ( pPlayer && iOld != 0 )
+		{
+			HL2SB_LuaPlayerAmmoChanged( pPlayer, i, iOld, 0 );
+			// The Lua hook may remove the player before the next slot.
+			if ( !hPlayer.Get() )
+				return;
+		}
+#endif
 	}
 }
 

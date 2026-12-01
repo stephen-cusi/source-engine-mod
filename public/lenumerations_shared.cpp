@@ -28,6 +28,7 @@
 #include "baseentity_shared.h"
 // HL2SB: IN_* for _E.INPUT.
 #include "in_buttons.h"
+#include "physics_shared.h"
 
 void HL2SB_RegisterLegacyGlobalEnums( lua_State *L )
 {
@@ -400,6 +401,9 @@ void HL2SB_RegisterLegacyGlobalEnums( lua_State *L )
         { "COLLISION_GROUP_NPC_SCRIPTED", COLLISION_GROUP_NPC_SCRIPTED },
         { "COLLISION_GROUP_WORLD", 20 }, { "LAST_SHARED_COLLISION_GROUP", 21 },
         { "COLLISION_GROUP_LAST", 21 }, { "COLLISION_GROUP_HL2_SPIT", HL2COLLISION_GROUP_SPIT },
+        { "FVPHYSICS_PLAYER_HELD", FVPHYSICS_PLAYER_HELD },
+        { "FVPHYSICS_NO_PLAYER_PICKUP", FVPHYSICS_NO_PLAYER_PICKUP },
+        { "FVPHYSICS_WAS_THROWN", FVPHYSICS_WAS_THROWN },
         { "CONTENTS_TEAM3", 1024 }, { "CONTENTS_TEAM4", 512 },
         { "LAST_VISIBLE_CONTENTS", LAST_VISIBLE_CONTENTS }, { "ALL_VISIBLE_CONTENTS", ALL_VISIBLE_CONTENTS },
         { "PLAYER_IDLE", 0 }, { "PLAYER_WALK", 1 }, { "PLAYER_JUMP", 2 },

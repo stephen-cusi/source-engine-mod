@@ -1182,10 +1182,11 @@ ConVarRef suitcharger( "sk_suitcharger" );
 
 		if ( 0 == nMapCycleTimeStamp )
 		{
-			// Map cycle file does not exist, make a list containing only the current map
-			char *szCurrentMapName = new char[MAX_MAP_NAME];
-			Q_strncpy( szCurrentMapName, STRING(gpGlobals->mapname), MAX_MAP_NAME );
-			m_MapList.AddToTail( szCurrentMapName );
+			// Keep only the current-map fallback across repeated next-map queries.
+			if ( m_MapList.Count() != 1 || V_strcmp( m_MapList[0], STRING( gpGlobals->mapname ) ) )
+				FreeMapCycleFileVector( m_MapList );
+			m_nMapCycleTimeStamp = 0;
+			m_nMapCycleindex = 0;
 		}
 		else
 		{
@@ -1207,6 +1208,9 @@ ConVarRef suitcharger( "sk_suitcharger" );
 			Q_strncpy( szDefaultMapName, STRING(gpGlobals->mapname), MAX_MAP_NAME );
 			m_MapList.AddToTail( szDefaultMapName );
 		}
+
+		if ( !m_MapList.IsValidIndex( m_nMapCycleindex ) )
+			m_nMapCycleindex = 0;
 
 		if ( bRandom )
 		{

@@ -109,6 +109,8 @@ void HL2SB_LuaPlayerAmmoChanged( CBasePlayer *pPlayer, int iAmmoType, int iOld, 
 
 
 
+bool HL2SB_IsEntityUserdata(lua_State *L, int index);
+
 LUA_API lua_CBasePlayer *lua_toplayer (lua_State *L, int idx) {
   CBaseHandle *phPlayer = dynamic_cast<CBaseHandle *>((CBaseHandle *)lua_touserdata(L, idx));
   if (phPlayer == NULL)
@@ -934,6 +936,17 @@ static int CBasePlayer_UnSpectate(lua_State *L) {
   return 0;
 }
 
+static int CBasePlayer_SetNoTarget(lua_State *L) {
+  if ( !HL2SB_IsEntityUserdata(L, 1) )
+    return luaL_typerror(L, 1, "Player");
+  CBasePlayer *player = luaL_checkplayer(L, 1);
+  if ( lua_toboolean(L, 2) )
+    player->AddFlag(FL_NOTARGET);
+  else
+    player->RemoveFlag(FL_NOTARGET);
+  return 0;
+}
+
 static int CBasePlayer_ExitVehicle(lua_State *L) {
   luaL_checkplayer(L, 1)->ExitVehicle();
   return 0;
@@ -1282,7 +1295,9 @@ static int CBasePlayer_PreThink (lua_State *L) {
 }
 
 static int CBasePlayer_RemoveAllAmmo (lua_State *L) {
-  luaL_checkplayer(L, 1)->RemoveAllAmmo();
+  if ( !HL2SB_IsEntityUserdata(L, 1) )
+    return luaL_typerror(L, 1, "Player");
+  luaL_checkplayer(L, 1)->RemoveAllAmmo(true);
   return 0;
 }
 
@@ -3501,6 +3516,7 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"UnSpectate", CBasePlayer_UnSpectate},
   {"ExitVehicle", CBasePlayer_ExitVehicle},
 #endif
+  {"SetNoTarget", CBasePlayer_SetNoTarget},
   {"GetVehicleEntity", CBasePlayer_GetVehicleEntity},
   {"GetOffset_m_Local", CBasePlayer_GetOffset_m_Local},
   {"GetPlayerLocalData", CBasePlayer_GetPlayerLocalData},
@@ -3561,6 +3577,7 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"StripWeapon", CBasePlayer_StripWeapon},
 #endif
   {"LeaveVehicle", CBasePlayer_LeaveVehicle},
+  {"StripAmmo", CBasePlayer_RemoveAllAmmo},
   {"LocalEyeAngles", CBasePlayer_LocalEyeAngles},
   {"MaxSpeed", CBasePlayer_MaxSpeed},
   {"MyCombatCharacterPointer", CBasePlayer_MyCombatCharacterPointer},
