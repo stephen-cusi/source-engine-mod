@@ -31,6 +31,7 @@
 #include "ai_hint.h"
 #include "ai_interactions.h"
 #include "ai_looktarget.h"
+#include "filesystem.h"
 #include "sceneentity.h"
 #include "tier0/icommandline.h"
 
@@ -290,6 +291,35 @@ static const char *g_ppszModelLocs[] =
 	"Group02",
 	"Group03%s",
 };
+
+#if defined( HL2SB ) && defined( LUA_SDK )
+class CSandboxCitizenPrecache : public CAutoGameSystem
+{
+public:
+	CSandboxCitizenPrecache() : CAutoGameSystem( "CSandboxCitizenPrecache" ) {}
+
+	void LevelInitPreEntity() override
+	{
+		if ( engine->IsDedicatedServer() || gpGlobals->eLoadType != MapLoad_NewGame ||
+			 Q_strnicmp( STRING( gpGlobals->mapname ), "gm_", 3 ) != 0 )
+			return;
+
+		const ConVarRef gamemode( "gamemode", true );
+		if ( !gamemode.IsValid() || Q_stricmp( gamemode.GetString(), "sandbox" ) != 0 )
+			return;
+
+		// Warm the normal Citizen menu's random models while the map is loading.
+		for ( int i = 0; i < ARRAYSIZE( g_ppszRandomHeads ); ++i )
+		{
+			const CFmtStr model( "models/Humans/%s/%s", g_ppszModelLocs[CT_DOWNTRODDEN], g_ppszRandomHeads[i] );
+			if ( g_pFullFileSystem->FileExists( model, "GAME" ) )
+				CBaseEntity::PrecacheModel( model );
+		}
+	}
+};
+
+static CSandboxCitizenPrecache g_SandboxCitizenPrecache;
+#endif
 
 #define IsExcludedHead( type, bMedic, iHead) false // see XBox codeline for an implementation
 
