@@ -397,6 +397,24 @@ IMotionEvent::simresult_e CGravControllerPoint::Simulate( IPhysicsMotionControll
 	shadowParams.maxDampAngular = physgun_maxAngularDamping.GetFloat();
 	shadowParams.teleportDistance = physgun_teleportDistance.GetFloat();
 	shadowParams.dampFactor = physgun_DampingFactor.GetFloat();
+
+	// GMod scales angular control by the overlap of the Jeep's current and target headings.
+	if ( FClassnameIs( m_attachedEntity, "prop_vehicle_jeep" ) )
+	{
+		QAngle currentAngles;
+		pObject->GetPosition( NULL, &currentAngles );
+		if ( !currentAngles.IsValid() )
+			return SIM_NOTHING;
+
+		Vector currentForward, targetForward;
+		AngleVectors( currentAngles, &currentForward );
+		AngleVectors( shadowParams.targetRotation, &targetForward );
+		float overlap = fabsf( currentForward.x * targetForward.x ) +
+			fabsf( currentForward.y * targetForward.y ) +
+			fabsf( currentForward.z * targetForward.z );
+		shadowParams.maxAngular *= 1.0f - overlap;
+	}
+
 	// HL2SB (2026-10-03, reference): the arrival constant is per-TARGET-TYPE
 	// -- physgun_timeToArrive (0.05) normally, physgun_timeToArriveRagdoll
 	// (0.1) when the held entity is a ragdoll; it is NOT frametime-based.
