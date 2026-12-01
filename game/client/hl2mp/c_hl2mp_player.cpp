@@ -24,14 +24,6 @@
 #include "activitylist.h"		// HL2SB: ActivityList_NameForIndex() for the act command
 #include "collisionutils.h"
 
-// HL2SB: the in_camera.cpp free wrappers. These are what the `thirdperson` /
-// `firstperson` console commands call; unlike CInput::CAM_ToThirdPerson() they also
-// run g_ThirdPersonManager.SetOverridingThirdPerson(), which is the bit CAM_Think()
-// honours - calling only the CInput member gets reverted every frame (log evidence:
-// "actcam=1 thirdperson=0" and the local player never entered the render list).
-extern void CAM_ToThirdPerson( void );
-extern void CAM_ToFirstPerson( void );
-
 #if defined( LUA_SDK )
 #include "luamanager.h"
 #include "lbaseentity_shared.h"
@@ -571,19 +563,6 @@ bool C_HL2MP_Player::CreateMove( float flInputSampleTime, CUserCmd *pCmd )
 
 	return result;
 }
-
-// HL2SB: explicit first/third person toggle (bindable, e.g. bind F "hl2sb_vcam").
-// Vehicle third-person was removed again - it needed a per-vehicle flag and its own
-// camera/trace work and kept misbehaving, so this is on-foot only.
-static void CC_HL2SB_VCam( const CCommand &args )
-{
-	if ( input->CAM_IsThirdPerson() )
-		::CAM_ToFirstPerson();
-	else
-		::CAM_ToThirdPerson();
-}
-
-static ConCommand hl2sb_vcam( "hl2sb_vcam", CC_HL2SB_VCam, "Toggle first/third person.", FCVAR_CLIENTDLL );
 
 void C_HL2MP_Player::ClientThink( void )
 {

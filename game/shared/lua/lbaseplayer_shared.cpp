@@ -948,6 +948,8 @@ static int CBasePlayer_SetNoTarget(lua_State *L) {
 }
 
 static int CBasePlayer_ExitVehicle(lua_State *L) {
+  if ( !HL2SB_IsEntityUserdata(L, 1) )
+    return luaL_typerror(L, 1, "Player");
   luaL_checkplayer(L, 1)->ExitVehicle();
   return 0;
 }

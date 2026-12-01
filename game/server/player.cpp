@@ -2480,6 +2480,7 @@ static CBaseEntity *LuaObserverTargetFor(CBasePlayer *player)
 
 void CBasePlayer::LuaKillSilent()
 {
+    CHandle<CBasePlayer> hSelf( this );
 #if defined(LUA_SDK)
     if (L != NULL) {
         BEGIN_LUA_CALL_HOOK("PlayerSilentDeath");
@@ -2487,7 +2488,9 @@ void CBasePlayer::LuaKillSilent()
         END_LUA_CALL_HOOK(1, 0);
     }
 #endif
+    if ( !hSelf.Get() ) return;
     ExitVehicle();
+    if ( !hSelf.Get() ) return;
     ClearUseEntity();
 #if defined(LUA_SDK)
     extern void HL2SB_PrepareSilentPlayerDeath(CBasePlayer *player);
@@ -5263,6 +5266,15 @@ ReturnSpot:
 void CBasePlayer::InitialSpawn( void )
 {
 #if defined ( LUA_SDK )
+#if defined( HL2SB )
+	// Lua gamemodes can inspect or leave the initial player model in place.
+	// Set the precached default before PlayerInitialSpawn on a fresh map.
+	if ( L && g_bLuaInitialized && gpGlobals->eLoadType == MapLoad_NewGame &&
+		GetModelName() == NULL_STRING && GetModelIndex() <= 0 )
+	{
+		SetModel( "models/player.mdl" );
+	}
+#endif
 	BEGIN_LUA_CALL_HOOK( "PlayerInitialSpawn" );
 		lua_pushplayer( L, this );
 	END_LUA_CALL_HOOK( 1, 0 );
@@ -5983,22 +5995,26 @@ bool CBasePlayer::GetInVehicle( IServerVehicle *pVehicle, int nRole )
 }
 
 
+bool CBasePlayer::ExitVehicle( void )
+{
+	if ( !m_hVehicle.m_Value.IsValid() )
+		return false;
+
+	LeaveVehicle();
+	return true;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Remove this player from a vehicle
 //-----------------------------------------------------------------------------
 void CBasePlayer::LeaveVehicle( const Vector &vecExitPoint, const QAngle &vecExitAngles )
 {
-	// HL2SB: the vehicle is allowed to be GONE (or on its way out) here.
-	//
-	// This used to bail out on the first line when m_hVehicle.Get() was NULL, and
-	// that is what made "press undo while riding" unrecoverable: this function is
-	// the ONLY place the player's on-foot state is restored, so with the vehicle
-	// already removed the player stayed parented to a dead entity
-	// (EnterVehicle:5513 SetParent(pEnt)), MOVETYPE_NOCLIP (:5498),
-	// COLLISION_GROUP_IN_VEHICLE (:5515) and using the vehicle's view - black
-	// screen, no way out.  The player-side restoration below now runs in EVERY
-	// case; only the parts that genuinely need a live vehicle are skipped.
-	IServerVehicle *pVehicle = GetVehicle();	// NULL once the vehicle is gone
+	// A stale handle still identifies a seat transition that needs cleanup.
+	if ( !m_hVehicle.m_Value.IsValid() )
+		return;
+
+	IServerVehicle *pVehicle = GetVehicle();
+	EHANDLE hVehicle( m_hVehicle.Get() );
 	const bool bHasVehicle = ( pVehicle != NULL );
 
 	int nRole = -1;
@@ -6054,7 +6070,7 @@ void CBasePlayer::LeaveVehicle( const Vector &vecExitPoint, const QAngle &vecExi
 		VPhysicsGetObject()->SetPosition( vNewPos, vec3_angle, true );
 	}
 
-	m_hVehicle = NULL;
+	m_hVehicle.GetForModify().Term();
 
 	if ( bHasVehicle && nRole >= 0 )
 		pVehicle->SetPassenger( nRole, NULL );
@@ -6070,7 +6086,10 @@ void CBasePlayer::LeaveVehicle( const Vector &vecExitPoint, const QAngle &vecExi
 	{
 		if ( GetActiveWeapon() && GetActiveWeapon()->IsWeaponVisible() == false )
 		{
+			CHandle<CBasePlayer> hSelf( this );
 			GetActiveWeapon()->Deploy();
+			if ( !hSelf.Get() )
+				return;
 			ShowCrosshair( true );
 		}
 	}
@@ -6084,7 +6103,7 @@ void CBasePlayer::LeaveVehicle( const Vector &vecExitPoint, const QAngle &vecExi
 	// path).
 	BEGIN_LUA_CALL_HOOK( "PlayerLeaveVehicle" );
 		lua_pushplayer( L, this );
-		lua_pushentity( L, bHasVehicle ? pVehicle->GetVehicleEnt() : NULL );
+		lua_pushentity( L, hVehicle.Get() );
 	END_LUA_CALL_HOOK( 2, 0 );
 }
 

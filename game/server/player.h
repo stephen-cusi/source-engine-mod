@@ -502,6 +502,7 @@ public:
 			bool			CanEnterVehicle( IServerVehicle *pVehicle, int nRole );
 	virtual bool			EnterVehicle( IServerVehicle *pVehicle, int nRole );
 	virtual bool			GetInVehicle( IServerVehicle *pVehicle, int nRole );
+	bool					ExitVehicle( void ) OVERRIDE;
 	virtual void			LeaveVehicle( const Vector &vecExitPoint = vec3_origin, const QAngle &vecExitAngles = vec3_angle );
 	int						GetVehicleAnalogControlBias() { return m_iVehicleAnalogBias; }
 	void					SetVehicleAnalogControlBias( int bias ) { m_iVehicleAnalogBias = bias; }

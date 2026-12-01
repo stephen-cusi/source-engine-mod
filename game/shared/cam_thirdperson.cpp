@@ -44,6 +44,10 @@ void ThirdPersonChange( IConVar *pConVar, const char *pOldValue, float flOldValu
 {
 	ConVarRef var( pConVar );
 
+#ifdef HL2SB
+	// A player preference selects the standard camera, including its collision trace.
+	g_ThirdPersonManager.SetOverridingThirdPerson( false );
+#endif
 	ToggleThirdPerson( var.GetBool() );
 }
 
@@ -51,7 +55,11 @@ void ThirdPersonChange( IConVar *pConVar, const char *pOldValue, float flOldValu
 // `thirdperson` / `firstperson` commands (game/client/in_camera.cpp) can drive it
 // through ConVarRef. Default stays 0: the game starts in first person, and the commands
 // switch the *preference* so it stays consistent with CThirdPersonManager::Update().
+#ifdef HL2SB
 ConVar cl_thirdperson( "cl_thirdperson", "0", FCVAR_NOT_CONNECTED | FCVAR_USERINFO | FCVAR_ARCHIVE, "Enables/Disables third person", ThirdPersonChange );
+#else
+ConVar cl_thirdperson( "cl_thirdperson", "0", FCVAR_NOT_CONNECTED | FCVAR_USERINFO | FCVAR_ARCHIVE | FCVAR_DEVELOPMENTONLY, "Enables/Disables third person", ThirdPersonChange );
+#endif
 
 #endif
 

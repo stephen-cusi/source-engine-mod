@@ -1287,6 +1287,16 @@ static int Panel_SetMouseInputEnabled (lua_State *L) {
   return 0;
 }
 
+static int Panel_SetVerticalScrollbarEnabled (lua_State *L) {
+  Panel *panel = luaL_checkpanel(L, 1);
+  const bool enabled = lua_toboolean(L, 2) != 0;
+  if (RichText *richText = dynamic_cast<RichText *>(panel))
+    richText->SetVerticalScrollbar(enabled);
+  else if (TextEntry *textEntry = dynamic_cast<TextEntry *>(panel))
+    textEntry->SetVerticalScrollbar(enabled);
+  return 0;
+}
+
 static int Panel_SetName (lua_State *L) {
   luaL_checkpanel(L, 1)->SetName(luaL_checkstring(L, 2));
   return 0;
@@ -4147,6 +4157,7 @@ static const luaL_Reg Panelmeta[] = {
   {"SetTall", Panel_SetTall},
   {"SetTriplePressAllowed", Panel_SetTriplePressAllowed},
   {"SetVisible", Panel_SetVisible},
+  {"SetVerticalScrollbarEnabled", Panel_SetVerticalScrollbarEnabled},
   // HL2SB: GMod's Panel-level convar pair (see the comment at Panel_SetConVar).
   {"SetConVar", Panel_SetConVar},
   {"ConVarChanged", Panel_ConVarChanged},

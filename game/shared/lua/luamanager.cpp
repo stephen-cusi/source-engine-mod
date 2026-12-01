@@ -4747,10 +4747,10 @@ bool luasrc_LoadGamemode (const char *gamemode) {
 	    lua_pop(L, 1);
 		lua_pushstring(L, LUA_BASE_GAMEMODE);
 	  }
-	  luasrc_pcall(L, 3, 0, 0);
+	  const bool registered = luasrc_pcall(L, 3, 0, 0) == 0;
 	  lua_pushnil(L);
 	  lua_setglobal(L, "GM");
-	  return true;
+	  return registered;
 	}
 	else
 	{

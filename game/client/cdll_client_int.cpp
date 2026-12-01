@@ -1960,11 +1960,9 @@ void CHLClient::LevelInitPreEntity( char const* pMapName )
 	// and their own RenderScreenspaceEffects hooks.
 	luasrc_dofolder( L, LUA_ROOT "/postprocess" );
 
-	// HL2SB: GMod's autorun stage (wiki: Lua_Loading_Order).  GMod runs
-	// lua/autorun/*.lua and then lua/autorun/client/** before the gamemode and
-	// before weapons/entities, alphabetically and recursing into subfolders.
-	// Without this an addon whose only entry point is lua/autorun/... simply did
-	// nothing at all, with no error.
+	// GMod registers base before the shared and client autorun passes. The
+	// selected gamemode becomes active later, once autorun has completed.
+	const bool bBaseLoaded = luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
 	luasrc_dofolder_sorted( L, LUA_PATH_AUTORUN, false );
 #ifdef HL2SB
 	HL2SB_InitClientLuaServices( L );
@@ -1986,12 +1984,6 @@ void CHLClient::LevelInitPreEntity( char const* pMapName )
 	// land here, before weapons/entities, and not in a later stage.
 	luasrc_dofolder( L, LUA_ROOT "/matproxy" );
 
-	// GMod's loading order (wiki: Lua Loading Order): weapons, entities and
-	// effects come AFTER the gamemode files.  They are executed further down,
-	// right after PostGamemodeLoaded.
-
-	//Andrew; loadup base gamemode.
-	//
 	// HL2SB: GMod's three gamemode-lifecycle hooks.  Nothing in this fork ever
 	// fired them, and they are not decoration -- the sandbox spawnmenu is
 	// created from one of them:
@@ -2008,16 +2000,15 @@ void CHLClient::LevelInitPreEntity( char const* pMapName )
 	// gamemodes/base/gamemode/cl_spawnmenu.lua:10 registers would then call
 	// hook.Run("OnSpawnMenuOpen") and land on an empty stub.
 	//
-	// Order matches GMod (wiki: Lua Loading Order): PreGamemodeLoaded before any
-	// gamemode file is read, OnGamemodeLoaded once BOTH the base and the active
-	// gamemode tables are registered (so GAMEMODE exists and its methods are
-	// reachable through the hook.Call fallback), PostGamemodeLoaded last.
+	// PreGamemodeLoaded here precedes the selected gamemode's scripts. The
+	// OnGamemodeLoaded and PostGamemodeLoaded hooks run after script registration.
 	BEGIN_LUA_CALL_HOOK( "PreGamemodeLoaded" );
 	END_LUA_CALL_HOOK( 0, 0 );
 
-	luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
-
-	luasrc_LoadGamemode( gamemode.GetString() );
+	if ( !bBaseLoaded )
+		luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
+	if ( Q_strcmp( gamemode.GetString(), LUA_BASE_GAMEMODE ) != 0 )
+		luasrc_LoadGamemode( gamemode.GetString() );
 	luasrc_SetGamemode( gamemode.GetString() );
 
 	luasrc_LoadWeapons();

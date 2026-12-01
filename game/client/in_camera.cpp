@@ -699,6 +699,10 @@ void CInput::CAM_ToFirstPerson(void)
 	g_ThirdPersonManager.SetDesiredCameraOffset( vec3_origin );
 
 	m_fCameraInThirdPerson = false;
+#ifdef HL2SB
+	m_CameraIsOrthographic = false;
+	Is_CAM_ThirdPerson_MayaMode() = false;
+#endif
 	cam_command.SetValue( 0 );
 
 	// Let the local player know
@@ -906,59 +910,36 @@ static ConCommand startcamout( "+camout", CAM_OutDown );
 static ConCommand camout( "-camout", CAM_OutUp );
 static ConCommand thirdperson_mayamode( "thirdperson_mayamode", ::CAM_ToThirdPerson_MayaMode, "Switch to thirdperson Maya-like camera controls.", FCVAR_CHEAT );
 
-// TF allows servers to push people into first/thirdperson, for mods
-// HL2SB: dropped FCVAR_CHEAT from `thirdperson`. GMod's act/taunt and vehicle
-// third-person are NOT cheat-gated, and HL2SB runs on a listen server with
-// sv_cheats 0, so the cheat flag made the command silently refuse ("Can't use cheat
-// command thirdperson") and the body never entered the render list. The firstperson
-// command was already un-gated.
+// TF allows servers to push people into first/thirdperson, for mods.
 #ifdef TF_CLIENT_DLL
-static ConCommand thirdperson( "thirdperson", ::CAM_ToThirdPerson, "Switch to thirdperson camera.", FCVAR_SERVER_CAN_EXECUTE );
+static ConCommand thirdperson( "thirdperson", ::CAM_ToThirdPerson, "Switch to thirdperson camera.", FCVAR_CHEAT | FCVAR_SERVER_CAN_EXECUTE );
 static ConCommand firstperson( "firstperson", ::CAM_ToFirstPerson, "Switch to firstperson camera.", FCVAR_SERVER_CAN_EXECUTE );
-#else
-// HL2SB: the on/off commands drive cl_thirdperson instead of calling the camera
-// functions directly. CAM_ToThirdPerson() only takes the standard, collision aware
-// third-person path when cl_thirdperson is 1; with cl_thirdperson 0 it merely sets the
-// "overriding" flag, which is the mode in_camera expects an EXTERNAL camera source to
-// fill in - the view then never leaves the player's own eye position, which is exactly
-// what "thirdperson is on but the camera is still inside the jeep" looked like.
-// Keeping the preference and the live state in sync is also what
-// CThirdPersonManager::Update() re-checks every frame.
-//
-// HL2SB (sbrust): these commands no longer touch the VEHICLE third person.  In
-// GMod `thirdperson`/`firstperson` drive only the engine's own on-foot camera;
-// the vehicle mode is per-vehicle networked state toggled by CTRL while seated
-// (Vehicle:SetThirdPersonMode semantics -- server-written here, see
-// CPropVehicleDriveable::HL2SB_UpdateCameraState).  The old pair of
-// hl2sb_veh_thirdperson writes here was another way for the global convar and
-// the vehicle state to drift apart.
-
-static void HL2SB_ThirdPerson_f( void )
+#elif defined( HL2SB )
+static void HL2SB_SetCameraPreference( bool thirdPerson )
 {
-	ConVarRef clThirdPerson( "cl_thirdperson" );
-	if ( clThirdPerson.IsValid() )
+	if ( cl_thirdperson.GetBool() != thirdPerson )
 	{
-		clThirdPerson.SetValue( 1 );
+		cl_thirdperson.SetValue( thirdPerson ? 1 : 0 );
 		return;
 	}
 
-	::CAM_ToThirdPerson();
+	// ConVar callbacks do not run on an unchanged value. The current view may
+	// still differ from the preference after a temporary camera override.
+	g_ThirdPersonManager.SetOverridingThirdPerson( false );
+	if ( thirdPerson )
+		::CAM_ToThirdPerson();
+	else
+		::CAM_ToFirstPerson();
 }
 
-static void HL2SB_FirstPerson_f( void )
-{
-	ConVarRef clThirdPerson( "cl_thirdperson" );
-	if ( clThirdPerson.IsValid() )
-	{
-		clThirdPerson.SetValue( 0 );
-		return;
-	}
-
-	::CAM_ToFirstPerson();
-}
+static void HL2SB_ThirdPerson_f( void ) { HL2SB_SetCameraPreference( true ); }
+static void HL2SB_FirstPerson_f( void ) { HL2SB_SetCameraPreference( false ); }
 
 static ConCommand thirdperson( "thirdperson", HL2SB_ThirdPerson_f, "Switch to thirdperson camera." );
 static ConCommand firstperson( "firstperson", HL2SB_FirstPerson_f, "Switch to firstperson camera." );
+#else
+static ConCommand thirdperson( "thirdperson", ::CAM_ToThirdPerson, "Switch to thirdperson camera.", FCVAR_CHEAT );
+static ConCommand firstperson( "firstperson", ::CAM_ToFirstPerson, "Switch to firstperson camera." );
 #endif
 static ConCommand camortho( "camortho", ::CAM_ToOrthographic, "Switch to orthographic camera.", FCVAR_CHEAT );
 static ConCommand startcammousemove( "+cammousemove",::CAM_StartMouseMove);

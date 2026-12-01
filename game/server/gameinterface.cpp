@@ -1157,11 +1157,9 @@ bool CServerGameDLL::LevelInit( const char *pMapName, char const *pMapEntities, 
 	luasrc_dofolder( L, LUA_PATH_GAME_SERVER );
 	RegisterLuaServerCommands( L );
 
-	// HL2SB: GMod's autorun stage (wiki: Lua_Loading_Order).  GMod runs
-	// lua/autorun/*.lua and then lua/autorun/server/** before the gamemode and
-	// before weapons/entities, alphabetically and recursing into subfolders.
-	// Without this an addon whose only entry point is lua/autorun/... simply did
-	// nothing at all, with no error.
+	// GMod registers base before the shared and server autorun passes. The
+	// selected gamemode becomes active later, once autorun has completed.
+	const bool bBaseLoaded = luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
 	luasrc_dofolder_sorted( L, LUA_PATH_AUTORUN, false );
 	luasrc_dofolder_sorted( L, LUA_PATH_AUTORUN_SERVER, true );
 
@@ -1176,8 +1174,6 @@ bool CServerGameDLL::LevelInit( const char *pMapName, char const *pMapEntities, 
 	// own bases first and the folders override them.  They run further down,
 	// after PostGamemodeLoaded.
 
-	//Andrew; loadup base gamemode.
-	//
 	// HL2SB: GMod's gamemode-lifecycle hooks, same three as the client
 	// (cdll_client_int.cpp).  The server half of GMod's base gamemode defines
 	// GM:PreGamemodeLoaded / OnGamemodeLoaded / PostGamemodeLoaded
@@ -1187,9 +1183,10 @@ bool CServerGameDLL::LevelInit( const char *pMapName, char const *pMapEntities, 
 	BEGIN_LUA_CALL_HOOK( "PreGamemodeLoaded" );
 	END_LUA_CALL_HOOK( 0, 0 );
 
-	luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
-
-	luasrc_LoadGamemode( gamemode.GetString() );
+	if ( !bBaseLoaded )
+		luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
+	if ( Q_strcmp( gamemode.GetString(), LUA_BASE_GAMEMODE ) != 0 )
+		luasrc_LoadGamemode( gamemode.GetString() );
 	luasrc_SetGamemode( gamemode.GetString() );
 
 	BEGIN_LUA_CALL_HOOK( "OnGamemodeLoaded" );
