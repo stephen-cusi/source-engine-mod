@@ -40,6 +40,16 @@ static int CBaseEntity_Interp_HierarchyUpdateInterpolationAmounts (lua_State *L)
   return 0;
 }
 
+static int CBaseEntity_CreateShadow (lua_State *L) {
+  luaL_checkentity(L, 1)->CreateShadow();
+  return 0;
+}
+
+static int CBaseEntity_DestroyShadow (lua_State *L) {
+  luaL_checkentity(L, 1)->DestroyShadow();
+  return 0;
+}
+
 static int CBaseEntity_Init (lua_State *L) {
   lua_pushboolean(L, luaL_checkentity(L, 1)->Init(luaL_checkint(L, 2), luaL_checkint(L, 3)));
   return 1;
@@ -414,6 +424,8 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"UsesPowerOfTwoFrameBufferTexture", CBaseEntity_UsesPowerOfTwoFrameBufferTexture},
   {"UsesFullFrameBufferTexture", CBaseEntity_UsesFullFrameBufferTexture},
   {"DrawModel", CBaseEntity_DrawModel},
+  {"CreateShadow", CBaseEntity_CreateShadow},
+  {"DestroyShadow", CBaseEntity_DestroyShadow},
   {"SetRenderBounds", CBaseEntity_SetRenderBounds},
   {"SetParentPhysNum", CBaseEntity_SetParentPhysNum},
   {"SetRenderBoundsWS", CBaseEntity_SetRenderBoundsWS},

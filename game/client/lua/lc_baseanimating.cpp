@@ -1253,30 +1253,6 @@ static int CBaseAnimating_GetManipulateBonePosition (lua_State *L) {
 // single shared registration now feeds both metatables (GMod client.dll
 // 0x1801138C0 and server.dll 0x18018DDC0 are the same binding there).
 
-// HL2SB GMod compat (2026-09-24): Entity:CreateShadow(radius) /
-// Entity:DestroyShadow() are accepted as safe NO-OPS.  GMod builds a
-// clientside shadow copy of the model; this fork has no clientside projected
-// shadow machinery, and First Person Body only uses them for the body's fake
-// ground shadow (cosmetic) - everything else in the addon degrades cleanly.
-static int CBaseAnimating_CreateShadow (lua_State *L) {
-  C_BaseAnimating *pEntity = luaL_checkanimating(L, 1);
-  // HL2SB (2026-10-04) GMod contract: Entity:CreateShadow renders the clone
-  // ONLY into the shadow depth pass.  This fork has no clientside shadow-depth
-  // rendering, and a plain clientside model left visible draws as a FULL model
-  // in the main view at whatever stale bone state it last built -- First Person
-  // Body's Body_Shadow_1..4 appeared as a second player (head included) and
-  // were the "shaking model" inside vehicles.  NODRAW the clone: the fake-body
-  // shadow feature stays disabled here until a clientside depth pass exists
-  // (GMod with shadows disabled behaves the same way).
-  pEntity->AddEffects( EF_NODRAW );
-  return 0;
-}
-
-static int CBaseAnimating_DestroyShadow (lua_State *L) {
-  luaL_checkanimating(L, 1);
-  return 0;
-}
-
 static int CBaseAnimating_GetFlexDescFacs (lua_State *L) {
   lua_pushstring(L, luaL_checkanimating(L, 1)->GetFlexDescFacs(luaL_checkint(L, 2)));
   return 1;
@@ -2228,8 +2204,6 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"DrawClientHitboxes", CBaseAnimating_DrawClientHitboxes},
   {"DrawModel", CBaseAnimating_DrawModel},
   // HL2SB GMod compat: bone accessors (minecraft SWEP world model).
-  {"CreateShadow", CBaseAnimating_CreateShadow},
-  {"DestroyShadow", CBaseAnimating_DestroyShadow},
   {"GetBoneCount", CBaseAnimating_GetBoneCount},
   {"GetBoneMatrix", CBaseAnimating_GetBoneMatrix},
   {"CopyBoneMatrix", CBaseAnimating_CopyBoneMatrix},
