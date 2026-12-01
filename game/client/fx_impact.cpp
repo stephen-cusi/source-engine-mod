@@ -208,6 +208,7 @@ char const *GetImpactDecal( C_BaseEntity *pEntity, int iMaterial, int iDamageTyp
 // Purpose: Perform custom effects based on the Decal index
 //-----------------------------------------------------------------------------
 static ConVar cl_new_impact_effects( "cl_new_impact_effects", "0" );
+constexpr int kGrassImpactMaterial = 'U';
 
 struct ImpactEffect_t
 {
@@ -237,7 +238,7 @@ static ImpactEffect_t s_pImpactEffect[26] =
 	{ NULL,					NULL },							// CHAR_TEX_UNUSED		
 	{ NULL,					NULL },							// CHAR_TEX_SLOSH			
 	{ "impact_concrete",	"impact_concrete_noflecks" },	// CHAR_TEX_TILE			
-	{ NULL,					NULL },							// CHAR_TEX_UNUSED		
+	{ "impact_dirt",		NULL },							// Grass ('U')
 	{ "impact_metal",		NULL },							// CHAR_TEX_VENT			
 	{ "impact_wood",		"impact_wood_noflecks" },		// CHAR_TEX_WOOD			
 	{ NULL,					NULL },							// CHAR_TEX_UNUSED		
@@ -327,7 +328,7 @@ void PerformCustomEffects( const Vector &vecOrigin, trace_t &tr, const Vector &s
 	{
 		FX_DebrisFlecks( vecOrigin, &tr, iMaterial, iScale, bNoFlecks );
 	}
-	else if ( ( iMaterial == CHAR_TEX_DIRT ) || ( iMaterial == CHAR_TEX_SAND ) )
+	else if ( ( iMaterial == CHAR_TEX_DIRT ) || ( iMaterial == CHAR_TEX_SAND ) || ( iMaterial == kGrassImpactMaterial ) )
 	{
 		FX_DustImpact( vecOrigin, &tr, iScale );
 	}
