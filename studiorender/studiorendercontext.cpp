@@ -21,6 +21,7 @@
 #include "cmodel.h"
 #include "tier0/vprof.h"
 #include "tier1/memhelpers.h"
+#include "tier1/utldict.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -243,12 +244,58 @@ static const char *GetTextureName( studiohdr_t *phdr, OptimizedModel::FileHeader
 
 
 //-----------------------------------------------------------------------------
-// Loads materials associated with a particular LOD of a model
+// Resolves a studio material through the model's ordered material directories.
 //-----------------------------------------------------------------------------
-void CStudioRenderContext::LoadMaterials( studiohdr_t *phdr, 
-	OptimizedModel::FileHeader_t *pVtxHeader, studioloddata_t &lodData, int lodID )
+static IMaterial *FindStudioModelMaterial( studiohdr_t *phdr, const char *pTextureName )
 {
-	typedef IMaterial *IMaterialPtr;
+	char szPath[MAX_PATH];
+	IMaterial *pMaterial = NULL;
+	const char *pRelativeTextureName = pTextureName;
+	if ( pRelativeTextureName[0] == CORRECT_PATH_SEPARATOR || pRelativeTextureName[0] == INCORRECT_PATH_SEPARATOR )
+		++pRelativeTextureName;
+
+	for ( int j = 0; j < phdr->numcdtextures && IsErrorMaterial( pMaterial ); j++ )
+	{
+		const char *pCdTexture = phdr->pCdtexture( j );
+		if ( pCdTexture[0] == CORRECT_PATH_SEPARATOR || pCdTexture[0] == INCORRECT_PATH_SEPARATOR )
+			++pCdTexture;
+
+		V_ComposeFileName( pCdTexture, pRelativeTextureName, szPath, sizeof( szPath ) );
+		if ( phdr->flags & STUDIOHDR_FLAGS_OBSOLETE )
+		{
+			pMaterial = g_pMaterialSystem->FindMaterial( "models/obsolete/obsolete", TEXTURE_GROUP_MODEL, false );
+			if ( IsErrorMaterial( pMaterial ) )
+			{
+				Warning( "StudioRender: OBSOLETE material missing: \"models/obsolete/obsolete\"\n" );
+			}
+		}
+		else
+		{
+			pMaterial = g_pMaterialSystem->FindMaterial( szPath, TEXTURE_GROUP_MODEL, false );
+		}
+	}
+
+	if ( IsErrorMaterial( pMaterial ) )
+	{
+		// Let the material system report the unresolved name.
+		char szPrefix[256];
+		Q_strncpy( szPrefix, phdr->pszName(), sizeof( szPrefix ) );
+		Q_strncat( szPrefix, " : ", sizeof( szPrefix ), COPY_ALL_CHARACTERS );
+		for ( int j = 0; j < phdr->numcdtextures; j++ )
+		{
+			Q_strncpy( szPath, phdr->pCdtexture( j ), sizeof( szPath ) );
+			Q_strncat( szPath, pTextureName, sizeof( szPath ), COPY_ALL_CHARACTERS );
+			Q_FixSlashes( szPath, CORRECT_PATH_SEPARATOR );
+			g_pMaterialSystem->FindMaterial( szPath, TEXTURE_GROUP_MODEL, true, szPrefix );
+		}
+	}
+	return pMaterial;
+}
+
+void CStudioRenderContext::LoadMaterials( studiohdr_t *phdr,
+	OptimizedModel::FileHeader_t *pVtxHeader, studioloddata_t &lodData, int lodID,
+	CUtlDict< IMaterial *, int > &materialCache )
+{
 	Assert( phdr );
 
 	lodData.numMaterials = phdr->numtextures;
@@ -258,73 +305,26 @@ void CStudioRenderContext::LoadMaterials( studiohdr_t *phdr,
 		return;
 	}
 
-	lodData.ppMaterials = new IMaterialPtr[lodData.numMaterials];
+	lodData.ppMaterials = new IMaterial *[lodData.numMaterials];
 	Assert( lodData.ppMaterials );
-
 	lodData.pMaterialFlags = new int[lodData.numMaterials];
 	Assert( lodData.pMaterialFlags );
 
-	int i, j;
-
-	// get index of each material
-	// set the runtime studiohdr flags that are material derived
 	if ( phdr->textureindex == 0 )
 		return;
 
-	for ( i = 0; i < phdr->numtextures; i++ )
+	for ( int i = 0; i < phdr->numtextures; i++ )
 	{
-		char szPath[MAX_PATH];
-		IMaterial *pMaterial = NULL;
-
-		// search through all specified directories until a valid material is found
-		for ( j = 0; j < phdr->numcdtextures && IsErrorMaterial( pMaterial ); j++ )
-		{
-			// If we don't do this, we get filenames like "materials\\blah.vmt".
-			const char *textureName = GetTextureName( phdr, pVtxHeader, lodID, i );
-			if ( textureName[0] == CORRECT_PATH_SEPARATOR || textureName[0] == INCORRECT_PATH_SEPARATOR )
-				++textureName;
-
-			// This prevents filenames like /models/blah.vmt.
-			const char *pCdTexture = phdr->pCdtexture( j );
-			if ( pCdTexture[0] == CORRECT_PATH_SEPARATOR || pCdTexture[0] == INCORRECT_PATH_SEPARATOR )
-				++pCdTexture;
-
-			V_ComposeFileName( pCdTexture, textureName, szPath, sizeof( szPath ) );
-
-			if ( phdr->flags & STUDIOHDR_FLAGS_OBSOLETE )
-			{
-				pMaterial = g_pMaterialSystem->FindMaterial( "models/obsolete/obsolete", TEXTURE_GROUP_MODEL, false );
-				if ( IsErrorMaterial( pMaterial ) )
-				{
-					Warning( "StudioRender: OBSOLETE material missing: \"models/obsolete/obsolete\"\n" );
-				}
-			}
-			else
-			{
-				pMaterial = g_pMaterialSystem->FindMaterial( szPath, TEXTURE_GROUP_MODEL, false );
-			}
-		}
-		if ( IsErrorMaterial( pMaterial ) )
-		{
-			// hack - if it isn't found, go through the motions of looking for it again
-			// so that the materialsystem will give an error.
-			char szPrefix[256];
-			Q_strncpy( szPrefix, phdr->pszName(), sizeof( szPrefix ) );
-			Q_strncat( szPrefix, " : ", sizeof( szPrefix ), COPY_ALL_CHARACTERS );
-			for ( j = 0; j < phdr->numcdtextures; j++ )
-			{
-				Q_strncpy( szPath, phdr->pCdtexture( j ), sizeof( szPath ) );
-				const char *textureName = GetTextureName( phdr, pVtxHeader, lodID, i );
-				Q_strncat( szPath, textureName, sizeof( szPath ), COPY_ALL_CHARACTERS );
-				Q_FixSlashes( szPath, CORRECT_PATH_SEPARATOR );
-				g_pMaterialSystem->FindMaterial( szPath, TEXTURE_GROUP_MODEL, true, szPrefix );
-			}
-		}
+		const char *pTextureName = GetTextureName( phdr, pVtxHeader, lodID, i );
+		int index = materialCache.Find( pTextureName );
+		if ( index == materialCache.InvalidIndex() )
+			index = materialCache.Insert( pTextureName, FindStudioModelMaterial( phdr, pTextureName ) );
+		IMaterial *pMaterial = materialCache[index];
 
 		lodData.ppMaterials[i] = pMaterial;
 		if ( pMaterial )
 		{
-			// Increment the reference count for the material.
+			// Each LOD owns a reference regardless of where the material was resolved.
 			pMaterial->IncrementReferenceCount();
 			ComputeMaterialFlags( phdr, lodData, pMaterial );
 			lodData.pMaterialFlags[i] = UsesMouthShader( pMaterial ) ? 1 : 0;
@@ -1510,10 +1510,11 @@ bool CStudioRenderContext::LoadModel( studiohdr_t *pStudioHdr, void *pVtxBuffer,
 #endif
 	int nColorMeshID = 0;
 	int nLodID;
+	CUtlDict< IMaterial *, int > materialCache( k_eDictCompareTypeCaseSensitive );
 	for ( nLodID = pStudioHWData->m_RootLOD; nLodID < pStudioHWData->m_NumLODs; nLodID++ )
 	{
 		// Load materials and determine material dependent mesh requirements
-		LoadMaterials( pStudioHdr, pVertexHdr, pStudioHWData->m_pLODs[nLodID], nLodID );
+		LoadMaterials( pStudioHdr, pVertexHdr, pStudioHWData->m_pLODs[nLodID], nLodID, materialCache );
 
 		// build the meshes
 		R_StudioCreateStaticMeshes( pStudioHdr, pVertexHdr, pStudioHWData, nLodID, &nColorMeshID );

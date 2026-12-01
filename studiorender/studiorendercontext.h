@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 class IStudioDataCache;
 class CStudioRender;
+template <class T, class I> class CUtlDict;
 
 
 //-----------------------------------------------------------------------------
@@ -176,7 +177,8 @@ public:
 
 private:
 	// Load, unload materials
-	void LoadMaterials( studiohdr_t *phdr, OptimizedModel::FileHeader_t *, studioloddata_t &lodData, int lodID );
+	void LoadMaterials( studiohdr_t *phdr, OptimizedModel::FileHeader_t *, studioloddata_t &lodData, int lodID,
+		CUtlDict< IMaterial *, int > &materialCache );
 
 	// Determines material flags
 	void ComputeMaterialFlags( studiohdr_t *phdr, studioloddata_t &lodData, IMaterial *pMaterial );
