@@ -1,10 +1,11 @@
+#include <climits>
+#include <cstdlib>
+#include <string.h>
+
 #include "cbase.h"
 #include "filesystem.h"
 #include "luamanager.h"
 #include "tier1/utlbuffer.h"
-#include <climits>
-#include <cstdlib>
-#include <cstring>
 
 #include "tier0/memdbgon.h"
 
@@ -82,7 +83,7 @@ void LoadProgress()
 	char *line = static_cast<char *>( contents.Base() );
 	while ( line )
 	{
-		char *next = std::strchr( line, '\n' );
+		char *next = strchr( line, '\n' );
 		if ( next )
 			*next++ = '\0';
 
