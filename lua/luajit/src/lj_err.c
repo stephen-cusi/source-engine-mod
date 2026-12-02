@@ -417,6 +417,8 @@ typedef struct UndocumentedDispatcherContext {
   ULONG ScopeIndex;
   ULONG Fill0;
 } UndocumentedDispatcherContext;
+#elif LJ_TARGET_ARM64
+typedef DISPATCHER_CONTEXT UndocumentedDispatcherContext;
 #else
 typedef void *UndocumentedDispatcherContext;
 #endif
@@ -444,13 +446,32 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
 {
 #if LJ_TARGET_X64
   void *cf = f;
+#elif LJ_TARGET_ARM64
+  void *cf = (char *)f - CFRAME_SIZE;
 #else
   void *cf = (char *)f - CFRAME_OFS_SEH;
 #endif
-  lua_State *L = cframe_L(cf);
-  int errcode = LJ_EXCODE_CHECK(rec->ExceptionCode) ?
-		LJ_EXCODE_ERRCODE(rec->ExceptionCode) : LUA_ERRRUN;
+  lua_State *L;
+  int errcode;
+#if LJ_TARGET_ARM64
+  DWORD code = rec->ExceptionCode;
+  /* Pass unrelated exceptions to Windows without inspecting the Lua frame. */
+  if (!(rec->ExceptionFlags & 6) && !LJ_EXCODE_CHECK(code) &&
+      code != LJ_MSVC_EXCODE && code != LJ_GCC_EXCODE)
+    return 1;  /* ExceptionContinueSearch */
+#endif
+  L = cframe_L(cf);
+  errcode = LJ_EXCODE_CHECK(rec->ExceptionCode) ?
+	    LJ_EXCODE_ERRCODE(rec->ExceptionCode) : LUA_ERRRUN;
   if ((rec->ExceptionFlags & 6)) {  /* EH_UNWINDING|EH_EXIT_UNWIND */
+#if LJ_TARGET_ARM64
+    if (rec->ExceptionCode == STATUS_LONGJUMP && rec->ExceptionRecord &&
+	LJ_EXCODE_CHECK(rec->ExceptionRecord->ExceptionCode)) {
+      errcode = LJ_EXCODE_ERRCODE(rec->ExceptionRecord->ExceptionCode);
+      if ((rec->ExceptionFlags & 0x20))  /* EH_TARGET_UNWIND */
+	rec->ExceptionCode = 0;
+    }
+#endif
     /* Unwind internal frames. */
     err_unwind(L, cf, errcode);
   } else {
@@ -476,6 +497,21 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
 			       lj_vm_unwind_c_eh),
 		  rec, (void *)(uintptr_t)errcode, ctx, dispatch->HistoryTable);
       /* RtlUnwindEx should never return. */
+#elif LJ_TARGET_ARM64
+      EXCEPTION_RECORD longjmp_record;
+      if (LJ_EXCODE_CHECK(rec->ExceptionCode)) {
+	/* Let MSVC run C++ destructors while unwinding Lua errors. */
+	memset(&longjmp_record, 0, sizeof(longjmp_record));
+	longjmp_record.ExceptionCode = STATUS_LONGJUMP;
+	longjmp_record.ExceptionRecord = rec;
+	longjmp_record.NumberParameters = 1;
+	longjmp_record.ExceptionInformation[0] = (ULONG_PTR)ctx;
+	rec = &longjmp_record;
+      }
+      RtlUnwindEx(f, (void *)((cframe_unwind_ff(cf2) && errcode != LUA_YIELD) ?
+			      lj_vm_unwind_ff_eh : lj_vm_unwind_c_eh),
+		  rec, (void *)(uintptr_t)errcode, dispatch->ContextRecord,
+		  dispatch->HistoryTable);
 #else
       UNUSED(ctx);
       UNUSED(dispatch);

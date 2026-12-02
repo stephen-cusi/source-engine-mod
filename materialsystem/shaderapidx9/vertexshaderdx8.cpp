@@ -23,6 +23,9 @@ typedef int SOCKET;
 #endif
 
 #include "togl/rendermechanism.h"
+#ifdef WOA
+#include <d3dcompiler.h>
+#endif
 #include "vertexshaderdx8.h"
 #include "tier1/utlsymbol.h"
 #include "tier1/utlvector.h"
@@ -962,10 +965,18 @@ IShaderBuffer *CShaderManager::CompileShader( const char *pProgram, size_t nBufL
 	nCompileFlags |= D3DXSHADER_DEBUG;
 #endif
 
-	LPD3DXBUFFER pCompiledShader, pErrorMessages;
+#ifdef WOA
+	using ShaderBlob = ID3DBlob;
+	ShaderBlob *pCompiledShader = NULL, *pErrorMessages = NULL;
+	HRESULT hr = D3DCompile( pProgram, nBufLen, NULL, NULL, NULL, "main",
+		pShaderVersion, nCompileFlags, 0, &pCompiledShader, &pErrorMessages );
+#else
+	using ShaderBlob = ID3DXBuffer;
+	ShaderBlob *pCompiledShader = NULL, *pErrorMessages = NULL;
 	HRESULT hr = D3DXCompileShader( pProgram, nBufLen,
 		NULL, NULL, "main", pShaderVersion, nCompileFlags, 
 		&pCompiledShader, &pErrorMessages, NULL );
+#endif
 
 	if ( FAILED( hr ) )
 	{
@@ -980,7 +991,7 @@ IShaderBuffer *CShaderManager::CompileShader( const char *pProgram, size_t nBufL
 
 	// NOTE: This uses small block heap allocator; so I'm not going
 	// to bother creating a memory pool.
-	CShaderBuffer< ID3DXBuffer > *pShaderBuffer = new CShaderBuffer< ID3DXBuffer >( pCompiledShader );
+	CShaderBuffer< ShaderBlob > *pShaderBuffer = new CShaderBuffer< ShaderBlob >( pCompiledShader );
 	if ( pErrorMessages )
 	{
 		pErrorMessages->Release();

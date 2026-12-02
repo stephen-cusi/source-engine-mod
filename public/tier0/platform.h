@@ -9,6 +9,12 @@
 #ifndef PLATFORM_H
 #define PLATFORM_H
 
+// sse2neon.h must be included BEFORE <intrin.h> or any SSE headers on MSVC ARM64
+// to avoid __m128 type conflicts. platform.h is included by nearly all files.
+#if defined(_M_ARM64) && !defined(SSE2NEON_H)
+#include "../../common/sse2neon.h"
+#endif
+
 #if defined(__x86_64__) || defined(_WIN64) || defined(__aarch64__)
 #define PLATFORM_64BITS 1
 #endif
@@ -1228,14 +1234,19 @@ PLATFORM_INTERFACE struct tm *		Plat_gmtime( const time_t *timep, struct tm *res
 PLATFORM_INTERFACE time_t			Plat_timegm( struct tm *timeptr );
 PLATFORM_INTERFACE struct tm *		Plat_localtime( const time_t *timep, struct tm *result );
 
-#if defined( _WIN32 ) && defined( _MSC_VER ) && ( _MSC_VER >= 1400 )
+#if defined( _WIN32 ) && defined( _MSC_VER ) && ( _MSC_VER >= 1400 ) && !defined(_M_ARM64)
 	extern "C" unsigned __int64 __rdtsc();
 	#pragma intrinsic(__rdtsc)
+#endif
+#if defined(_M_ARM64)
+PLATFORM_INTERFACE uint64 Plat_PerformanceCounter();
 #endif
 
 inline uint64 Plat_Rdtsc()
 {
-#if (defined( __arm__ ) || defined( __aarch64__ )) && defined (POSIX)
+#if defined(_M_ARM64)
+	return Plat_PerformanceCounter();
+#elif (defined( __arm__ ) || defined( __aarch64__ )) && defined (POSIX)
 	struct timespec t;
 	clock_gettime( CLOCK_REALTIME, &t);
 	return t.tv_sec * 1000000000ULL + t.tv_nsec;

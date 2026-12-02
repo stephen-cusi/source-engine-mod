@@ -266,9 +266,9 @@ struct NodeToVisit {
 };
 
 
-static fltx4 FourEpsilons={1.0e-10,1.0e-10,1.0e-10,1.0e-10};
-static fltx4 FourZeros={1.0e-10,1.0e-10,1.0e-10,1.0e-10};
-static fltx4 FourNegativeEpsilons={-1.0e-10,-1.0e-10,-1.0e-10,-1.0e-10};
+static fltx4 FourEpsilons = FLTX4_SET_PS(1.0e-10,1.0e-10,1.0e-10,1.0e-10);
+static fltx4 FourZeros = FLTX4_SET_PS(1.0e-10,1.0e-10,1.0e-10,1.0e-10);
+static fltx4 FourNegativeEpsilons = FLTX4_SET_PS(-1.0e-10,-1.0e-10,-1.0e-10,-1.0e-10);
 
 static float BoxSurfaceArea(Vector const &boxmin, Vector const &boxmax)
 {

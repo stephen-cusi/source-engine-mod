@@ -1104,8 +1104,11 @@ void CGame::DestroyGameWindow()
 		}
 
 #if !defined( _X360 )
-		unicode->UnregisterClassW( CLASSNAME, m_hInstance );
-		UnloadUnicode();
+		if ( unicode )
+		{
+			unicode->UnregisterClassW( CLASSNAME, m_hInstance );
+			UnloadUnicode();
+		}
 #else
 		UnregisterClass( CLASSNAME, m_hInstance );
 #endif

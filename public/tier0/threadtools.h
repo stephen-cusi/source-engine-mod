@@ -238,7 +238,12 @@ inline void ThreadPause()
 #elif defined( POSIX )
         sched_yield();
 #elif defined ( COMPILER_MSVC64 )
+#if defined( _M_ARM64 )
+	// ARM64: yield hint instruction via intrinsic
+	__yield();
+#else
 	_mm_pause();
+#endif
 #elif defined( COMPILER_MSVC32 )
 	__asm pause;
 #elif defined( COMPILER_MSVCX360 )
@@ -493,8 +498,17 @@ inline bool ThreadInterlockedAssignIf( uint32 volatile *p, uint32 value, uint32 
 
 
 #if defined( _WIN64 )
+#if defined( _M_ARM64 )
+struct alignas(16) int128
+{
+	int64 low;
+	int64 high;
+};
+inline int128 int128_zero() { return {}; }
+#else
 typedef __m128i int128;
 inline int128 int128_zero()	{ return _mm_setzero_si128(); }
+#endif
 PLATFORM_INTERFACE bool ThreadInterlockedAssignIf128( volatile int128 *pDest, const int128 &value, const int128 &comperand ) NOINLINE;
 #endif
 

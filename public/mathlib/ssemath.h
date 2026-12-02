@@ -8,7 +8,7 @@
 
 #if defined( _X360 )
 #include <xboxmath.h>
-#elif defined(__arm__) || defined(__aarch64__)
+#elif defined(__arm__) || defined(__aarch64__) || defined(_M_ARM64)
 #include "sse2neon.h"
 #else
 #include <xmmintrin.h>
@@ -57,12 +57,28 @@ typedef __vector4 fltx4;
 typedef __vector4 i32x4; // a VMX register; just a way of making it explicit that we're doing integer ops.
 typedef __vector4 u32x4; // a VMX register; just a way of making it explicit that we're doing unsigned integer ops.
 
+#elif defined(_M_ARM64)
+
+// MSVC ARM64: __m128 is __n128, same type as x86. Use it directly.
+typedef __m128 fltx4;
+typedef __m128 i32x4;
+typedef __m128 u32x4;
+
+// Helper for brace initialization of fltx4 constants on MSVC ARM64
+// MSVC ARM64 __n128 doesn't support brace init {a,b,c,d}
+#define FLTX4_SET_PS(a,b,c,d) _mm_set_ps((float)(d),(float)(c),(float)(b),(float)(a))
+
 #else
 
 typedef __m128 fltx4;
 typedef __m128 i32x4;
 typedef __m128 u32x4;
 
+#endif
+
+// FLTX4_SET_PS: portable fltx4 constant initializer
+#ifndef FLTX4_SET_PS
+#define FLTX4_SET_PS(a,b,c,d) { (float)(a),(float)(b),(float)(c),(float)(d) }
 #endif
 
 // The FLTX4 type is a fltx4 used as a parameter to a function.
@@ -1828,19 +1844,19 @@ FORCEINLINE fltx4 ReplicateX4( float flValue )
 FORCEINLINE float SubFloat( const fltx4 & a, int idx )
 {
 	// NOTE: if the output goes into a register, this causes a Load-Hit-Store stall (don't mix fpu/vpu math!)
-#ifndef POSIX
-	return a.m128_f32[ idx ];
-#else
+#if defined(POSIX) || defined(_M_ARM64)
 	return (reinterpret_cast<float const *>(&a))[idx];
+#else
+	return a.m128_f32[ idx ];
 #endif
 }
 
 FORCEINLINE float & SubFloat( fltx4 & a, int idx )
 {
-#ifndef POSIX
-	return a.m128_f32[ idx ];
-#else
+#if defined(POSIX) || defined(_M_ARM64)
 	return (reinterpret_cast<float *>(&a))[idx];
+#else
+	return a.m128_f32[ idx ];
 #endif
 }
 
@@ -1851,19 +1867,19 @@ FORCEINLINE uint32 SubFloatConvertToInt( const fltx4 & a, int idx )
 
 FORCEINLINE uint32 SubInt( const fltx4 & a, int idx )
 {
-#ifndef POSIX
-	return a.m128_u32[idx];
-#else
+#if defined(POSIX) || defined(_M_ARM64)
 	return (reinterpret_cast<uint32 const *>(&a))[idx];
+#else
+	return a.m128_u32[idx];
 #endif
 }
 
 FORCEINLINE uint32 & SubInt( fltx4 & a, int idx )
 {
-#ifndef POSIX
-	return a.m128_u32[idx];
-#else
+#if defined(POSIX) || defined(_M_ARM64)
 	return (reinterpret_cast<uint32 *>(&a))[idx];
+#else
+	return a.m128_u32[idx];
 #endif
 }
 

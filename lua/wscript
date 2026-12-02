@@ -216,6 +216,8 @@ def build(bld):
 		# arm64: the same flag set the stock Makefile derives for LJARCH=arm64.
 		dasc = src_dir.make_node('vm_arm64.dasc')
 		dasm_flags = ['-LN', '-D', 'ENDIAN_LE', '-D', 'P64', '-D', 'JIT', '-D', 'FFI', '-D', 'FPU', '-D', 'DUALNUM', '-D', 'VER=80']
+		if is_win:
+			dasm_flags += ['-D', 'WIN']
 
 	arch_hdr_node = ctx.find_or_declare(LJ_GEN + '/buildvm_arch.h')
 	dasm_cmd = ' '.join([

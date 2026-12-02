@@ -11,7 +11,8 @@ def options(opt):
 	return
 
 def configure(conf):
-	conf.define('OPUS_EXPORTS',1)
+	if not conf.env.WOA:
+		conf.define('OPUS_EXPORTS',1)
 
 def build(bld):
 	source = [
@@ -35,7 +36,15 @@ def build(bld):
 
 	defines = []
 
-	libs = ['tier0','tier1','vstdlib','OPUS']
+	libs = ['tier0','tier1','vstdlib']
+	if bld.env.WOA:
+		archive = bld.root.find_node(bld.env.WOA_OPUS_LIB)
+		if not archive:
+			bld.fatal('Missing ARM64 Opus library: %s' % bld.env.WOA_OPUS_LIB)
+		libs += [bld.read_object(archive).name]
+		defines += ['OPUS_EXPORTS']
+	else:
+		libs += ['OPUS']
 
 	install_path = bld.env.LIBDIR
 

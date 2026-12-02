@@ -1,5 +1,119 @@
 # Windows DXVK D3D9 build
 
+## Windows ARM64
+
+The WoA build loads `dxvk_d3d9.dll` beside `shaderapidx9.dll` at startup and uses
+DXVK without a launch flag. It keeps Win32 window handles and uses DXVK's Win32
+Vulkan surface support. The backend requires an ARM64-compatible Windows Vulkan
+loader and a GPU driver with the DXVK 3.x features. See the
+[upstream driver requirements](https://github.com/doitsujin/dxvk/wiki/Driver-support).
+
+Build from the [WoA DXVK fork](https://github.com/stephen-cusi/dxvk/tree/woa-v3.2)
+at commit `0bd7615bd6aa7407d5602a4e8943b8e2f3a0c9d7`, based on upstream DXVK
+v3.2. The fork keeps the MSVC x86-only trailing-zero intrinsic on x86 and uses
+DXVK's existing portable implementation on ARM64. It uses MSVC's `__yield()`
+for ARM64 spin waits. The Windows x64 section below covers a different
+DXVK source revision.
+
+Run from the engine repo root in an ARM64 MSVC developer PowerShell with
+Python, Meson, Ninja and glslang on `PATH`. The engine profile requires a
+Windows ARM64 host for the LuaJIT build tools. CEF and Qt tools are excluded
+from this profile. The DXVK build uses the Windows SDK headers and produces an
+ARM64 DLL and PDB. Engine installation copies the SDK's ARM64
+`Redist/D3D/arm64/d3dcompiler_47.dll` alongside `shaderapidx9.dll`.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+$repo = (Get-Location).Path
+$source = Join-Path $repo 'build-woa/dxvk-source'
+$output = Join-Path $repo 'build-woa/dxvk'
+$cross = Join-Path $source 'build-arm64-msvc.txt'
+
+git clone --branch woa-v3.2 https://github.com/stephen-cusi/dxvk.git $source
+if ($LASTEXITCODE) { throw 'Could not clone the WoA DXVK source.' }
+git -C $source checkout --detach 0bd7615bd6aa7407d5602a4e8943b8e2f3a0c9d7
+if ($LASTEXITCODE) { throw 'Could not check out the pinned WoA DXVK commit.' }
+git -C $source submodule update --init --recursive
+if ($LASTEXITCODE) { throw 'Could not initialize the pinned DXVK submodules.' }
+python -m mesonbuild.mesonmain setup $output $source --cross-file $cross --buildtype=release -Ddebug=true -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false
+if ($LASTEXITCODE) { throw 'Could not configure DXVK.' }
+python -m mesonbuild.mesonmain compile -C $output -j 12
+if ($LASTEXITCODE) { throw 'Could not build DXVK.' }
+
+$d3d9 = Join-Path $output 'src/d3d9'
+Copy-Item -LiteralPath (Join-Path $d3d9 'd3d9.dll') -Destination (Join-Path $d3d9 'dxvk_d3d9.dll')
+Copy-Item -LiteralPath (Join-Path $d3d9 'd3d9.pdb') -Destination (Join-Path $d3d9 'dxvk_d3d9.pdb')
+.\waf-woa.bat configure
+if ($LASTEXITCODE) { throw 'Could not configure the WoA engine.' }
+.\waf-woa.bat install -j 10
+```
+
+If you already have a pristine upstream [DXVK v3.2](https://github.com/doitsujin/dxvk/releases/tag/v3.2)
+checkout at `1011dd97474a1c8c2608f3466429e4df45b36b7c` with its pinned
+submodules, you can use it offline. Apply
+[`msvc-arm64-v3.2.patch`](msvc-arm64-v3.2.patch) in that checkout, point
+`$source` to it and `$cross` to [`msvc-arm64.ini`](msvc-arm64.ini), then run the
+Meson and Waf steps above.
+
+The WoA install is under `build-woa/install`. To use another native ARM64 DXVK
+build, pass `--dxvk-d3d9=PATH` to `waf-woa.bat configure`.
+
+To build the default in-game voice codec, configure with
+`--enable-opus --opus-lib=PATH`. Use a static Windows ARM64 Opus library built
+with Opus Custom modes enabled, then install `--targets=vaudio_opus`.
+The tested library was libopus 1.3.1 with the
+[upstream Opus Custom band validation fix](https://chromium.googlesource.com/chromium/deps/opus/+/06a651547f4a197c29b6abc23b530833855ee358%5E%21/)
+backported. Stock 1.3.1 with hardening enabled can reject valid custom-mode
+band counts at decode time.
+
+The tested toolchain used MSVC 19.44.35228, Windows SDK 10.0.26100, Meson 1.12.1,
+ARM64 Ninja 1.13.2 and glslang 16.6.0. The renamed DLL has PE machine type
+`AA64`. An ARM64 smoke test enumerated the Adreno X1-85 through both D3D9 APIs
+and succeeded at creating a device, clearing the back buffer and presenting.
+DXVK logged the Qualcomm Vulkan driver. The older x64 driver patches below
+apply to the v1.9.2 source.
+
+### Windows ARM64 crash dumps
+
+Check both the game's `dumps` directory and the Windows Error Reporting
+directory `dumps_wer`. Keep the launcher and the engine and game DLLs from the
+crashed build with their matching PDBs. Later builds can have different PDB
+signatures even if the filenames match.
+
+On Windows ARM64, use the ARM64 CDB from the Windows SDK or ARM64 WinDbg.
+For CDB, set the paths to the dump and to the matching build's install tree.
+The install tree contains the launcher, `bin`, and `hl2sb/bin`.
+
+```powershell
+$cdb = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Debuggers/arm64/cdb.exe'
+$dump = 'D:/path/to/hl2_launcher.exe.PID.dmp'
+$build = 'D:/path/to/matching/install'
+$paths = "$build;$build/bin;$build/hl2sb/bin"
+& $cdb -lines -y $paths -i $paths -z $dump -c '.effmach; .exr -1; .ecxr; r; k 40; .reload /f lua_shared.dll; lmv m lua_shared; q'
+```
+
+Check that `.effmach` reports `arm64`. Check `lmv` for a matching private PDB
+before trusting function names and source lines. `export symbols` can label an
+address with the nearest export even when the frame belongs to a different
+function. Read ARM64 `pc`, `sp`, `fp`, `lr` and `x0` through `x28` when examining
+the exception.
+For a hang dump without an exception context, use `~* k 20` to inspect all
+threads. The local legacy scripts that read `RIP`/`RSP` and walk AMD64 frames
+apply to x64 dumps.
+
+If exception-dispatch frames repeat, inspect the earlier exception record and
+its context before attributing the crash to the final stack frame. In the
+December 2 WoA crash, CDB showed a secondary access violation inside the
+Windows unwinder. The earlier record pointed into a LuaJIT-generated ARM64
+trace in the dump's memory. That address has no static DLL RVA or PDB entry.
+
+See Microsoft's [ARM64 debugger guide](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/debugging-arm64)
+and [user-mode dump instructions](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/analyzing-a-user-mode-dump-file).
+
+## Windows x64
+
 The Windows `-vulkan` renderer loads `dxvk_d3d9.dll` beside `shaderapidx9.dll`.
 The tested backend was built from [Star1xr/dxvk-native-android](https://github.com/Star1xr/dxvk-native-android), commit `f2c7207b3d8bc848fe3a27cef34ee5e67aeec552` (project version `v1.9.2`). The source is distributed under the included zlib license. This integration modifies that source with `msvc-inline.patch`, which supplies MSVC's spelling of the force-inline attribute while retaining the original attribute for other compilers.
 

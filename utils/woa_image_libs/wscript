@@ -1,0 +1,69 @@
+# Build the vendored codecs with the same MSVC runtime as the engine.
+
+def options(opt):
+	pass
+
+def configure(conf):
+	conf.env.CFLAGS = [flag for flag in conf.env.CFLAGS if flag != '/TP']
+
+	config_dir = conf.path.get_bld()
+	config_dir.mkdir()
+	for source, header in (
+		('thirdparty/libjpeg/jconfig.vc', 'jconfig.h'),
+		('thirdparty/libpng/scripts/pnglibconf.h.prebuilt', 'pnglibconf.h'),
+	):
+		config = conf.srcnode.find_node(source)
+		if config is None:
+			conf.fatal('Missing %s. Initialize the thirdparty submodule.' % source)
+		config_dir.make_node(header).write(config.read('rb'), 'wb')
+
+def build(bld):
+	config_dir = bld.path.get_bld()
+	zlib = '../../thirdparty/zlib'
+	zlib_sources = '''
+		adler32 compress crc32 deflate gzclose gzlib gzread gzwrite inflate
+		infback inftrees inffast trees uncompr zutil
+	'''.split()
+	bld.stlib(
+		name='ZLIB',
+		target='woa_zlib',
+		source=['%s/%s.c' % (zlib, name) for name in zlib_sources],
+		export_includes=[zlib],
+		features='c',
+		idx=bld.get_taskgen_count(),
+	)
+
+	jpeg = '../../thirdparty/libjpeg'
+	jpeg_sources = '''
+		jmemnobs jaricom jcapimin jcapistd jcarith jccoefct jccolor jcdctmgr
+		jchuff jcinit jcmainct jcmarker jcmaster jcomapi jcparam jcprepct
+		jcsample jctrans jdapimin jdapistd jdarith jdatadst jdatasrc jdcoefct
+		jdcolor jddctmgr jdhuff jdinput jdmainct jdmarker jdmaster jdmerge
+		jdpostct jdsample jdtrans jerror jfdctflt jfdctfst jfdctint jidctflt
+		jidctfst jidctint jquant1 jquant2 jutils jmemmgr
+	'''.split()
+	bld.stlib(
+		name='JPEG',
+		target='woa_jpeg',
+		source=['%s/%s.c' % (jpeg, name) for name in jpeg_sources],
+		includes=[config_dir],
+		features='c',
+		idx=bld.get_taskgen_count(),
+	)
+
+	png = '../../thirdparty/libpng'
+	png_sources = '''
+		png pngerror pngget pngmem pngpread pngread pngrio pngrtran pngrutil
+		pngset pngtrans pngwio pngwrite pngwtran pngwutil
+	'''.split()
+	bld.stlib(
+		name='PNG',
+		target='woa_png',
+		source=['%s/%s.c' % (png, name) for name in png_sources],
+		includes=[config_dir],
+		export_includes=[png, config_dir],
+		defines=['PNG_ARM_NEON_OPT=0'],
+		use=['ZLIB'],
+		features='c',
+		idx=bld.get_taskgen_count(),
+	)

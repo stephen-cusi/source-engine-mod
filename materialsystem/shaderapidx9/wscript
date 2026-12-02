@@ -55,6 +55,8 @@ def build(bld):
 		
 	if bld.env.DEST_OS != 'win32':
 		source += ['winutils.cpp']
+	elif bld.env.WOA:
+		source += ['d3dx9_woa.cpp']
 
 	includes = [
 		'.',
@@ -67,12 +69,17 @@ def build(bld):
 
 	defines = []
 
-	libs = ['tier0','tier1','tier2','vstdlib','togl','bitmap','mathlib']
+	libs = ['tier0','tier1','tier2','vstdlib']
+	if not bld.env.WOA:
+		libs += ['togl']
+	libs += ['bitmap','mathlib']
 
 	if bld.env.DEST_OS == 'android':
 		libs += ['ANDROID_SUPPORT']
 	elif bld.env.DEST_OS == 'win32' and not bld.env.GL:
-		libs += ['D3D9', 'D3DX9', 'bzip2']
+		if not bld.env.WOA:
+			libs += ['D3D9', 'D3DX9']
+		libs += ['bzip2']
 	
 	install_path = bld.env.LIBDIR
 
@@ -84,6 +91,7 @@ def build(bld):
 		includes = includes,
 		defines  = defines,
 		use      = libs,
+		lib      = ['d3dcompiler'] if bld.env.WOA else [],
 		install_path = install_path,
 		subsystem = bld.env.MSVC_SUBSYSTEM,
 		idx      = bld.get_taskgen_count()

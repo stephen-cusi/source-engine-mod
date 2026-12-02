@@ -1,7 +1,17 @@
 #include "interface.h"
 
 #define MINIMP3_IMPLEMENTATION
+#if defined(_M_ARM64)
+// Keep this minimp3 revision on its portable path with MSVC ARM64.
+// Its ARMv6 clipping routine uses GNU inline assembly even without SIMD.
+#define MINIMP3_NO_SIMD
+#pragma push_macro("__ARM_ARCH")
+#undef __ARM_ARCH
+#endif
 #include "minimp3_ex.h"
+#if defined(_M_ARM64)
+#pragma pop_macro("__ARM_ARCH")
+#endif
 #include "vaudio/ivaudio.h"
 
 // memdbgon must be the last include file in a .cpp file!!!

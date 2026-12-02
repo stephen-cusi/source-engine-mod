@@ -62,7 +62,11 @@
 			#include "d3dx9.h"
 		#else
 			#include <windows.h>
-			#include "../../dx9sdk/include/d3d9.h"
+			#ifdef WOA
+				#include <d3d9.h>
+			#else
+				#include "../../dx9sdk/include/d3d9.h"
+			#endif
 			#include "../../dx9sdk/include/d3dx9.h"
 		#endif
 		typedef HWND VD3DHWND;

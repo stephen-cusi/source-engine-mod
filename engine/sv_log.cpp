@@ -18,7 +18,11 @@
 #include <proto_oob.h>
 #include "GameEventManager.h"
 #include "netadr.h"
+#ifdef WOA
+#include <zlib.h>
+#else
 #include "zlib/zlib.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"

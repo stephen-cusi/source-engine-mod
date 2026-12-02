@@ -35,8 +35,13 @@ static uint32_t emit_isk12(int64_t n)
   return 0;
 }
 
+#if defined(_MSC_VER)
+#define emit_clz64(n)	(lj_fls64(n)^63)
+#define emit_ctz64(n)	lj_ffs64(n)
+#else
 #define emit_clz64(n)	__builtin_clzll(n)
 #define emit_ctz64(n)	__builtin_ctzll(n)
+#endif
 
 /* Encode constant in K13 format for logical data processing instructions. */
 static uint32_t emit_isk13(uint64_t n, int is64)

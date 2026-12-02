@@ -51,7 +51,7 @@
 #define SBH_PAGE_SIZE		(64*1024)
 #define COMMIT_SIZE		(SBH_PAGE_SIZE)
 #endif
-#if _M_X64
+#if defined( PLATFORM_64BITS )
 #define NUM_POOLS		34
 #else
 #define NUM_POOLS		42

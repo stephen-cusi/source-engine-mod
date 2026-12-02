@@ -1559,7 +1559,14 @@ bool CEngineAPI::InitRegistry( const char *pModName )
 	{
 		char szRegSubPath[MAX_PATH];
 		Q_snprintf( szRegSubPath, sizeof(szRegSubPath), "%s\\%s", "Source", pModName );
+#if defined( WOA )
+		if ( !registry->Init( szRegSubPath ) )
+		{
+			Warning( "Unable to open registry settings for %s. Using unpersisted defaults.\n", pModName );
+		}
+#else
 		return registry->Init( szRegSubPath );
+#endif
 	}
 	return true;
 }

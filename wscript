@@ -3,9 +3,10 @@
 # nillerusr
 
 from __future__ import print_function
-from waflib import Logs, Context, Configure
+from waflib import Logs, Context, Configure, Options
 import sys
 import os
+import struct
 
 VERSION = '1.0'
 APPNAME = 'source-engine'
@@ -188,7 +189,7 @@ def define_platform(conf):
 	conf.env.TESTS = conf.options.TESTS
 	conf.env.TOGLES = conf.options.TOGLES
 	conf.env.GL = conf.options.GL and not conf.options.TESTS and not conf.options.DEDICATED
-	conf.env.OPUS = conf.options.OPUS
+	conf.env.OPUS = conf.options.OPUS or bool(conf.options.OPUS_LIB)
 
 	arch32 = conf.run_test(CPP_32BIT_CHECK, 'Testing 32bit support')
 	arch64 = conf.run_test(CPP_64BIT_CHECK, 'Testing 64bit support')
@@ -294,6 +295,10 @@ def options(opt):
 
 	grp.add_option('-4', '--32bits', action = 'store_true', dest = 'TARGET32', default = False,
 		help = 'allow targetting 32-bit engine(Linux/Windows/OSX x86 only) [default: %default]')
+	grp.add_option('--woa', action='store_true', dest='WOA', default=False,
+		help='build the Windows ARM64 client with DXVK (use waf-woa.bat)')
+	grp.add_option('--dxvk-d3d9', dest='DXVK_D3D9', default='',
+		help='path to the ARM64 DXVK D3D9 DLL for the WoA install')
 
 	grp.add_option('-d', '--dedicated', action = 'store_true', dest = 'DEDICATED', default = False,
 		help = 'build dedicated server [default: %default]')
@@ -331,6 +336,8 @@ def options(opt):
 	# TODO(nillerusr): add wscript for opus building
 	grp.add_option('--enable-opus', action = 'store_true', dest = 'OPUS', default = False,
 		help = 'build engine with Opus voice codec [default: %default]')
+	grp.add_option('--opus-lib', action='store', dest='OPUS_LIB', default='',
+		help='path to a static ARM64 Opus library built with custom modes for WoA')
 
 	grp.add_option('--sanitize', action = 'store', dest = 'SANITIZE', default = '',
 		help = 'build with sanitizers [default: %default]')
@@ -432,22 +439,75 @@ def check_deps(conf):
 		conf.check(lib='opus', uselib_store='OPUS')
 
 	if conf.env.DEST_OS == 'win32':
-		conf.check(lib='libz', uselib_store='ZLIB', define_name='USE_ZLIB')
 		# conf.check(lib='nvtc', uselib_store='NVTC')
 		# conf.check(lib='ati_compress_mt_vc10', uselib_store='ATI_COMPRESS_MT_VC10')
 		conf.check(lib='SDL2', uselib_store='SDL2')
-		conf.check(lib='libjpeg', uselib_store='JPEG', define_name='HAVE_JPEG')
-		conf.check(lib='libpng', uselib_store='PNG', define_name='HAVE_PNG')
-		conf.check(lib='d3dx9', uselib_store='D3DX9')
-		conf.check(lib='d3d9', uselib_store='D3D9')
+		if conf.env.WOA:
+			for define in ('USE_ZLIB', 'HAVE_JPEG', 'HAVE_PNG'):
+				conf.define(define, 1)
+		else:
+			conf.check(lib='libz', uselib_store='ZLIB', define_name='USE_ZLIB')
+			conf.check(lib='libjpeg', uselib_store='JPEG', define_name='HAVE_JPEG')
+			conf.check(lib='libpng', uselib_store='PNG', define_name='HAVE_PNG')
+			conf.check(lib='d3dx9', uselib_store='D3DX9')
+			conf.check(lib='d3d9', uselib_store='D3D9')
 		conf.check(lib='dsound', uselib_store='DSOUND')
 		conf.check(lib='dxguid', uselib_store='DXGUID')
-		if conf.options.OPUS:
+		if conf.env.WOA and conf.env.OPUS:
+			conf.check_cc(fragment='''
+#include <opus/opus_custom.h>
+int main(void) {
+	OpusCustomMode *mode = opus_custom_mode_create(22050, 512, 0);
+	opus_custom_mode_destroy(mode);
+	return 0;
+}
+''', includes=[conf.srcnode.make_node('engine/voice_codecs/opus').abspath()],
+				linkflags=[conf.env.WOA_OPUS_LIB], msg='Checking ARM64 Opus custom modes')
+		elif conf.options.OPUS:
 			conf.check(lib='opus', uselib_store='OPUS')
 
 		# conf.multicheck(*a, run_all_tests = True, mandatory = True)
 
+def is_windows_arm64_host():
+	import ctypes
+	from ctypes import wintypes
+
+	kernel = ctypes.WinDLL('kernel32')
+	kernel.GetCurrentProcess.restype = wintypes.HANDLE
+	get_arch = getattr(kernel, 'IsWow64Process2', None)
+	if not get_arch:
+		return False
+	get_arch.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.USHORT), ctypes.POINTER(wintypes.USHORT)]
+	get_arch.restype = wintypes.BOOL
+	process = wintypes.USHORT()
+	native = wintypes.USHORT()
+	return get_arch(kernel.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)) and native.value == 0xaa64
+
 def configure(conf):
+	conf.env.WOA = conf.options.WOA
+	if (Options.lockfile == '.lock-waf_woa') != conf.env.WOA:
+		conf.fatal('Use waf-woa.bat configure for Windows ARM64 builds')
+	if conf.env.WOA:
+		if sys.platform != 'win32' or not is_windows_arm64_host():
+			conf.fatal('--woa requires a Windows ARM64 host to run the LuaJIT build tools')
+		if conf.options.TARGET32 or conf.options.DEDICATED or conf.options.TESTS or conf.options.GL or conf.options.TOGLES:
+			conf.fatal('--woa requires a 64-bit Windows client with the DXVK renderer')
+		woa_out = os.path.realpath(conf.srcnode.abspath() + '/build-woa')
+		if (os.path.normcase(conf.bldnode.abspath()) != os.path.normcase(woa_out)
+			or os.path.normcase(os.path.realpath(conf.env.PREFIX)) != os.path.normcase(os.path.join(woa_out, 'install'))):
+			conf.fatal('Use waf-woa.bat configure to keep WoA output, install, and lock files isolated')
+		conf.define('WOA', 1)
+		conf.env.DXVK_D3D9 = os.path.abspath(conf.options.DXVK_D3D9 or
+			os.path.join(woa_out, 'dxvk', 'src', 'd3d9', 'dxvk_d3d9.dll'))
+		conf.env.INSTALL_DXVK_LICENSE = not conf.options.DXVK_D3D9
+		if conf.options.OPUS or conf.options.OPUS_LIB:
+			if not conf.options.OPUS_LIB or not os.path.isfile(conf.options.OPUS_LIB):
+				conf.fatal('Use --opus-lib=PATH with a static ARM64 Opus library built with custom modes')
+			conf.env.WOA_OPUS_LIB = os.path.abspath(conf.options.OPUS_LIB)
+	elif conf.options.DXVK_D3D9:
+		conf.fatal('--dxvk-d3d9 requires --woa')
+	elif conf.options.OPUS_LIB:
+		conf.fatal('--opus-lib requires --woa')
 	conf.load('fwgslib reconfigure compiler_optimizations')
 
 	# Force XP compability, all build targets should add
@@ -457,10 +517,30 @@ def configure(conf):
 	conf.env.MSVC_TARGETS = ['x64'] # explicitly request x86 target for MSVC
 	if conf.options.TARGET32:
 		conf.env.MSVC_TARGETS = ['x86']
+	if conf.env.WOA:
+		from waflib.Tools import msvc
+		if ('arm64', 'arm64') not in msvc.all_msvc_platforms:
+			msvc.all_msvc_platforms.append(('arm64', 'arm64'))
+		conf.env.MSVC_TARGETS = ['arm64']
+		conf.env.MSVC_SUBSYSTEM = 'WINDOWS'
 
 	if sys.platform == 'win32':
 		conf.load('msvc_pdb_ext msdev msvs msvcdeps')
 	conf.load('subproject xcompile compiler_c compiler_cxx gccdeps gitversion clang_compilation_database strip_on_install_v2 waf_unit_test enforce_pic')
+	if conf.env.WOA:
+		if conf.env.DEST_OS != 'win32' or conf.env.DEST_CPU != 'arm64' or conf.env.COMPILER_CC != 'msvc':
+			conf.fatal('--woa requires an MSVC ARM64 target')
+		conf.env.DEST_CPU = 'aarch64'
+		# Find the redistributable in the SDK that supplies the import library.
+		for libdir in conf.env.LIBPATH:
+			if os.path.isfile(os.path.join(libdir, 'd3dcompiler.lib')):
+				redist = os.path.normpath(os.path.join(libdir, '..', '..', '..', '..', 'Redist'))
+				compiler = os.path.join(redist, 'D3D', 'arm64', 'd3dcompiler_47.dll')
+				if os.path.isfile(compiler):
+					conf.env.WOA_D3DCOMPILER = compiler
+					break
+		if not conf.env.WOA_D3DCOMPILER:
+			conf.fatal('The ARM64 Windows SDK must include Redist/D3D/arm64/d3dcompiler_47.dll')
 	if conf.env.DEST_OS == 'win32' and conf.env.DEST_CPU == 'amd64':
 		conf.load('masm')
 	elif conf.env.DEST_OS == 'darwin':
@@ -493,7 +573,9 @@ def configure(conf):
 	if conf.env.DEST_OS == 'win32':
 		projects['game'] += ['utils/bzip2']
 		projects['dedicated'] += ['utils/bzip2']
-	if conf.options.OPUS or conf.env.DEST_OS == 'android':
+		if conf.env.WOA:
+			projects['game'] += ['utils/woa_image_libs']
+	if conf.env.OPUS or conf.env.DEST_OS == 'android':
 		projects['game'] += ['engine/voice_codecs/opus']
 
 	if conf.options.DISABLE_WARNS:
@@ -562,9 +644,12 @@ def configure(conf):
 		cflags += flags
 		linkflags += flags
 	else:
+		cflags += ['/I'+os.path.abspath('.')+'/thirdparty/SDL']
+		if conf.env.WOA:
+			cflags += ['/Zc:preprocessor']
+		else:
+			cflags += ['/arch:SSE' if conf.env.DEST_CPU == 'x86' else '/arch:AVX']
 		cflags += [
-			'/I'+os.path.abspath('.')+'/thirdparty/SDL',
-			'/arch:SSE' if conf.env.DEST_CPU == 'x86' else '/arch:AVX',
 			'/GF',
 			'/Gy',
 			'/fp:fast',
@@ -596,10 +681,10 @@ def configure(conf):
 				'/LARGEADDRESSAWARE'
 			]
 
-		linkflags += [
-			'/LIBPATH:'+os.path.abspath('.')+'/lib/win32/'+conf.env.DEST_CPU+'/',
-			'/LIBPATH:'+os.path.abspath('.')+'/dx9sdk/lib/'+conf.env.DEST_CPU+'/'
-		]
+		cpu_dir = 'arm64' if conf.env.WOA else conf.env.DEST_CPU
+		linkflags += ['/LIBPATH:'+os.path.abspath('.')+'/lib/win32/'+cpu_dir+'/']
+		if not conf.env.WOA:
+			linkflags += ['/LIBPATH:'+os.path.abspath('.')+'/dx9sdk/lib/'+cpu_dir+'/']
 
 	# And here C++ flags starts to be treated separately
 	cxxflags = list(cflags)
@@ -613,7 +698,7 @@ def configure(conf):
 		conf.define('MSVC', 1)
 		if conf.env.DEST_CPU == 'x86':
 			conf.define('COMPILER_MSVC32', 1)
-		elif conf.env.DEST_CPU in ['x86_64', 'amd64']:
+		elif conf.env.DEST_CPU in ['x86_64', 'amd64'] or conf.env.WOA:
 			conf.define('COMPILER_MSVC64', 1)
 
 	if conf.env.COMPILER_CC != 'msvc':
@@ -652,20 +737,59 @@ def configure(conf):
 		conf.add_subproject(projects['dedicated'])
 	else:
 		conf.add_subproject(projects['game'])
-		for tool_projects in qt_tool_projects.values():
-			conf.add_subproject(tool_projects)
+		if not conf.env.WOA:
+			for tool_projects in qt_tool_projects.values():
+				conf.add_subproject(tool_projects)
+
+def is_arm64_dll(path, allow_arm64x=False):
+	try:
+		with open(path, 'rb') as dll:
+			if dll.read(2) != b'MZ':
+				return False
+			dll.seek(0x3c)
+			dll.seek(struct.unpack('<I', dll.read(4))[0])
+			# ARM64X contains a native ARM64 image alongside the ARM64EC image.
+			header = dll.read(24)
+			machine, = struct.unpack_from('<H', header, 4)
+			characteristics, = struct.unpack_from('<H', header, 22)
+			return (header[:4] == b'PE\x00\x00' and bool(characteristics & 0x2000) and
+				(machine == 0xaa64 or (allow_arm64x and machine == 0xa64e)))
+	except (OSError, TypeError, struct.error):
+		return False
+
+def install_woa_dependencies(bld):
+	path = bld.env.DXVK_D3D9
+	compiler = bld.env.WOA_D3DCOMPILER
+	if bld.cmd == 'install':
+		if not is_arm64_dll(path):
+			bld.fatal('Expected a native ARM64 DXVK D3D9 DLL at %s. Build DXVK or configure with --dxvk-d3d9.' % path)
+		if not is_arm64_dll(compiler, allow_arm64x=True):
+			bld.fatal('Expected the native ARM64 d3dcompiler_47.dll redistributable. Run waf-woa.bat configure.')
+	bld.install_as(bld.env.LIBDIR + 'd3dcompiler_47.dll', bld.root.make_node(compiler))
+	bld.install_as(bld.env.LIBDIR + 'dxvk_d3d9.dll', bld.root.make_node(path))
+	pdb = os.path.splitext(path)[0] + '.pdb'
+	if bld.cmd == 'uninstall' or os.path.isfile(pdb):
+		bld.install_as(bld.env.LIBDIR + 'dxvk_d3d9.pdb', bld.root.make_node(pdb))
+	if bld.env.INSTALL_DXVK_LICENSE:
+		bld.install_as(bld.env.LIBDIR + 'dxvk-license.txt', 'docs/dxvk-windows/LICENSE-arm64.txt')
 
 def build(bld):
 	os.environ["CCACHE_DIR"] = os.path.abspath('.ccache/'+bld.env.COMPILER_CC+'/'+bld.env.DEST_OS+'/'+bld.env.DEST_CPU)
 
 	if bld.env.DEST_OS in ['win32', 'android']:
 		sdl_name = 'SDL2.dll' if bld.env.DEST_OS == 'win32' else 'libSDL2.so'
-		sdl_path = os.path.join('lib', bld.env.DEST_OS, bld.env.DEST_CPU, sdl_name)
+		cpu_dir = 'arm64' if bld.env.WOA else bld.env.DEST_CPU
+		sdl_path = os.path.join('lib', bld.env.DEST_OS, cpu_dir, sdl_name)
 		bld.install_files(bld.env.LIBDIR, [sdl_path])
+
+	if bld.env.WOA and bld.cmd in ('install', 'uninstall'):
+		install_woa_dependencies(bld)
 
 	if bld.env.DEST_OS == 'win32':
 		projects['game'] += ['utils/bzip2']
 		projects['dedicated'] += ['utils/bzip2']
+		if bld.env.WOA:
+			projects['game'] += ['utils/woa_image_libs']
 
 	if bld.env.OPUS or bld.env.DEST_OS == 'android':
 		projects['game'] += ['engine/voice_codecs/opus']
@@ -685,6 +809,8 @@ def build(bld):
 			projects['game'] += ['togl']
 
 		bld.add_subproject(projects['game'])
+		if bld.env.WOA:
+			return
 
 		# Register the optional editors only when the command names their targets.
 		requested = {target.strip() for target in bld.targets.split(',')}

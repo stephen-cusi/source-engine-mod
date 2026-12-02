@@ -103,7 +103,7 @@ static IDirect3D9 *CreateDXVKD3D9( bool forceDisableD3D9Ex, bool &d3d9ExAvailabl
 	if ( !GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 		reinterpret_cast<LPCWSTR>( &g_ShaderDeviceMgrDx8 ), &shaderModule ) )
 	{
-		Warning( "-vulkan: could not locate the shader API module.\n" );
+		Warning( "DXVK: could not locate the shader API module.\n" );
 		return NULL;
 	}
 
@@ -111,20 +111,20 @@ static IDirect3D9 *CreateDXVKD3D9( bool forceDisableD3D9Ex, bool &d3d9ExAvailabl
 	DWORD length = GetModuleFileNameW( shaderModule, path, ARRAYSIZE( path ) );
 	if ( !length || length >= ARRAYSIZE( path ) )
 	{
-		Warning( "-vulkan: could not determine the shader API directory.\n" );
+		Warning( "DXVK: could not determine the shader API directory.\n" );
 		return NULL;
 	}
 	wchar_t *fileName = wcsrchr( path, L'\\' );
 	if ( !fileName )
 	{
-		Warning( "-vulkan: could not determine the shader API directory.\n" );
+		Warning( "DXVK: could not determine the shader API directory.\n" );
 		return NULL;
 	}
 	++fileName;
 	const wchar_t backendName[] = L"dxvk_d3d9.dll";
 	if ( ARRAYSIZE( path ) - ( fileName - path ) < ARRAYSIZE( backendName ) )
 	{
-		Warning( "-vulkan: the DXVK backend path is too long.\n" );
+		Warning( "DXVK: the backend path is too long.\n" );
 		return NULL;
 	}
 	wcscpy_s( fileName, ARRAYSIZE( path ) - ( fileName - path ), backendName );
@@ -132,7 +132,7 @@ static IDirect3D9 *CreateDXVKD3D9( bool forceDisableD3D9Ex, bool &d3d9ExAvailabl
 	s_hDXVKD3D9 = LoadLibraryExW( path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
 	if ( !s_hDXVKD3D9 )
 	{
-		Warning( "-vulkan: could not load dxvk_d3d9.dll from the shader API directory (Windows error %lu).\n", GetLastError() );
+		Warning( "DXVK: could not load dxvk_d3d9.dll from the shader API directory (Windows error %lu).\n", GetLastError() );
 		return NULL;
 	}
 
@@ -164,13 +164,13 @@ static IDirect3D9 *CreateDXVKD3D9( bool forceDisableD3D9Ex, bool &d3d9ExAvailabl
 	}
 	if ( !d3d )
 	{
-		Warning( "-vulkan: DXVK failed to create a Direct3D 9 interface.\n" );
+		Warning( "DXVK: failed to create a Direct3D 9 interface.\n" );
 		FreeLibrary( s_hDXVKD3D9 );
 		s_hDXVKD3D9 = NULL;
 		return NULL;
 	}
 
-	Msg( "Using DXVK Direct3D 9 backend (-vulkan).\n" );
+	Msg( "Using DXVK Direct3D 9 backend (Vulkan).\n" );
 	return d3d;
 }
 #endif
@@ -234,7 +234,10 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 	bool bD3D9ExForceDisable = ( CommandLine()->FindParm( "-nod3d9ex" ) != 0 ) ||
 								( CommandLine()->ParmValue( "-dxlevel", 95 ) < 90 );
 	bool bD3D9ExAvailable = false;
+	// The WoA build always uses the DXVK backend.
+#if !defined( WOA )
 	if ( CommandLine()->FindParm( "-vulkan" ) )
+#endif
 	{
 		g_ShaderDeviceUsingD3D9Ex = false;
 		m_pD3D = CreateDXVKD3D9( bD3D9ExForceDisable, bD3D9ExAvailable );
@@ -247,6 +250,7 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 		return true;
 	}
 
+#if !defined( WOA )
 	// Attempt to create a D3D9Ex device (Windows Vista and later) if possible
 	if ( HMODULE hMod = ::LoadLibraryA( "d3d9.dll" ) )
 	{
@@ -281,6 +285,7 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 	}
 	
 	mat_supports_d3d9ex.SetValue( bD3D9ExAvailable ? 1 : 0 );
+#endif
 #else
 	#if defined( DO_DX9_HOOK )
 		m_pD3D = Direct3DCreate9Hook(D3D_SDK_VERSION);
@@ -2389,7 +2394,7 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 
 	VD3DHWND hWnd = (VD3DHWND)pHWnd;
 
-#if ( !defined( PIX_INSTRUMENTATION ) && !defined( _X360 ) && !defined( NVPERFHUD ) )
+#if ( !defined( PIX_INSTRUMENTATION ) && !defined( _X360 ) && !defined( NVPERFHUD ) && !defined( WOA ) )
 	D3DPERF_SetOptions(1);	// Explicitly disallow PIX instrumented profiling in external builds
 #endif
 

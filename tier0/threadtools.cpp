@@ -1838,6 +1838,10 @@ bool ThreadInterlockedAssignIf128( volatile int128 *pDest, const int128 &value, 
 {
 	DbgAssert( ( (size_t)pDest % 16 ) == 0 );
 	// Must copy comperand to stack because the intrinsic uses it as an in/out param
+#if defined( _M_ARM64 )
+	int64 comperandInOut[2] = { comperand.low, comperand.high };
+	return _InterlockedCompareExchange128( &pDest->low, value.high, value.low, comperandInOut ) != 0;
+#else
 	int64 comperandInOut[2] = { comperand.m128i_i64[0], comperand.m128i_i64[1] };
 
 	// Description:
@@ -1850,6 +1854,7 @@ bool ThreadInterlockedAssignIf128( volatile int128 *pDest, const int128 &value, 
 	if ( _InterlockedCompareExchange128( ( volatile int64 * )pDest, value.m128i_i64[1], value.m128i_i64[0], comperandInOut ) )
 		return true;
 	return false;
+#endif
 }
 #endif
 

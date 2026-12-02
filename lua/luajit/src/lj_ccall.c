@@ -967,6 +967,14 @@ static int ccall_set_args(lua_State *L, CTState *cts, CType *ct,
     fid = ctf->sib;
   }
 
+#if LJ_TARGET_ARM64 && LJ_ABI_WIN
+  if ((ct->info & CTF_VARARG)) {
+    nsp -= maxgpr;  /* Slots before the stack are the GPR arguments. */
+    ngpr = maxgpr;
+    nfpr = CCALL_NARG_FPR;
+  }
+#endif
+
   /* Walk through all passed arguments. */
   for (o = L->base+1, narg = 1; o < top; o++, narg++) {
     CTypeID did;
@@ -1016,11 +1024,19 @@ static int ccall_set_args(lua_State *L, CTState *cts, CType *ct,
       MSize align = (1u << ctype_align(d->info-CTALIGN_PTR)) -1;
       nsp = (nsp + align) & ~align;  /* Align argument on stack. */
     }
+#if LJ_TARGET_ARM64 && LJ_ABI_WIN
+    if ((int32_t)(nsp + n) > CCALL_MAXSTACK) {  /* Too many arguments. */
+#else
     if (nsp + n > CCALL_MAXSTACK) {  /* Too many arguments. */
+#endif
     err_nyi:
       lj_err_caller(L, LJ_ERR_FFI_NYICALL);
     }
+#if LJ_TARGET_ARM64 && LJ_ABI_WIN
+    dp = (uint8_t *)cc + offsetof(CCallState, stack) + (int32_t)nsp * CTSIZE_PTR;
+#else
     dp = &cc->stack[nsp];
+#endif
     nsp += n;
     isva = 0;
 
@@ -1070,6 +1086,9 @@ static int ccall_set_args(lua_State *L, CTState *cts, CType *ct,
     }
 #elif LJ_TARGET_ARM64 || (LJ_TARGET_MIPS64 && !LJ_ABI_SOFTFP)
     if (isfp == 2 && (uint8_t *)dp < (uint8_t *)cc->stack) {
+#if LJ_TARGET_ARM64 && LJ_ABI_WIN
+      if ((ct->info & CTF_VARARG)) continue;
+#endif
       /* Split float HFA or complex float into separate registers. */
       CTSize i = (sz >> 2) - 1;
       do { ((uint64_t *)dp)[i] = ((uint32_t *)dp)[i]; } while (i--);
@@ -1079,6 +1098,9 @@ static int ccall_set_args(lua_State *L, CTState *cts, CType *ct,
 #endif
   }
   if (fid) lj_err_caller(L, LJ_ERR_FFI_NUMARG);  /* Too few arguments. */
+#if LJ_TARGET_ARM64 && LJ_ABI_WIN
+  if ((int32_t)nsp < 0) nsp = 0;
+#endif
 
 #if LJ_TARGET_X64 || LJ_TARGET_PPC
   cc->nfpr = nfpr;  /* Required for vararg functions. */

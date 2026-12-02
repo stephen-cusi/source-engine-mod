@@ -76,7 +76,7 @@ extern void longjmp( jmp_buf, int ) __attribute__((noreturn));
 
 #if HAVE_PNG
 
-#if ANDROID || WIN32
+#if ANDROID || ( defined( WIN32 ) && !defined( WOA ) )
 #include "libpng/png.h"
 #else
 #include <png.h>

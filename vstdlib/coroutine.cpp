@@ -67,7 +67,7 @@ void OutputDebugStringA( const char *pchMsg ) { fprintf( stderr, pchMsg ); fflus
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-#if defined( _MSC_VER ) && ( _MSC_VER >= 1900 ) && defined( PLATFORM_64BITS )
+#if defined( _MSC_VER ) && ( _MSC_VER >= 1900 ) && defined( PLATFORM_64BITS ) && !defined(_M_ARM64)
 //the VS2105 longjmp() seems to freak out jumping back into a coroutine (just like linux if _FORTIFY_SOURCE is defined)
 // I can't find an analogy to _FORTIFY_SOURCE for MSVC at the moment, so I wrote a quick assembly to longjmp() without any safety checks
 extern "C" NORETURN void Coroutine_LongJmp_Unchecked( jmp_buf buffer, int nResult );
@@ -84,7 +84,7 @@ extern "C" NORETURN void Coroutine_LongJmp_Unchecked( jmp_buf buffer, int nResul
 #define Validate_Jump_Buffer( _Member ) COMPILE_TIME_ASSERT( (Q_offsetof( _JUMP_BUFFER, _Member ) == Q_offsetof( _Duplicate_JUMP_BUFFER, _Member )) && (SIZEOF_MEMBER( _JUMP_BUFFER, _Member ) == SIZEOF_MEMBER( _Duplicate_JUMP_BUFFER, _Member )) )
 
 	//validate that the structure in assembly matches what the crt setjmp thinks it is
-#	if defined( PLATFORM_64BITS )
+#	if defined( PLATFORM_64BITS ) && !defined( _M_ARM64 )
 		struct _Duplicate_JUMP_BUFFER
 		{
 			unsigned __int64 Frame;
@@ -140,7 +140,7 @@ extern "C" NORETURN void Coroutine_LongJmp_Unchecked( jmp_buf buffer, int nResul
 		Validate_Jump_Buffer( Xmm13 );
 		Validate_Jump_Buffer( Xmm14 );
 		Validate_Jump_Buffer( Xmm15 );
-#	else
+#	elif !defined( _M_ARM64 )
 		struct _Duplicate_JUMP_BUFFER
 		{
 			unsigned long Ebp;
@@ -213,9 +213,13 @@ static const int k_cubMaxCoroutineStackSize = (48 * 1024);
 static const int k_cubMaxCoroutineStackSize = (32 * 1024);
 #endif // defined( _DEBUG )
 
-#ifdef _WIN64
+#if defined(_WIN64) && !defined(_M_ARM64)
 extern "C" byte *GetStackPtr64();
 #define GetStackPtr( pStackPtr)		byte *pStackPtr = GetStackPtr64();
+#elif defined(_M_ARM64)
+// ARM64: use MSVC intrinsic to get stack pointer
+#include <intrin.h>
+#define GetStackPtr( pStackPtr )	byte *pStackPtr = (byte*)_AddressOfReturnAddress()
 #else
 #ifdef WIN32
 #define GetStackPtr( pStackPtr )	byte *pStackPtr;	__asm mov pStackPtr, esp	

@@ -417,8 +417,10 @@ typedef struct jit_State {
   int32_t retdepth;	/* Return frame depth (count of RETF). */
 
   TValue ksimd[LJ_KSIMD__MAX*2+1];  /* 16 byte aligned SIMD constants. */
+#if !LJ_TARGET_ARM64
   TValue k64[LJ_K64__MAX];  /* Common 8 byte constants used by backends. */
   uint32_t k32[LJ_K32__MAX];  /* Ditto for 4 byte constants. */
+#endif
 
   IRIns *irbuf;		/* Temp. IR instruction buffer. Biased with REF_BIAS. */
   IRRef irtoplim;	/* Upper limit of instuction buffer (biased). */

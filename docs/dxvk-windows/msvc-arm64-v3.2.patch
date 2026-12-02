@@ -1,0 +1,33 @@
+--- a/src/util/util_bit.h
++++ b/src/util/util_bit.h
+@@ -69,7 +69,7 @@
+   }
+ 
+   inline uint32_t tzcnt(uint32_t n) {
+-    #if defined(_MSC_VER) && !defined(__clang__)
++    #if defined(DXVK_ARCH_X86) && defined(_MSC_VER) && !defined(__clang__)
+     if(n == 0)
+       return 32;
+     return _tzcnt_u32(n);
+--- a/src/util/sync/sync_spinlock.h
++++ b/src/util/sync/sync_spinlock.h
+@@ -6,6 +6,10 @@
+ #include "../util_bit.h"
+ #include "../util_likely.h"
+ 
++#if defined(DXVK_ARCH_ARM64) && defined(_MSC_VER) && !defined(__clang__)
++#include <intrin.h>
++#endif
++
+ namespace dxvk::sync {
+ 
+   /**
+@@ -23,6 +27,8 @@
+       for (uint32_t i = 1; i < spinCount; i++) {
+         #if defined(DXVK_ARCH_X86)
+         _mm_pause();
++        #elif defined(DXVK_ARCH_ARM64) && defined(_MSC_VER) && !defined(__clang__)
++        __yield();
+         #elif defined(DXVK_ARCH_ARM64)
+         __asm__ __volatile__ ("yield");
+         #else

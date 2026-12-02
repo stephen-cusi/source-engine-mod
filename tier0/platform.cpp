@@ -70,6 +70,15 @@ void Plat_SetBenchmarkMode( bool bBenchmark )
 	g_bBenchmarkMode = bBenchmark;
 }
 
+#if defined( _M_ARM64 )
+uint64 Plat_PerformanceCounter()
+{
+	LARGE_INTEGER count;
+	QueryPerformanceCounter( &count );
+	return count.QuadPart;
+}
+#endif
+
 double Plat_FloatTime()
 {
 	if (! s_bTimeInitted )
