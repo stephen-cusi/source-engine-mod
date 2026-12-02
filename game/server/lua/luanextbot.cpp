@@ -208,7 +208,9 @@ bool CLuaNextBot::BeginLuaCall( const char *pszFunc )
 		return false;
 	}
 
-	lua_pushanimating( L, this );	// self
+	// Functions such as TraceLine return this bot with the NextBot metatable.
+	// LuaJIT needs the same __eq function on both userdata to compare them.
+	CBaseEntity::PushLuaInstanceSafe( L, this );	// self
 	return true;
 }
 
@@ -914,7 +916,7 @@ bool CLuaNextBot::LoadNextBotScript( void )
 	// SetPoseParameter path crashed on the NULL studiohdr (that was the instant
 	// crash on spawn).  See also CBaseScripted::InitScriptedEntity, which sets the
 	// same field for every other Lua entity.
-	lua_pushanimating( L, this );
+	CBaseEntity::PushLuaInstanceSafe( L, this );
 	lua_setfield( L, -2, "Entity" );
 
 	m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
@@ -1499,7 +1501,7 @@ static int CLuaLocomotion_JumpAcrossGap( lua_State *L )
 static int CLuaLocomotion_GetNextBot( lua_State *L )
 {
 	LUA_LOCO_BOT_AND_MOVER
-	lua_pushanimating( L, pBot );
+	CBaseEntity::PushLuaInstanceSafe( L, pBot );
 	return 1;
 }
 
@@ -1923,10 +1925,7 @@ void LuaNextBot_PushLocomotion( lua_State *L, CLuaNextBot *pBot )
 //=============================================================================
 // The rest of the entity-level Lua surface a bot needs.
 //
-// Installed into the "CBaseAnimating" metatable, which is the one
-// lua_pushanimating() gives every scripted entity, and whose __index walks on to
-// CBaseEntity's (CBaseEntity___index, lbaseentity_shared.cpp:2202: the entity's
-// script table first, then the metatable).
+// The NextBot metatable delegates inherited lookups to CBaseAnimating.
 //=============================================================================
 static int LUA_SDK_CLuaNextBot_BodyMoveXY( lua_State *L )
 {
