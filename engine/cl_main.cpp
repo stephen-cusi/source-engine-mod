@@ -75,6 +75,10 @@
 
 #include "language.h"
 #include "igame.h"
+#if defined( _WIN32 ) && !defined( _X360 )
+#include "winlite.h"
+#undef CreateEvent
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -2742,10 +2746,179 @@ void CL_SetSteamCrashComment()
 //
 static ConCommand startupmenu( "startupmenu", &CL_CheckToDisplayStartupMenus, "Opens initial menu screen and loads the background bsp, but only if no other level is being loaded, and we're not in developer mode." );
 
-ConVar cl_language( "cl_language", "english", FCVAR_USERINFO, "Language (from HKCU\\Software\\Valve\\Steam\\Language)" );
+ConVar cl_language( "cl_language", "english", FCVAR_USERINFO, "Source user interface language." );
+
+#if ( defined( _WIN32 ) && !defined( _X360 ) ) || defined( __ANDROID__ )
+namespace
+{
+struct StartupLanguage
+{
+	ELanguage source;
+	const char *gmod;
+};
+
+const char *GetGModLanguageName( ELanguage language )
+{
+	// Keep these directory names in ELanguage order.
+	static const char *const names[] =
+	{
+		"en", "de", "fr", "it", "ko", "es-es", "zh-cn", "zh-tw", "ru",
+		"th", "ja", "pt-pt", "pl", "da", "nl", "fi", "no", "sv-se", "ro",
+		"tr", "hu", "cs", "pt-br", "bg", "el", "uk",
+	};
+	COMPILE_TIME_ASSERT( ARRAYSIZE( names ) == k_Lang_MAX );
+	return language == k_Lang_None ? NULL : names[language];
+}
+
+StartupLanguage ResolveStartupLanguage( const char *name )
+{
+	ELanguage language = PchLanguageToELanguage( name, k_Lang_None );
+	if ( language != k_Lang_None || !name )
+		return { language, GetGModLanguageName( language ) };
+	if ( !Q_stricmp( name, "korean" ) )
+		return { k_Lang_Korean, "ko" };
+	if ( !Q_stricmp( name, "latam" ) )
+		return { k_Lang_Spanish, "es-es" };
+
+	// Parse the locale in either BCP 47 or POSIX notation, ignoring the encoding.
+	const size_t length = strcspn( name, "-_.@" );
+	if ( length != 2 )
+		return { k_Lang_None, NULL };
+	char family[] = { name[0], name[1], '\0' };
+	if ( !Q_stricmp( family, "zh" ) || !Q_stricmp( family, "pt" ) )
+	{
+		bool traditionalRegion = false;
+		bool brazil = false;
+		for ( const char *part = name + length; *part == '-' || *part == '_'; )
+		{
+			++part;
+			const size_t partLength = strcspn( part, "-_.@" );
+			if ( partLength == 1 )
+				break; // Start of a BCP 47 extension.
+			if ( !Q_stricmp( family, "zh" ) && partLength == 4 )
+			{
+				if ( !Q_strnicmp( part, "Hant", 4 ) )
+					return { k_Lang_Traditional_Chinese, "zh-tw" };
+				if ( !Q_strnicmp( part, "Hans", 4 ) )
+					return { k_Lang_Simplified_Chinese, "zh-cn" };
+			}
+			if ( partLength == 2 )
+			{
+				traditionalRegion |= !Q_strnicmp( part, "TW", 2 ) ||
+					!Q_strnicmp( part, "HK", 2 ) || !Q_strnicmp( part, "MO", 2 );
+				brazil |= !Q_strnicmp( part, "BR", 2 );
+			}
+			part += partLength;
+		}
+		language = !Q_stricmp( family, "zh" )
+			? ( traditionalRegion ? k_Lang_Traditional_Chinese : k_Lang_Simplified_Chinese )
+			: ( brazil ? k_Lang_Brazilian : k_Lang_Portuguese );
+		return { language, GetGModLanguageName( language ) };
+	}
+
+	if ( !Q_stricmp( family, "nb" ) || !Q_stricmp( family, "nn" ) )
+		return { k_Lang_Norwegian, "no" };
+	if ( !Q_stricmp( family, "iw" ) )
+		return { k_Lang_None, "he" };
+
+	language = PchLanguageICUCodeToELanguage( family, k_Lang_None );
+	if ( language != k_Lang_None )
+		return { language, GetGModLanguageName( language ) };
+
+	static const char *const gmodOnly[] = { "et", "he", "hr", "lt", "sk", "vi" };
+	for ( int i = 0; i < ARRAYSIZE( gmodOnly ); ++i )
+	{
+		if ( !Q_stricmp( family, gmodOnly[i] ) )
+			return { k_Lang_None, gmodOnly[i] };
+	}
+	return { k_Lang_None, NULL };
+}
+
+void NormalizeGModLanguage( IConVar *var, const char *, float )
+{
+	ConVarRef language( var );
+	const char *value = language.GetString();
+	if ( Q_strlen( value ) != 5 || value[2] != '_' )
+		return;
+
+	const ELanguage legacy = PchLanguageICUCodeToELanguage( value, k_Lang_None );
+	if ( legacy != k_Lang_None )
+		language.SetValue( GetGModLanguageName( legacy ) );
+	else if ( !Q_stricmp( value, "zh_hk" ) || !Q_stricmp( value, "zh_mo" ) )
+		language.SetValue( "zh-tw" );
+	else if ( !Q_stricmp( value, "zh_sg" ) )
+		language.SetValue( "zh-cn" );
+}
+
+StartupLanguage GetSystemStartupLanguage()
+{
+#if defined( __ANDROID__ )
+	const StartupLanguage language = ResolveStartupLanguage( getenv( "SRCENG_SYSTEM_LOCALE" ) );
+	if ( language.gmod )
+		return language;
+	return ResolveStartupLanguage( getenv( "LANG" ) );
+#else
+	StartupLanguage language = { k_Lang_None, NULL };
+	ULONG count = 0;
+	ULONG size = 0;
+	if ( GetUserPreferredUILanguages( MUI_LANGUAGE_NAME, &count, NULL, &size ) && size )
+	{
+		CUtlVector<wchar_t> locales;
+		locales.SetCount( size );
+		if ( GetUserPreferredUILanguages( MUI_LANGUAGE_NAME, &count, locales.Base(), &size ) )
+		{
+			for ( const wchar_t *locale = locales.Base(); *locale; locale += wcslen( locale ) + 1 )
+			{
+				char utf8[LOCALE_NAME_MAX_LENGTH];
+				if ( !V_UnicodeToUTF8( locale, utf8, sizeof( utf8 ) ) )
+					continue;
+				const StartupLanguage preferred = ResolveStartupLanguage( utf8 );
+				if ( !language.gmod )
+					language.gmod = preferred.gmod;
+				if ( preferred.source != k_Lang_None )
+				{
+					language.source = preferred.source;
+					break;
+				}
+			}
+		}
+	}
+	return language;
+#endif
+}
+}
+#endif
+
 void CL_InitLanguageCvar()
 {
 	Msg("CL_InitLanguageCvar\n");
+#if ( defined( _WIN32 ) && !defined( _X360 ) ) || defined( __ANDROID__ )
+	const char *choice = NULL;
+	if ( CommandLine()->CheckParm( "-language" ) )
+	{
+		choice = CommandLine()->ParmValue( "-language", "english" );
+	}
+	else if ( Steam3Client().SteamApps() )
+	{
+		const char *steamLanguage = Steam3Client().SteamApps()->GetCurrentGameLanguage();
+		if ( steamLanguage && steamLanguage[0] && Q_stricmp( steamLanguage, "none" ) )
+			choice = steamLanguage;
+	}
+
+	const StartupLanguage systemLanguage = GetSystemStartupLanguage();
+	const StartupLanguage selected = choice ? ResolveStartupLanguage( choice ) : systemLanguage;
+	cl_language.SetValue( choice ? choice : GetLanguageShortName(
+		systemLanguage.source != k_Lang_None ? systemLanguage.source : k_Lang_English ) );
+
+	// Host_ReadConfiguration runs later, so saved GMod choices win independently.
+	ConVar *gmodLanguage = g_pCVar->FindVar( "gmod_language" );
+	if ( gmodLanguage )
+	{
+		const char *defaultLanguage = selected.gmod ? selected.gmod : systemLanguage.gmod;
+		gmodLanguage->SetValue( defaultLanguage ? defaultLanguage : "en" );
+		gmodLanguage->InstallChangeCallback( NormalizeGModLanguage );
+	}
+#else
 	if ( Steam3Client().SteamApps() )
 	{
 		cl_language.SetValue( Steam3Client().SteamApps()->GetCurrentGameLanguage() );
@@ -2772,6 +2945,7 @@ void CL_InitLanguageCvar()
 
 		cl_language.SetValue( "english" );
 	}
+#endif
 }
 
 void CL_ChangeCloudSettingsCvar( IConVar *var, const char *pOldValue, float flOldValue );
@@ -2829,6 +3003,11 @@ void CL_Init (void)
 //-----------------------------------------------------------------------------
 void CL_Shutdown( void )
 {
+#if ( defined( _WIN32 ) && !defined( _X360 ) ) || defined( __ANDROID__ )
+	ConVar *gmodLanguage = g_pCVar->FindVar( "gmod_language" );
+	if ( gmodLanguage )
+		gmodLanguage->InstallChangeCallback( NULL );
+#endif
 }
 
 CON_COMMAND_F( cl_fullupdate, "Forces the server to send a full update packet", FCVAR_CHEAT )

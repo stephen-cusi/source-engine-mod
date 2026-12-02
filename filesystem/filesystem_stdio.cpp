@@ -232,6 +232,9 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CFileSystem_Stdio, IBaseFileSystem, BASEFILES
 // The dedicated server also exposes the variable for its local Lua state.
 #if defined( DEDICATED ) || defined( SWDS )
 static ConVar gmod_language( "gmod_language", "en", FCVAR_ARCHIVE, "Changes the game language." );
+#elif ( defined( _WIN32 ) && !defined( _X360 ) ) || defined( __ANDROID__ )
+// An unset default lets the config writer retain any selected language, including English.
+static ConVar gmod_language( "gmod_language", "", FCVAR_ARCHIVE | FCVAR_USERINFO, "Changes the game language." );
 #else
 static ConVar gmod_language( "gmod_language", "en", FCVAR_ARCHIVE | FCVAR_USERINFO, "Changes the game language." );
 #endif
