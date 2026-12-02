@@ -535,6 +535,8 @@ CBaseEntity::~CBaseEntity( )
 	}
 
 #if defined( LUA_SDK )
+	extern void HL2SB_EntityClearAngleCallbacks( CBaseEntity *entity );
+	HL2SB_EntityClearAngleCallbacks( this );
 	lua_unref( L, m_nTableReference );
 	// HL2SB: the released slot becomes a tombstone NUMBER until the registry
 	// reuses it - a resurrected or pooled successor must not inherit it.
@@ -6294,6 +6296,10 @@ void CBaseEntity::SetAbsAngles( const QAngle& absAngles )
 	{
 		m_angRotation = angNewRotation;
 		SetSimulationTime( gpGlobals->curtime );
+#if defined( LUA_SDK )
+		extern void HL2SB_EntityOnAngleChange( CBaseEntity *entity );
+		HL2SB_EntityOnAngleChange( this );
+#endif
 	}
 }
 

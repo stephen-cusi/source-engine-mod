@@ -1380,6 +1380,12 @@ static int CBaseEntity_GetInternalVariable (lua_State *L) {
           lua_pushvector(L, *reinterpret_cast<const Vector *>(pField));
           return 1;
 
+        case FIELD_COLOR32: {
+          const color32 &color = *reinterpret_cast<const color32 *>(pField);
+          lua_pushfstring(L, "%d %d %d %d", color.r, color.g, color.b, color.a);
+          return 1;
+        }
+
         case FIELD_STRING:
         case FIELD_MODELNAME:
         case FIELD_SOUNDNAME:
@@ -1719,6 +1725,101 @@ static int CBaseEntity_SetTable(lua_State *L)
   lua_setfield(L, 2, "Entity");
   return 0;
 }
+
+// Keep angle callbacks in the realm registry so replacing an entity's Lua
+// table does not discard them. The entity destructor removes its entry.
+#ifndef CLIENT_DLL
+static char s_AngleCallbackRegistryKey;
+
+static bool PushAngleCallbackRegistry( lua_State *L, bool create )
+{
+  lua_pushlightuserdata( L, &s_AngleCallbackRegistryKey );
+  lua_rawget( L, LUA_REGISTRYINDEX );
+  if ( lua_istable( L, -1 ) )
+    return true;
+  lua_pop( L, 1 );
+  if ( !create )
+    return false;
+
+  lua_newtable( L );
+  lua_pushlightuserdata( L, &s_AngleCallbackRegistryKey );
+  lua_pushvalue( L, -2 );
+  lua_rawset( L, LUA_REGISTRYINDEX );
+  return true;
+}
+
+static bool PushAngleCallbacks( lua_State *L, CBaseEntity *entity, bool create )
+{
+  if ( !PushAngleCallbackRegistry( L, create ) )
+    return false;
+  lua_pushlightuserdata( L, entity );
+  lua_rawget( L, -2 );
+  if ( !lua_istable( L, -1 ) && create )
+  {
+    lua_pop( L, 1 );
+    lua_newtable( L );
+    lua_pushlightuserdata( L, entity );
+    lua_pushvalue( L, -2 );
+    lua_rawset( L, -4 );
+  }
+  lua_remove( L, -2 );
+  if ( lua_istable( L, -1 ) )
+    return true;
+  lua_pop( L, 1 );
+  return false;
+}
+
+static int CBaseEntity_AddCallback( lua_State *L )
+{
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  const char *event = luaL_checkstring( L, 2 );
+  luaL_checktype( L, 3, LUA_TFUNCTION );
+  if ( Q_strcmp( event, "OnAngleChange" ) != 0 )
+    return 0;
+
+  PushAngleCallbacks( L, entity, true );
+  lua_rawgeti( L, -1, -1 );  // Next ID. Callback IDs start at zero.
+  const int id = lua_tointeger( L, -1 );
+  lua_pop( L, 1 );
+  lua_pushinteger( L, id + 1 );
+  lua_rawseti( L, -2, -1 );
+  lua_pushvalue( L, 3 );
+  lua_rawseti( L, -2, id );
+  lua_pushinteger( L, id );
+  return 1;
+}
+
+void HL2SB_EntityClearAngleCallbacks( CBaseEntity *entity )
+{
+  if ( !L || !PushAngleCallbackRegistry( L, false ) )
+    return;
+  lua_pushlightuserdata( L, entity );
+  lua_pushnil( L );
+  lua_rawset( L, -3 );
+  lua_pop( L, 1 );
+}
+
+void HL2SB_EntityOnAngleChange( CBaseEntity *entity )
+{
+  if ( !L || !ThreadInMainThread() || !lua_checkstack( L, 8 ) || !PushAngleCallbacks( L, entity, false ) )
+    return;
+
+  const int callbacks = lua_gettop( L );
+  EHANDLE handle = entity;
+  // Source visits the live list, including callbacks appended during dispatch.
+  for ( int id = 0; handle.Get() == entity; ++id )
+  {
+    lua_rawgeti( L, callbacks, id );
+    if ( !lua_isfunction( L, -1 ) )
+      break;
+    CBaseEntity::PushLuaInstanceSafe( L, entity );
+    lua_pushangle( L, entity->GetLocalAngles() );
+    luasrc_pcall_named( L, 2, 0, 0, "Entity callback", "OnAngleChange" );
+    lua_settop( L, callbacks );
+  }
+  lua_settop( L, callbacks - 1 );
+}
+#endif
 
 static int CBaseEntity_SetEntity(lua_State *L)
 {
@@ -2154,7 +2255,8 @@ static int CBaseEntity_PhysicsInit (lua_State *L) {
   int nSolidType = luaL_checkinteger(L, 2);
 
 #ifndef CLIENT_DLL
-  pEntity->VPhysicsInitNormal((SolidType_t)nSolidType, 0, false);
+  // GMod leaves the new body asleep until Lua wakes it or it is moved.
+  pEntity->VPhysicsInitNormal((SolidType_t)nSolidType, 0, true);
 #else
   (void)pEntity;
   (void)nSolidType;
@@ -7273,6 +7375,9 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"Get_HL2SBVehicleClass", Vehicle_GetVehicleClass},
   {"Set_HL2SBVehicleClass", Vehicle_SetVehicleClass},
   {"Activate", CBaseEntity_Activate},
+#ifndef CLIENT_DLL
+  {"AddCallback", CBaseEntity_AddCallback},
+#endif
   {"Alive", CBaseEntity_Alive},
   {"AddDataObjectType", CBaseEntity_AddDataObjectType},
   {"AddEffects", CBaseEntity_AddEffects},

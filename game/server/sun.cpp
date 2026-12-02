@@ -24,6 +24,9 @@ public:
 	CSun();
 
 	virtual void	Activate();
+#ifdef HL2SB
+	bool KeyValue( const char *szKeyName, const char *szValue ) override;
+#endif
 
 	// Input handlers
 	void InputTurnOn( inputdata_t &inputdata );
@@ -69,7 +72,12 @@ LINK_ENTITY_TO_CLASS( env_sun, CSun );
 
 BEGIN_DATADESC( CSun )
 
+#ifdef HL2SB
+	DEFINE_KEYFIELD( m_vDirection, FIELD_VECTOR, "sun_dir" ),
+	DEFINE_KEYFIELD( m_clrRender, FIELD_COLOR32, "suncolor" ),
+#else
 	DEFINE_FIELD( m_vDirection,		FIELD_VECTOR ),
+#endif
 	
 	DEFINE_KEYFIELD( m_bUseAngles, FIELD_INTEGER, "use_angles" ),
 	DEFINE_KEYFIELD( m_flPitch, FIELD_FLOAT, "pitch" ),
@@ -109,6 +117,24 @@ CSun::CSun()
 	m_strOverlayMaterial = NULL_STRING;
 	m_nOverlaySize = -1;
 }
+
+#ifdef HL2SB
+bool CSun::KeyValue( const char *szKeyName, const char *szValue )
+{
+	if ( !BaseClass::KeyValue( szKeyName, szValue ) )
+		return false;
+
+	// The sun editor sets these networked fields through the map keyvalues.
+	// The datamap parser writes them directly, so it skips their network setters.
+	if ( !Q_stricmp( szKeyName, "sun_dir" ) || !Q_stricmp( szKeyName, "suncolor" ) ||
+		 !Q_stricmp( szKeyName, "size" ) || !Q_stricmp( szKeyName, "overlaysize" ) ||
+		 !Q_stricmp( szKeyName, "overlaycolor" ) )
+	{
+		NetworkStateChanged();
+	}
+	return true;
+}
+#endif
 
 void CSun::Activate()
 {
