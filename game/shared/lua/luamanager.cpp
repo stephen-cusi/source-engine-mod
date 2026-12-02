@@ -1769,7 +1769,10 @@ void luasrc_shutdown (void) {
   ResetTriggerFactoryDatabase();
 #endif
   ResetEntityFactoryDatabase();
+#ifndef CLIENT_DLL
+  // The client clears its shared scripted entity and weapon factories above.
   ResetWeaponFactoryDatabase();
+#endif
 
   ShutdownLuaGameEventHandler(L);
 

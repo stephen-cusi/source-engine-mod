@@ -141,16 +141,10 @@ void CClassMap::Add( const char *mapname, const char *classname, int size, DISPA
 #ifdef LUA_SDK
 void CClassMap::RemoveAllScripted( void )
 {
-	int c = m_ClassDict.Count();
-	int i;
-
-	for ( i = 0; i < c; i++ )
+	// Removed entries leave empty slots in the dictionary.
+	FOR_EACH_DICT_FAST( m_ClassDict, i )
 	{
-		classentry_t *lookup = &m_ClassDict[ i ];
-		if ( !lookup )
-			continue;
-
-		if ( lookup->scripted )
+		if ( m_ClassDict[ i ].scripted )
 		{
 			m_ClassDict.RemoveAt( i );
 		}
@@ -161,14 +155,9 @@ void CClassMap::RemoveAllScripted( void )
 #if defined ( LUA_SDK )
 const char *CClassMap::Lookup( const char *classname )
 {
-	int c = m_ClassDict.Count();
-	int i;
-
-	for ( i = 0; i < c; i++ )
+	FOR_EACH_DICT_FAST( m_ClassDict, i )
 	{
 		classentry_t *lookup = &m_ClassDict[ i ];
-		if ( !lookup )
-			continue;
 
 		if ( Q_stricmp( lookup->GetClassName(), classname ) )
 			continue;
@@ -212,14 +201,9 @@ const char *CClassMap::Lookup( const char *classname )
 
 C_BaseEntity *CClassMap::CreateEntity( const char *mapname )
 {
-	int c = m_ClassDict.Count();
-	int i;
-
-	for ( i = 0; i < c; i++ )
+	FOR_EACH_DICT_FAST( m_ClassDict, i )
 	{
 		classentry_t *lookup = &m_ClassDict[ i ];
-		if ( !lookup )
-			continue;
 
 		if ( Q_stricmp( lookup->GetMapName(), mapname ) )
 			continue;
@@ -240,14 +224,9 @@ C_BaseEntity *CClassMap::CreateEntity( const char *mapname )
 
 int CClassMap::GetClassSize( const char *classname )
 {
-	int c = m_ClassDict.Count();
-	int i;
-
-	for ( i = 0; i < c; i++ )
+	FOR_EACH_DICT_FAST( m_ClassDict, i )
 	{
 		classentry_t *lookup = &m_ClassDict[ i ];
-		if ( !lookup )
-			continue;
 
 		if ( Q_strcmp( lookup->GetMapName(), classname ) )
 			continue;
