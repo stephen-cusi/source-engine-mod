@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstring>
+#include <string.h>
 #include <limits>
 #include <new>
 #include <string>
@@ -104,7 +104,7 @@ public:
         void *symbol = handle_ ? dlsym(handle_, name) : NULL;
 #endif
         if (!symbol || sizeof(symbol) != sizeof(out)) return false;
-        std::memcpy(&out, &symbol, sizeof(out));
+        ::memcpy(&out, &symbol, sizeof(out));
         return true;
     }
 private:
@@ -267,7 +267,7 @@ void ConsoleCallback(const char *message, void *user) {
     // Console traffic includes devtools noise; cap the queue so a chatty
     // page cannot grow it without bound.  Oversize lines are dropped here
     // (the reference menu only ever sends short RUNLUA commands).
-    if (!v || !message || v->consoleEvents.size() >= 512 || std::strlen(message) > 16383) return;
+    if (!v || !message || v->consoleEvents.size() >= 512 || ::strlen(message) > 16383) return;
     try { v->consoleEvents.push_back(std::string(message)); } catch (...) {}
 }
 void Screenshot(const uint8_t *data, uint32_t width, uint32_t height, int32_t, void *user) {
@@ -451,13 +451,13 @@ bool HLSBServoPopHL2SBEvent(HLSBServoView *v, uint64_t *id, char *payload, size_
     if (event.second.size() >= capacity) {
         // Consume-and-truncate so a pump loop cannot spin on an oversize line.
         *id = event.first;
-        std::memcpy(payload, event.second.c_str(), capacity - 1);
+        ::memcpy(payload, event.second.c_str(), capacity - 1);
         payload[capacity - 1] = '\0';
         v->hl2sbEvents.erase(v->hl2sbEvents.begin());
         return true;
     }
     *id = event.first;
-    std::memcpy(payload, event.second.c_str(), event.second.size() + 1);
+    ::memcpy(payload, event.second.c_str(), event.second.size() + 1);
     v->hl2sbEvents.erase(v->hl2sbEvents.begin());
     return true;
 }
@@ -471,7 +471,7 @@ bool HLSBServoPopAssetEvent(HLSBServoView *v, uint64_t *id, char *url, size_t ca
     const std::pair<uint64_t, std::string> &event = v->assetEvents.front();
     if (event.second.size() >= capacity) return false;
     *id = event.first;
-    std::memcpy(url, event.second.c_str(), event.second.size() + 1);
+    ::memcpy(url, event.second.c_str(), event.second.size() + 1);
     v->assetEvents.erase(v->assetEvents.begin());
     return true;
 }
@@ -483,7 +483,7 @@ bool HLSBServoPopConsoleEvent(HLSBServoView *v, char *message, size_t capacity) 
     if (!v || !message || capacity == 0 || !Available(v->runtime) || v->consoleEvents.empty()) return false;
     const std::string &event = v->consoleEvents.front();
     const size_t copy = (std::min)(event.size(), capacity - 1);
-    std::memcpy(message, event.c_str(), copy);
+    ::memcpy(message, event.c_str(), copy);
     message[copy] = '\0';
     v->consoleEvents.erase(v->consoleEvents.begin());
     return true;
@@ -539,6 +539,6 @@ size_t HLSBServoCopyFrame(HLSBServoView *v, void *buffer, size_t capacity,
     if (height) *height = v->frameHeight;
     if (sequence) *sequence = v->sequence;
     const size_t size = v->pixels.size();
-    if (buffer && capacity >= size && size) std::memcpy(buffer, v->pixels.data(), size);
+    if (buffer && capacity >= size && size) ::memcpy(buffer, v->pixels.data(), size);
     return size;
 }
