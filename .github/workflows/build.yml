@@ -249,6 +249,168 @@ jobs:
           path: ./win
           if-no-files-found: error
 
+  build-windows-arm64:
+    name: Windows (ARM64)
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      VSLANG: '1033'
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Build ARM64 DXVK and Opus
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -c "import sysconfig; assert sysconfig.get_platform() == 'win-arm64', sysconfig.get_platform()"
+          python -m pip install --disable-pip-version-check meson==1.12.1
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Could not locate Visual Studio with ARM64 MSVC tools.' }
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat'
+          $settings = & $env:ComSpec /d /c ('call "{0}" arm64 10.0.26100.0 -vcvars_ver=14.44 >nul && set' -f $vcvars)
+          foreach ($line in $settings) {
+            if ($line -match '^(PATH|INCLUDE|LIB|LIBPATH|VSCMD_ARG_HOST_ARCH|VSCMD_ARG_TGT_ARCH|WindowsSDKVersion)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2])
+            }
+          }
+          if ($env:VSCMD_ARG_HOST_ARCH -ne 'arm64' -or $env:VSCMD_ARG_TGT_ARCH -ne 'arm64') {
+            throw 'The Visual Studio environment did not select native ARM64 tools.'
+          }
+
+          $deps = Join-Path $PWD 'build-woa/ci'
+          New-Item -ItemType Directory -Path $deps -Force | Out-Null
+          function Get-VerifiedArchive($Url, $Path, $Sha256) {
+            Invoke-WebRequest -Uri $Url -OutFile $Path
+            if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Sha256) {
+              throw "SHA-256 mismatch for $Path"
+            }
+          }
+
+          $glslangSource = Join-Path $deps 'glslang-source'
+          $glslangOutput = Join-Path $deps 'glslang-build'
+          git clone --depth 1 --branch 16.6.0 https://github.com/KhronosGroup/glslang.git $glslangSource
+          if ((git -C $glslangSource rev-parse HEAD) -ne 'e1b562a8bed273a02f30b59b66a5d499793cede5') {
+            throw 'Unexpected glslang 16.6.0 revision.'
+          }
+          cmake -S $glslangSource -B $glslangOutput -G Ninja `
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TRY_COMPILE_CONFIGURATION=Release -DCMAKE_POLICY_DEFAULT_CMP0141=NEW `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF -DENABLE_HLSL=OFF
+          cmake --build $glslangOutput --target glslang-standalone
+          $glslangBin = Join-Path $glslangOutput 'StandAlone'
+          & (Join-Path $glslangBin 'glslang.exe') --version
+          $env:PATH = "$glslangBin;$env:PATH"
+
+          $dxvkSource = Join-Path $deps 'dxvk-source'
+          $dxvkOutput = Join-Path $PWD 'build-woa/dxvk'
+          git clone --branch woa-v3.2 https://github.com/stephen-cusi/dxvk.git $dxvkSource
+          git -C $dxvkSource checkout --detach 0bd7615bd6aa7407d5602a4e8943b8e2f3a0c9d7
+          git -C $dxvkSource submodule update --init --recursive
+          python -m mesonbuild.mesonmain setup $dxvkOutput $dxvkSource `
+            --cross-file (Join-Path $dxvkSource 'build-arm64-msvc.txt') --buildtype=release -Ddebug=true `
+            -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false
+          python -m mesonbuild.mesonmain compile -C $dxvkOutput
+          $d3d9 = Join-Path $dxvkOutput 'src/d3d9'
+          Copy-Item -LiteralPath (Join-Path $d3d9 'd3d9.dll') -Destination (Join-Path $d3d9 'dxvk_d3d9.dll')
+          Copy-Item -LiteralPath (Join-Path $d3d9 'd3d9.pdb') -Destination (Join-Path $d3d9 'dxvk_d3d9.pdb')
+
+          $opusTar = Join-Path $deps 'opus-1.3.1.tar.gz'
+          $opusSource = Join-Path $deps 'opus-1.3.1'
+          $opusOutput = Join-Path $deps 'opus-build'
+          Get-VerifiedArchive 'https://downloads.xiph.org/releases/opus/opus-1.3.1.tar.gz' $opusTar '65b58e1e25b2a114157014736a3d9dfeaad8d41be1c8179866f144a2fb44ff9d'
+          tar -xf $opusTar -C $deps
+          # The release tar omits this helper. It has no effect with an explicit build type.
+          Set-Content -LiteralPath (Join-Path $opusSource 'opus_buildtype.cmake') '# Release is selected on the CMake command line.'
+          # Backport Xiph 06a651547f4a197c29b6abc23b530833855ee358 for Opus Custom.
+          $decoder = Join-Path $opusSource 'celt/celt_decoder.c'
+          $source = Get-Content -LiteralPath $decoder -Raw
+          $assertion = '   celt_assert(st->end <= 21);'
+          if ([regex]::Matches($source, [regex]::Escape($assertion)).Count -ne 1) {
+            throw 'Expected exactly one CELT decoder band assertion to patch.'
+          }
+          $customAssertion = @'
+          #ifndef CUSTOM_MODES
+             celt_assert(st->end <= 21);
+          #else
+             celt_assert(st->end <= 25);
+          #endif
+          '@
+          Set-Content -LiteralPath $decoder -Value $source.Replace($assertion, $customAssertion) -NoNewline
+          cmake -S $opusSource -B $opusOutput -G Ninja '-DCMAKE_POLICY_VERSION_MINIMUM=3.15' `
+            -DCMAKE_C_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_TRY_COMPILE_CONFIGURATION=Release -DCMAKE_POLICY_DEFAULT_CMP0141=NEW `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DOPUS_CUSTOM_MODES=ON
+          cmake --build $opusOutput --target opus
+
+      - name: Configure, build and install
+        shell: pwsh
+        run: |
+          $opus = (Resolve-Path 'build-woa/ci/opus-build/opus.lib').Path
+          .\waf-woa.bat configure --enable-opus "--opus-lib=$opus" *> build-woa/configure-ci.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build-woa/configure-ci.log -Tail 80
+            throw 'WoA Waf configuration failed.'
+          }
+          .\waf-woa.bat install -j 4 *> build-woa/install-ci.log
+          if ($LASTEXITCODE -ne 0) {
+            Select-String -LiteralPath build-woa/install-ci.log -Pattern 'error [CL][0-9]{4}|error LNK|Build failed' | Select-Object -Last 20
+            Get-Content build-woa/install-ci.log -Tail 40
+            throw 'WoA Waf installation failed.'
+          }
+          Get-Content build-woa/install-ci.log -Tail 3
+          Copy-Item -LiteralPath build-woa/ci/opus-1.3.1/COPYING -Destination build-woa/install/bin/opus-license.txt
+
+      - name: Verify ARM64 binaries and symbols
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $install = (Resolve-Path 'build-woa/install').Path
+          $required = @(
+            'hl2_launcher.exe', 'bin/launcher.dll', 'bin/engine.dll', 'bin/SDL2.dll',
+            'bin/shaderapidx9.dll', 'bin/dxvk_d3d9.dll', 'bin/d3dcompiler_47.dll',
+            'bin/lua_shared.dll', 'bin/vaudio_opus.dll', 'hl2sb/bin/client.dll', 'hl2sb/bin/server.dll'
+          )
+          $symbols = $required | Where-Object { $_ -notin 'bin/SDL2.dll', 'bin/d3dcompiler_47.dll' } |
+            ForEach-Object { [IO.Path]::ChangeExtension($_, '.pdb') }
+          foreach ($path in ($required + $symbols)) {
+            if (!(Test-Path -LiteralPath (Join-Path $install $path) -PathType Leaf)) {
+              throw "Missing WoA artifact $path"
+            }
+          }
+          $binaries = Get-ChildItem -LiteralPath $install -Recurse -File | Where-Object Extension -in '.dll', '.exe'
+          foreach ($binary in $binaries) {
+            $header = llvm-readobj --file-headers $binary.FullName
+            $machine = $header | Select-String '^\s*Machine:' | Select-Object -First 1
+            $native = $machine.Line -match 'IMAGE_FILE_MACHINE_ARM64 \(0xAA64\)$'
+            $sdkHybrid = $binary.Name -ieq 'd3dcompiler_47.dll' -and $machine.Line -match 'IMAGE_FILE_MACHINE_ARM64X \(0xA64E\)$'
+            if (!$native -and !$sdkHybrid) { throw "Unexpected PE machine for $($binary.FullName). $machine" }
+          }
+          Write-Output "Verified $($binaries.Count) native-capable Windows ARM64 binaries."
+
+      - name: Upload Windows ARM64 build
+        uses: actions/upload-artifact@v7
+        with:
+          name: win-source-engine-arm64
+          path: |
+            build-woa/install/
+            !build-woa/install/**/*.lib
+            !build-woa/install/**/*.obj
+            !build-woa/install/**/*.exp
+            !build-woa/install/**/*.ilk
+          if-no-files-found: error
+
   # ---------------------------------------------------------------------------
 #  # macOS
 #  # ---------------------------------------------------------------------------
