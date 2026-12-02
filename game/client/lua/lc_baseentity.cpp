@@ -142,9 +142,14 @@ static int CBaseEntity_DrawModel (lua_State *L) {
   C_BaseEntity *pEntity = luaL_checkentity(L, 1);
   int nFlags = luaL_optint(L, 2, STUDIO_RENDER);
 
-  // GMod Entity:DrawModel is a direct native model draw for every entity.
-  // Scripted ENT:Draw and RenderOverride callbacks are dispatched by the
-  // renderer through CBaseScripted::DrawModel, not by this Lua binding.
+  // Scripted entities draw through their Lua callbacks when called from
+  // passes such as halo rendering. The scripted draw scope handles nested
+  // calls from the entity's own callback by drawing the underlying model.
+  if ( CBaseScripted *pScripted = dynamic_cast<CBaseScripted *>( pEntity ) )
+  {
+    lua_pushinteger( L, pScripted->DrawModel( nFlags ) );
+    return 1;
+  }
 
   const model_t *pModel = pEntity->GetModel();
   if ( pModel == NULL )
