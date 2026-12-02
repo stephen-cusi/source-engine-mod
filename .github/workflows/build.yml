@@ -356,20 +356,18 @@ jobs:
 
       - name: Configure, build and install
         shell: pwsh
+        env:
+          PYTHONUNBUFFERED: '1'
         run: |
           $opus = (Resolve-Path 'build-woa/ci/opus-build/opus.lib').Path
-          .\waf-woa.bat configure --enable-opus "--opus-lib=$opus" *> build-woa/configure-ci.log
+          .\waf-woa.bat configure --enable-opus "--opus-lib=$opus"
           if ($LASTEXITCODE -ne 0) {
-            Get-Content build-woa/configure-ci.log -Tail 80
-            throw 'WoA Waf configuration failed.'
+            throw "WoA Waf configuration failed with exit code $LASTEXITCODE."
           }
-          .\waf-woa.bat install -j 4 *> build-woa/install-ci.log
+          .\waf-woa.bat install -j 4
           if ($LASTEXITCODE -ne 0) {
-            Select-String -LiteralPath build-woa/install-ci.log -Pattern 'error [CL][0-9]{4}|error LNK|Build failed' | Select-Object -Last 20
-            Get-Content build-woa/install-ci.log -Tail 40
-            throw 'WoA Waf installation failed.'
+            throw "WoA Waf installation failed with exit code $LASTEXITCODE."
           }
-          Get-Content build-woa/install-ci.log -Tail 3
           Copy-Item -LiteralPath build-woa/ci/opus-1.3.1/COPYING -Destination build-woa/install/bin/opus-license.txt
 
       - name: Verify ARM64 binaries and symbols
@@ -409,6 +407,14 @@ jobs:
             !build-woa/install/**/*.obj
             !build-woa/install/**/*.exp
             !build-woa/install/**/*.ilk
+            !build-woa/install/**/*.pdb
+          if-no-files-found: error
+
+      - name: Upload Windows ARM64 symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: win-source-engine-arm64-symbols
+          path: build-woa/install/**/*.pdb
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
