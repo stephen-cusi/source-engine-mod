@@ -8,6 +8,8 @@
 #include "vgui_int.h"
 #include "ienginevgui.h"
 #ifdef LUA_SDK
+#include "vgui/IInput.h"
+#include "vgui/IPanel.h"
 #include "vgui/IVGui.h"
 #include "vgui_rootpanel_hl2.h"
 #include "clientmode_shared.h"
@@ -108,6 +110,28 @@ vgui::Panel *VGui_GetClientLuaRootPanel( void )
 	ClientModeShared *mode = ( ClientModeShared * )GetClientModeNormal();
 	vgui::Panel *pRoot = mode->m_pClientLuaPanel;
 	return pRoot;
+}
+
+void VGui_SetClientLuaRootVisible( bool visible )
+{
+	ClientModeShared *mode = ( ClientModeShared * )GetClientModeNormal();
+	vgui::Panel *root = mode ? mode->m_pClientLuaPanel : NULL;
+	if ( !root || !root->GetVParent() )
+		return;
+
+	// The world panel is a sibling of the ordinary client DLL and GameUI panels.
+	// Its popups must leave the input stack when GameUI takes over.
+	root->SetVisible( visible );
+	if ( visible )
+		return;
+
+	vgui::IInput *input = vgui::input();
+	vgui::VPANEL capture = input->GetMouseCapture();
+	vgui::VPANEL hovered = input->GetMouseOver();
+	if ( capture && vgui::ipanel()->HasParent( capture, root->GetVPanel() ) )
+		input->SetMouseCapture( 0 );
+	if ( hovered && vgui::ipanel()->HasParent( hovered, root->GetVPanel() ) )
+		input->SetMouseFocus( 0 );
 }
 #endif
 

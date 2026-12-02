@@ -1264,7 +1264,7 @@ void ClientModeShared::Enable()
 		m_pScriptedViewport->SetVisible( true );
 
 	if ( m_pClientLuaPanel )
-		m_pClientLuaPanel->SetVisible( true );
+		m_pClientLuaPanel->SetVisible( !enginevgui->IsGameUIVisible() );
 #endif
 
 	if ( m_pViewport->IsKeyBoardInputEnabled() )

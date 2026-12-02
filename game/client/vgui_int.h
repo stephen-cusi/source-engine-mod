@@ -26,6 +26,7 @@ vgui::VPANEL VGui_GetClientDLLRootPanel( void );
 #ifdef LUA_SDK
 vgui::Panel *VGui_GetGameUIPanel( void );
 vgui::Panel *VGui_GetClientLuaRootPanel( void );
+void VGui_SetClientLuaRootVisible( bool visible );
 void VGUI_CreateGameUIRootPanel( void );
 void VGUI_DestroyGameUIRootPanel( void );
 #endif

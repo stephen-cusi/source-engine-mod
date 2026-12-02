@@ -451,6 +451,9 @@ public:
 
 	void OnGameUIActivated( void )
 	{
+#ifdef LUA_SDK
+		VGui_SetClientLuaRootVisible( false );
+#endif
 		IGameEvent *event = gameeventmanager->CreateEvent( "gameui_activated" );
 		if ( event )
 		{
@@ -460,6 +463,9 @@ public:
 
 	void OnGameUIHidden( void )
 	{
+#ifdef LUA_SDK
+		VGui_SetClientLuaRootVisible( true );
+#endif
 		IGameEvent *event = gameeventmanager->CreateEvent( "gameui_hidden" );
 		if ( event )
 		{

@@ -764,14 +764,7 @@ void CGameUI::OnGameUIActivated()
 	BasePanel()->OnGameUIActivated();
 
 	if ( GameClientExports() )
-	{
-		const char *pGameName = CommandLine()->ParmValue( "-game", "hl2" );
-		// only want to run this for TF2
-		if ( ( Q_stricmp( pGameName, "tf" ) == 0 ) || ( Q_stricmp( pGameName, "tf_beta" ) == 0 ) )
-		{
-			GameClientExports()->OnGameUIActivated();
-		}
-	}
+		GameClientExports()->OnGameUIActivated();
 }
 
 //-----------------------------------------------------------------------------
@@ -780,14 +773,7 @@ void CGameUI::OnGameUIActivated()
 void CGameUI::OnGameUIHidden()
 {
 	if ( GameClientExports() )
-	{
-		const char *pGameName = CommandLine()->ParmValue( "-game", "hl2" );
-		// only want to run this for TF2
-		if ( ( Q_stricmp( pGameName, "tf" ) == 0 ) || ( Q_stricmp( pGameName, "tf_beta" ) == 0 ) )
-		{
-			GameClientExports()->OnGameUIHidden();
-		}
-	}
+		GameClientExports()->OnGameUIHidden();
 
 	// unpause the game when leaving the UI
 	if ( engine->GetMaxClients() <= 1 )
