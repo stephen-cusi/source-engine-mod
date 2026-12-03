@@ -3830,6 +3830,8 @@ void CModelLoader::ResetModelServerCounts()
 }
 
 
+static void Mod_RefreshCachedStudioMaterials( model_t *pModel );
+
 void CModelLoader::ReloadFilesInList( IFileList *pFilesToReload )
 {
 	FOR_EACH_MAP_FAST( m_Models, i )
@@ -3860,6 +3862,7 @@ void CModelLoader::ReloadFilesInList( IFileList *pFilesToReload )
 
 			// Get the studiohdr into the cache
 			g_pMDLCache->GetStudioHdr( pModel->studio );
+			Mod_RefreshCachedStudioMaterials( pModel );
 
 #ifndef _XBOX
 			// force the collision to load
@@ -3886,6 +3889,7 @@ void CModelLoader::ReloadFilesInList( IFileList *pFilesToReload )
 								Msg( "Reloading model %s because material %s was reloaded\n", pModel->strName.String(), pMaterials[iMat]->GetName() );
 							#endif
 							g_pMDLCache->Flush( pModel->studio, MDLCACHE_FLUSH_STUDIOHWDATA );
+							Mod_RefreshCachedStudioMaterials( pModel );
 							break;
 						}
 					}
@@ -4945,6 +4949,8 @@ void CModelLoader::Studio_ReloadModels( CModelLoader::ReloadType_t reloadType )
 
 		// Get the studiohdr into the cache
 		g_pMDLCache->GetStudioHdr( pModel->studio );
+		if ( reloadType == RELOAD_EVERYTHING )
+			Mod_RefreshCachedStudioMaterials( pModel );
 
 		// force the collision to load
 		g_pMDLCache->GetVCollide( pModel->studio );
@@ -5035,6 +5041,55 @@ bool CModelLoader::LastLoadedMapHasHDRLighting(void)
 	return m_bMapHasHDRLighting;
 }
 
+static void Mod_CacheStudioMaterials( model_t *pModel )
+{
+	IMaterial *pMaterials[128];
+	const int nMaterials = Mod_GetModelMaterials( pModel, ARRAYSIZE( pMaterials ), pMaterials );
+	if ( nMaterials == 0 )
+		return;
+
+	// Use the same ordered, resolved list for Lua lookups and model teardown.
+	// Otherwise each lookup repeats the material search for every studio slot.
+	COMPILE_TIME_ASSERT( sizeof( intptr_t ) == sizeof( IMaterial * ) );
+	IMaterial **pMem = (IMaterial**) malloc( (1 + nMaterials) * sizeof( IMaterial* ) );
+	if ( pMem )
+	{
+		*(intptr_t*)pMem = nMaterials;
+		pModel->ppMaterials = pMem + 1;
+		memcpy( pModel->ppMaterials, pMaterials, nMaterials * sizeof( IMaterial* ) );
+	}
+
+	for ( int i = 0; i < nMaterials; i++ )
+		pMaterials[i]->IncrementReferenceCount();
+	pModel->nLoadFlags |= IModelLoader::FMODELLOADER_TOUCHED_MATERIALS;
+}
+
+static void Mod_ReleaseStudioMaterials( model_t *pModel )
+{
+	if ( pModel->nLoadFlags & IModelLoader::FMODELLOADER_TOUCHED_MATERIALS )
+	{
+		IMaterial *pMaterials[128];
+		const int nMaterials = Mod_GetModelMaterials( pModel, ARRAYSIZE( pMaterials ), pMaterials );
+		for ( int i = 0; i < nMaterials; i++ )
+			pMaterials[i]->DecrementReferenceCount();
+		pModel->nLoadFlags &= ~IModelLoader::FMODELLOADER_TOUCHED_MATERIALS;
+	}
+
+	if ( pModel->ppMaterials )
+	{
+		free( pModel->ppMaterials - 1 );
+		pModel->ppMaterials = NULL;
+	}
+}
+
+static void Mod_RefreshCachedStudioMaterials( model_t *pModel )
+{
+	if ( !pModel->ppMaterials )
+		return;
+	Mod_ReleaseStudioMaterials( pModel );
+	Mod_CacheStudioMaterials( pModel );
+}
+
 //-----------------------------------------------------------------------------
 // Loads a studio model
 //-----------------------------------------------------------------------------
@@ -5094,38 +5149,8 @@ void CModelLoader::Studio_LoadModel( model_t *pModel, bool bTouchAllData )
 	// this forces sync setup operations (materials/shaders) to build out now during load and not at runtime
 	double t1 = Plat_FloatTime();
 
-	// should already be NULL, but better safe than sorry
-	if ( pModel->ppMaterials )
-	{
-		free( pModel->ppMaterials - 1 );
-		pModel->ppMaterials = NULL;
-	}
-
-	IMaterial *pMaterials[128];
-	int nMaterials = Mod_GetModelMaterials( pModel, ARRAYSIZE( pMaterials ), pMaterials );
-
-	if ( pModel->nLoadFlags & FMODELLOADER_DYNAMIC )
-	{
-		// Cache the material pointers so that we don't re-scan all the VMTs on dynamic unload
-		COMPILE_TIME_ASSERT( sizeof( intptr_t ) == sizeof( IMaterial * ) );
-		IMaterial **pMem = (IMaterial**) malloc( (1 + nMaterials) * sizeof( IMaterial* ) );
-		*(intptr_t*)pMem = nMaterials;
-		pModel->ppMaterials = pMem + 1;
-		for ( int i=0; i<nMaterials; i++ )
-		{
-			pModel->ppMaterials[i] = pMaterials[i];
-		}
-	}
-
-	if ( nMaterials )
-	{
-		for ( int i=0; i<nMaterials; i++ )
-		{
-			pMaterials[i]->IncrementReferenceCount();
-		}
-		// track the refcount bump
-		pModel->nLoadFlags |= FMODELLOADER_TOUCHED_MATERIALS;
-	}
+	Mod_ReleaseStudioMaterials( pModel );
+	Mod_CacheStudioMaterials( pModel );
 
 	double t2 = Plat_FloatTime();
 	g_flAccumulatedModelLoadTimeMaterialNamesOnly += ( t2 - t1 );
@@ -5150,16 +5175,7 @@ void CModelLoader::Studio_UnloadModel( model_t *pModel )
 		return;
 	}
 
-	if ( pModel->nLoadFlags & FMODELLOADER_TOUCHED_MATERIALS )
-	{
-		IMaterial *pMaterials[128];
-		int nMaterials = Mod_GetModelMaterials( pModel, ARRAYSIZE( pMaterials ), &pMaterials[0] );
-		for ( int j=0; j<nMaterials; j++ )
-		{
-			pMaterials[j]->DecrementReferenceCount();
-		}
-		pModel->nLoadFlags &= ~FMODELLOADER_TOUCHED_MATERIALS;
-	}
+	Mod_ReleaseStudioMaterials( pModel );
 
 	// leave these flags alone since we are going to return from alt-tab at some point.
 	//	Assert( !( mod->needload & FMODELLOADER_REFERENCEMASK ) );
@@ -5177,12 +5193,6 @@ void CModelLoader::Studio_UnloadModel( model_t *pModel )
 
 	// the refcounts must be as expected, or evil latent bugs will occur
 	Assert( InEditMode() || ( nRef == 0 ) );
-
-	if ( pModel->ppMaterials )
-	{
-		free( pModel->ppMaterials - 1 );
-		pModel->ppMaterials = NULL;
-	}
 
 	pModel->studio = MDLHANDLE_INVALID;
 	pModel->type = mod_bad;
