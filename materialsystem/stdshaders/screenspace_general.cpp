@@ -118,6 +118,7 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 
 	SHADER_DRAW
 	{
+		const char *pCustomVertexShader = GetCustomVertexShader( params );
 		SHADOW_STATE
 		{
 			pShaderShadow->EnableDepthWrites( false );
@@ -183,10 +184,17 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 			pShaderShadow->EnableSRGBWrite( srgb_write );
 
 			// Pre-cache shaders
-			DECLARE_STATIC_VERTEX_SHADER( screenspaceeffect_vs20 );
-			SET_STATIC_VERTEX_SHADER_COMBO( X360APPCHOOSER, bAppChooser || bTransformVerts );
-			vsh_forgot_to_set_static_X360APPCHOOSER = 0; // This is a dirty workaround to the shortcut [= 0] in the fxc
-			SET_STATIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+			if ( pCustomVertexShader )
+			{
+				pShaderShadow->SetVertexShader( pCustomVertexShader, 0 );
+			}
+			else
+			{
+				DECLARE_STATIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+				SET_STATIC_VERTEX_SHADER_COMBO( X360APPCHOOSER, bAppChooser || bTransformVerts );
+				vsh_forgot_to_set_static_X360APPCHOOSER = 0; // This is a dirty workaround to the shortcut [= 0] in the fxc
+				SET_STATIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+			}
 
 			if (params[DISABLE_COLOR_WRITES]->GetIntValue())
 			{
@@ -311,9 +319,114 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 			pShaderAPI->SetVertexShaderIndex( 0 );
 			pShaderAPI->SetPixelShaderIndex( 0 );
 
-			DECLARE_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
-			SET_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+			if ( !pCustomVertexShader )
+			{
+				DECLARE_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+				SET_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+			}
 		}
 		Draw();
 	}
+
+	virtual const char *GetCustomVertexShader( IMaterialVar **params ) const { return NULL; }
 END_SHADER
+
+namespace
+{
+	const ShaderParamInfo_t s_ScreenSpaceExtraParams[] =
+	{
+		{ "$TEXTURE4", "Texture sampler 4", SHADER_PARAM_TYPE_TEXTURE, "", 0 },
+		{ "$TEXTURE5", "Texture sampler 5", SHADER_PARAM_TYPE_TEXTURE, "", 0 },
+		{ "$TEXTURE6", "Texture sampler 6", SHADER_PARAM_TYPE_TEXTURE, "", 0 },
+		{ "$TEXTURE7", "Texture sampler 7", SHADER_PARAM_TYPE_TEXTURE, "", 0 },
+		{ "$LINEARREAD_TEXTURE4", "Read texture 4 without sRGB conversion", SHADER_PARAM_TYPE_INTEGER, "0", 0 },
+		{ "$LINEARREAD_TEXTURE5", "Read texture 5 without sRGB conversion", SHADER_PARAM_TYPE_INTEGER, "0", 0 },
+		{ "$LINEARREAD_TEXTURE6", "Read texture 6 without sRGB conversion", SHADER_PARAM_TYPE_INTEGER, "0", 0 },
+		{ "$LINEARREAD_TEXTURE7", "Read texture 7 without sRGB conversion", SHADER_PARAM_TYPE_INTEGER, "0", 0 },
+		{ "$VERTEXSHADER", "Name of an optional custom vertex shader", SHADER_PARAM_TYPE_STRING, "", 0 },
+	};
+
+	class CScreenSpaceGeneral8Tex : public screenspace_general_dx9::CShader
+	{
+		using BaseClass = screenspace_general_dx9::CShader;
+
+	public:
+		const char *GetName() const override { return "screenspace_general_8tex"; }
+		int GetNumParams() const override { return BaseClass::GetNumParams() + ARRAYSIZE( s_ScreenSpaceExtraParams ); }
+
+		const char *GetParamName( int param ) const override
+		{
+			const int extra = param - BaseClass::GetNumParams();
+			return extra < 0 ? BaseClass::GetParamName( param ) : s_ScreenSpaceExtraParams[extra].m_pName;
+		}
+
+		ShaderParamType_t GetParamType( int param ) const override
+		{
+			const int extra = param - BaseClass::GetNumParams();
+			return extra < 0 ? BaseClass::GetParamType( param ) : s_ScreenSpaceExtraParams[extra].m_Type;
+		}
+
+		const char *GetParamDefault( int param ) const override
+		{
+			const int extra = param - BaseClass::GetNumParams();
+			return extra < 0 ? BaseClass::GetParamDefault( param ) : s_ScreenSpaceExtraParams[extra].m_pDefaultValue;
+		}
+
+		const char *GetParamHelp( int param ) const override
+		{
+			const int extra = param - BaseClass::GetNumParams();
+			return extra < 0 ? BaseClass::GetParamHelp( param ) : s_ScreenSpaceExtraParams[extra].m_pHelp;
+		}
+
+		int GetParamFlags( int param ) const override
+		{
+			const int extra = param - BaseClass::GetNumParams();
+			return extra < 0 ? BaseClass::GetParamFlags( param ) : s_ScreenSpaceExtraParams[extra].m_nFlags;
+		}
+
+		void OnInitShaderInstance( IMaterialVar **params, IShaderInit *pShaderInit, const char *pMaterialName ) override
+		{
+			BaseClass::OnInitShaderInstance( params, pShaderInit, pMaterialName );
+			const int firstTexture = BaseClass::GetNumParams();
+			for ( int i = 0; i < 4; ++i )
+				LoadTexture( firstTexture + i );
+		}
+
+		void OnDrawElements( IMaterialVar **params, IShaderShadow *pShaderShadow, IShaderDynamicAPI *pShaderAPI,
+			VertexCompressionType_t vertexCompression, CBasePerMaterialContextData **pContextDataPtr ) override
+		{
+			const int firstTexture = BaseClass::GetNumParams();
+			for ( int i = 0; i < 4; ++i )
+			{
+				const int textureParam = firstTexture + i;
+				if ( !params[textureParam]->IsTexture() )
+					continue;
+
+				const Sampler_t sampler = static_cast<Sampler_t>( SHADER_SAMPLER4 + i );
+				if ( pShaderShadow )
+				{
+					const ImageFormat format = params[textureParam]->GetTextureValue()->GetImageFormat();
+					const bool linearRead = params[textureParam + 4]->GetIntValue() != 0;
+					pShaderShadow->EnableTexture( sampler, true );
+					pShaderShadow->EnableSRGBRead( sampler, !linearRead &&
+						format != IMAGE_FORMAT_RGBA16161616F && format != IMAGE_FORMAT_RGBA16161616 );
+				}
+				if ( pShaderAPI )
+					BindTexture( sampler, textureParam );
+			}
+
+			// The extra samplers do not consume pixel constants. The shared path
+			// retains the original dimension constants and draws the single pass.
+			BaseClass::OnDrawElements( params, pShaderShadow, pShaderAPI, vertexCompression, pContextDataPtr );
+		}
+
+	private:
+		const char *GetCustomVertexShader( IMaterialVar **params ) const override
+		{
+			const char *pName = params[BaseClass::GetNumParams() + 8]->GetStringValue();
+			return pName && pName[0] ? pName : NULL;
+		}
+	};
+
+	CScreenSpaceGeneral8Tex s_ScreenSpaceGeneral8Tex;
+}
