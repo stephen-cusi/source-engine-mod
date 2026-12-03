@@ -46,6 +46,10 @@ private:
 	// ------------------------------
 	void InputLightOn( inputdata_t &inputdata );
 	void InputLightOff( inputdata_t &inputdata );
+#ifdef HL2SB
+	void InputSetColor( inputdata_t &inputdata );
+	void InputForceUpdate( inputdata_t &inputdata );
+#endif
 
 	// Creates the efficient spotlight 
 	void CreateEfficientSpotlight();
@@ -96,6 +100,10 @@ BEGIN_DATADESC( CPointSpotlight )
 	// Inputs
 	DEFINE_INPUTFUNC( FIELD_VOID,		"LightOn",		InputLightOn ),
 	DEFINE_INPUTFUNC( FIELD_VOID,		"LightOff",		InputLightOff ),
+#ifdef HL2SB
+	DEFINE_INPUTFUNC( FIELD_COLOR32, "SetColor", InputSetColor ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "ForceUpdate", InputForceUpdate ),
+#endif
 	DEFINE_OUTPUT( m_OnOn, "OnLightOn" ),
 	DEFINE_OUTPUT( m_OnOff, "OnLightOff" ),
 
@@ -509,3 +517,183 @@ void CPointSpotlight::InputLightOff( inputdata_t &inputdata )
 		}
 	}
 }
+
+#ifdef HL2SB
+void CPointSpotlight::InputSetColor( inputdata_t &inputdata )
+{
+	if ( m_hSpotlight )
+	{
+		const color32 color = inputdata.value.Color32();
+		m_hSpotlight->SetColor( color.r, color.g, color.b );
+	}
+}
+
+void CPointSpotlight::InputForceUpdate( inputdata_t &inputdata )
+{
+	SpotlightUpdate();
+}
+
+// The server owns map I/O. Each client traces and draws its own spotlight.
+class CBeamSpotlight : public CBaseEntity
+{
+public:
+	DECLARE_CLASS( CBeamSpotlight, CBaseEntity );
+	DECLARE_SERVERCLASS();
+	DECLARE_DATADESC();
+
+	CBeamSpotlight();
+	void Precache() OVERRIDE;
+	void Spawn() OVERRIDE;
+
+private:
+	void InputLightOn( inputdata_t &inputdata );
+	void InputLightOff( inputdata_t &inputdata );
+	void InputStart( inputdata_t &inputdata );
+	void InputStop( inputdata_t &inputdata );
+	void InputReverse( inputdata_t &inputdata );
+	void InputSetColor( inputdata_t &inputdata );
+	void UpdateRotation();
+
+	CNetworkVar( int, m_nHaloSprite );
+	CNetworkVar( bool, m_bSpotlightOn );
+	CNetworkVar( bool, m_bHasDynamicLight );
+	CNetworkVar( float, m_flSpotlightMaxLength );
+	CNetworkVar( float, m_flSpotlightGoalWidth );
+	CNetworkVar( float, m_flHDRColorScale );
+	CNetworkVar( int, m_nRotationAxis );
+	CNetworkVar( float, m_flRotationSpeed );
+	float m_flMaxSpeed;
+	bool m_bRotating;
+	bool m_bReverse;
+	COutputEvent m_OnLightOn;
+	COutputEvent m_OnLightOff;
+};
+
+LINK_ENTITY_TO_CLASS( beam_spotlight, CBeamSpotlight );
+
+IMPLEMENT_SERVERCLASS_ST( CBeamSpotlight, DT_BeamSpotlight )
+	SendPropModelIndex( SENDINFO( m_nHaloSprite ) ),
+	SendPropBool( SENDINFO( m_bSpotlightOn ) ),
+	SendPropBool( SENDINFO( m_bHasDynamicLight ) ),
+	SendPropFloat( SENDINFO( m_flSpotlightMaxLength ), 0, SPROP_NOSCALE ),
+	SendPropFloat( SENDINFO( m_flSpotlightGoalWidth ), 0, SPROP_NOSCALE ),
+	SendPropFloat( SENDINFO( m_flHDRColorScale ), 0, SPROP_NOSCALE ),
+	SendPropInt( SENDINFO( m_nRotationAxis ), 2, SPROP_UNSIGNED ),
+	SendPropFloat( SENDINFO( m_flRotationSpeed ), 0, SPROP_NOSCALE ),
+END_SEND_TABLE()
+
+BEGIN_DATADESC( CBeamSpotlight )
+	DEFINE_FIELD( m_nHaloSprite, FIELD_MODELINDEX ),
+	DEFINE_FIELD( m_bSpotlightOn, FIELD_BOOLEAN ),
+	DEFINE_FIELD( m_bHasDynamicLight, FIELD_BOOLEAN ),
+	DEFINE_FIELD( m_nRotationAxis, FIELD_INTEGER ),
+	DEFINE_FIELD( m_flRotationSpeed, FIELD_FLOAT ),
+	DEFINE_FIELD( m_bRotating, FIELD_BOOLEAN ),
+	DEFINE_FIELD( m_bReverse, FIELD_BOOLEAN ),
+	DEFINE_KEYFIELD( m_flMaxSpeed, FIELD_FLOAT, "maxspeed" ),
+	DEFINE_KEYFIELD( m_flSpotlightMaxLength, FIELD_FLOAT, "SpotlightLength" ),
+	DEFINE_KEYFIELD( m_flSpotlightGoalWidth, FIELD_FLOAT, "SpotlightWidth" ),
+	DEFINE_KEYFIELD( m_flHDRColorScale, FIELD_FLOAT, "HDRColorScale" ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "LightOn", InputLightOn ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "LightOff", InputLightOff ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "Start", InputStart ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "Stop", InputStop ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "Reverse", InputReverse ),
+	DEFINE_INPUTFUNC( FIELD_COLOR32, "SetColor", InputSetColor ),
+	DEFINE_OUTPUT( m_OnLightOn, "OnLightOn" ),
+	DEFINE_OUTPUT( m_OnLightOff, "OnLightOff" ),
+END_DATADESC()
+
+enum
+{
+	SF_BEAM_SPOTLIGHT_ROTATE = 4,
+	SF_BEAM_SPOTLIGHT_REVERSE = 8,
+	SF_BEAM_SPOTLIGHT_X_AXIS = 16,
+	SF_BEAM_SPOTLIGHT_Y_AXIS = 32,
+};
+
+CBeamSpotlight::CBeamSpotlight()
+{
+	m_nHaloSprite = 0;
+	m_flMaxSpeed = 100.0f;
+	m_flSpotlightMaxLength = 500.0f;
+	m_flSpotlightGoalWidth = 50.0f;
+	m_flHDRColorScale = 0.7f;
+}
+
+void CBeamSpotlight::Precache()
+{
+	BaseClass::Precache();
+	m_nHaloSprite = PrecacheModel( "sprites/light_glow03.vmt" );
+	PrecacheModel( "sprites/glow_test02.vmt" );
+}
+
+void CBeamSpotlight::Spawn()
+{
+	Precache();
+	UTIL_SetSize( this, vec3_origin, vec3_origin );
+	AddSolidFlags( FSOLID_NOT_SOLID );
+	SetMoveType( MOVETYPE_NONE );
+	AddEFlags( EFL_FORCE_CHECK_TRANSMIT );
+	DispatchUpdateTransmitState();
+	m_bSpotlightOn = HasSpawnFlags( SF_SPOTLIGHT_START_LIGHT_ON );
+	m_bHasDynamicLight = !HasSpawnFlags( SF_SPOTLIGHT_NO_DYNAMIC_LIGHT );
+	m_bRotating = HasSpawnFlags( SF_BEAM_SPOTLIGHT_ROTATE );
+	m_bReverse = HasSpawnFlags( SF_BEAM_SPOTLIGHT_REVERSE );
+	UpdateRotation();
+}
+
+void CBeamSpotlight::UpdateRotation()
+{
+	if ( HasSpawnFlags( SF_BEAM_SPOTLIGHT_Y_AXIS ) )
+		m_nRotationAxis = PITCH;
+	else if ( HasSpawnFlags( SF_BEAM_SPOTLIGHT_X_AXIS ) )
+		m_nRotationAxis = ROLL;
+	else
+		m_nRotationAxis = YAW;
+
+	m_flRotationSpeed = m_bRotating ? ( m_bReverse ? -m_flMaxSpeed : m_flMaxSpeed ) : 0.0f;
+}
+
+void CBeamSpotlight::InputLightOn( inputdata_t &inputdata )
+{
+	if ( !m_bSpotlightOn )
+	{
+		m_bSpotlightOn = true;
+		m_OnLightOn.FireOutput( this, this );
+	}
+}
+
+void CBeamSpotlight::InputLightOff( inputdata_t &inputdata )
+{
+	if ( m_bSpotlightOn )
+	{
+		m_bSpotlightOn = false;
+		m_OnLightOff.FireOutput( this, this );
+	}
+}
+
+void CBeamSpotlight::InputStart( inputdata_t &inputdata )
+{
+	m_bRotating = true;
+	UpdateRotation();
+}
+
+void CBeamSpotlight::InputStop( inputdata_t &inputdata )
+{
+	m_bRotating = false;
+	UpdateRotation();
+}
+
+void CBeamSpotlight::InputReverse( inputdata_t &inputdata )
+{
+	m_bReverse = !m_bReverse;
+	UpdateRotation();
+}
+
+void CBeamSpotlight::InputSetColor( inputdata_t &inputdata )
+{
+	const color32 color = inputdata.value.Color32();
+	SetRenderColor( color.r, color.g, color.b );
+}
+#endif

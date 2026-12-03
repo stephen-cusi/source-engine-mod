@@ -8,6 +8,9 @@
 #include "cbase.h"
 #include "dlight.h"
 #include "iefx.h"
+#ifdef HL2SB
+#include "beam_shared.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -154,3 +157,154 @@ IMPLEMENT_CLIENTCLASS_DT(C_SpotlightEnd, DT_SpotlightEnd, CSpotlightEnd)
 //	RecvPropVector	(RECVINFO(m_vSpotlightOrg)),
 //	RecvPropVector	(RECVINFO(m_vSpotlightDir)),
 END_RECV_TABLE()
+
+#ifdef HL2SB
+class C_BeamSpotlight : public C_BaseEntity
+{
+public:
+	DECLARE_CLASS( C_BeamSpotlight, C_BaseEntity );
+	DECLARE_CLIENTCLASS();
+
+	C_BeamSpotlight();
+	~C_BeamSpotlight();
+	void OnDataChanged( DataUpdateType_t updateType ) OVERRIDE;
+	void NotifyShouldTransmit( ShouldTransmitState_t state ) OVERRIDE;
+	void ClientThink() OVERRIDE;
+	bool ShouldDraw() OVERRIDE { return false; }
+	bool ShouldInterpolate() OVERRIDE { return true; }
+
+private:
+	void RemoveBeam();
+
+	int m_nHaloSprite;
+	bool m_bSpotlightOn;
+	bool m_bHasDynamicLight;
+	float m_flSpotlightMaxLength;
+	float m_flSpotlightGoalWidth;
+	float m_flHDRColorScale;
+	int m_nRotationAxis;
+	float m_flRotationSpeed;
+	float m_flRotation;
+	float m_flLastThink;
+	CHandle<CBeam> m_hBeam;
+	dlight_t *m_pEndLight;
+};
+
+IMPLEMENT_CLIENTCLASS_DT( C_BeamSpotlight, DT_BeamSpotlight, CBeamSpotlight )
+	RecvPropInt( RECVINFO( m_nHaloSprite ) ),
+	RecvPropBool( RECVINFO( m_bSpotlightOn ) ),
+	RecvPropBool( RECVINFO( m_bHasDynamicLight ) ),
+	RecvPropFloat( RECVINFO( m_flSpotlightMaxLength ) ),
+	RecvPropFloat( RECVINFO( m_flSpotlightGoalWidth ) ),
+	RecvPropFloat( RECVINFO( m_flHDRColorScale ) ),
+	RecvPropInt( RECVINFO( m_nRotationAxis ) ),
+	RecvPropFloat( RECVINFO( m_flRotationSpeed ) ),
+END_RECV_TABLE()
+
+C_BeamSpotlight::C_BeamSpotlight()
+	: m_flRotation( 0.0f ), m_flLastThink( 0.0f ), m_pEndLight( NULL )
+{
+}
+
+C_BeamSpotlight::~C_BeamSpotlight()
+{
+	RemoveBeam();
+}
+
+void C_BeamSpotlight::OnDataChanged( DataUpdateType_t updateType )
+{
+	BaseClass::OnDataChanged( updateType );
+	if ( m_bSpotlightOn )
+	{
+		SetNextClientThink( CLIENT_THINK_ALWAYS );
+	}
+	else
+	{
+		SetNextClientThink( CLIENT_THINK_NEVER );
+		RemoveBeam();
+	}
+}
+
+void C_BeamSpotlight::NotifyShouldTransmit( ShouldTransmitState_t state )
+{
+	BaseClass::NotifyShouldTransmit( state );
+	if ( state == SHOULDTRANSMIT_END )
+	{
+		SetNextClientThink( CLIENT_THINK_NEVER );
+		RemoveBeam();
+	}
+	else if ( state == SHOULDTRANSMIT_START && m_bSpotlightOn )
+	{
+		SetNextClientThink( CLIENT_THINK_ALWAYS );
+	}
+}
+
+void C_BeamSpotlight::RemoveBeam()
+{
+	if ( m_hBeam )
+	{
+		m_hBeam->Remove();
+		m_hBeam = NULL;
+	}
+	m_pEndLight = NULL;
+	m_flLastThink = 0.0f;
+}
+
+void C_BeamSpotlight::ClientThink()
+{
+	const float flNow = gpGlobals->curtime;
+	if ( m_flLastThink > 0.0f )
+	{
+		m_flRotation = AngleNormalize( m_flRotation + m_flRotationSpeed * ( flNow - m_flLastThink ) );
+	}
+	m_flLastThink = flNow;
+
+	QAngle angLight = GetAbsAngles();
+	angLight[clamp( m_nRotationAxis, PITCH, ROLL )] += m_flRotation;
+	Vector vDirection;
+	AngleVectors( angLight, &vDirection );
+
+	const Vector vStart = GetAbsOrigin();
+	const float flMaxLength = MAX( 1.0f, m_flSpotlightMaxLength );
+	const float flWidth = clamp( m_flSpotlightGoalWidth, 0.0f, MAX_BEAM_WIDTH );
+	trace_t trace;
+	UTIL_TraceLine( vStart, vStart + vDirection * ( 2.0f * flMaxLength ), MASK_SOLID_BRUSHONLY, this, COLLISION_GROUP_NONE, &trace );
+	const float flLength = ( trace.endpos - vStart ).Length();
+	const float flEndWidth = clamp( flWidth * flLength / flMaxLength, 0.0f, MAX_BEAM_WIDTH );
+
+	if ( !m_hBeam )
+	{
+		m_hBeam = CBeam::BeamCreate( "sprites/glow_test02.vmt", flWidth );
+		m_hBeam->SetHaloTexture( m_nHaloSprite );
+		m_hBeam->SetHaloScale( 60.0f );
+		m_hBeam->SetBeamFlags( FBEAM_SHADEOUT | FBEAM_NOTILE );
+		m_hBeam->SetBrightness( 64 );
+		m_hBeam->PointsInit( vStart, trace.endpos );
+	}
+	else if ( m_hBeam->GetAbsStartPos() != vStart || m_hBeam->GetAbsEndPos() != trace.endpos )
+	{
+		m_hBeam->SetStartPos( vStart );
+		m_hBeam->SetEndPos( trace.endpos );
+		m_hBeam->RelinkBeam();
+	}
+
+	m_hBeam->SetColor( m_clrRender->r, m_clrRender->g, m_clrRender->b );
+	m_hBeam->SetHDRColorScale( m_flHDRColorScale );
+	m_hBeam->SetEndWidth( flEndWidth );
+	m_hBeam->SetFadeLength( MIN( flLength, flMaxLength ) );
+
+	const float flLightFade = clamp( 2.0f - flLength / flMaxLength, 0.0f, 1.0f );
+	if ( m_bHasDynamicLight && flLightFade > 0 && flEndWidth > 0 )
+	{
+		if ( !m_pEndLight || m_pEndLight->key != entindex() || m_pEndLight->die < flNow )
+			m_pEndLight = effects->CL_AllocDlight( entindex() );
+		m_pEndLight->origin = trace.endpos + Vector( 0, 0, 5 );
+		m_pEndLight->radius = 5.4f * flEndWidth;
+		m_pEndLight->die = flNow + 0.05f;
+		m_pEndLight->color.r = m_clrRender->r * flLightFade;
+		m_pEndLight->color.g = m_clrRender->g * flLightFade;
+		m_pEndLight->color.b = m_clrRender->b * flLightFade;
+		m_pEndLight->color.exponent = 0;
+	}
+}
+#endif
