@@ -21,6 +21,7 @@ public:
 	virtual ~CFlashlightEffect();
 
 	virtual void UpdateLight(const Vector &vecPos, const Vector &vecDir, const Vector &vecRight, const Vector &vecUp, int nDistance);
+	void UpdateLightWithOffset( const Vector &vecPos, const Vector &vecDir, const Vector &vecRight, const Vector &vecUp, int nDistance, bool bUseDefaultOffset );
 	void TurnOn();
 	void TurnOff();
 	bool IsOn( void ) { return m_bIsOn;	}
@@ -34,7 +35,7 @@ protected:
 	void LightOffOld();
 	void LightOffNew();
 
-	void UpdateLightNew(const Vector &vecPos, const Vector &vecDir, const Vector &vecRight, const Vector &vecUp);
+	void UpdateLightNew( const Vector &vecPos, const Vector &vecDir, const Vector &vecRight, const Vector &vecUp, bool bUseDefaultOffset );
 	void UpdateLightOld(const Vector &vecPos, const Vector &vecDir, int nDistance);
 
 	bool m_bIsOn;

@@ -189,6 +189,10 @@ public:
 	// Flashlight
 	void	Flashlight( void );
 	void	UpdateFlashlight( void );
+#ifdef HL2SB
+	// Returns true when the first-person viewmodel supplied the transform.
+	bool	GetFlashlightTransform( Vector &vecOrigin, Vector &vecForward, Vector &vecRight, Vector &vecUp );
+#endif
 
 	// Weapon selection code
 	virtual bool				IsAllowedToSwitchWeapons( void ) { return !IsObserver(); }

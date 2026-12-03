@@ -1209,6 +1209,54 @@ void C_BasePlayer::TeamChange( int iNewTeam )
 
 
 //-----------------------------------------------------------------------------
+// Purpose: Resolve the player flashlight pose for the active camera.
+//-----------------------------------------------------------------------------
+#ifdef HL2SB
+static bool TryFlashlightAttachment( C_BaseAnimating *pModel, const char *pszName, Vector &vecOrigin, QAngle &angles )
+{
+	if ( !pModel )
+		return false;
+
+	const int iAttachment = pModel->LookupAttachment( pszName );
+	Vector vecAttachmentOrigin;
+	QAngle angAttachment;
+	if ( iAttachment <= 0 || !pModel->GetAttachment( iAttachment, vecAttachmentOrigin, angAttachment ) )
+		return false;
+
+	vecOrigin = vecAttachmentOrigin;
+	angles = angAttachment;
+	return true;
+}
+
+bool C_BasePlayer::GetFlashlightTransform( Vector &vecOrigin, Vector &vecForward, Vector &vecRight, Vector &vecUp )
+{
+	const char *pszAttachment = "gmod_flashlight";
+	QAngle angles;
+	vecOrigin = EyePosition();
+
+	if ( IsLocalPlayer() && LocalPlayerInFirstPersonView() )
+	{
+		if ( GetActiveWeapon() && TryFlashlightAttachment( GetViewModel(), pszAttachment, vecOrigin, angles ) )
+		{
+			AngleVectors( angles, &vecForward, &vecRight, &vecUp );
+			vecOrigin -= vecForward * 5.0f;
+			return true;
+		}
+	}
+	else if ( TryFlashlightAttachment( GetActiveWeapon(), pszAttachment, vecOrigin, angles ) ||
+			  TryFlashlightAttachment( this, pszAttachment, vecOrigin, angles ) ||
+			  TryFlashlightAttachment( this, "anim_attachment_RH", vecOrigin, angles ) )
+	{
+		AngleVectors( angles, &vecForward, &vecRight, &vecUp );
+		return false;
+	}
+
+	EyeVectors( &vecForward, &vecRight, &vecUp );
+	return false;
+}
+#endif
+
+//-----------------------------------------------------------------------------
 // Purpose: Creates, destroys, and updates the flashlight effect as needed.
 //-----------------------------------------------------------------------------
 void C_BasePlayer::UpdateFlashlight()
@@ -1228,10 +1276,16 @@ void C_BasePlayer::UpdateFlashlight()
 		}
 
 		Vector vecForward, vecRight, vecUp;
+#ifdef HL2SB
+		Vector vecOrigin;
+		const bool bViewModelAttachment = GetFlashlightTransform( vecOrigin, vecForward, vecRight, vecUp );
+		m_pFlashlight->UpdateLightWithOffset( vecOrigin, vecForward, vecRight, vecUp, FLASHLIGHT_DISTANCE, !bViewModelAttachment );
+#else
 		EyeVectors( &vecForward, &vecRight, &vecUp );
 
 		// Update the light with the new position and direction.		
 		m_pFlashlight->UpdateLight( EyePosition(), vecForward, vecRight, vecUp, FLASHLIGHT_DISTANCE );
+#endif
 	}
 	else if (m_pFlashlight)
 	{

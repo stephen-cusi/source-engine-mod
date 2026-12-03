@@ -149,7 +149,7 @@ public:
 //-----------------------------------------------------------------------------
 // Purpose: Do the headlight
 //-----------------------------------------------------------------------------
-void CFlashlightEffect::UpdateLightNew(const Vector &vecPos, const Vector &vecForward, const Vector &vecRight, const Vector &vecUp )
+void CFlashlightEffect::UpdateLightNew( const Vector &vecPos, const Vector &vecForward, const Vector &vecRight, const Vector &vecUp, bool bUseDefaultOffset )
 {
 	VPROF_BUDGET( "CFlashlightEffect::UpdateLightNew", VPROF_BUDGETGROUP_SHADOW_DEPTH_TEXTURING );
 
@@ -163,7 +163,7 @@ void CFlashlightEffect::UpdateLightNew(const Vector &vecPos, const Vector &vecFo
 	const float flDistDrag = 0.2;
 
 	CTraceFilterSkipPlayerAndViewModel traceFilter;
-	float flOffsetY = r_flashlightoffsety.GetFloat();
+	float flOffsetY = bUseDefaultOffset ? r_flashlightoffsety.GetFloat() : 0.0f;
 
 	if( r_swingflashlight.GetBool() )
 	{
@@ -431,13 +431,18 @@ void CFlashlightEffect::UpdateLightOld(const Vector &vecPos, const Vector &vecDi
 //-----------------------------------------------------------------------------
 void CFlashlightEffect::UpdateLight(const Vector &vecPos, const Vector &vecDir, const Vector &vecRight, const Vector &vecUp, int nDistance)
 {
+	UpdateLightWithOffset( vecPos, vecDir, vecRight, vecUp, nDistance, true );
+}
+
+void CFlashlightEffect::UpdateLightWithOffset( const Vector &vecPos, const Vector &vecDir, const Vector &vecRight, const Vector &vecUp, int nDistance, bool bUseDefaultOffset )
+{
 	if ( !m_bIsOn )
 	{
 		return;
 	}
 	if( r_newflashlight.GetBool() )
 	{
-		UpdateLightNew( vecPos, vecDir, vecRight, vecUp );
+		UpdateLightNew( vecPos, vecDir, vecRight, vecUp, bUseDefaultOffset );
 	}
 	else
 	{

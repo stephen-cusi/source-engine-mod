@@ -812,10 +812,18 @@ void C_HL2MP_Player::AddEntity( void )
 	// Zero out model pitch, blending takes care of all of it.
 	SetLocalAnglesDim( X_INDEX, 0 );
 
-	if( this != C_BasePlayer::GetLocalPlayer() )
+#ifdef HL2SB
+	if ( !IsLocalPlayer() || !LocalPlayerInFirstPersonView() )
+#else
+	if ( !IsLocalPlayer() )
+#endif
 	{
 		if ( IsEffectActive( EF_DIMLIGHT ) )
 		{
+#ifdef HL2SB
+			Vector vecOrigin, vForward, vRight, vUp;
+			GetFlashlightTransform( vecOrigin, vForward, vRight, vUp );
+#else
 			int iAttachment = LookupAttachment( "anim_attachment_RH" );
 
 			if ( iAttachment < 0 )
@@ -828,6 +836,7 @@ void C_HL2MP_Player::AddEntity( void )
 
 			Vector vForward;
 			AngleVectors( eyeAngles, &vForward );
+#endif
 				
 			trace_t tr;
 			UTIL_TraceLine( vecOrigin, vecOrigin + (vForward * 200), MASK_SHOT, this, COLLISION_GROUP_NONE, &tr );
@@ -871,13 +880,16 @@ void C_HL2MP_Player::AddEntity( void )
 
 				beams->UpdateBeamInfo( m_pFlashlightBeam, beamInfo );
 
-				dlight_t *el = effects->CL_AllocDlight( 0 );
-				el->origin = tr.endpos;
-				el->radius = 50; 
-				el->color.r = 200;
-				el->color.g = 200;
-				el->color.b = 200;
-				el->die = gpGlobals->curtime + 0.1;
+				if ( !IsLocalPlayer() )
+				{
+					dlight_t *el = effects->CL_AllocDlight( 0 );
+					el->origin = tr.endpos;
+					el->radius = 50;
+					el->color.r = 200;
+					el->color.g = 200;
+					el->color.b = 200;
+					el->die = gpGlobals->curtime + 0.1;
+				}
 			}
 		}
 		else if ( m_pFlashlightBeam )
@@ -885,6 +897,12 @@ void C_HL2MP_Player::AddEntity( void )
 			ReleaseFlashlight();
 		}
 	}
+#ifdef HL2SB
+	else if ( m_pFlashlightBeam )
+	{
+		ReleaseFlashlight();
+	}
+#endif
 }
 
 ShadowType_t C_HL2MP_Player::ShadowCastType( void ) 
