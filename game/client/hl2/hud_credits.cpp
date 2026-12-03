@@ -516,9 +516,28 @@ void CHudCredits::DrawIntroCreditsName( void )
 		vgui::HFont m_hTFont = vgui::scheme()->GetIScheme(scheme)->GetFont( pCredit->szFontName, true );
 
 		float localTime = gpGlobals->curtime - pCredit->flTimeStart;
+		float flBlend = FadeBlend( m_flFadeInTime, m_flFadeOutTime, m_flFadeHoldTime + pCredit->flTimeAdd, localTime );
+		const int iNextCredit = i + 3;
+		const bool bHasNextCredit = m_CreditsList.IsValidIndex( iNextCredit );
+#ifdef HL2SB
+		if ( bHasNextCredit )
+		{
+			// The next name uses the same position. Finish fading this one
+			// before that name starts, keeping the original start times.
+			const float flHandoffTime = MAX( m_flLogoTime, pCredit->flTime - m_flNextStartTime );
+			if ( flHandoffTime < pCredit->flTime )
+			{
+				const float flTimeLeft = flHandoffTime - gpGlobals->curtime;
+				const float flOutgoingBlend = m_flFadeOutTime > 0.0f
+					? clamp( flTimeLeft / m_flFadeOutTime, 0.0f, 1.0f )
+					: ( flTimeLeft > 0.0f ? 1.0f : 0.0f );
+				flBlend = MIN( flBlend, flOutgoingBlend );
+			}
+		}
+#endif
 
 		surface()->DrawSetTextFont( m_hTFont );
-		surface()->DrawSetTextColor( m_cColor[0], m_cColor[1], m_cColor[2], FadeBlend( m_flFadeInTime, m_flFadeOutTime, m_flFadeHoldTime + pCredit->flTimeAdd, localTime ) * m_cColor[3] );
+		surface()->DrawSetTextColor( m_cColor[0], m_cColor[1], m_cColor[2], flBlend * m_cColor[3] );
 		
 		wchar_t unicode[256];
 		g_pVGuiLocalize->ConvertANSIToUnicode( pCredit->szCreditName, unicode, sizeof( unicode ) );
@@ -531,9 +550,9 @@ void CHudCredits::DrawIntroCreditsName( void )
 		
 		if ( pCredit->flTime - m_flNextStartTime <= gpGlobals->curtime )
 		{
-			if ( m_CreditsList.IsValidIndex( i + 3 ) )
+			if ( bHasNextCredit )
 			{
-				creditname_t *pNextCredits = &m_CreditsList[i + 3];
+				creditname_t *pNextCredits = &m_CreditsList[iNextCredit];
 
 				if ( pNextCredits && pNextCredits->flTime == 0.0f )
 				{
@@ -684,6 +703,7 @@ void CHudCredits::PrepareIntroCredits( void )
 		{
 			pCredit->bActive = true;
 			pCredit->iSlot = iSlot;
+			pCredit->flTimeAdd = 0.0f;
 			pCredit->flTime = gpGlobals->curtime + m_flFadeInTime + m_flFadeOutTime + m_flFadeHoldTime;
 			pCredit->flTimeStart = gpGlobals->curtime;
 			m_flLogoTime = pCredit->flTime + m_flLogoTimeMod;
