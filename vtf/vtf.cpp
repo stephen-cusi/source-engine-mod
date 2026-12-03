@@ -228,6 +228,13 @@ void DestroyVTFTexture( IVTFTexture *pTexture )
 	}
 }
 
+bool UnserializeVTFTextureFromFile( IVTFTexture &texture, CUtlBuffer &buf, int nFileSize,
+	bool bHeaderOnly, int nForceFlags, int nSkipMipLevels )
+{
+	return static_cast<CVTFTexture &>( texture ).UnserializeFromFile( buf, nFileSize,
+		bHeaderOnly, nForceFlags, nSkipMipLevels );
+}
+
 //-----------------------------------------------------------------------------
 // Allows us to only load in the first little bit of the VTF file to get info
 //-----------------------------------------------------------------------------
@@ -632,14 +639,12 @@ void CVTFTexture::ImageFileInfo( int nFrame, int nFace, int nMipLevel, int *pSta
 	int nFacesToRead = m_nFaceCount;
 	if ( IsCubeMap() )
 	{
-		if ((m_nVersion[0] == 7) && (m_nVersion[1] < 1 || m_nVersion[1] > 4))
+		if ( m_nVersion[0] == 7 && m_nVersion[1] < 1 )
 		{
-			nFacesToRead = 6;
-			if (nFace == CUBEMAP_FACE_SPHEREMAP)
-			{
-				--nFace;
-			}
+			nFacesToRead = CUBEMAP_FACE_SPHEREMAP;
 		}
+		if ( nFace == CUBEMAP_FACE_SPHEREMAP && nFacesToRead == CUBEMAP_FACE_SPHEREMAP )
+			nFace = CUBEMAP_FACE_DOWN;
 	}
 
 	int nFrameSize = nFacesToRead * nFaceSize;
@@ -1038,6 +1043,37 @@ bool CVTFTexture::Unserialize( CUtlBuffer &buf, bool bHeaderOnly, int nSkipMipLe
 
 bool CVTFTexture::UnserializeEx( CUtlBuffer &buf, bool bHeaderOnly, int nForceFlags, int nSkipMipLevels )
 {
+	const int nFileSize = bHeaderOnly ? 0 : buf.TellMaxPut();
+	return UnserializeFromFile( buf, nFileSize, bHeaderOnly, nForceFlags, nSkipMipLevels );
+}
+
+bool CVTFTexture::HasLegacyCubemapSpheremap( int nFileSize, int nStoredMipCount ) const
+{
+	const ResourceEntryInfo *pImage = FindResourceEntryInfo( VTF_LEGACY_RSRC_IMAGE );
+	if ( !pImage || nFileSize <= 0 || pImage->resData >= static_cast<uint32>( nFileSize ) )
+		return false;
+
+	uint32 nImageEnd = nFileSize;
+	for ( int i = 0; i < m_arrResourcesInfo.Count(); ++i )
+	{
+		const ResourceEntryInfo &resource = m_arrResourcesInfo[i];
+		if ( !( resource.eType & RSRCF_HAS_NO_DATA_CHUNK ) &&
+			resource.resData > pImage->resData && resource.resData < nImageEnd )
+		{
+			nImageEnd = resource.resData;
+		}
+	}
+
+	int64 nFaceBytes = 0;
+	for ( int i = MAX( 0, m_nMipCount - nStoredMipCount ); i < m_nMipCount; ++i )
+		nFaceBytes += ComputeMipSize( i );
+
+	return nImageEnd - pImage->resData == nFaceBytes * m_nFrameCount * CUBEMAP_FACE_COUNT;
+}
+
+bool CVTFTexture::UnserializeFromFile( CUtlBuffer &buf, int nFileSize, bool bHeaderOnly,
+	int nForceFlags, int nSkipMipLevels )
+{
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s (header only: %d, nForceFlags: %d, skipMips: %d)", __FUNCTION__, bHeaderOnly ? 1 : 0, nForceFlags, nSkipMipLevels );
 
 	// When unserializing, we can skip a certain number of mip levels,
@@ -1187,6 +1223,15 @@ bool CVTFTexture::UnserializeEx( CUtlBuffer &buf, bool bHeaderOnly, int nForceFl
 		// Image data
 		ResourceEntryInfo &rei = *FindOrCreateResourceEntryInfo( VTF_LEGACY_RSRC_IMAGE );
 		rei.resData = buf.TellGet() + nLowResImageSize;
+	}
+
+	// VTF 7.5 normally stores only the six cube faces. Older HL2SB-generated
+	// files include the fallback spheremap, so keep it when the complete image
+	// chunk has exactly the legacy size.
+	if ( IsCubeMap() && header.version[0] == 7 && header.version[1] == 5 &&
+		!HasLegacyCubemapSpheremap( nFileSize, header.numMipLevels ) )
+	{
+		m_nFaceCount = CUBEMAP_FACE_SPHEREMAP;
 	}
 
 	// Caller wants the header component only, avoids reading large image data sets
@@ -2372,7 +2417,7 @@ void CVTFTexture::ComputeHemispheremapFrame( unsigned char **ppCubeFaces, unsign
 //-----------------------------------------------------------------------------
 void CVTFTexture::GenerateSpheremap( LookDir_t lookDir )
 {
-	if (!IsCubeMap())
+	if ( !IsCubeMap() || m_nFaceCount <= CUBEMAP_FACE_SPHEREMAP )
 		return;
 
 	// HDRFIXME: Need to re-enable this.

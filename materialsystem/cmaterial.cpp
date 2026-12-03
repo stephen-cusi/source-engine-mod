@@ -2860,7 +2860,7 @@ PreviewImageRetVal_t CMaterial::GetPreviewImage( unsigned char *pData, int width
 	buf.SeekPut( CUtlBuffer::SEEK_HEAD, nBytesRead );
 		
 	// Unserialize the header
-	if (!pVTFTexture->Unserialize( buf, true ))
+	if ( !UnserializeVTFTextureFromFile( *pVTFTexture, buf, (int)g_pFullFileSystem->Size( fileHandle ), true ) )
 	{
 		Warning( "Error reading material \"%s\"\n", pFileName );
 		goto fail;

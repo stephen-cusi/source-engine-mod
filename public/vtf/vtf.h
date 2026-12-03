@@ -368,6 +368,11 @@ public:
 IVTFTexture *CreateVTFTexture();
 void DestroyVTFTexture( IVTFTexture *pTexture );
 
+// The original file size disambiguates legacy seven-face cubemaps when only a
+// header or a prefix of the mip data has been read.
+bool UnserializeVTFTextureFromFile( IVTFTexture &texture, CUtlBuffer &buf, int nFileSize,
+	bool bHeaderOnly, int nForceFlags = 0, int nSkipMipLevels = 0 );
+
 //-----------------------------------------------------------------------------
 // Allows us to only load in the first little bit of the VTF file to get info
 // Clients should read this much into a UtlBuffer and then pass it in to

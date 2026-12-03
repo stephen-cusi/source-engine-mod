@@ -480,7 +480,7 @@ protected:
 	void LoadLowResTexture( IVTFTexture *pTexture );
 	void CopyLowResImageToTexture( IVTFTexture *pTexture );
 	
-	void GetDownloadFaceCount( int &nFirstFace, int &nFaceCount );
+	void GetDownloadFaceCount( const IVTFTexture &texture, int &nFirstFace, int &nFaceCount );
 	void ComputeMipLevelSubRect( const Rect_t* pSrcRect, int nMipLevel, Rect_t *pSubRect );
 
 	IVTFTexture *GetScratchVTFTexture( );
@@ -3430,7 +3430,7 @@ void CTexture::ComputeMipLevelSubRect( const Rect_t* pSrcRect, int nMipLevel, Re
 //-----------------------------------------------------------------------------
 // Computes the face count + first face
 //-----------------------------------------------------------------------------
-void CTexture::GetDownloadFaceCount( int &nFirstFace, int &nFaceCount )
+void CTexture::GetDownloadFaceCount( const IVTFTexture &texture, int &nFirstFace, int &nFaceCount )
 {
 	nFaceCount = 1;
 	nFirstFace = 0;
@@ -3442,9 +3442,8 @@ void CTexture::GetDownloadFaceCount( int &nFirstFace, int &nFaceCount )
 		}
 		else
 		{
-			// This will cause us to use the spheremap instead of the cube faces
-			// in the case where we don't support cubemaps
-			nFirstFace = CUBEMAP_FACE_SPHEREMAP;
+			// Modern cubemaps may not have the legacy spheremap fallback.
+			nFirstFace = texture.FaceCount() > CUBEMAP_FACE_SPHEREMAP ? CUBEMAP_FACE_SPHEREMAP : CUBEMAP_FACE_FRONT;
 		}
 	}
 }
@@ -3546,7 +3545,7 @@ void CTexture::ReconstructPartialTexture( const Rect_t *pRect )
 	}
 
 	int nFaceCount, nFirstFace;
-	GetDownloadFaceCount( nFirstFace, nFaceCount );
+	GetDownloadFaceCount( *pVTFTexture, nFirstFace, nFaceCount );
 	
 	// Blit down portions of the various VTF frames into the board memory
 	int nStride;
@@ -3814,7 +3813,7 @@ void CTexture::ReconstructTexture( bool bCopyFromCurrent )
 
 	// Blit down the texture faces, frames, and mips into the board memory
 	int nFirstFace, nFaceCount;
-	GetDownloadFaceCount( nFirstFace, nFaceCount );
+	GetDownloadFaceCount( *pVTFTexture, nFirstFace, nFaceCount );
 	
 	WriteDataToShaderAPITexture( m_nFrameCount, nFaceCount, nFirstFace, m_dimsActual.m_nMipCount, pVTFTexture, m_ImageFormat );
 
@@ -4185,6 +4184,7 @@ bool SLoadTextureBitsFromFile( IVTFTexture **ppOutVtfTexture, FileHandle_t hFile
 	Assert( ppOutVtfTexture != NULL && *ppOutVtfTexture != NULL );
 
 	CUtlBuffer buf;
+	const int nActualFileSize = (int)g_pFullFileSystem->Size( hFile );
 
 	{
 		tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s - ReadHeaderFromFile", __FUNCTION__ );
@@ -4193,7 +4193,7 @@ bool SLoadTextureBitsFromFile( IVTFTexture **ppOutVtfTexture, FileHandle_t hFile
 		// restrict read to the header only!
 		// header provides info to avoid reading the entire file
 		int nBytesOptimalRead = GetOptimalReadBuffer( &buf, hFile, nHeaderSize );
-		int nBytesRead = g_pFullFileSystem->ReadEx( buf.Base(), nBytesOptimalRead, Min( nHeaderSize, ( int ) g_pFullFileSystem->Size( hFile ) ), hFile ); // only read as much as the file has
+		int nBytesRead = g_pFullFileSystem->ReadEx( buf.Base(), nBytesOptimalRead, Min( nHeaderSize, nActualFileSize ), hFile );
 		buf.SeekPut( CUtlBuffer::SEEK_HEAD, nBytesRead );
 		nBytesRead = nHeaderSize = ( ( VTFFileBaseHeader_t * ) buf.Base() )->headerSize;
 		g_pFullFileSystem->Seek( hFile, nHeaderSize, FILESYSTEM_SEEK_HEAD );
@@ -4201,7 +4201,7 @@ bool SLoadTextureBitsFromFile( IVTFTexture **ppOutVtfTexture, FileHandle_t hFile
 
 	// Unserialize the header only
 	// need the header first to determine remainder of data
-	if ( !( *ppOutVtfTexture )->Unserialize( buf, true ) )
+	if ( !UnserializeVTFTextureFromFile( **ppOutVtfTexture, buf, nActualFileSize, true ) )
 	{
 		Warning( "Error reading texture header \"%s\"\n", pCacheFileName );
 		return false;
@@ -4226,7 +4226,6 @@ bool SLoadTextureBitsFromFile( IVTFTexture **ppOutVtfTexture, FileHandle_t hFile
 
 	// Determine how much of the file to read in
 	int nFileSize = ( *ppOutVtfTexture )->FileSize( nMipSkipCount );
-	int nActualFileSize = (int)g_pFullFileSystem->Size( hFile );
 	if ( nActualFileSize < nFileSize )
 	{
 		if ( mat_spew_on_texture_size.GetInt() )
@@ -4248,7 +4247,7 @@ bool SLoadTextureBitsFromFile( IVTFTexture **ppOutVtfTexture, FileHandle_t hFile
 		nForceFlags = 0;
 
 	// NOTE: Skipping mip levels here will cause the size to be changed
-	bool bRetVal = ( *ppOutVtfTexture )->UnserializeEx( buf, false, nForceFlags, nMipSkipCount );
+	bool bRetVal = UnserializeVTFTextureFromFile( **ppOutVtfTexture, buf, nActualFileSize, false, nForceFlags, nMipSkipCount );
 
 	FreeOptimalReadBuffer( 6*1024*1024 );
 

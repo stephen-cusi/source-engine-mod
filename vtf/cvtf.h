@@ -270,6 +270,11 @@ public:
 private:
 	// Unserialization
 	bool ReadHeader( CUtlBuffer &buf, VTFFileHeader_t &header );
+	bool UnserializeFromFile( CUtlBuffer &buf, int nFileSize, bool bHeaderOnly, int nForceFlags, int nSkipMipLevels );
+	bool HasLegacyCubemapSpheremap( int nFileSize, int nStoredMipCount ) const;
+
+	friend bool UnserializeVTFTextureFromFile( IVTFTexture &texture, CUtlBuffer &buf, int nFileSize,
+		bool bHeaderOnly, int nForceFlags, int nSkipMipLevels );
 
 	void BlendCubeMapEdgePalettes(
 		int iFrame,
