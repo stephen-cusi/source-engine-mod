@@ -2763,3 +2763,136 @@ int CLogicBranchList::DrawDebugTextOverlays( void )
 
 	return text_offset;
 }
+
+
+//-----------------------------------------------------------------------------
+// Purpose: A relay that rolls a separate probability for each output.
+//-----------------------------------------------------------------------------
+#ifdef HL2SB
+class CLogicRandomOutputs : public CLogicalEntity
+{
+public:
+	DECLARE_CLASS( CLogicRandomOutputs, CLogicalEntity );
+	DECLARE_DATADESC();
+
+	void Activate() OVERRIDE;
+	void Think() OVERRIDE;
+	bool KeyValue( const char *pszKey, const char *pszValue ) OVERRIDE;
+
+private:
+	enum
+	{
+		SF_REMOVE_ON_FIRE = 1,
+		SF_ALLOW_FAST_RETRIGGER = 2,
+		OUTPUT_COUNT = 8,
+	};
+
+	void InputEnable( inputdata_t &inputdata ) { m_bDisabled = false; }
+	void InputDisable( inputdata_t &inputdata ) { m_bDisabled = true; }
+	void InputToggle( inputdata_t &inputdata ) { m_bDisabled = !m_bDisabled; }
+	void InputEnableRefire( inputdata_t &inputdata ) { m_bWaitForRefire = false; }
+	void InputCancelPending( inputdata_t &inputdata );
+	void InputTrigger( inputdata_t &inputdata );
+
+	bool m_bDisabled = false;
+	bool m_bWaitForRefire = false;
+	float m_flOnTriggerChance[OUTPUT_COUNT] = {};
+	COutputEvent m_OnTrigger[OUTPUT_COUNT];
+	COutputEvent m_OnSpawn;
+};
+
+LINK_ENTITY_TO_CLASS( logic_random_outputs, CLogicRandomOutputs );
+
+BEGIN_DATADESC( CLogicRandomOutputs )
+	DEFINE_KEYFIELD( m_bDisabled, FIELD_BOOLEAN, "StartDisabled" ),
+	DEFINE_FIELD( m_bWaitForRefire, FIELD_BOOLEAN ),
+	DEFINE_AUTO_ARRAY( m_flOnTriggerChance, FIELD_FLOAT ),
+
+	DEFINE_INPUTFUNC( FIELD_VOID, "Enable", InputEnable ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "Disable", InputDisable ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "Toggle", InputToggle ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "EnableRefire", InputEnableRefire ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "CancelPending", InputCancelPending ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "Trigger", InputTrigger ),
+
+	DEFINE_OUTPUT( m_OnSpawn, "OnSpawn" ),
+	DEFINE_OUTPUT( m_OnTrigger[0], "OnTrigger1" ),
+	DEFINE_OUTPUT( m_OnTrigger[1], "OnTrigger2" ),
+	DEFINE_OUTPUT( m_OnTrigger[2], "OnTrigger3" ),
+	DEFINE_OUTPUT( m_OnTrigger[3], "OnTrigger4" ),
+	DEFINE_OUTPUT( m_OnTrigger[4], "OnTrigger5" ),
+	DEFINE_OUTPUT( m_OnTrigger[5], "OnTrigger6" ),
+	DEFINE_OUTPUT( m_OnTrigger[6], "OnTrigger7" ),
+	DEFINE_OUTPUT( m_OnTrigger[7], "OnTrigger8" ),
+END_DATADESC()
+
+bool CLogicRandomOutputs::KeyValue( const char *pszKey, const char *pszValue )
+{
+	if ( pszValue && pszValue[0] )
+	{
+		for ( int i = 0; i < OUTPUT_COUNT; ++i )
+		{
+			char szChanceKey[32];
+			// GMod's runtime uses zero-based chance keys despite its one-based FGD.
+			Q_snprintf( szChanceKey, sizeof( szChanceKey ), "OnTriggerChance%d", i );
+			if ( !Q_stricmp( pszKey, szChanceKey ) )
+			{
+				m_flOnTriggerChance[i] = atof( pszValue );
+				return true;
+			}
+		}
+	}
+	return BaseClass::KeyValue( pszKey, pszValue );
+}
+
+void CLogicRandomOutputs::Activate()
+{
+	BaseClass::Activate();
+	if ( m_OnSpawn.NumberOfElements() > 0 )
+		SetNextThink( gpGlobals->curtime + 0.01f );
+}
+
+void CLogicRandomOutputs::Think()
+{
+	m_OnSpawn.FireOutput( this, this );
+	if ( HasSpawnFlags( SF_REMOVE_ON_FIRE ) )
+		UTIL_Remove( this );
+}
+
+void CLogicRandomOutputs::InputCancelPending( inputdata_t &inputdata )
+{
+	g_EventQueue.CancelEvents( this );
+	m_bWaitForRefire = false;
+}
+
+void CLogicRandomOutputs::InputTrigger( inputdata_t &inputdata )
+{
+	if ( m_bDisabled || m_bWaitForRefire )
+		return;
+
+	for ( int i = 0; i < OUTPUT_COUNT; ++i )
+	{
+		if ( !( RandomFloat( 0.0f, 1.0f ) > m_flOnTriggerChance[i] ) )
+			m_OnTrigger[i].FireOutput( inputdata.pActivator, this );
+	}
+
+	if ( HasSpawnFlags( SF_REMOVE_ON_FIRE ) )
+	{
+		UTIL_Remove( this );
+		return;
+	}
+	if ( HasSpawnFlags( SF_ALLOW_FAST_RETRIGGER ) )
+		return;
+
+	// All connections count toward the lockout, even if their roll failed.
+	float flMaxDelay = 0.0f;
+	for ( int i = 0; i < OUTPUT_COUNT; ++i )
+		flMaxDelay = MAX( flMaxDelay, m_OnTrigger[i].GetMaxDelay() );
+
+	if ( flMaxDelay > 0.0f )
+	{
+		m_bWaitForRefire = true;
+		g_EventQueue.AddEvent( this, "EnableRefire", flMaxDelay + 0.001f, this, this );
+	}
+}
+#endif
