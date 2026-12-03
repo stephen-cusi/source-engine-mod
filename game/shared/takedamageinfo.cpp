@@ -14,6 +14,10 @@
 
 ConVar phys_pushscale( "phys_pushscale", "1", FCVAR_REPLICATED );
 
+#ifdef HL2SB
+extern ConVar hl2sb_dev_msgs;
+#endif
+
 BEGIN_SIMPLE_DATADESC( CTakeDamageInfo )
 	DEFINE_FIELD( m_vecDamageForce, FIELD_VECTOR ),
 	DEFINE_FIELD( m_vecDamagePosition, FIELD_POSITION_VECTOR),
@@ -250,10 +254,16 @@ void AddMultiDamage( const CTakeDamageInfo &info, CBaseEntity *pEntity )
 		g_MultiDamage.SetPlayerPenetrationCount( info.GetPlayerPenetrationCount() );
 	}
 
+#ifdef HL2SB
+	// Zero-force damage can still be valid. Keep these warnings opt-in.
+	if ( !hl2sb_dev_msgs.GetBool() )
+		return;
+#endif
+
 	bool bHasPhysicsForceDamage = !g_pGameRules->Damage_NoPhysicsForce( info.GetDamageType() );
 	if ( bHasPhysicsForceDamage && g_MultiDamage.GetDamageType() != DMG_GENERIC )
 	{
-		// If you hit this assert, you've called TakeDamage with a damage type that requires a physics damage
+		// This warning flags a call to TakeDamage with a damage type that requires a physics damage
 		// force & position without specifying one or both of them. Decide whether your damage that's causing 
 		// this is something you believe should impart physics force on the receiver. If it is, you need to 
 		// setup the damage force & position inside the CTakeDamageInfo (Utility functions for this are in

@@ -1203,12 +1203,6 @@ void CStudioRender::AddDecal( StudioDecalHandle_t hDecal, const StudioRenderCont
 	int nVertexCount = ComputeVertexAllocation( iMaxLOD, body, list.m_pHardwareData, buildInfo.m_pMeshVertices );
 	if ( nVertexCount <= 0 || nVertexCount > MAXSTUDIOVERTS * 16 )
 	{
-		static bool s_bComplainedAboutDecalVerts = false;
-		if ( !s_bComplainedAboutDecalVerts )
-		{
-			s_bComplainedAboutDecalVerts = true;
-			Warning( "StudioRender: refusing to decal %s with a corrupt vertex count (%d)\n", m_pStudioHdr->pszName(), nVertexCount );
-		}
 		free( buildInfo.m_pMeshVertices );
 		m_pStudioHdr = NULL;
 		m_pRC = NULL;
