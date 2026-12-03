@@ -638,13 +638,21 @@ void C_ClientRagdoll::Release( void )
 		pChild->Release();
 	}
 
-	if ( GetThinkHandle() != INVALID_THINK_HANDLE )
+	// Creation can fail before the client entity or partition handle is registered.
+	if ( GetClientHandle() != INVALID_CLIENTENTITY_HANDLE )
 	{
-		ClientThinkList()->RemoveThinkable( GetClientHandle() );
+		if ( GetThinkHandle() != INVALID_THINK_HANDLE )
+		{
+			ClientThinkList()->RemoveThinkable( GetClientHandle() );
+		}
+		ClientEntityList().RemoveEntity( GetClientHandle() );
 	}
-	ClientEntityList().RemoveEntity( GetClientHandle() );
 
-	partition->Remove( PARTITION_CLIENT_SOLID_EDICTS | PARTITION_CLIENT_RESPONSIVE_EDICTS | PARTITION_CLIENT_NON_STATIC_EDICTS, CollisionProp()->GetPartitionHandle() );
+	const SpatialPartitionHandle_t hPartition = CollisionProp()->GetPartitionHandle();
+	if ( hPartition != PARTITION_INVALID_HANDLE )
+	{
+		partition->Remove( PARTITION_CLIENT_SOLID_EDICTS | PARTITION_CLIENT_RESPONSIVE_EDICTS | PARTITION_CLIENT_NON_STATIC_EDICTS, hPartition );
+	}
 	RemoveFromLeafSystem();
 
 	BaseClass::Release();
@@ -5054,6 +5062,10 @@ void C_BaseAnimating::GetRagdollInitBoneArrays( matrix3x4_t *pDeltaBones0, matri
 
 C_BaseAnimating *C_BaseAnimating::CreateRagdollCopy()
 {
+	const model_t *model = GetModel();
+	if ( !model )
+		return NULL;
+
 	//Adrian: We now create a separate entity that becomes this entity's ragdoll.
 	//That way the server side version of this entity can go away. 
 	//Plus we can hook save/restore code to these ragdolls so they don't fall on restore anymore.
@@ -5063,7 +5075,6 @@ C_BaseAnimating *C_BaseAnimating::CreateRagdollCopy()
 
 	TermRopes();
 
-	const model_t *model = GetModel();
 	const char *pModelName = modelinfo->GetModelName( model );
 
 	if ( pRagdoll->InitializeAsClientEntity( pModelName, RENDER_GROUP_OPAQUE_ENTITY ) == false )
