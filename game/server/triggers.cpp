@@ -2335,6 +2335,300 @@ void CTriggerPush::Touch( CBaseEntity *pOther )
 }
 
 
+#ifdef HL2SB
+class CTriggerCatapult : public CBaseTrigger
+{
+public:
+	DECLARE_CLASS( CTriggerCatapult, CBaseTrigger );
+	DECLARE_DATADESC();
+
+	CTriggerCatapult();
+	void Spawn() override;
+	void Activate() override;
+	void Touch( CBaseEntity *pOther ) override;
+	void EndTouch( CBaseEntity *pOther ) override;
+
+private:
+	void InputSetPlayerSpeed( inputdata_t &input ) { m_flPlayerSpeed = input.value.Float(); }
+	void InputSetPhysicsSpeed( inputdata_t &input ) { m_flPhysicsSpeed = input.value.Float(); }
+	void InputSetExactVelocityChoice( inputdata_t &input ) { m_iExactVelocityChoice = input.value.Int(); }
+	void InputSetLaunchTarget( inputdata_t &input );
+	void RetryLaunchThink();
+	void QueueLaunchRetry( CBaseEntity *pOther );
+	Vector TargetVelocity( CBaseEntity *pOther, CBaseEntity *pTarget, const Vector &currentVelocity, float speed );
+
+	float m_flPlayerSpeed;
+	float m_flPhysicsSpeed;
+	Vector m_vecLaunchAngles;
+	string_t m_iszLaunchTarget;
+	EHANDLE m_hLaunchTarget;
+	bool m_bUseThresholdCheck;
+	bool m_bUseExactVelocity;
+	int m_iExactVelocityChoice;
+	float m_flLowerThreshold;
+	float m_flUpperThreshold;
+	float m_flEntryAngleTolerance;
+	bool m_bOnlyVelocityCheck;
+	bool m_bApplyAngularImpulse;
+	float m_flRefireTime[MAX_PLAYERS + 1]; // Slot zero is shared by physics objects.
+	CUtlVector<EHANDLE> m_hPendingLaunches;
+	COutputEvent m_OnCatapulted;
+};
+
+LINK_ENTITY_TO_CLASS( trigger_catapult, CTriggerCatapult );
+
+BEGIN_DATADESC( CTriggerCatapult )
+	DEFINE_KEYFIELD( m_flPlayerSpeed, FIELD_FLOAT, "playerSpeed" ),
+	DEFINE_KEYFIELD( m_flPhysicsSpeed, FIELD_FLOAT, "physicsSpeed" ),
+	DEFINE_KEYFIELD( m_vecLaunchAngles, FIELD_VECTOR, "launchDirection" ),
+	DEFINE_KEYFIELD( m_iszLaunchTarget, FIELD_STRING, "launchTarget" ),
+	DEFINE_FIELD( m_hLaunchTarget, FIELD_EHANDLE ),
+	DEFINE_KEYFIELD( m_bUseThresholdCheck, FIELD_BOOLEAN, "useThresholdCheck" ),
+	DEFINE_KEYFIELD( m_bUseExactVelocity, FIELD_BOOLEAN, "useExactVelocity" ),
+	DEFINE_KEYFIELD( m_iExactVelocityChoice, FIELD_INTEGER, "exactVelocityChoiceType" ),
+	DEFINE_KEYFIELD( m_flLowerThreshold, FIELD_FLOAT, "lowerThreshold" ),
+	DEFINE_KEYFIELD( m_flUpperThreshold, FIELD_FLOAT, "upperThreshold" ),
+	DEFINE_KEYFIELD( m_flEntryAngleTolerance, FIELD_FLOAT, "entryAngleTolerance" ),
+	DEFINE_KEYFIELD( m_bOnlyVelocityCheck, FIELD_BOOLEAN, "onlyVelocityCheck" ),
+	DEFINE_KEYFIELD( m_bApplyAngularImpulse, FIELD_BOOLEAN, "applyAngularImpulse" ),
+	DEFINE_AUTO_ARRAY( m_flRefireTime, FIELD_TIME ),
+	DEFINE_UTLVECTOR( m_hPendingLaunches, FIELD_EHANDLE ),
+	DEFINE_THINKFUNC( RetryLaunchThink ),
+	DEFINE_INPUTFUNC( FIELD_FLOAT, "SetPlayerSpeed", InputSetPlayerSpeed ),
+	DEFINE_INPUTFUNC( FIELD_FLOAT, "SetPhysicsSpeed", InputSetPhysicsSpeed ),
+	DEFINE_INPUTFUNC( FIELD_INTEGER, "SetExactVelocityChoiceType", InputSetExactVelocityChoice ),
+	DEFINE_INPUTFUNC( FIELD_STRING, "SetLaunchTarget", InputSetLaunchTarget ),
+	DEFINE_OUTPUT( m_OnCatapulted, "OnCatapulted" ),
+END_DATADESC()
+
+CTriggerCatapult::CTriggerCatapult()
+	: m_flPlayerSpeed( 450.0f ), m_flPhysicsSpeed( 450.0f ), m_vecLaunchAngles( 0, 0, 0 ),
+	  m_iszLaunchTarget( NULL_STRING ), m_bUseThresholdCheck( false ), m_bUseExactVelocity( false ),
+	  m_iExactVelocityChoice( 0 ), m_flLowerThreshold( 0.15f ), m_flUpperThreshold( 0.30f ),
+	  m_flEntryAngleTolerance( 0.0f ), m_bOnlyVelocityCheck( false ), m_bApplyAngularImpulse( true )
+{
+	Q_memset( m_flRefireTime, 0, sizeof( m_flRefireTime ) );
+}
+
+void CTriggerCatapult::Spawn()
+{
+	BaseClass::Spawn();
+	InitTrigger();
+	m_flLowerThreshold = clamp( m_flLowerThreshold, 0.0f, 1.0f );
+	m_flUpperThreshold = clamp( m_flUpperThreshold, 0.0f, 1.0f );
+}
+
+void CTriggerCatapult::Activate()
+{
+	BaseClass::Activate();
+	m_hLaunchTarget = gEntList.FindEntityByName( NULL, m_iszLaunchTarget );
+}
+
+void CTriggerCatapult::InputSetLaunchTarget( inputdata_t &input )
+{
+	m_iszLaunchTarget = input.value.StringID();
+	m_hLaunchTarget = gEntList.FindEntityByName( NULL, m_iszLaunchTarget );
+}
+
+void CTriggerCatapult::QueueLaunchRetry( CBaseEntity *pOther )
+{
+	const EHANDLE hOther( pOther );
+	if ( m_hPendingLaunches.Find( hOther ) != m_hPendingLaunches.InvalidIndex() )
+		return;
+	m_hPendingLaunches.AddToTail( hOther );
+
+	SetThink( &CTriggerCatapult::RetryLaunchThink );
+	SetNextThink( gpGlobals->curtime + 0.05f );
+}
+
+void CTriggerCatapult::RetryLaunchThink()
+{
+	FOR_EACH_VEC_BACK( m_hPendingLaunches, i )
+	{
+		CBaseEntity *pOther = m_hPendingLaunches[i];
+		if ( !pOther || !IsTouching( pOther ) )
+		{
+			m_hPendingLaunches.FastRemove( i );
+			continue;
+		}
+
+		IPhysicsObject *pPhysics = pOther->VPhysicsGetObject();
+		if ( pPhysics && ( pPhysics->GetGameFlags() & FVPHYSICS_PLAYER_HELD ) )
+			continue;
+		if ( !pOther->IsPlayer() )
+			m_hPendingLaunches.FastRemove( i );
+		Touch( pOther );
+	}
+	if ( m_hPendingLaunches.Count() )
+		SetNextThink( gpGlobals->curtime + 0.05f );
+	else
+		SetThink( NULL );
+}
+
+void CTriggerCatapult::EndTouch( CBaseEntity *pOther )
+{
+	m_hPendingLaunches.FindAndRemove( EHANDLE( pOther ) );
+	BaseClass::EndTouch( pOther );
+}
+
+Vector CTriggerCatapult::TargetVelocity( CBaseEntity *pOther, CBaseEntity *pTarget, const Vector &currentVelocity, float speed )
+{
+	Vector displacement = pTarget->GetAbsOrigin() - pOther->GetAbsOrigin();
+	if ( pOther->IsPlayer() )
+		displacement.z -= 32.0f;
+
+	const float gravity = GetCurrentGravity();
+	const float distance = displacement.Length();
+	if ( !IsFinite( distance ) || distance <= 0.0f || !IsFinite( speed ) || speed <= 0.0f )
+		return vec3_origin;
+
+	const float travelTime = distance / speed;
+	if ( travelTime <= 0.0f || !IsFinite( travelTime ) )
+		return vec3_origin;
+	Vector approximate = displacement / travelTime;
+	approximate.z += 0.5f * gravity * travelTime;
+	if ( !m_bUseExactVelocity || gravity <= 0.0f )
+		return approximate;
+
+	// Solve for the two launch pitches at the requested speed. When the
+	// target is unreachable at that speed, use the travel-time solution.
+	Vector horizontal( displacement.x, displacement.y, 0.0f );
+	const float horizontalDistance = VectorNormalize( horizontal );
+	const float speedSquared = speed * speed;
+	const float gravityDistance = gravity * horizontalDistance;
+	const float discriminant = speedSquared * speedSquared -
+		gravity * ( gravityDistance * horizontalDistance + 2.0f * displacement.z * speedSquared );
+	if ( horizontalDistance <= 0.0f || discriminant <= 0.0f || !IsFinite( discriminant ) )
+		return approximate;
+
+	const float root = sqrtf( discriminant );
+	const float highPitch = atan2f( speedSquared + root, gravityDistance );
+	const float lowPitch = atan2f( speedSquared - root, gravityDistance );
+	Vector highVelocity = horizontal * ( speed * cosf( highPitch ) );
+	Vector lowVelocity = horizontal * ( speed * cosf( lowPitch ) );
+	highVelocity.z = speed * sinf( highPitch );
+	lowVelocity.z = speed * sinf( lowPitch );
+
+	if ( m_iExactVelocityChoice == 1 || ( m_iExactVelocityChoice != 2 &&
+		DotProduct( currentVelocity, highVelocity ) > DotProduct( currentVelocity, lowVelocity ) ) )
+		return highVelocity;
+	return lowVelocity;
+}
+
+void CTriggerCatapult::Touch( CBaseEntity *pOther )
+{
+	if ( !pOther || m_bDisabled || !PassesTriggerFilters( pOther ) )
+		return;
+
+	const bool bPlayer = pOther->IsPlayer();
+	const int slot = bPlayer ? pOther->entindex() : 0;
+	if ( slot < 0 || slot >= ARRAYSIZE( m_flRefireTime ) || m_flRefireTime[slot] > gpGlobals->curtime )
+		return;
+
+	IPhysicsObject *pPhysics = pOther->VPhysicsGetObject();
+	const bool bHeld = pPhysics && ( pPhysics->GetGameFlags() & FVPHYSICS_PLAYER_HELD );
+	if ( bPlayer || bHeld )
+		QueueLaunchRetry( pOther );
+	if ( bHeld )
+		return;
+
+	Vector currentVelocity = pOther->GetAbsVelocity();
+	if ( !bPlayer && pPhysics )
+		pPhysics->GetVelocity( &currentVelocity, NULL );
+
+	const float speed = bPlayer ? m_flPlayerSpeed : m_flPhysicsSpeed;
+	CBaseEntity *pTarget = m_hLaunchTarget;
+	Vector direction( 0, 0, 0 );
+	Vector launchVelocity;
+	if ( pTarget )
+	{
+		launchVelocity = TargetVelocity( pOther, pTarget, currentVelocity, speed );
+	}
+	else
+	{
+		if ( !m_vecLaunchAngles.IsValid() || !IsFinite( speed ) )
+			return;
+		AngleVectors( QAngle( m_vecLaunchAngles.x, m_vecLaunchAngles.y, m_vecLaunchAngles.z ), &direction );
+		launchVelocity = direction * speed;
+	}
+	if ( !launchVelocity.IsValid() )
+		return;
+
+	if ( m_bUseThresholdCheck )
+	{
+		if ( pTarget )
+		{
+			Vector targetDirection = pTarget->WorldSpaceCenter() - pOther->WorldSpaceCenter();
+			VectorNormalize( targetDirection );
+			Vector entryDirection = currentVelocity;
+			const float entrySpeed = VectorNormalize( entryDirection );
+			const float launchSpeed = launchVelocity.Length();
+			const float lower = launchSpeed * ( 1.0f - m_flLowerThreshold );
+			const float upper = launchSpeed * ( 1.0f + m_flUpperThreshold );
+			if ( DotProduct( targetDirection, entryDirection ) < m_flEntryAngleTolerance ||
+				entrySpeed <= lower || entrySpeed >= upper )
+			{
+				m_flRefireTime[slot] = gpGlobals->curtime + 0.5f;
+				return;
+			}
+		}
+		else
+		{
+			const float entrySpeed = DotProduct( direction, currentVelocity );
+			const float lower = m_flPlayerSpeed * ( 1.0f - m_flLowerThreshold );
+			const float upper = m_flPlayerSpeed * ( 1.0f + m_flUpperThreshold );
+			if ( entrySpeed < lower || entrySpeed > upper )
+				return;
+		}
+	}
+
+	// GMod always launches at an explicit target when the threshold is off.
+	if ( !m_bOnlyVelocityCheck || ( pTarget && !m_bUseThresholdCheck ) )
+	{
+		if ( bPlayer )
+		{
+			if ( pOther->GetFlags() & FL_ONGROUND )
+			{
+				pOther->SetGroundEntity( NULL );
+				pOther->SetGroundChangeTime( gpGlobals->curtime + 0.5f );
+			}
+			if ( pTarget )
+			{
+				pOther->Teleport( NULL, NULL, &launchVelocity );
+			}
+			else
+			{
+				if ( fabsf( launchVelocity.x ) <= 0.001f && fabsf( launchVelocity.y ) <= 0.001f )
+					launchVelocity.z = speed * 1.5f;
+				pOther->SetAbsVelocity( launchVelocity );
+			}
+		}
+		else if ( pPhysics && pOther->GetMoveType() == MOVETYPE_VPHYSICS )
+		{
+			const float spin = pTarget ? ( m_bApplyAngularImpulse ? 150.0f : 0.0f ) : 50.0f;
+			AngularImpulse angularVelocity( 0, 0, 0 );
+			if ( spin > 0.0f )
+			{
+				for ( int axis = 0; axis < 3; ++axis )
+					angularVelocity[axis] = RandomFloat( -spin, spin );
+			}
+			if ( !pTarget )
+			{
+				// A direction-only prop launch uses physicsSpeed for vertical velocity.
+				launchVelocity.z = speed;
+				float damping = 0.0f;
+				pPhysics->SetDragCoefficient( &damping, &damping );
+				pPhysics->SetDamping( &damping, &damping );
+			}
+			pPhysics->SetVelocity( &launchVelocity, &angularVelocity );
+		}
+	}
+
+	m_flRefireTime[slot] = gpGlobals->curtime + 0.5f;
+	m_OnCatapulted.FireOutput( pOther, this );
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Teleport trigger
 //-----------------------------------------------------------------------------
