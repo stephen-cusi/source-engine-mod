@@ -334,23 +334,20 @@ LUA_BINDING_BEGIN( CNewParticleEffectReg, StopEmission, "method", "Stops emissio
 }
 LUA_BINDING_END()
 
-// StopEmissionAndDestroyImmediately( infiniteOnly, removeAllParticles, wakeOnStop )
+// StopEmissionAndDestroyImmediately()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, StopEmissionAndDestroyImmediately, "method", "Stops the particle effect and destroys it immediately.", "client" )
 {
 	LuaNewParticleUD *pUD = LuaNewParticle_checkudata( L, 1 );
 	CNewParticleEffect *pEffect = pUD->m_pEffect();
 	if ( pEffect == NULL )
-		luaL_error( L, "Tried to use a NULL CNewParticleEffect!" );
-	bool bInfiniteOnly = luaL_optboolean( L, 2, 0 ) ? true : false;
-	bool bRemoveAll = luaL_optboolean( L, 3, 0 ) ? true : false;
-	bool bWakeOnStop = luaL_optboolean( L, 4, 0 ) ? true : false;
-	pEffect->StopEmission( bInfiniteOnly, bRemoveAll, bWakeOnStop );
-	pEffect->SetRemoveFlag();
-	// Hand the destroy request to the entity-side property as well -- it holds
-	// its own reference, and while it does, the manager will not reap the
-	// effect no matter what this wrapper does.
-	if ( pEffect->GetOwner() != NULL && pEffect->GetOwner()->ParticleProp() != NULL )
-		pEffect->GetOwner()->ParticleProp()->StopEmissionAndDestroyImmediately( pEffect );
+		return luaL_error( L, "Tried to use a NULL CNewParticleEffect!" );
+	if ( !pEffect->IsValid() )
+		return 0;
+	CBaseEntity *pOwner = pEffect->GetOwner();
+	if ( pOwner && pOwner->ParticleProp() )
+		pOwner->ParticleProp()->StopEmissionAndDestroyImmediately( pEffect );
+	else
+		pEffect->StopEmission( false, true );
 	return 0;
 }
 LUA_BINDING_END()
@@ -411,26 +408,21 @@ LUA_BINDING_BEGIN( CNewParticleEffectReg, Restart, "method", "Restarts the parti
 }
 LUA_BINDING_END()
 
-// SetIsViewModelEffect / IsViewModelEffect -- this engine marks viewmodel
-// effects on the particle system *definition* (CParticleSystemDefinition), not
-// per instance; answer/no-op here so addons calling them do not die on nil,
-// with a one-shot warning the first time it actually gets used.
-LUA_BINDING_BEGIN( CNewParticleEffectReg, SetIsViewModelEffect, "method", "HL2SB: stored but not rendered as a viewmodel effect -- this engine tracks viewmodel particle systems per definition, not per instance.", "client" )
+LUA_BINDING_BEGIN( CNewParticleEffectReg, SetIsViewModelEffect, "method", "Sets whether the particle effect uses viewmodel attachment positioning.", "client" )
 {
-	static bool s_bWarned = false;
-	if ( !s_bWarned )
-	{
-		s_bWarned = true;
-		Warning( "[HL2SB] CNewParticleEffect:SetIsViewModelEffect has no per-instance support in this engine; the flag is ignored.\n" );
-	}
+	CNewParticleEffect *pEffect = LuaNewParticle_getalive( L, 1 );
+	if ( pEffect && pEffect->IsValid() )
+		pEffect->SetIsViewModelEffect( lua_toboolean( L, 2 ) != 0 );
 	return 0;
 }
 LUA_BINDING_END()
 
-LUA_BINDING_BEGIN( CNewParticleEffectReg, IsViewModelEffect, "method", "HL2SB: always false -- this engine tracks viewmodel particle systems per definition, not per instance.", "client" )
+LUA_BINDING_BEGIN( CNewParticleEffectReg, IsViewModelEffect, "method", "Returns whether the particle effect uses viewmodel attachment positioning.", "client" )
 {
-	LuaNewParticle_checkudata( L, 1 );
-	lua_pushboolean( L, 0 );
+	CNewParticleEffect *pEffect = LuaNewParticle_getalive( L, 1 );
+	if ( !pEffect || !pEffect->IsValid() )
+		return 0;
+	lua_pushboolean( L, pEffect->IsViewModelEffect() );
 	return 1;
 }
 LUA_BINDING_END()

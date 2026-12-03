@@ -50,5 +50,6 @@ public:
 };
 
 extern IViewEffects *vieweffects;
+void ViewEffects_ScreenFade( const color32 &color, float duration, float holdTime, int flags );
 
 #endif // IVIEWEFFECTS_H

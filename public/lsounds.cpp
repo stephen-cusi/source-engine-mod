@@ -38,6 +38,8 @@
 #else
 #include "recipientfilter.h"
 #include "lrecipientfilter.h"
+#include "lbaseentity_shared.h"
+#include "soundent.h"
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -74,6 +76,19 @@ static bool HL2SB_SoundRange( lua_State *L, int index, float &first, float &last
 }
 
 LUA_REGISTRATION_INIT( Sounds )
+
+#ifndef CLIENT_DLL
+LUA_BINDING_BEGIN( Sounds, EmitHint, "library", "Emits an AI sound hint." )
+{
+    const int hint = luaL_checkint(L, 1);
+    const Vector &position = luaL_checkvector(L, 2);
+    const int volume = luaL_checkint(L, 3);
+    const float duration = luaL_checknumber(L, 4);
+    CSoundEnt::InsertSound(hint, position, volume, duration, lua_toentity(L, 5));
+    return 0;
+}
+LUA_BINDING_END()
+#endif
 
 LUA_BINDING_BEGIN( Sounds, Add, "library", "Creates a sound script." )
 {

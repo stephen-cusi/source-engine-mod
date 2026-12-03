@@ -80,6 +80,89 @@ static int debugoverlay_Axis( lua_State *L )
   return 0;
 }
 
+static bool DebugOverlayEnabled()
+{
+  static ConVarRef developer("developer");
+  return developer.IsValid() && developer.GetBool();
+}
+
+static int debugoverlay_Box(lua_State *L)
+{
+  if (!DebugOverlayEnabled())
+    return 0;
+  const Vector &origin = luaL_checkvector(L, 1);
+  const Vector &mins = luaL_checkvector(L, 2);
+  const Vector &maxs = luaL_checkvector(L, 3);
+  const float duration = luaL_optnumber(L, 4, 1);
+  const Color color = luaL_optcolor(L, 5, Color(255, 255, 255, 255));
+  NDebugOverlay::Box(origin, mins, maxs, color.r(), color.g(), color.b(), color.a(), duration);
+  return 0;
+}
+
+static int debugoverlay_Cross(lua_State *L)
+{
+  if (!DebugOverlayEnabled())
+    return 0;
+  const Vector &position = luaL_checkvector(L, 1);
+  const float size = luaL_checknumber(L, 2);
+  const float duration = luaL_optnumber(L, 3, 1);
+  const Color color = luaL_optcolor(L, 4, Color(255, 255, 255, 255));
+  const bool ignoreZ = luaL_optboolean(L, 5, false);
+  NDebugOverlay::Cross3D(position, size, color.r(), color.g(), color.b(), ignoreZ, duration);
+  return 0;
+}
+
+static int debugoverlay_Line(lua_State *L)
+{
+  if (!DebugOverlayEnabled())
+    return 0;
+  const Vector &start = luaL_checkvector(L, 1);
+  const Vector &end = luaL_checkvector(L, 2);
+  const float duration = luaL_optnumber(L, 3, 1);
+  const Color color = luaL_optcolor(L, 4, Color(255, 255, 255, 255));
+  const bool ignoreZ = luaL_optboolean(L, 5, false);
+  NDebugOverlay::Line(start, end, color.r(), color.g(), color.b(), ignoreZ, duration);
+  return 0;
+}
+
+static int debugoverlay_Text(lua_State *L)
+{
+  if (!DebugOverlayEnabled())
+    return 0;
+  const Vector &origin = luaL_checkvector(L, 1);
+  const char *text = luaL_checkstring(L, 2);
+  const float duration = luaL_optnumber(L, 3, 1);
+  const bool viewCheck = luaL_optboolean(L, 4, false);
+  NDebugOverlay::Text(origin, text, viewCheck, duration);
+  return 0;
+}
+
+static int debugoverlay_EntityTextAtPosition(lua_State *L)
+{
+  if (!DebugOverlayEnabled())
+    return 0;
+  const Vector &origin = luaL_checkvector(L, 1);
+  const int line = luaL_checkint(L, 2);
+  const char *text = luaL_checkstring(L, 3);
+  const float duration = luaL_optnumber(L, 4, 1);
+  const Color color = luaL_optcolor(L, 5, Color(255, 255, 255, 255));
+  NDebugOverlay::EntityTextAtPosition(origin, line, text, duration, color.r(), color.g(), color.b(), color.a());
+  return 0;
+}
+
+static int debugoverlay_ScreenText(lua_State *L)
+{
+  if (!DebugOverlayEnabled())
+    return 0;
+  const float x = luaL_checknumber(L, 1);
+  const float y = luaL_checknumber(L, 2);
+  const char *text = luaL_checkstring(L, 3);
+  const float duration = luaL_optnumber(L, 4, 1);
+  const Color color = luaL_optcolor(L, 5, Color(255, 255, 255, 255));
+  NDebugOverlay::ScreenText(x, y, text, color.r(), color.g(), color.b(), color.a(), duration);
+  return 0;
+}
+
 static int debugoverlay_ClearAllOverlays (lua_State *L) {
   debugoverlay->ClearAllOverlays();
   return 0;
@@ -106,6 +189,12 @@ static const luaL_Reg debugoverlaylib[] = {
   {"AddSweptBoxOverlay",   debugoverlay_AddSweptBoxOverlay},
   {"AddTriangleOverlay",   debugoverlay_AddTriangleOverlay},
   {"Axis", debugoverlay_Axis},
+  {"Box", debugoverlay_Box},
+  {"Cross", debugoverlay_Cross},
+  {"Line", debugoverlay_Line},
+  {"Text", debugoverlay_Text},
+  {"EntityTextAtPosition", debugoverlay_EntityTextAtPosition},
+  {"ScreenText", debugoverlay_ScreenText},
   {"ClearAllOverlays",   debugoverlay_ClearAllOverlays},
   {"ClearDeadOverlays",   debugoverlay_ClearDeadOverlays},
   {"ScreenPosition",   debugoverlay_ScreenPosition},

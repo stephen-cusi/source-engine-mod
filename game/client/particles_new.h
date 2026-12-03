@@ -58,6 +58,8 @@ public:
 	void SetDontRemove( bool bSet );
 	void SetDrawn( bool bDrawn );
 	void SetShouldDraw( bool bShouldDraw ) { m_bShouldDraw = bShouldDraw; }
+	void SetIsViewModelEffect( bool bViewModelEffect ) { m_bViewModelEffect = bViewModelEffect; }
+	bool IsViewModelEffect() const { return m_bViewModelEffect; }
 	void SetFirstFrameFlag( bool bFirst );
 	void SetNeedsBBoxUpdate( bool bNeedsUpdate );
 	void SetAutoUpdateBBox( bool bNeedsUpdate );
@@ -145,6 +147,7 @@ protected:
 	bool		m_bAllocated : 1;
 	bool		m_bSimulate : 1;
 	bool		m_bShouldPerformCullCheck : 1;
+	bool		m_bViewModelEffect : 1;
 
 	int			m_nToolParticleEffectId;
 	Vector		m_vSortOrigin;

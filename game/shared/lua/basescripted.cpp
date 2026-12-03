@@ -746,11 +746,8 @@ int CBaseScripted::DrawModel( int flags )
 		if ( drawStack[i].entity != this )
 			continue;
 
-		// A scripted Draw may request its model without re-entering Draw.
-		const model_t *pModel = GetModel();
-		if ( pModel == NULL || modelinfo->GetModelType( pModel ) != mod_studio )
-			return 0;
-		return InternalDrawModel( flags | ( drawStack[i].flags & STUDIO_SHADOWDEPTHTEXTURE ) );
+		// A scripted Draw may request its model without re-entering the Lua hook.
+		return BaseClass::DrawModel( flags | ( drawStack[i].flags & STUDIO_SHADOWDEPTHTEXTURE ) );
 	}
 	DrawState drawState = { this, flags };
 	drawStack.AddToTail( drawState );

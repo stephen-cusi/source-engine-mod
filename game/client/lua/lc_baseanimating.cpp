@@ -232,40 +232,44 @@ static int CBaseAnimating_SetRenderClipPlane (lua_State *L) {
 }
 
 //-----------------------------------------------------------------------------
-// HL2SB GMod compat (2026-10-03): the RenderOverride Lua field.  Reference
-// behaviour: an entity whose Lua table carries a RenderOverride function draws
-// through that function INSTEAD of the engine path; the function receives the
-// entity and the studio draw flags (STUDIO_RENDER / shadow-depth / SSAO bits -
-// how reference addons gate their projected-shadow copies).  Scripted entities
-// and nextbots override DrawModel themselves and never reach the base version,
-// so a plain field check here cannot double-dispatch.  Entity:DrawModel (the
-// binding) uses InternalDrawModel directly and does not re-enter this.
+// The native render path skips nested RenderOverride callbacks while Lua
+// draws the model, and otherwise forwards the complete studio flags.
 //-----------------------------------------------------------------------------
 bool HL2SB_RunRenderOverride( C_BaseAnimating *pEntity, int nFlags )
 {
-	if ( L == NULL || pEntity == NULL )
-		return false;
-	if ( !lua_isrefvalid( L, pEntity->m_nTableReference ) )
+	static bool s_bInRenderOverride = false;
+	// These classes already dispatch RenderOverride in their own DrawModel.
+	if ( s_bInRenderOverride || L == NULL || !lua_isrefvalid( L, pEntity->m_nTableReference ) ||
+		 pEntity->IsNextBot() || dynamic_cast<C_BaseScripted *>( pEntity ) != NULL || !lua_checkstack( L, 8 ) )
 		return false;
 
+	const int nTop = lua_gettop( L );
 	lua_getref( L, pEntity->m_nTableReference );
 	if ( !lua_istable( L, -1 ) )
 	{
 		lua_pop( L, 1 );
 		return false;
 	}
-	lua_getfield( L, -1, "RenderOverride" );
-	lua_remove( L, -2 );
-	if ( !lua_isfunction( L, -1 ) )
+	s_bInRenderOverride = true;
+	// Direct fields are the common case. Protect lookup when the table inherits.
+	lua_pushliteral( L, "RenderOverride" );
+	lua_rawget( L, -2 );
+	if ( lua_isnil( L, -1 ) && lua_getmetatable( L, -2 ) )
 	{
-		lua_pop( L, 1 );
-		return false;
+		lua_pop( L, 2 );
+		luasrc_PushScriptField( L, -1, "RenderOverride" );
 	}
 
-	lua_pushanimating( L, pEntity );
-	lua_pushinteger( L, nFlags );
-	luasrc_pcall( L, 2, 0, 0 );
-	return true;
+	const bool bFoundOverride = lua_isfunction( L, -1 );
+	if ( bFoundOverride )
+	{
+		C_BaseEntity::PushLuaInstanceSafe( L, pEntity );
+		lua_pushinteger( L, nFlags );
+		luasrc_pcall_named( L, 2, 0, 0, "Entity", "RenderOverride" );
+	}
+	s_bInRenderOverride = false;
+	lua_settop( L, nTop );
+	return bFoundOverride;
 }
 
 /*
@@ -287,7 +291,11 @@ LUA_API lua_CBaseAnimating *lua_toanimating (lua_State *L, int idx) {
 */
 
 
+bool HL2SB_PushClientsideFlex( lua_State *L, CBaseEntity *pEntity );
+
 LUA_API void lua_pushanimating (lua_State *L, CBaseAnimating *pEntity) {
+  if (HL2SB_PushClientsideFlex(L, pEntity))
+    return;
   CBaseHandle *hEntity = (CBaseHandle *)lua_newuserdata(L, sizeof(CBaseHandle));
   hEntity->Set(pEntity);
   luaL_getmetatable(L, "CBaseAnimating");
@@ -394,128 +402,7 @@ static int CBaseAnimating_DrawClientHitboxes (lua_State *L) {
   return 0;
 }
 
-/*
-** HL2SB: the player-model colour, i.e. the piece the 3D preview needs.
-**
-** GMod draws a clientside model with the colour the entity's Lua GetPlayerColor
-** answers, which is exactly why GMod's player model selector writes
-**
-**     mdl.Entity.GetPlayerColor = function() return Vector( GetConVarString( "cl_playercolor" ) ) end
-**
-** (garrysmod/gamemodes/sandbox/gamemode/editor_player.lua, UpdateFromConvars).  In
-** this fork nothing ever asked the entity for it, so moving the Colors tab wrote
-** cl_playercolor and the preview model never changed.
-**
-** Only a Lua-provided GetPlayerColor is honoured: an entity without one is drawn
-** with whatever modulation the caller set (lua/vgui/DModelPanel.lua:Paint sets its
-** own Color), so nothing else changes behaviour.
-**
-** Returns true when a colour was applied; the caller must restore pflPrev (3 floats)
-** after the draw.
-*/
-static bool HL2SB_IsLuaVector (lua_State *L, int idx) {
-  if (!lua_isuserdata(L, idx))
-    return false;
-  if (lua_getmetatable(L, idx) == 0)
-    return false;
-  luaL_getmetatable(L, "Vector");
-  bool bVector = lua_rawequal(L, -1, -2) != 0;
-  lua_pop(L, 2);
-  return bVector;
-}
-
-static bool HL2SB_ApplyLuaPlayerColor (lua_State *L, int nEntity, float *pflPrev) {
-  lua_CBaseAnimating *pEntity = lua_toanimating(L, nEntity);
-
-  if (pEntity == NULL || !lua_isrefvalid(L, pEntity->m_nTableReference))
-    return false;
-
-  lua_getref(L, pEntity->m_nTableReference);
-  lua_getfield(L, -1, "GetPlayerColor");
-  lua_remove(L, -2);                       // leave only the field
-
-  if (!lua_isfunction(L, -1)) {
-    lua_pop(L, 1);
-    return false;
-  }
-
-  lua_pushvalue(L, nEntity);               // self
-
-  if (luasrc_pcall(L, 1, 1, 0) != 0) {     // error path leaves the nil placeholder (2026-10-04)
-    lua_pop(L, 1);
-    return false;
-  }
-
-  if (!HL2SB_IsLuaVector(L, -1)) {
-    lua_pop(L, 1);
-    return false;
-  }
-
-  const Vector &vecColor = luaL_checkvector(L, -1);
-  lua_pop(L, 1);
-
-  render->GetColorModulation(pflPrev);
-
-  float color[3] = { vecColor.x, vecColor.y, vecColor.z };
-  render->SetColorModulation(color);
-
-  return true;
-}
-
-static int CBaseAnimating_DrawModel (lua_State *L) {
-  // HL2SB GMod compat: wiki says `Entity:DrawModel( number flags = STUDIO_RENDER )`
-  // - the flags are OPTIONAL. npc_shaklin_scp096's client ENT:Draw() calls it as
-  // `self.Entity:DrawModel()`, and the old luaL_checkint(L, 2) turned that into
-  // "bad argument #2" on every frame.
-  lua_CBaseAnimating *pEntity = luaL_checkanimating(L, 1);
-
-  float flPrevColor[3] = { 1.0f, 1.0f, 1.0f };
-  bool bTinted = false;
-
-  /*
-  ** HL2SB: DISABLED (2026-09-17).  This read the entity's Lua GetPlayerColor and pushed
-  ** it through render->SetColorModulation(), i.e. through the ENGINE's per-draw
-  ** modulation - which writes $color2 on EVERY material of the model
-  ** (studiorender/r_studio.cpp) and therefore overrode the real mechanism.
-  **
-  ** The real one is the player-model VMTs' own proxy:
-  **
-  **     Proxies { PlayerColor { resultVar $color2 ... } }      // "pass the player color
-  **                                                           //  value to Gmod"
-  **
-  ** 42 materials in the GMod playermodel pack declare it, and the matching proxy
-  ** implementation lives in game/client/c_viewmodel_attachment.cpp.  Tinting by VMT
-  ** declaration is exactly GMod's behaviour ("what can be coloured, changes; what
-  ** cannot, does not"), so the whole-model modulation must NOT be applied on top.
-  */
-  if ( false )
-  {
-    bTinted = HL2SB_ApplyLuaPlayerColor(L, 1, flPrevColor);
-  }
-
-  int nResult = 0;
-
-  // Use the same scripted draw scope as the Entity metatable binding.
-  int nFlags = luaL_optint( L, 2, STUDIO_RENDER );
-  C_BaseCombatWeapon *pWeapon = dynamic_cast<C_BaseCombatWeapon *>( pEntity );
-  if ( pWeapon != NULL && pWeapon->IsScripted() )
-  {
-    // GMod Entity:DrawModel from a SWEP world-model callback draws the
-    // model directly. Calling the weapon virtual here would dispatch
-    // DrawWorldModel again and recurse through weapon_base.lua.
-    nResult = pEntity->InternalDrawModel( nFlags );
-  }
-  else if ( dynamic_cast<CBaseScripted *>( pEntity ) != NULL )
-    nResult = pEntity->DrawModel( nFlags );
-  else
-    nResult = pEntity->InternalDrawModel( nFlags );
-
-  if (bTinted)
-    render->SetColorModulation(flPrevColor);
-
-  lua_pushinteger(L, nResult);
-  return 1;
-}
+extern int HL2SB_LuaDrawEntityModel( lua_State *L );
 
 // HL2SB GMod compat: bone accessors the minecraft SWEP's world model needs
 // (the ClientsideModel world model is drawn from the player's hand bone
@@ -1340,24 +1227,12 @@ static int CBaseAnimating_GetPoseParameterRange (lua_State *L) {
   return 3;
 }
 
-static int CBaseAnimating_GetRenderAngles (lua_State *L) {
-  QAngle v = luaL_checkanimating(L, 1)->GetRenderAngles();
-  lua_pushangle(L, v);
-  return 1;
-}
-
 static int CBaseAnimating_GetRenderBounds (lua_State *L) {
   Vector theMins, theMaxs;
   luaL_checkanimating(L, 1)->GetRenderBounds(theMins, theMaxs);
   lua_pushvector(L, theMins);
   lua_pushvector(L, theMaxs);
   return 2;
-}
-
-static int CBaseAnimating_GetRenderOrigin (lua_State *L) {
-  Vector v = luaL_checkanimating(L, 1)->GetRenderOrigin();
-  lua_pushvector(L, v);
-  return 1;
 }
 
 static int CBaseAnimating_GetSequence (lua_State *L) {
@@ -2202,7 +2077,7 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"DispatchMuzzleEffect", CBaseAnimating_DispatchMuzzleEffect},
   {"DoMuzzleFlash", CBaseAnimating_DoMuzzleFlash},
   {"DrawClientHitboxes", CBaseAnimating_DrawClientHitboxes},
-  {"DrawModel", CBaseAnimating_DrawModel},
+  {"DrawModel", HL2SB_LuaDrawEntityModel},
   // HL2SB GMod compat: bone accessors (minecraft SWEP world model).
   {"GetBoneCount", CBaseAnimating_GetBoneCount},
   {"GetBoneMatrix", CBaseAnimating_GetBoneMatrix},
@@ -2267,9 +2142,7 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"GetPlaybackRate", CBaseAnimating_GetPlaybackRate},
   {"GetPoseParameter", CBaseAnimating_GetPoseParameter},
   {"GetPoseParameterRange", CBaseAnimating_GetPoseParameterRange},
-  {"GetRenderAngles", CBaseAnimating_GetRenderAngles},
   {"GetRenderBounds", CBaseAnimating_GetRenderBounds},
-  {"GetRenderOrigin", CBaseAnimating_GetRenderOrigin},
   {"GetSequence", CBaseAnimating_GetSequence},
   {"GetSequenceCount", CBaseAnimating_GetSequenceCount},
   {"GetSequenceActivity", CBaseAnimating_GetSequenceActivity},

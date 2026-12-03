@@ -40,6 +40,9 @@ public:
 	int ActivityListCount( void );
 
 	void			Precache( void );
+#ifndef CLIENT_DLL
+	void			Spawn() override;
+#endif
 	void			InitScriptedWeapon( void );
 	void SetNativeHoldType( const char *name );
 	const char *GetNativeHoldType() const;
@@ -254,6 +257,7 @@ public:
 private:
 	
 	CHL2MPScriptedWeapon( const CHL2MPScriptedWeapon & );
+	void RefreshScriptedAmmoInfo();
 
 	CNetworkString( m_iScriptedClassname, MAX_WEAPON_STRING );
 	CNetworkString( m_szHoldType, 80 );

@@ -65,6 +65,7 @@ static ConVar cl_drawownshadow("cl_drawownshadow", "0", FCVAR_ARCHIVE, "Render t
 // (HULL_* / SCHED_*) that GMod publishes and scripted SNPCs (npc_scp173) use.
 #include "ai_default.h"			// SCHED_* enum
 #include "ai_hull.h"			// Hull_t (HULL_*)
+#include "soundent.h"
 #include "util.h"				// HL2SB_NWResyncClient: UTIL_EntityByIndex
 // HL2SB (mc_swep audit B2): resource.AddFile queues client downloads by
 // writing into the engine's "downloadables" string table.  Relative includes
@@ -5371,6 +5372,9 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
 //-----------------------------------------------------------------------------
 LUALIB_API int luaopen_ServerAIEnums( lua_State *L )
 {
+  lua_pushinteger( L, SOUND_DANGER );
+  lua_setglobal( L, "SOUND_DANGER" );
+
   LUA_SET_ENUM_LIB_BEGIN( L, "HULL" );
   lua_pushenum( L, HULL_HUMAN, "HUMAN" );
   lua_pushenum( L, HULL_SMALL_CENTERED, "SMALL_CENTERED" );

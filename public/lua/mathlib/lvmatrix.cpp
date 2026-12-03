@@ -217,6 +217,19 @@ static int VMatrix_Scale (lua_State *L) {
   return 0;
 }
 
+static int VMatrix_SetScale (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  const Vector &scale = luaL_checkvector(L, 2);
+
+  Vector forward, left, up;
+  matrix.GetBasisVectors(forward, left, up);
+  VectorNormalize(forward);
+  VectorNormalize(left);
+  VectorNormalize(up);
+  matrix.SetBasisVectors(forward * scale.x, left * scale.y, up * scale.z);
+  return 0;
+}
+
 static int VMatrix_Set3x4 (lua_State *L) {
   luaL_checkvmatrix(L, 1).Set3x4(luaL_checkmatrix(L, 2));
   return 0;
@@ -409,6 +422,7 @@ static const luaL_Reg VMatrixmeta[] = {
   {"PreTranslate", VMatrix_PreTranslate},
   {"Rotate", VMatrix_Rotate},
   {"Scale", VMatrix_Scale},
+  {"SetScale", VMatrix_SetScale},
   {"Set3x4", VMatrix_Set3x4},
   {"SetBasisVectors", VMatrix_SetBasisVectors},
   {"SetForward", VMatrix_SetForward},

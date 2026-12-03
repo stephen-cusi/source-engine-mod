@@ -521,18 +521,8 @@ static int CBaseCombatWeapon_GetSubType (lua_State *L) {
   return 1;
 }
 
-static int CBaseCombatWeapon_GetViewModel (lua_State *L) {
-  lua_pushstring(L, luaL_checkweapon(L, 1)->GetViewModel(luaL_optint(L, 2, 0)));
-  return 1;
-}
-
 static int CBaseCombatWeapon_GetViewModelSequenceDuration (lua_State *L) {
   lua_pushnumber(L, luaL_checkweapon(L, 1)->GetViewModelSequenceDuration());
-  return 1;
-}
-
-static int CBaseCombatWeapon_GetWeaponFlags (lua_State *L) {
-  lua_pushinteger(L, luaL_checkweapon(L, 1)->GetWeaponFlags());
   return 1;
 }
 
@@ -875,11 +865,6 @@ static int CBaseCombatWeapon_SetSecondaryAmmoCount (lua_State *L) {
 
 static int CBaseCombatWeapon_SetSubType (lua_State *L) {
   luaL_checkweapon(L, 1)->SetSubType(luaL_checkint(L, 2));
-  return 0;
-}
-
-static int CBaseCombatWeapon_SetViewModel (lua_State *L) {
-  luaL_checkweapon(L, 1)->SetViewModel();
   return 0;
 }
 
@@ -1301,9 +1286,7 @@ static const luaL_Reg CBaseCombatWeaponmeta[] = {
   {"GetWeaponViewModel", CBaseCombatWeapon_GetWeaponViewModel},
   {"GetWeaponWorldModel", CBaseCombatWeapon_GetWeaponWorldModel},
   {"GetSubType", CBaseCombatWeapon_GetSubType},
-  {"GetViewModel", CBaseCombatWeapon_GetViewModel},
   {"GetViewModelSequenceDuration", CBaseCombatWeapon_GetViewModelSequenceDuration},
-  {"GetWeaponFlags", CBaseCombatWeapon_GetWeaponFlags},
   {"GetWeaponIdleTime", CBaseCombatWeapon_GetWeaponIdleTime},
   {"GetWeight", CBaseCombatWeapon_GetWeight},
   {"GetWorldModel", CBaseCombatWeapon_GetWorldModel},
@@ -1350,7 +1333,6 @@ static const luaL_Reg CBaseCombatWeaponmeta[] = {
   {"SetPrimaryAmmoCount", CBaseCombatWeapon_SetPrimaryAmmoCount},
   {"SetSecondaryAmmoCount", CBaseCombatWeapon_SetSecondaryAmmoCount},
   {"SetSubType", CBaseCombatWeapon_SetSubType},
-  {"SetViewModel", CBaseCombatWeapon_SetViewModel},
   {"SetViewModelIndex", CBaseCombatWeapon_SetViewModelIndex},
   {"SetWeaponIdleTime", CBaseCombatWeapon_SetWeaponIdleTime},
   {"SetWeaponVisible", CBaseCombatWeapon_SetWeaponVisible},

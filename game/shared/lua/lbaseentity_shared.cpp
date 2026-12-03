@@ -108,11 +108,39 @@ LUA_API lua_CBaseEntity *lua_toentity (lua_State *L, int idx) {
 // on every trace) and its while-loop spun forever: hard freeze on spawn.
 // Keyed by serial so a recycled edict slot gets a fresh entry.
 static int s_iEntityCacheKey = 0;
+#ifdef CLIENT_DLL
+static int s_iClientsideFlexCacheKey = 0;
 
-// Share the entity cache with the typed player push paths.
-void HL2SB_PushCachedEntityHandle( lua_State *L, const CBaseHandle &handle, bool isPlayer )
+static bool HL2SB_PromoteCachedClientsideFlex( lua_State *L, int key )
 {
-  const char *metatable = isPlayer ? LUA_BASEPLAYERLIBNAME : LUA_BASEENTITYLIBNAME;
+  lua_pushlightuserdata(L, &s_iEntityCacheKey);
+  lua_rawget(L, LUA_REGISTRYINDEX);
+  if (!lua_istable(L, -1)) {
+    lua_pop(L, 1);
+    return false;
+  }
+
+  lua_rawgeti(L, -1, key);
+  if (!luaL_testudata(L, -1, LUA_BASEENTITYLIBNAME)) {
+    lua_pop(L, 2);
+    return false;
+  }
+
+  // A generic push before flex registration may already own the handle.
+  luaL_getmetatable(L, LUA_CBASEFLEXLIBNAME);
+  lua_setmetatable(L, -2);
+  lua_pushvalue(L, -1);
+  lua_rawseti(L, -4, key);
+  lua_pushnil(L);
+  lua_rawseti(L, -3, key);
+  lua_remove(L, -2);
+  return true;
+}
+#endif
+
+// Keep one handle userdata across generic and typed Lua lookups.
+void HL2SB_PushCachedTypedEntityHandle( lua_State *L, const CBaseHandle &handle, const char *metatable )
+{
   if (!handle.IsValid()) {
     CopyConstruct((CBaseHandle *)lua_newuserdata(L, sizeof(CBaseHandle)), handle);
     luaL_getmetatable(L, metatable);
@@ -121,16 +149,31 @@ void HL2SB_PushCachedEntityHandle( lua_State *L, const CBaseHandle &handle, bool
   }
 
   const int key = handle.ToInt();
-  lua_pushlightuserdata(L, &s_iEntityCacheKey);
+  void *cacheKey = &s_iEntityCacheKey;
+  bool bWeakValues = false;
+#ifdef CLIENT_DLL
+  // Temporary client models can be recreated repeatedly in one map. Keep
+  // their identity while Lua holds them without pinning every old handle.
+  bWeakValues = Q_strcmp(metatable, LUA_CBASEFLEXLIBNAME) == 0;
+  if (bWeakValues)
+    cacheKey = &s_iClientsideFlexCacheKey;
+#endif
+  lua_pushlightuserdata(L, cacheKey);
   lua_rawget(L, LUA_REGISTRYINDEX);
   if (lua_isnil(L, -1)) {
     lua_pop(L, 1);
     lua_newtable(L);
-    lua_pushlightuserdata(L, &s_iEntityCacheKey);
+    if (bWeakValues) {
+      lua_newtable(L);
+      lua_pushliteral(L, "v");
+      lua_setfield(L, -2, "__mode");
+      lua_setmetatable(L, -2);
+    }
+    lua_pushlightuserdata(L, cacheKey);
     lua_rawget(L, LUA_REGISTRYINDEX);
     if (lua_isnil(L, -1)) {
       lua_pop(L, 1);
-      lua_pushlightuserdata(L, &s_iEntityCacheKey);
+      lua_pushlightuserdata(L, cacheKey);
       lua_pushvalue(L, -2);
       lua_rawset(L, LUA_REGISTRYINDEX);
     } else {
@@ -141,6 +184,12 @@ void HL2SB_PushCachedEntityHandle( lua_State *L, const CBaseHandle &handle, bool
   lua_rawgeti(L, -1, key);
   if (lua_isnil(L, -1)) {
     lua_pop(L, 1);
+#ifdef CLIENT_DLL
+    if (bWeakValues && HL2SB_PromoteCachedClientsideFlex(L, key)) {
+      lua_remove(L, -2);
+      return;
+    }
+#endif
     CopyConstruct((CBaseHandle *)lua_newuserdata(L, sizeof(CBaseHandle)), handle);
     luaL_getmetatable(L, metatable);
     lua_setmetatable(L, -2);
@@ -158,13 +207,17 @@ void HL2SB_PushCachedEntityHandle( lua_State *L, const CBaseHandle &handle, bool
     }
     lua_remove(L, -2);
   }
-  if (isPlayer && luaL_testudata(L, -1, LUA_BASEENTITYLIBNAME)) {
-    // A generic push made before Player was registered can already own this
-    // handle. Give it the typed metatable without changing its identity.
+  if (!bWeakValues && Q_strcmp(metatable, LUA_BASEENTITYLIBNAME) != 0 && luaL_testudata(L, -1, LUA_BASEENTITYLIBNAME)) {
+    // Preserve a handle first seen before its typed metatable was available.
     luaL_getmetatable(L, metatable);
     lua_setmetatable(L, -2);
   }
   lua_remove(L, -2);
+}
+
+void HL2SB_PushCachedEntityHandle( lua_State *L, const CBaseHandle &handle, bool isPlayer )
+{
+  HL2SB_PushCachedTypedEntityHandle( L, handle, isPlayer ? LUA_BASEPLAYERLIBNAME : LUA_BASEENTITYLIBNAME );
 }
 
 void HL2SB_ReleaseCachedPlayerHandle( lua_State *L, const CBaseHandle &handle )
@@ -190,6 +243,9 @@ void HL2SB_ReleaseCachedPlayerHandle( lua_State *L, const CBaseHandle &handle )
 ** force a whole-tree rebuild). */
 LUA_API bool lua_pushnpcentity (lua_State *L, CBaseEntity *pEntity);
 LUA_API bool lua_pushnextbotentity (lua_State *L, CBaseEntity *pEntity);
+#ifdef CLIENT_DLL
+bool HL2SB_PushClientsideFlex( lua_State *L, CBaseEntity *pEntity );
+#endif
 
 /* Defined further down in this file; forward-declared so the weapon branch of
 ** lua_pushentity can guard on the metatable actually existing (the game Lua
@@ -225,6 +281,10 @@ LUA_API void lua_pushentity (lua_State *L, CBaseEntity *pEntity) {
     lua_pushweapon(L, static_cast<CBaseCombatWeapon *>(pEntity));
     return;
   }
+#ifdef CLIENT_DLL
+  if (HL2SB_PushClientsideFlex(L, pEntity))
+    return;
+#endif
 
   CBaseHandle handle;
   handle.Set(pEntity);
@@ -849,7 +909,7 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		// CBaseCombatWeapon::WeaponSound.
 		soundFilter.UsePredictionRules();
 #endif
-		if (!Q_stricmp(pSoundEnt->GetClassname(), "gmod_tool"))
+		if ( hl2sb_dev_msgs.GetBool() && !Q_stricmp( pSoundEnt->GetClassname(), "gmod_tool" ) )
 		{
 			static int soundDiagnostics = 0;
 			if (soundDiagnostics++ < 3)
@@ -1079,6 +1139,17 @@ static int CBaseEntity_FireBullets (lua_State *L) {
 
 static int CBaseEntity_FirstMoveChild (lua_State *L) {
   lua_pushentity(L, luaL_checkentity(L, 1)->FirstMoveChild());
+  return 1;
+}
+
+static int CBaseEntity_GetChildren (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  lua_newtable(L);
+  int index = 1;
+  for (CBaseEntity *pChild = pEntity->FirstMoveChild(); pChild != NULL; pChild = pChild->NextMovePeer()) {
+    CBaseEntity::PushLuaInstanceSafe(L, pChild);
+    lua_rawseti(L, -2, index++);
+  }
   return 1;
 }
 
@@ -2666,6 +2737,47 @@ static int CBaseEntity_GetCreationID (lua_State *L) {
 /* Entity:GetModelBounds returns the unscaled bounds of the model itself. */
 #include "animation.h"
 
+static int CBaseEntity_GetModelRadius (lua_State *L) {
+  const model_t *pModel = luaL_checkentity(L, 1)->GetModel();
+  if (!pModel)
+    return 0;
+  lua_pushnumber(L, modelinfo->GetModelRadius(pModel));
+  return 1;
+}
+
+static int CBaseEntity_GetBloodColor (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+#ifdef GAME_DLL
+  CBaseCombatCharacter *pCharacter = pEntity->MyCombatCharacterPointer();
+  if (!pCharacter)
+    return 0;
+  pEntity = pCharacter;
+#endif
+  lua_pushinteger(L, pEntity->BloodColor());
+  return 1;
+}
+
+#ifndef CLIENT_DLL
+static int CBaseEntity_GetHitboxBone (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  CBaseAnimating *pAnimating = pEntity->GetBaseAnimating();
+  if (!pAnimating)
+    return 0;
+
+  // The server-only spelling uses the entity's current hitbox set.
+  const double hitbox = luaL_checknumber(L, 2);
+  int bone = 0;
+  if (hitbox > -1.0 && hitbox < 2147483648.0 && !pEntity->IsMarkedForDeletion()) {
+    const CStudioHdr *pHeader = pAnimating->GetModelPtr();
+    const int set = pAnimating->GetHitboxSet();
+    if (pHeader && set >= 0 && set < pHeader->numhitboxsets())
+      bone = pAnimating->GetHitboxBone(static_cast<int>(hitbox));
+  }
+  lua_pushinteger(L, bone);
+  return 1;
+}
+#endif
+
 static int CBaseEntity_GetModelBounds (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const model_t *pModel = pEntity->GetModel();
@@ -3163,9 +3275,14 @@ static int CBaseEntity_SetKeyValue (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod SWEP compat: GMod calls ent:GetPos() (alias for GetAbsOrigin).
 static int CBaseEntity_GetPos (lua_State *L) {
-  lua_pushvector(L, luaL_checkentity(L, 1)->GetAbsOrigin());
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+#ifdef CLIENT_DLL
+  // Follow the Lua override, without applying subclass-specific render transforms.
+  lua_pushvector(L, entity->CBaseEntity::GetRenderOrigin());
+#else
+  lua_pushvector(L, entity->GetAbsOrigin());
+#endif
   return 1;
 }
 
@@ -3345,12 +3462,13 @@ static int CBaseEntity_SetModel (lua_State *L) {
   // raises a fatal Engine Error instead:
   //     110/ - ent_nyan_bomb: UTIL_SetModel: not precached:
   //     models/props_c17/SuitCase001a.mdl
-  // which is exactly what happened when the Nyan Gun's R threw its bomb.  The
-  // binding precaches the name first, which is what GMod effectively does.
+  // which is exactly what happened when the Nyan Gun's R threw its bomb.
+  // GMod only precaches unregistered models. Already indexed models can
+  // skip the repeated model sound and animation event scan.
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszModel = luaL_checkstring(L, 2);
 
-  if ( pszModel != NULL && pszModel[0] != '\0' )
+  if ( pszModel != NULL && pszModel[0] != '\0' && modelinfo->GetModelIndex( pszModel ) == -1 )
   {
     pEntity->PrecacheModel( pszModel );
   }
@@ -3891,11 +4009,6 @@ static int CBaseEntity_StopFollowingEntity (lua_State *L) {
 
 static int CBaseEntity_SUB_Remove (lua_State *L) {
   luaL_checkentity(L, 1)->SUB_Remove();
-  return 0;
-}
-
-static int CBaseEntity_ToggleFlag (lua_State *L) {
-  luaL_checkentity(L, 1)->ToggleFlag(luaL_checkint(L, 2));
   return 0;
 }
 
@@ -5583,7 +5696,12 @@ static int CBaseEntity_SetAngles (lua_State *L) {
 }
 
 static int CBaseEntity_GetAngles (lua_State *L) {
-  lua_pushangle(L, luaL_checkentity(L, 1)->GetAbsAngles());
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+#ifdef CLIENT_DLL
+  lua_pushangle(L, entity->CBaseEntity::GetRenderAngles());
+#else
+  lua_pushangle(L, entity->GetAbsAngles());
+#endif
   return 1;
 }
 
@@ -6221,7 +6339,15 @@ static bool HL2SB_ValueToSaveString (lua_State *L, int nArg, char *pOut, int nOu
 //-----------------------------------------------------------------------------
 static const char *const s_pHL2SB_ClientFields[] = {
   "m_iHealth", "m_iMaxHealth", "m_vecOrigin", "m_angRotation", "m_vecVelocity", "m_fFlags",
+#ifndef NO_ENTITY_PREDICTION
+  "m_hNetworkMoveParent",
+#endif
 };
+
+#ifndef NO_ENTITY_PREDICTION
+// The network handle remains available when the local move hierarchy is unlinked.
+typedescription_t *FindFieldByName( const char *fieldname, datamap_t *dmap );
+#endif
 
 static bool HL2SB_PushClientFieldFallback (lua_State *L, CBaseEntity *pEntity, const char *pszName) {
   if ( pEntity == NULL || pszName == NULL )
@@ -6251,6 +6377,14 @@ static bool HL2SB_PushClientFieldFallback (lua_State *L, CBaseEntity *pEntity, c
     lua_pushinteger( L, pEntity->GetFlags() );
     return true;
   }
+#ifndef NO_ENTITY_PREDICTION
+  if ( !Q_stricmp( pszName, "m_hNetworkMoveParent" ) ) {
+    datamap_t *pPrediction = pEntity->GetPredDescMap();
+    const typedescription_t *pField = pPrediction ? FindFieldByName( pszName, pPrediction ) : NULL;
+    return pField && pField->fieldType == FIELD_EHANDLE && pField->fieldSize == 1 &&
+           HL2SB_PushDataDescField( L, pEntity, pField );
+  }
+#endif
 
   return false;
 }
@@ -6505,9 +6639,18 @@ static int CBaseEntity_SetSaveValue (lua_State *L) {
       bDone = HL2SB_SetDataDescField( L, pEntity, pField, 3 );
   }
 #else
-  ( void )pszName;
-  HL2SB_WarnOnce( "entity-setsavevalue-client",
-    "Entity:SetSaveValue is server-only in this engine (ParseKeyvalue lives in game/server), returning false\n" );
+  // Predicted SWEP deploys can clear their owner's attack delay on the client.
+  if ( !Q_stricmp( pszName, "m_flNextAttack" ) ) {
+    CBaseCombatCharacter *pCharacter = dynamic_cast<CBaseCombatCharacter *>( pEntity );
+    if ( pCharacter != NULL && lua_isnumber( L, 3 ) ) {
+      pCharacter->SetNextAttack( (float)lua_tonumber( L, 3 ) );
+      bDone = true;
+    }
+  }
+  else {
+    HL2SB_WarnOnce( "entity-setsavevalue-client",
+      "Entity:SetSaveValue does not support this field on the client, returning false\n" );
+  }
 #endif
 
   lua_pushboolean( L, bDone ? 1 : 0 );
@@ -7412,7 +7555,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"AddDataObjectType", CBaseEntity_AddDataObjectType},
   {"AddEffects", CBaseEntity_AddEffects},
   {"AddEFlags", CBaseEntity_AddEFlags},
-  {"AddFlag", CBaseEntity_AddFlag},
   {"AddFlags", CBaseEntity_AddFlag},
   {"IsFlagSet", CBaseEntity_IsFlagSet},
   {"AddSolidFlags", CBaseEntity_AddSolidFlags},
@@ -7420,6 +7562,7 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"ApplyLocalAngularVelocityImpulse", CBaseEntity_ApplyLocalAngularVelocityImpulse},
   {"BlocksLOS", CBaseEntity_BlocksLOS},
   {"BloodColor", CBaseEntity_BloodColor},
+  {"GetBloodColor", CBaseEntity_GetBloodColor},
   {"BoundingRadius", CBaseEntity_BoundingRadius},
   {"ChangeTeam", CBaseEntity_ChangeTeam},
   {"ClearEffects", CBaseEntity_ClearEffects},
@@ -7467,10 +7610,15 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"MapCreationID", CBaseEntity_MapCreationID},
   {"GetCreationID", CBaseEntity_GetCreationID},
   {"GetModelBounds", CBaseEntity_GetModelBounds},
+  {"GetModelRadius", CBaseEntity_GetModelRadius},
+#ifndef CLIENT_DLL
+  {"GetHitboxBone", CBaseEntity_GetHitboxBone},
+#endif
   {"GetRenderFX", CBaseEntity_GetRenderFX},
   {"SetRenderFX", CBaseEntity_SetRenderFX},
   {"SetWeaponModel", CBaseEntity_SetWeaponModel},
   {"FirstMoveChild", CBaseEntity_FirstMoveChild},
+  {"GetChildren", CBaseEntity_GetChildren},
   {"FollowEntity", CBaseEntity_FollowEntity},
   {"GenderExpandString", CBaseEntity_GenderExpandString},
   {"GetAbsAngles", CBaseEntity_GetAbsAngles},
@@ -7725,7 +7873,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"RemoveDataObjectType", CBaseEntity_RemoveDataObjectType},
   {"RemoveEffects", CBaseEntity_RemoveEffects},
   {"RemoveEFlags", CBaseEntity_RemoveEFlags},
-  {"RemoveFlag", CBaseEntity_RemoveFlag},
   {"RemoveFlags", CBaseEntity_RemoveFlag},
   {"RemoveSolidFlags", CBaseEntity_RemoveSolidFlags},
   {"SendViewModelMatchingSequence", CBaseEntity_SendViewModelMatchingSequence},
@@ -7815,7 +7962,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"StartTouch", CBaseEntity_StartTouch},
   {"StopFollowingEntity", CBaseEntity_StopFollowingEntity},
   {"SUB_Remove", CBaseEntity_SUB_Remove},
-  {"ToggleFlag", CBaseEntity_ToggleFlag},
   {"Touch", CBaseEntity_Touch},
   {"TraceBleed", CBaseEntity_TraceBleed},
   {"UnsetPlayerSimulated", CBaseEntity_UnsetPlayerSimulated},

@@ -328,23 +328,13 @@ static int lua_getweaponfield ( lua_State *L, int ref, const char *tblKey, const
 	return 1;
 }
 
-// Same dual lookup, as a bool / int.  Used by the engine-side GMod weapon loop
-// (SWEP.Primary.Automatic and the clip seeding) so it does not have to care
-// whether the script or the loader produced the nested or the flat spelling.
+// Typed lookups support either the nested or the flat spelling.
 static bool lua_getweaponbool ( lua_State *L, int ref, const char *tblKey, const char *subKey, const char *flatKey, bool bDefault )
 {
 	lua_getweaponfield( L, ref, tblKey, subKey, flatKey );
 	bool bResult = lua_isnil( L, -1 ) ? bDefault : ( lua_toboolean( L, -1 ) != 0 );
 	lua_pop( L, 1 );
 	return bResult;
-}
-
-static int lua_getweaponint ( lua_State *L, int ref, const char *tblKey, const char *subKey, const char *flatKey, int nDefault )
-{
-	lua_getweaponfield( L, ref, tblKey, subKey, flatKey );
-	int nResult = lua_isnumber( L, -1 ) ? (int)lua_tointeger( L, -1 ) : nDefault;
-	lua_pop( L, 1 );
-	return nResult;
 }
 
 static float lua_getweaponfloat ( lua_State *L, int ref, const char *tblKey, const char *subKey, const char *flatKey, float flDefault )
@@ -740,24 +730,38 @@ void CHL2MPScriptedWeapon::InitScriptedWeapon( void )
 	extern void HL2SB_InstallScriptDataTables(lua_State *, CBaseEntity *);
 	HL2SB_InstallScriptDataTables(L,this);
 
+#ifdef CLIENT_DLL
 	BEGIN_LUA_CALL_WEAPON_METHOD( "Initialize" );
 	END_LUA_CALL_WEAPON_METHOD( 0, 0 );
+#endif
 
-	// Initialize can fill the ammo fields on an instance whose class left
-	// them empty. Precache resolves the engine's ammo indices from this data.
+	RefreshScriptedAmmoInfo();
+#ifdef CLIENT_DLL
+	UpdateHoldType();
+#endif
+#endif
+}
+
+void CHL2MPScriptedWeapon::RefreshScriptedAmmoInfo()
+{
+#ifdef LUA_SDK
+	// A numeric -1 explicitly disables ammo for that fire mode.
 	lua_getweaponfield( L, m_nTableReference, "Primary", "Ammo", "" );
-	const char *pAmmo = lua_tostring( L, -1 );
+	const char *pAmmo = lua_type( L, -1 ) == LUA_TNUMBER && lua_tonumber( L, -1 ) == -1 ? NULL : lua_tostring( L, -1 );
 	Q_strncpy( m_pLuaWeaponInfo->szAmmo1, pAmmo && Q_stricmp( pAmmo, "none" ) ? pAmmo : "", sizeof( m_pLuaWeaponInfo->szAmmo1 ) );
 	m_pLuaWeaponInfo->iAmmoType = GetAmmoDef()->Index( m_pLuaWeaponInfo->szAmmo1 );
 	lua_pop( L, 1 );
 
 	lua_getweaponfield( L, m_nTableReference, "Secondary", "Ammo", "" );
-	pAmmo = lua_tostring( L, -1 );
+	pAmmo = lua_type( L, -1 ) == LUA_TNUMBER && lua_tonumber( L, -1 ) == -1 ? NULL : lua_tostring( L, -1 );
 	Q_strncpy( m_pLuaWeaponInfo->szAmmo2, pAmmo && Q_stricmp( pAmmo, "none" ) ? pAmmo : "", sizeof( m_pLuaWeaponInfo->szAmmo2 ) );
 	m_pLuaWeaponInfo->iAmmo2Type = GetAmmoDef()->Index( m_pLuaWeaponInfo->szAmmo2 );
 	lua_pop( L, 1 );
 
-	UpdateHoldType();
+#ifndef CLIENT_DLL
+	m_iPrimaryAmmoType = m_pLuaWeaponInfo->iAmmoType;
+	m_iSecondaryAmmoType = m_pLuaWeaponInfo->iAmmo2Type;
+#endif
 #endif
 }
 
@@ -986,31 +990,35 @@ const char *CHL2MPScriptedWeapon::GetScriptedClassname( void )
 }
 #endif
 
+#ifndef CLIENT_DLL
+void CHL2MPScriptedWeapon::Spawn()
+{
+	BaseClass::Spawn();
+
+#ifdef LUA_SDK
+	if ( !L || !lua_isrefvalid( L, m_nTableReference ) )
+		return;
+
+	// Native Spawn sets the default clips before Lua can override them.
+	BEGIN_LUA_CALL_WEAPON_METHOD( "Initialize" );
+	END_LUA_CALL_WEAPON_METHOD( 0, 0 );
+
+	// Initialize can assign ammo types that were absent in the weapon class.
+	RefreshScriptedAmmoInfo();
+	UpdateHoldType();
+	if ( m_iPrimaryAmmoType == -1 && m_pLuaWeaponInfo->szAmmo1[0] )
+		Msg( "ERROR: Weapon (%s) using undefined primary ammo type (%s)\n", GetClassname(), m_pLuaWeaponInfo->szAmmo1 );
+	if ( m_iSecondaryAmmoType == -1 && m_pLuaWeaponInfo->szAmmo2[0] )
+		Msg( "ERROR: Weapon (%s) using undefined secondary ammo type (%s)\n", GetClassname(), m_pLuaWeaponInfo->szAmmo2 );
+#endif
+}
+#endif
+
 void CHL2MPScriptedWeapon::Precache( void )
 {
 	BaseClass::Precache();
 
 	InitScriptedWeapon();
-
-	// Get the ammo indexes for the ammo's specified in the data file
-	// GMod: Primary.Ammo = "none" means "this weapon uses no ammo" -- skip
-	// silently instead of logging an undefined-ammo error every spawn.
-	if ( GetWpnData().szAmmo1[0] && Q_stricmp( GetWpnData().szAmmo1, "none" ) )
-	{
-		m_iPrimaryAmmoType = GetAmmoDef()->Index( GetWpnData().szAmmo1 );
-		if (m_iPrimaryAmmoType == -1)
-		{
-			Msg("ERROR: Weapon (%s) using undefined primary ammo type (%s)\n",GetClassname(), GetWpnData().szAmmo1);
-		}
-	}
-	if ( GetWpnData().szAmmo2[0] && Q_stricmp( GetWpnData().szAmmo2, "none" ) )
-	{
-		m_iSecondaryAmmoType = GetAmmoDef()->Index( GetWpnData().szAmmo2 );
-		if (m_iSecondaryAmmoType == -1)
-		{
-			Msg("ERROR: Weapon (%s) using undefined secondary ammo type (%s)\n",GetClassname(),GetWpnData().szAmmo2);
-		}
-	}
 
 	// Precache models (preload to avoid hitch)
 	m_iViewModelIndex = 0;
@@ -1906,6 +1914,13 @@ bool CHL2MPScriptedWeapon::Deploy( void )
 			pViewModel->SetPlaybackRate( MAX( 0.1f, GetDeploySpeed() ) );
 	}
 
+#ifdef CLIENT_DLL
+	// Single-player Deploy is a server Lua hook. Keep the native client
+	// viewmodel setup without running the script ahead of its networked state.
+	if ( gpGlobals->maxClients <= 1 )
+		return true;
+#endif
+
 	BEGIN_LUA_CALL_WEAPON_METHOD( "Deploy" );
 	END_LUA_CALL_WEAPON_METHOD( 0, 1 );
 
@@ -2302,61 +2317,6 @@ void CHL2MPScriptedWeapon::ItemPostFrame( void )
 		// opposite - an empty clip plays the "no ammo" click - which is why every
 		// GMod SWEP without its own Lua post-frame clicked empty instead of
 		// firing (weapon_flechettegun: ClipSize -1, Primary.Ammo "none").
-		//
-		// GMod gives a weapon its clip contents from Primary/Secondary
-		// DefaultClip.  The old Lua base seeded them; the flag lives on the
-		// weapon's Lua table because adding a member to this class would be an
-		// ABI trap (waf does not track header changes).
-		//
-		// HL2SB (2026-09-22): only the CLIP is seeded here.  The spare half of
-		// DefaultClip (DefaultClip - ClipSize) is granted by the engine's
-		// CBaseCombatCharacter::Weapon_Equip() - that single grant IS GMod's
-		// behaviour (GMod AK47: 35 clip / 105 reserve = 140 - 35).  An older
-		// revision of this block also called GiveAmmo() for the excess, so a
-		// freshly given weapon arrived with DOUBLE the reserve (210, and 340
-		// after a re-give in a test session) - user-observed, fixed here.
-		bool bClipsSeeded = false;
-		lua_getref( L, m_nTableReference );
-		if ( lua_istable( L, -1 ) )
-		{
-			lua_getfield( L, -1, "_hl2sb_clips_seeded" );
-			bClipsSeeded = lua_toboolean( L, -1 ) != 0;
-			lua_pop( L, 1 );
-
-			if ( !bClipsSeeded )
-			{
-				lua_pushboolean( L, true );
-				lua_setfield( L, -2, "_hl2sb_clips_seeded" );
-			}
-		}
-		lua_pop( L, 1 );
-
-		if ( !bClipsSeeded )
-		{
-			// GMod Primary.DefaultClip = total ammo on give (clip + spare).
-			// Seed magazine with min(DefaultClip, ClipSize); excess -> GiveAmmo.
-			// Writing DefaultClip straight into m_iClip1 made an 11-round
-			// deagle show 55 in the HUD (ClipSize=11, DefaultClip=55).
-			// Clip only - clamp to ClipSize exactly like GMod's net result
-			// (clip = min(DefaultClip, ClipSize)); the spare half of
-			// DefaultClip is Weapon_Equip's job, not ours (see comment above
-			// bClipsSeeded - granting it here doubled the reserve).
-			const int nClipSize1 = lua_getweaponint( L, m_nTableReference, "Primary", "ClipSize", "", -1 );
-			if ( nClipSize1 != -1 )
-			{
-				const int nDefault1 = lua_getweaponint( L, m_nTableReference, "Primary", "DefaultClip", "", nClipSize1 );
-				const int nSeed1 = ( nClipSize1 > 0 ) ? MIN( nDefault1, nClipSize1 ) : nDefault1;
-				m_iClip1.GetForModify() = nSeed1;
-			}
-
-			const int nClipSize2 = lua_getweaponint( L, m_nTableReference, "Secondary", "ClipSize", "", -1 );
-			if ( nClipSize2 != -1 )
-			{
-				const int nDefault2 = lua_getweaponint( L, m_nTableReference, "Secondary", "DefaultClip", "", nClipSize2 );
-				const int nSeed2 = ( nClipSize2 > 0 ) ? MIN( nDefault2, nClipSize2 ) : nDefault2;
-				m_iClip2.GetForModify() = nSeed2;
-			}
-		}
 
 		// HL2SB probe: did the GMod fire block run with attack held?
 		if ( ( nButtons & ( IN_ATTACK | IN_ATTACK2 ) ) != 0 )

@@ -595,6 +595,7 @@ static const luaL_Reg Vectormeta[] = {
   {"ToTable", Vector_ToTable},
   {"ToScreen", Vector_ToScreen},  // HL2SB: hl1sweps crosshair projection
   {"GetNormalized", Vector_GetNormalized},
+  {"GetNegated", Vector___unm},
 // HL2SB GMod compat: GMod's documented Vector surface (see the definitions above).
 {"GetNormal", Vector_GetNormal},
 {"Unpack", Vector_Unpack},

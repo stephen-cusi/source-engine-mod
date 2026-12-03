@@ -1289,7 +1289,7 @@ void CParticleMgr::AddEffect( CNewParticleEffect *pEffect )
 #if !defined( PARTICLEPROTOTYPE_APP )
 	ClientLeafSystem()->CreateRenderableHandle( pEffect );
 #endif
-	if ( pEffect->IsValid() && pEffect->m_pDef->IsViewModelEffect() )
+	if ( pEffect->IsViewModelEffect() )
 	{
 		ClientLeafSystem()->SetRenderGroup( pEffect->RenderHandle(), RENDER_GROUP_VIEW_MODEL_TRANSLUCENT );
 	}

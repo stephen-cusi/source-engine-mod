@@ -103,6 +103,7 @@ public:
 
 	virtual void	Shake( ScreenShake_t &data );
 	virtual void	Fade( ScreenFade_t &data );
+	void Fade( const color32 &color, float duration, float holdTime, int flags );
 	virtual void	ClearPermanentFades( void );
 	virtual void	FadeCalculate( void );
 	virtual void	ClearAllFades( void );
@@ -441,21 +442,33 @@ void CViewEffects::Shake( ScreenShake_t &data )
 //-----------------------------------------------------------------------------
 void CViewEffects::Fade( ScreenFade_t &data )
 {
+	const float secondsPerUnit = 1.0f / ( 1 << SCREENFADE_FRACBITS );
+	const color32 color = { data.r, data.g, data.b, data.a };
+	Fade( color, data.duration * secondsPerUnit, data.holdTime * secondsPerUnit, data.fadeFlags );
+}
+
+void ViewEffects_ScreenFade( const color32 &color, float duration, float holdTime, int flags )
+{
+	g_ViewEffects.Fade( color, duration, holdTime, flags );
+}
+
+void CViewEffects::Fade( const color32 &color, float duration, float holdTime, int flags )
+{
 	// Create a new fade and append it to the list
 	screenfade_t *pNewFade = new screenfade_t;
-	pNewFade->End	= data.duration * (1.0f/(float)(1<<SCREENFADE_FRACBITS));
-	pNewFade->Reset	= data.holdTime * (1.0f/(float)(1<<SCREENFADE_FRACBITS));
-	pNewFade->r		= data.r;
-	pNewFade->g		= data.g;
-	pNewFade->b		= data.b;
-	pNewFade->alpha	= data.a;
-	pNewFade->Flags	= data.fadeFlags;
+	pNewFade->End	= duration;
+	pNewFade->Reset	= holdTime;
+	pNewFade->r		= color.r;
+	pNewFade->g		= color.g;
+	pNewFade->b		= color.b;
+	pNewFade->alpha	= color.a;
+	pNewFade->Flags	= flags;
 	pNewFade->Speed	= 0;
 
 	// Calc fade speed
-	if ( data.duration > 0 )
+	if ( duration > 0 )
 	{
-		if ( data.fadeFlags & FFADE_OUT )
+		if ( flags & FFADE_OUT )
 		{
 			if ( pNewFade->End )
 			{
@@ -477,7 +490,7 @@ void CViewEffects::Fade( ScreenFade_t &data )
 		}
 	}
 
-	if ( data.fadeFlags & FFADE_PURGE )
+	if ( flags & FFADE_PURGE )
 	{
 		ClearAllFades();
 	}

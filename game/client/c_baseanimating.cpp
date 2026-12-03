@@ -60,6 +60,10 @@
 #include "tier1/callqueue.h"
 #include "luamanager.h"			// HL2SB GMod compat: the Pre/PostPlayerDraw hooks
 #include "lbaseentity_shared.h"	// HL2SB: lua_pushentity (the player draw hooks)
+#if defined( HL2SB )
+#include "lua/basescripted.h"
+#include "mathlib/lvector.h"
+#endif
 
 #ifdef TF_CLIENT_DLL
 #include "c_tf_player.h"
@@ -3219,22 +3223,6 @@ int C_BaseAnimating::DrawModel( int flags )
 	VPROF_BUDGET( "C_BaseAnimating::DrawModel", VPROF_BUDGETGROUP_MODEL_RENDERING );
 	if ( !m_bReadyToDraw )
 		return 0;
-
-#if defined( LUA_SDK )
-	// HL2SB GMod compat (2026-10-03): an entity whose Lua table carries a
-	// RenderOverride function draws through it INSTEAD of the engine path
-	// (First Person Body's body/shadow copies clip themselves below the camera
-	// and gate the shadow-depth passes this way).  Scripted entities and
-	// nextbots override this virtual and never land here, and the
-	// Entity:DrawModel binding goes straight to InternalDrawModel, so the
-	// field check cannot double-dispatch or recurse.
-	{
-		extern bool HL2SB_RunRenderOverride( C_BaseAnimating *pEntity, int nFlags );
-		if ( HL2SB_RunRenderOverride( this, flags ) )
-			return 1;
-	}
-#endif
-
 	// HL2SB GMod compat: the physgun held-entity glow shell.  The shell is an
 	// additive pass over the model -- it MUST draw AFTER the normal pass:
 	// drawn before it, the opaque surface (same geometry, same depth) paints
@@ -3286,14 +3274,17 @@ int C_BaseAnimating::DrawModel( int flags )
 		// with (entity, drawType int) and guards the call against re-entry.
 		// The depth passes are left out: they draw the model into a
 		// shadow/SSAO buffer, and addon geometry would land there too.
-		const bool bPlayerDraw = IsPlayer() &&
+		static bool s_bInPlayerDrawHook = false;
+		const bool bPlayerDraw = !s_bInPlayerDrawHook && IsPlayer() && ( flags & STUDIO_RENDER ) != 0 &&
 			( flags & ( STUDIO_SHADOWDEPTHTEXTURE | STUDIO_SSAODEPTHTEXTURE ) ) == 0;
 		if ( bPlayerDraw && L != NULL )
 		{
+			s_bInPlayerDrawHook = true;
 			BEGIN_LUA_CALL_HOOK( "PrePlayerDraw" );
 				lua_pushentity( L, this );
 				lua_pushinteger( L, flags );
 			END_LUA_CALL_HOOK( 2, 1 );
+			s_bInPlayerDrawHook = false;
 			const bool bSkipPlayerDraw = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
 			lua_pop( L, 1 );
 			if ( bSkipPlayerDraw )
@@ -3327,10 +3318,12 @@ int C_BaseAnimating::DrawModel( int flags )
 #if defined( LUA_SDK )
 		if ( bPlayerDraw && L != NULL )
 		{
+			s_bInPlayerDrawHook = true;
 			BEGIN_LUA_CALL_HOOK( "PostPlayerDraw" );
 				lua_pushentity( L, this );
 				lua_pushinteger( L, flags );
 			END_LUA_CALL_HOOK( 2, 0 );
+			s_bInPlayerDrawHook = false;
 		}
 #endif
 	}
@@ -3540,6 +3533,13 @@ int C_BaseAnimating::InternalDrawModel( int flags )
 {
 	if ( !GetModel() )
 		return 0;
+
+#if defined( LUA_SDK )
+	// Followed models must prepare their parent before Lua takes over the draw.
+	extern bool HL2SB_RunRenderOverride( C_BaseAnimating *pEntity, int nFlags );
+	if ( HL2SB_RunRenderOverride( this, flags ) )
+		return 1;
+#endif
 
 	// This should never happen, but if the server class hierarchy has bmodel entities derived from CBaseAnimating or does a
 	//  SetModel with the wrong type of model, this could occur.
@@ -4014,6 +4014,27 @@ void C_BaseAnimating::FireEvent( const Vector& origin, const QAngle& angles, int
 	QAngle attachAngles;
 
 #if defined ( HL2SB )
+	if ( L != NULL && lua_isrefvalid( L, m_nTableReference ) &&
+		 ( IsNextBot() || dynamic_cast<C_BaseScripted *>( this ) != NULL ) )
+	{
+		const int nTop = lua_gettop( L );
+		lua_getref( L, m_nTableReference );
+		bool bHandled = false;
+		if ( lua_istable( L, -1 ) && luasrc_PushScriptField( L, -1, "FireAnimationEvent" ) )
+		{
+			PushLuaInstanceSafe( L, this );
+			lua_pushvector( L, origin );
+			lua_pushangle( L, angles );
+			lua_pushinteger( L, event );
+			lua_pushstring( L, options ? options : "" );
+			if ( luasrc_pcall( L, 5, 1, 0 ) == 0 )
+				bHandled = lua_toboolean( L, -1 );
+		}
+		lua_settop( L, nTop );
+		if ( bHandled )
+			return;
+	}
+
 	// HL2SB GMod compat: WEAPON:FireAnimationEvent - wiki
 	// (https://wiki.facepunch.com/gmod/WEAPON:FireAnimationEvent) "Called
 	// before executing an animation event... Return true to disable the

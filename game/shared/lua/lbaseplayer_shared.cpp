@@ -59,6 +59,7 @@ extern bool HL2SB_GetWorldClickDirection( Vector &direction, const CViewSetup *s
 // HL2SB: Player:Ping reads the server-side player resource
 // (LevelInit creates the player_manager entity, see gameinterface.cpp).
 #include "player_resource.h"
+#include "player_pickup.h"
 #endif
 #include "lbasecombatweapon_shared.h"
 #include "lbaseentity_shared.h"
@@ -67,6 +68,9 @@ extern bool HL2SB_GetWorldClickDirection( Vector &direction, const CViewSetup *s
 #include "mathlib/lvector.h"
 #include "lvphysics_interface.h"
 #include "lColor.h"
+#ifdef CLIENT_DLL
+#include "ivieweffects.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -1467,6 +1471,22 @@ static int CBasePlayer_SetAnimationExtension (lua_State *L) {
 
 static int CBasePlayer_SetBloodColor (lua_State *L) {
   luaL_checkplayer(L, 1)->SetBloodColor(luaL_checkint(L, 2));
+  return 0;
+}
+
+static int CBasePlayer_ScreenFade (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  const short flags = luaL_checkint(L, 2);
+  const Color color = luaL_optcolor(L, 3, Color(255, 255, 255, 255));
+  const color32 fadeColor = { (byte)color.r(), (byte)color.g(), (byte)color.b(), (byte)color.a() };
+  const float duration = luaL_checknumber(L, 4);
+  const float holdTime = luaL_checknumber(L, 5);
+#ifdef CLIENT_DLL
+  (void)pPlayer;
+  ViewEffects_ScreenFade(fadeColor, duration, holdTime, flags);
+#else
+  UTIL_ScreenFade(pPlayer, fadeColor, duration, holdTime, flags);
+#endif
   return 0;
 }
 
@@ -3048,6 +3068,20 @@ static int CBasePlayer_DropObject (lua_State *L) {
   return 0;
 }
 
+static int CBasePlayer_SimulateGravGunPickup (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  CBaseEntity *pEnt = luaL_checkentity(L, 2);
+  Pickup_OnPhysGunPickup(pEnt, pPlayer, lua_toboolean(L, 3) ? PUNTED_BY_CANNON : PICKED_UP_BY_CANNON);
+  return 0;
+}
+
+static int CBasePlayer_SimulateGravGunDrop (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  CBaseEntity *pEnt = luaL_checkentity(L, 2);
+  Pickup_OnPhysGunDrop(pEnt, pPlayer, lua_toboolean(L, 3) ? LAUNCHED_BY_CANNON : DROPPED_BY_CANNON);
+  return 0;
+}
+
 #endif // CLIENT_DLL
 
 
@@ -3561,6 +3595,8 @@ static const luaL_Reg CBasePlayermeta[] = {
 #ifndef CLIENT_DLL
   {"PickupObject", CBasePlayer_PickupObject},
   {"DropObject", CBasePlayer_DropObject},
+  {"SimulateGravGunPickup", CBasePlayer_SimulateGravGunPickup},
+  {"SimulateGravGunDrop", CBasePlayer_SimulateGravGunDrop},
 #endif
   {"IsObserver", CBasePlayer_IsObserver},
   {"IsPlayer", CBasePlayer_IsPlayer},
@@ -3628,6 +3664,7 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"DoAnimationEvent", CBasePlayer_DoAnimationEvent},
   {"SetBloodColor", CBasePlayer_SetBloodColor},
   {"SetFOV", CBasePlayer_SetFOV},
+  {"ScreenFade", CBasePlayer_ScreenFade},
   {"SetLadderNormal", CBasePlayer_SetLadderNormal},
   {"SetMaxSpeed", CBasePlayer_SetMaxSpeed},
   {"GetMaxSpeed", CBasePlayer_GetMaxSpeed},
@@ -3728,6 +3765,13 @@ LUALIB_API int luaopen_CBasePlayer_shared (lua_State *L) {
     luaL_newmetatable(L, LUA_BASEPLAYERLIBNAME);
   }
   luaL_register(L, NULL, CBasePlayermeta);
+  // Keep legacy player flag calls without masking script methods on weapons.
+  luaL_getmetatable(L, LUA_BASEENTITYLIBNAME);
+  lua_getfield(L, -1, "AddFlags");
+  lua_setfield(L, -3, "AddFlag");
+  lua_getfield(L, -1, "RemoveFlags");
+  lua_setfield(L, -3, "RemoveFlag");
+  lua_pop(L, 1);
   lua_pushstring(L, "entity");
   lua_setfield(L, -2, "__type");  /* metatable.__type = "entity" */
   luaL_register(L, "_G", CBasePlayer_funcs);

@@ -131,17 +131,37 @@ LUA_API lua_CBaseFlex *lua_tobaseflex( lua_State *L, int idx )
 /*
 ** push functions (C -> stack)
 **
-** HL2SB: upstream relies on CBaseFlex::PushLuaInstanceSafe(), which takes the
-** metatable from GetMetatableName().  The type is known statically here, so the
-** flex metatable is set directly -- that is what keeps the flex methods below
-** reachable, since the shared entity push would pick the CBaseAnimating metatable.
+** Preserve both the flex methods and the entity's userdata identity.
 */
+void HL2SB_PushCachedTypedEntityHandle( lua_State *L, const CBaseHandle &handle, const char *metatable );
+
 LUA_API void lua_pushbaseflex( lua_State *L, lua_CBaseFlex *pEntity )
 {
-    CBaseHandle *hEntity = ( CBaseHandle * )lua_newuserdata( L, sizeof( CBaseHandle ) );
-    hEntity->Set( pEntity );
-    LUA_SAFE_SET_METATABLE( L, LUA_CBASEFLEXLIBNAME );
+    CBaseHandle handle;
+    handle.Set( pEntity );
+    HL2SB_PushCachedTypedEntityHandle( L, handle, LUA_CBASEFLEXLIBNAME );
 }
+
+#ifdef CLIENT_DLL
+bool HL2SB_PushClientsideFlex( lua_State *L, CBaseEntity *pEntity )
+{
+    if ( !pEntity || pEntity->IsServerEntity() )
+        return false;
+
+    lua_CBaseFlex *pFlex = dynamic_cast<lua_CBaseFlex *>( pEntity );
+    if ( !pFlex )
+        return false;
+
+    luaL_getmetatable( L, LUA_CBASEFLEXLIBNAME );
+    const bool bHasMetatable = lua_istable( L, -1 );
+    lua_pop( L, 1 );
+    if ( !bHasMetatable )
+        return false;
+
+    lua_pushbaseflex( L, pFlex );
+    return true;
+}
+#endif
 
 LUALIB_API lua_CBaseFlex *luaL_checkbaseflex( lua_State *L, int narg )
 {
@@ -371,6 +391,10 @@ LUALIB_API int luaopen_CBaseFlex_shared( lua_State *L )
     lua_setfield( L, -2, "__index" ); /* ... replaced by the chain above */
     lua_pushcfunction( L, CBaseFlex___newindex );
     lua_setfield( L, -2, "__newindex" ); /* field writes -> entity's Lua table */
+    luaL_getmetatable( L, LUA_BASEENTITYLIBNAME );
+    lua_getfield( L, -1, "__tostring" );
+    lua_setfield( L, -3, "__tostring" );
+    lua_pop( L, 1 );
     lua_pushstring( L, "entity" );
     lua_setfield( L, -2, "__type" );
     lua_pop( L, 1 );  /* drop the metatable; the entity table is the return value */

@@ -77,7 +77,9 @@ bool HL2SB_GetClientParentPhysicsTransform( C_BaseEntity *entity, matrix3x4_t &t
 class CLuaNativeEffect : public C_BaseAnimating
 {
 public:
-	CLuaNativeEffect() : m_nRenderRef( LUA_NOREF ), m_nThinkRef( LUA_NOREF ), m_nInitialModelIndex( -1 ), m_bReady( false ), m_bRendering( false ) { ++s_nLuaEffects; }
+	DECLARE_CLASS( CLuaNativeEffect, C_BaseAnimating );
+
+	CLuaNativeEffect() : m_nRenderRef( LUA_NOREF ), m_nThinkRef( LUA_NOREF ), m_nInitialModelIndex( -1 ), m_nRenderingFlags( 0 ), m_bReady( false ), m_bRendering( false ) { ++s_nLuaEffects; }
 	virtual ~CLuaNativeEffect()
 	{
 		if ( L && m_nRenderRef >= 0 ) lua_unref( L, m_nRenderRef );
@@ -113,7 +115,8 @@ public:
 
 	virtual int DrawModel( int flags )
 	{
-		if ( m_bRendering ) return BaseClass::DrawModel( flags );
+		// Render() may call DrawModel() without flags. Keep the outer render pass.
+		if ( m_bRendering ) return BaseClass::DrawModel( m_nRenderingFlags );
 		if ( !m_bReady || IsMarkedForDeletion() || !L ) return 0;
 		const int top = lua_gettop( L );
 		if ( !PushStoredCallback( m_nRenderRef ) )
@@ -122,6 +125,7 @@ public:
 			return BaseClass::DrawModel( flags );
 		}
 		lua_pushentity( L, this );
+		m_nRenderingFlags = flags;
 		m_bRendering = true;
 		const int result = luasrc_pcall( L, 1, 0, 0 );
 		m_bRendering = false;
@@ -192,6 +196,7 @@ private:
 	int m_nRenderRef;
 	int m_nThinkRef;
 	int m_nInitialModelIndex;
+	int m_nRenderingFlags;
 	bool m_bReady;
 	bool m_bRendering;
 };

@@ -56,6 +56,7 @@ void CNewParticleEffect::Construct()
 	m_bAllocated = true;
 	m_bSimulate = true;
 	m_bShouldPerformCullCheck = false;
+	m_bViewModelEffect = IsValid() && m_pDef->IsViewModelEffect();
 
 	m_nToolParticleEffectId = TOOLPARTICLESYSTEMID_INVALID;
 	m_RefCount = 0;
