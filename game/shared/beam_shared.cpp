@@ -36,12 +36,19 @@
 #if !defined( CLIENT_DLL )
 // Lightning target, just alias landmark
 
+#ifdef HL2SB
+#define SF_INFOTARGET_ALWAYS_TRANSMIT 0x02
+#endif
+
 class CInfoTarget : public CPointEntity
 {
 public:
 	DECLARE_CLASS( CInfoTarget, CPointEntity );
 
 	void	Spawn( void );
+#ifdef HL2SB
+	int		UpdateTransmitState() override;
+#endif
 };
 
 //info targets are like point entities except you can force them to spawn on the client
@@ -53,7 +60,23 @@ void CInfoTarget::Spawn( void )
 	{
 		SetEFlags( EFL_FORCE_CHECK_TRANSMIT );
 	}
+#ifdef HL2SB
+	else if ( HasSpawnFlags( SF_INFOTARGET_ALWAYS_TRANSMIT ) )
+	{
+		DispatchUpdateTransmitState();
+	}
+#endif
 }
+
+#ifdef HL2SB
+int CInfoTarget::UpdateTransmitState()
+{
+	if ( HasSpawnFlags( SF_INFOTARGET_ALWAYS_TRANSMIT ) )
+		return SetTransmitState( FL_EDICT_ALWAYS );
+
+	return BaseClass::UpdateTransmitState();
+}
+#endif
 
 LINK_ENTITY_TO_CLASS( info_target, CInfoTarget );
 #endif
