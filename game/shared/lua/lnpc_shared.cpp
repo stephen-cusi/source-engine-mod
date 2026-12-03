@@ -331,10 +331,9 @@ LUA_API bool lua_pushnextbotentity (lua_State *L, CBaseEntity *pEntity) {
 ** ===========================================================================
 */
 
-/* GMod's own class predicate; answers false for a removed NPC, exactly like
-** every other predicate on a stale handle. */
+/* The NPC metatable identifies the userdata even after its entity is removed. */
 static int NPC_IsNPC (lua_State *L) {
-  lua_pushboolean(L, ToNPC(L, 1) != NULL);
+  lua_pushboolean(L, true);
   return 1;
 }
 
@@ -2309,9 +2308,16 @@ static int NPC_UseLeadBehavior (lua_State *L) {
 static int NPC___index (lua_State *L) {
   CBaseEntity *pEntity = lua_toentity(L, 1);
   if (pEntity == NULL) {
-    /* GMod's NULL sentinel answers reads instead of raising -- same contract
-    ** as CBaseEntity___index / CBasePlayer___index. */
-    HL2SB_PushNullEntityIndex(L, lua_tostring(L, 2));
+    const char *pszField = lua_tostring(L, 2);
+    // IsNPC classifies the userdata. IsValid still checks the entity handle.
+    if (pszField && !Q_strcmp(pszField, "IsNPC") && lua_getmetatable(L, 1)) {
+      lua_pushvalue(L, 2);
+      lua_rawget(L, -2);
+      if (lua_isfunction(L, -1))
+        return 1;
+      lua_pop(L, 2);
+    }
+    HL2SB_PushNullEntityIndex(L, pszField);
     return 1;
   }
 
