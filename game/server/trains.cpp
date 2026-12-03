@@ -2212,13 +2212,25 @@ void CFuncTrackTrain::DoUpdateOrientation( const QAngle &curAngles, const QAngle
 		vy = 0;
 	}
 
+#ifdef HL2SB
+	const bool bUseGoldSrcInterval = HasSpawnFlags( SF_TRACKTRAIN_GOLDSRC_ROTATION ) &&
+		GetTrainOrientationType() == TrainOrientation_AtPathTracks;
+	if ( flInterval == 0 || bUseGoldSrcInterval )
+#else
 	if ( flInterval == 0 )
+#endif
 	{
-		// Avoid dividing by zero
-		flInterval = 0.1;
+		flInterval = 0.1f;
 	}
 
+#ifdef HL2SB
+	float vz = HasSpawnFlags( SF_TRACKTRAIN_ALLOW_ROLL ) ? UTIL_AngleDistance( angles.z, curAngles.z ) : 0.0f;
+	if ( fabs(vz) < 0.1 )
+		vz = 0.0f;
+	QAngle vecAngVel( vx / flInterval, vy / flInterval, vz / flInterval );
+#else
 	QAngle vecAngVel( vx / flInterval, vy / flInterval, GetLocalAngularVelocity().z );
+#endif
 
 	if ( m_flBank != 0 )
 	{
