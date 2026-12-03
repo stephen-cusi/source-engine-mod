@@ -1492,23 +1492,44 @@ public:
 	void	Spawn( void );
 
 	CNetworkVar( PrecipitationType_t, m_nPrecipType );
+#ifdef HL2SB
+	CNetworkVar( string_t, m_iszParticleNameClose );
+	CNetworkVar( string_t, m_iszParticleNameInner );
+	CNetworkVar( string_t, m_iszParticleNameOuter );
+	CNetworkVar( float, m_flParticleDistInner );
+#endif
 };
 
 LINK_ENTITY_TO_CLASS( func_precipitation, CPrecipitation );
 
 BEGIN_DATADESC( CPrecipitation )
 	DEFINE_KEYFIELD( m_nPrecipType, FIELD_INTEGER, "preciptype" ),
+#ifdef HL2SB
+	DEFINE_KEYFIELD( m_iszParticleNameClose, FIELD_STRING, "particle_name" ),
+	DEFINE_KEYFIELD( m_iszParticleNameInner, FIELD_STRING, "particle_name_inner" ),
+	DEFINE_KEYFIELD( m_iszParticleNameOuter, FIELD_STRING, "particle_name_outer" ),
+	DEFINE_KEYFIELD( m_flParticleDistInner, FIELD_FLOAT, "particle_dist_inner" ),
+#endif
 END_DATADESC()
 
 // Just send the normal entity crap
 IMPLEMENT_SERVERCLASS_ST( CPrecipitation, DT_Precipitation)
-	SendPropInt( SENDINFO( m_nPrecipType ), Q_log2( NUM_PRECIPITATION_TYPES ) + 1, SPROP_UNSIGNED )
+	SendPropInt( SENDINFO( m_nPrecipType ), Q_log2( NUM_PRECIPITATION_TYPES ) + 1, SPROP_UNSIGNED ),
+#ifdef HL2SB
+	SendPropStringT( SENDINFO_NAME( m_iszParticleNameClose, m_sParticleNameClose ) ),
+	SendPropStringT( SENDINFO_NAME( m_iszParticleNameInner, m_sParticleNameInner ) ),
+	SendPropStringT( SENDINFO_NAME( m_iszParticleNameOuter, m_sParticleNameOuter ) ),
+	SendPropFloat( SENDINFO( m_flParticleDistInner ) ),
+#endif
 END_SEND_TABLE()
 
 
 CPrecipitation::CPrecipitation()
 {
 	m_nPrecipType = PRECIPITATION_TYPE_RAIN; // default to rain.
+#ifdef HL2SB
+	m_flParticleDistInner = 180.0f;
+#endif
 }
 
 void CPrecipitation::Spawn( void )
@@ -1524,11 +1545,40 @@ void CPrecipitation::Spawn( void )
 	SetModel( STRING( GetModelName() ) );		// Set size
 
 	// Default to rain.
-	if ( m_nPrecipType < 0 || m_nPrecipType > NUM_PRECIPITATION_TYPES )
+	if ( m_nPrecipType < 0 || m_nPrecipType >= NUM_PRECIPITATION_TYPES )
 		m_nPrecipType = PRECIPITATION_TYPE_RAIN;
 
+#ifdef HL2SB
+	if ( *STRING( m_iszParticleNameClose.Get() ) || *STRING( m_iszParticleNameInner.Get() ) || *STRING( m_iszParticleNameOuter.Get() ) )
+		m_nPrecipType = PRECIPITATION_TYPE_PARTICLE_RAIN;
+#endif
 	m_nRenderMode = kRenderEnvironmental;
 }
+
+#ifdef HL2SB
+class CPrecipitationBlocker : public CBaseEntity
+{
+public:
+	DECLARE_CLASS( CPrecipitationBlocker, CBaseEntity );
+	DECLARE_SERVERCLASS();
+
+	void Spawn() override;
+};
+
+LINK_ENTITY_TO_CLASS( func_precipitation_blocker, CPrecipitationBlocker );
+
+IMPLEMENT_SERVERCLASS_ST( CPrecipitationBlocker, DT_PrecipitationBlocker )
+END_SEND_TABLE()
+
+void CPrecipitationBlocker::Spawn()
+{
+	Precache();
+	SetSolid( SOLID_NONE );
+	SetMoveType( MOVETYPE_NONE );
+	SetModel( STRING( GetModelName() ) );
+	m_nRenderMode = kRenderEnvironmental;
+}
+#endif
 #endif
 
 //-----------------------------------------------------------------------------

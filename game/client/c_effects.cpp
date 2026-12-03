@@ -22,6 +22,10 @@
 #include "collisionutils.h"
 #include "tier0/vprof.h"
 #include "viewrender.h"
+#ifdef HL2SB
+#include "particles_new.h"
+#include "physics_shared.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -87,6 +91,57 @@ static CUtlVector<CClient_Precipitation*> g_Precipitations;
 class CSnowFallManager;
 static CSnowFallManager *s_pSnowFallMgr = NULL;
 bool SnowFallManagerCreate( CClient_Precipitation *pSnowEntity );
+
+#ifdef HL2SB
+class C_PrecipitationBlocker;
+static CUtlVector<C_PrecipitationBlocker *> g_PrecipitationBlockers;
+
+class C_PrecipitationBlocker : public C_BaseEntity
+{
+public:
+	DECLARE_CLASS( C_PrecipitationBlocker, C_BaseEntity );
+	DECLARE_CLIENTCLASS();
+
+	C_PrecipitationBlocker() { g_PrecipitationBlockers.AddToTail( this ); }
+	~C_PrecipitationBlocker() override { g_PrecipitationBlockers.FindAndRemove( this ); }
+};
+
+IMPLEMENT_CLIENTCLASS_DT( C_PrecipitationBlocker, DT_PrecipitationBlocker, CPrecipitationBlocker )
+END_RECV_TABLE()
+
+static bool IsParticleWeatherType( PrecipitationType_t type )
+{
+	return type >= PRECIPITATION_TYPE_PARTICLE_RAIN && type < NUM_PRECIPITATION_TYPES;
+}
+
+static bool IsLegacyPrecipitationBlocked( const Vector &position )
+{
+	FOR_EACH_VEC( g_PrecipitationBlockers, i )
+	{
+		C_PrecipitationBlocker *pBlocker = g_PrecipitationBlockers[i];
+		if ( !pBlocker->IsDormant() && pBlocker->CollisionProp()->IsPointInBounds( position ) )
+			return true;
+	}
+	return false;
+}
+
+static void TraceWeatherBrush( C_BaseEntity *pBrush, const Ray_t &ray, trace_t &trace )
+{
+	const vcollide_t *pCollide = modelinfo->GetVCollide( pBrush->GetModelIndex() );
+	if ( pCollide && pCollide->solidCount > 0 && pCollide->solids && pCollide->solids[0] )
+	{
+		physcollision->TraceBox( ray, pCollide->solids[0], pBrush->GetAbsOrigin(), pBrush->GetAbsAngles(), &trace );
+		return;
+	}
+
+	trace.fraction = 1.0f;
+	trace.startsolid = false;
+	trace.allsolid = false;
+	Vector mins, maxs;
+	pBrush->CollisionProp()->WorldSpaceAABB( &mins, &maxs );
+	IntersectRayWithBox( ray, mins, maxs, 0.0f, &trace );
+}
+#endif
 void SnowFallManagerDestroy( void );
 
 class AshDebrisEffect : public CSimpleEmitter
@@ -131,6 +186,9 @@ private:
 
 	virtual void OnDataChanged( DataUpdateType_t updateType );
 	virtual void ClientThink();
+#ifdef HL2SB
+	void NotifyShouldTransmit( ShouldTransmitState_t state ) override;
+#endif
 
 	void Simulate( float dt );
 
@@ -197,6 +255,20 @@ private:
 
 	int								m_iAshCount;
 
+#ifdef HL2SB
+	void UpdateParticleWeather();
+	void StopParticleWeather();
+	float ProbeParticleWeather( const Vector &origin, const Vector &forward, const Vector &right );
+
+	char m_sParticleNameClose[MAX_PRECIPITATION_PARTICLE_NAME];
+	char m_sParticleNameInner[MAX_PRECIPITATION_PARTICLE_NAME];
+	char m_sParticleNameOuter[MAX_PRECIPITATION_PARTICLE_NAME];
+	float m_flParticleDistInner = 180.0f;
+	float m_flNextWeatherProbe = 0.0f;
+	float m_flWeatherDistance = FLT_MAX;
+	CSmartPtr<CNewParticleEffect> m_ParticleWeather[3];
+#endif
+
 private:
 	CClient_Precipitation( const CClient_Precipitation & ); // not defined, not accessible
 };
@@ -204,7 +276,13 @@ private:
 
 // Just receive the normal data table stuff
 IMPLEMENT_CLIENTCLASS_DT(CClient_Precipitation, DT_Precipitation, CPrecipitation)
-	RecvPropInt( RECVINFO( m_nPrecipType ) )
+	RecvPropInt( RECVINFO( m_nPrecipType ) ),
+#ifdef HL2SB
+	RecvPropString( RECVINFO( m_sParticleNameClose ) ),
+	RecvPropString( RECVINFO( m_sParticleNameInner ) ),
+	RecvPropString( RECVINFO( m_sParticleNameOuter ) ),
+	RecvPropFloat( RECVINFO( m_flParticleDistInner ) ),
+#endif
 END_RECV_TABLE()
 
 static ConVar r_SnowEnable( "r_SnowEnable", "1", FCVAR_CHEAT, "Snow Enable" );
@@ -278,14 +356,165 @@ void CClient_Precipitation::OnDataChanged( DataUpdateType_t updateType )
 	m_flDensity = RemapVal( m_clrRender->a, 0, 255, 0, 0.001 );
 
 	BaseClass::OnDataChanged( updateType );
+#ifdef HL2SB
+	m_flNextWeatherProbe = 0.0f;
+	if ( !IsParticleWeatherType( m_nPrecipType ) )
+		StopParticleWeather();
+#endif
 }
 
 
 void CClient_Precipitation::ClientThink()
 {
+#ifdef HL2SB
+	if ( IsParticleWeatherType( m_nPrecipType ) )
+	{
+		UpdateParticleWeather();
+		return;
+	}
+#endif
 	Simulate( gpGlobals->frametime );
 }
 
+#ifdef HL2SB
+static ConVar r_RainParticleDensity( "r_RainParticleDensity", "1000", 0, "Density multiplier for particle weather.", true, 0.1f, false, 10000.0f );
+
+void CClient_Precipitation::NotifyShouldTransmit( ShouldTransmitState_t state )
+{
+	BaseClass::NotifyShouldTransmit( state );
+	m_flNextWeatherProbe = 0.0f;
+	if ( state == SHOULDTRANSMIT_END )
+		StopParticleWeather();
+}
+
+void CClient_Precipitation::StopParticleWeather()
+{
+	for ( int i = 0; i < ARRAYSIZE( m_ParticleWeather ); ++i )
+	{
+		CNewParticleEffect *pEffect = m_ParticleWeather[i].GetObject();
+		if ( !pEffect )
+			continue;
+
+		ParticleProp()->StopEmissionAndDestroyImmediately( pEffect );
+		m_ParticleWeather[i] = NULL;
+	}
+}
+
+float CClient_Precipitation::ProbeParticleWeather( const Vector &origin, const Vector &forward, const Vector &right )
+{
+	Vector directions[] = { forward, forward + right, forward - right, Vector( 0, 0, 1 ) };
+	float nearest = FLT_MAX;
+	for ( int i = 0; i < ARRAYSIZE( directions ); ++i )
+	{
+		VectorNormalize( directions[i] );
+		Ray_t ray;
+		ray.Init( origin, origin + 320.0f * directions[i] );
+
+		trace_t weatherTrace;
+		TraceWeatherBrush( this, ray, weatherTrace );
+		if ( !weatherTrace.DidHit() )
+			continue;
+
+		const float fraction = weatherTrace.startsolid ? 0.0f : weatherTrace.fraction;
+		bool blocked = false;
+		FOR_EACH_VEC( g_PrecipitationBlockers, j )
+		{
+			C_PrecipitationBlocker *pBlocker = g_PrecipitationBlockers[j];
+			if ( pBlocker->IsDormant() )
+				continue;
+
+			trace_t blockerTrace;
+			TraceWeatherBrush( pBlocker, ray, blockerTrace );
+			if ( blockerTrace.startsolid || ( blockerTrace.DidHit() && blockerTrace.fraction <= fraction ) )
+			{
+				blocked = true;
+				break;
+			}
+		}
+		if ( !blocked )
+			nearest = MIN( nearest, 320.0f * fraction );
+	}
+	return nearest;
+}
+
+void CClient_Precipitation::UpdateParticleWeather()
+{
+	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
+	if ( !pPlayer || IsDormant() || !r_DrawRain.GetBool() )
+	{
+		StopParticleWeather();
+		return;
+	}
+
+	struct ParticleWeatherDefinition
+	{
+		const char *name[3];
+		float innerDistance;
+	};
+	static const ParticleWeatherDefinition defaults[] =
+	{
+		{ { "rain", "rain", "rain_outer" }, 180.0f },
+		{ { "ash", "ash", "ash_outer" }, 280.0f },
+		{ { "rain_storm", "rain_storm_screen", "rain_storm_outer" }, 0.0f },
+		{ { "snow", "snow", "snow_outer" }, 280.0f },
+	};
+
+	ParticleWeatherDefinition definition = defaults[m_nPrecipType - PRECIPITATION_TYPE_PARTICLE_RAIN];
+	if ( m_sParticleNameClose[0] || m_sParticleNameInner[0] || m_sParticleNameOuter[0] )
+	{
+		definition.name[0] = m_sParticleNameClose;
+		definition.name[1] = m_sParticleNameInner;
+		definition.name[2] = m_sParticleNameOuter;
+		definition.innerDistance = m_flParticleDistInner;
+	}
+
+	const Vector eye = pPlayer->EyePosition();
+	Vector forward, right;
+	pPlayer->EyeVectors( &forward, &right, NULL );
+	forward.z = 0.0f;
+	VectorNormalize( forward );
+	if ( gpGlobals->curtime >= m_flNextWeatherProbe )
+	{
+		m_flWeatherDistance = ProbeParticleWeather( eye, forward, right );
+		m_flNextWeatherProbe = gpGlobals->curtime + 0.125f;
+	}
+
+	const bool emitOuter = m_flWeatherDistance <= 300.0f;
+	const bool emitNear = m_flWeatherDistance == 0.0f || m_flWeatherDistance < definition.innerDistance;
+	const Vector origin = eye + Vector( 0, 0, 180.0f );
+	const Vector positions[] = { origin + forward * 32.0f, origin + forward * definition.innerDistance, origin };
+	const Vector density( m_flDensity * r_RainParticleDensity.GetFloat(), 0, 0 );
+
+	for ( int i = 0; i < ARRAYSIZE( m_ParticleWeather ); ++i )
+	{
+		const bool emit = ( i == 2 ? emitOuter : emitNear ) && definition.name[i][0];
+		CNewParticleEffect *pEffect = m_ParticleWeather[i].GetObject();
+		if ( pEffect && ( !emit || Q_strcmp( pEffect->GetEffectName(), definition.name[i] ) ) )
+		{
+			ParticleProp()->StopEmission( pEffect );
+			pEffect = NULL;
+			m_ParticleWeather[i] = NULL;
+		}
+		if ( emit && !pEffect )
+		{
+			CParticleSystemDefinition *pDefinition = g_pParticleSystemMgr->FindParticleSystem( definition.name[i] );
+			if ( pDefinition )
+			{
+				g_pParticleSystemMgr->PrecacheParticleSystem( definition.name[i] );
+				pEffect = ParticleProp()->Create( definition.name[i], PATTACH_ABSORIGIN_FOLLOW );
+				m_ParticleWeather[i] = pEffect;
+			}
+		}
+		if ( pEffect )
+		{
+			pEffect->SetSortOrigin( positions[i] );
+			pEffect->SetControlPoint( 1, positions[i] );
+			pEffect->SetControlPointEntity( 2, pPlayer );
+			pEffect->SetControlPoint( 3, density );
+		}
+	}
+}
+#endif
 
 //-----------------------------------------------------------------------------
 //
@@ -559,6 +788,10 @@ void CClient_Precipitation::CreateWaterSplashes()
 
 void CClient_Precipitation::Render()
 {
+#ifdef HL2SB
+	if ( IsParticleWeatherType( m_nPrecipType ) )
+		return;
+#endif
 	if ( !r_DrawRain.GetInt() )
 		return;
 
@@ -632,12 +865,18 @@ CClient_Precipitation::CClient_Precipitation() : m_Remainder(0.0f)
 	m_nPrecipType = PRECIPITATION_TYPE_RAIN;
 	m_MatHandle = INVALID_MATERIAL_HANDLE;
 	m_flHalfScreenWidth = 1;
+#ifdef HL2SB
+	m_sParticleNameClose[0] = m_sParticleNameInner[0] = m_sParticleNameOuter[0] = '\0';
+#endif
 	
 	g_Precipitations.AddToTail( this );
 }
 
 CClient_Precipitation::~CClient_Precipitation()
 {
+#ifdef HL2SB
+	StopParticleWeather();
+#endif
 	g_Precipitations.FindAndRemove( this );
 	SnowFallManagerDestroy();
 }
@@ -939,6 +1178,10 @@ void CClient_Precipitation::CreateAshParticle( void )
 		offset = m_vAshSpawnOrigin + vSpawnOrigin + RandomVector( -256, 256 );
 		offset.z = m_vAshSpawnOrigin.z + iRandomAltitude;
 
+#ifdef HL2SB
+		if ( IsLegacyPrecipitationBlocked( Vector( offset.x, offset.y, pPlayer->GetAbsOrigin().z ) ) )
+			continue;
+#endif
 			if  (  offset[0] > absmaxs[0]
 			|| offset[1] > absmaxs[1]
 			|| offset[2] > absmaxs[2]
@@ -1013,6 +1256,11 @@ void CClient_Precipitation::CreateAshParticle( void )
 
 void CClient_Precipitation::CreateRainOrSnowParticle( Vector vSpawnPosition, Vector vVelocity )
 {
+#ifdef HL2SB
+	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
+	if ( pPlayer && IsLegacyPrecipitationBlocked( Vector( vSpawnPosition.x, vSpawnPosition.y, pPlayer->GetAbsOrigin().z ) ) )
+		return;
+#endif
 	// Create the particle
 	CPrecipitationParticle* p = CreateParticle();
 	if (!p) 
@@ -2161,6 +2409,10 @@ void CSnowFallManager::CreateSnowParticlesRay( float flRadius, const Vector &vec
 
 void CSnowFallManager::CreateSnowFallParticle( const Vector &vecParticleSpawn, int iSnow )
 {	
+#ifdef HL2SB
+	if ( IsLegacyPrecipitationBlocked( vecParticleSpawn ) )
+		return;
+#endif
 	SimpleParticle *pParticle = ( SimpleParticle* )m_pSnowFallEmitter->AddParticle( sizeof( SimpleParticle ), m_aSnow[iSnow].m_hMaterial, vecParticleSpawn );
 	if ( pParticle == NULL )
 		return; 

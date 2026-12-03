@@ -79,6 +79,17 @@ void GetParticleManifest( CUtlVector<CUtlString>& list )
 
 	manifest->deleteThis();
 
+#ifdef HL2SB
+	// The base manifest can come from HL2 while the GMod particle definitions
+	// are present on a later search path.
+	const CUtlString precipitationFile( "particles/precipitation.pcf" );
+	if ( filesystem->FileExists( precipitationFile.Get(), "GAME" ) &&
+		 list.Find( precipitationFile ) == list.InvalidIndex() )
+	{
+		list.AddToTail( precipitationFile );
+	}
+#endif
+
 	// HL2SB: auto-register mod particle collections dropped under any search
 	// path's particles/ dir using the *_mmod.pcf naming convention (GMod-style
 	// addons ship their own pcf files but the base manifest only lists Valve's).
