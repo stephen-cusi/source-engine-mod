@@ -19,6 +19,7 @@
 #include "ltakedamageinfo.h"	// luaL_checkdamageinfo (Entity:BecomeRagdoll)
 #include "physics_prop_ragdoll.h"	// CreateServerRagdoll (Entity:BecomeRagdoll)
 #include "BaseAnimatingOverlay.h"	// Entity:RestartGesture (overlay gestures)
+#include <climits>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -474,11 +475,29 @@ static int CBaseAnimating_GetPoseParameter (lua_State *L) {
 }
 
 static int CBaseAnimating_GetPoseParameterRange (lua_State *L) {
+  CBaseAnimating *pAnimating = luaL_checkentity( L, 1 )->GetBaseAnimating();
+  if ( !pAnimating || pAnimating->IsMarkedForDeletion() )
+    return 0;
+
+  int nPose;
+  if ( lua_type( L, 2 ) == LUA_TNUMBER ) {
+    const lua_Number index = lua_tonumber( L, 2 );
+    if ( !( index > -1 && index < INT_MAX ) )
+      return 0;
+    nPose = static_cast<int>( index );
+  } else {
+    const char *pszName = lua_tostring( L, 2 );
+    if ( !pszName )
+      return 0;
+    nPose = pAnimating->LookupPoseParameter( pszName );
+  }
+
   float minValue, maxValue;
-  lua_pushboolean(L, luaL_checkanimating(L, 1)->GetPoseParameterRange(luaL_checkinteger(L, 2), minValue, maxValue));
+  if ( !pAnimating->GetPoseParameterRange( nPose, minValue, maxValue ) )
+    return 0;
   lua_pushnumber(L, minValue);
   lua_pushnumber(L, maxValue);
-  return 3;
+  return 2;
 }
 
 static int CBaseAnimating_GetSequence (lua_State *L) {
