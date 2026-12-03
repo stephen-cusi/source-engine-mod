@@ -404,6 +404,13 @@ def build(bld):
 	lua_env = bld.env.derive()
 	if is_win:
 		lua_env.CFLAGS = [flag for flag in lua_env.CFLAGS if flag.lower() != '/fp:fast'] + ['/fp:precise']
+		if lua_env.COMPILER_CC == 'msvc':
+			# Match upstream MSVC builds. ARM64 incremental linker thunks can
+			# clobber x16 before the LuaJIT trace exit handler saves registers.
+			lua_env.LINKFLAGS = [
+				flag for flag in lua_env.LINKFLAGS
+				if flag.split(':', 1)[0].lower() != '/incremental'
+			] + ['/INCREMENTAL:NO']
 	else:
 		# Fast math breaks LuaJIT's NaN checks and the numeric constants used
 		# to build tables from multiple return values.
