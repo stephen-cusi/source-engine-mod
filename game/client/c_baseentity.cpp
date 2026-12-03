@@ -444,6 +444,10 @@ static void RecvProxy_SpawnEffect(const CRecvProxyData *data, void *entity, void
 static void RecvProxy_SpawnEffectTime(const CRecvProxyData *data, void *entity, void *) {
 	HL2SB_ReceiveSpawnEffectTime((C_BaseEntity *)entity, data->m_Value.m_Float);
 }
+extern void HL2SB_ReceiveCreationID(C_BaseEntity *entity, int creationID);
+static void RecvProxy_CreationID(const CRecvProxyData *data, void *entity, void *) {
+	HL2SB_ReceiveCreationID((C_BaseEntity *)entity, data->m_Value.m_Int);
+}
 #endif
 
 BEGIN_RECV_TABLE_NOBASE( C_BaseEntity, DT_AnimTimeMustBeFirst )
@@ -557,6 +561,7 @@ BEGIN_RECV_TABLE_NOBASE(C_BaseEntity, DT_BaseEntity)
 	RecvPropInt(RECVINFO(m_fEffects), 0, RecvProxy_EffectFlags ),
 #ifdef LUA_SDK
 	RecvPropInt("m_bLuaCustomCollisionCheck", 0, sizeof(int), 0, RecvProxy_CustomCollisionCheck),
+	RecvPropInt("m_iCreationID", 0, sizeof(int), 0, RecvProxy_CreationID),
 	RecvPropInt("m_bSpawnEffect", 0, sizeof(int), 0, RecvProxy_SpawnEffect),
 	RecvPropFloat("m_flSpawnEffectCreationTime", 0, sizeof(float), 0, RecvProxy_SpawnEffectTime),
 #endif

@@ -15,6 +15,7 @@
 #include "KeyValues.h"
 #include "tier0/icommandline.h"
 #include "tier1/utlbuffer.h"
+#include "tier1/checksum_md5.h"
 #include <string>
 #include <vector>
 
@@ -142,6 +143,108 @@ static int engine_WriteSave (lua_State *L) {
     HL2SB_QueueSavePreview( preview );
   }
   return 0;
+}
+
+// Reference behavior rejects empty paths, leading slashes, and reserved/traversal
+// substrings before opening a dupe file from disk.
+static bool HL2SB_IsValidRelativeDupePath( const char *path ) {
+  if ( !path || !path[0] || path[0] == '/' || path[0] == '\\' )
+    return false;
+
+  static const char *const kRejected[] = {
+    "\\\\", ":", "..", "\n", "\r", "\t", "?", "|", ">", "<", "\""
+  };
+  for ( size_t i = 0; i < ARRAYSIZE( kRejected ); ++i ) {
+    if ( Q_strstr( path, kRejected[i] ) )
+      return false;
+  }
+  return true;
+}
+
+// Reference behavior reads raw byte strings with lua_tolstring (missing or
+// non-string arguments silently act as empty without raising a Lua error),
+// names the files after the raw payload MD5 under dupes/, refuses to
+// overwrite existing dupes, and writes the 4-byte "DUP3" header plus payload.
+static int engine_WriteDupe (lua_State *L) {
+  size_t dataLen = 0;
+  const char *data = lua_tolstring( L, 1, &dataLen );
+  size_t jpegLen = 0;
+  const char *jpeg = lua_tolstring( L, 2, &jpegLen );
+  if ( !filesystem || dataLen > 0x7fffffff || jpegLen > 0x7fffffff )
+    return 0;
+
+  MD5Context_t ctx;
+  MD5Init( &ctx );
+  if ( data && dataLen > 0 )
+    MD5Update( &ctx, reinterpret_cast<const unsigned char *>( data ), static_cast<unsigned int>( dataLen ) );
+  unsigned char digest[MD5_DIGEST_LENGTH];
+  MD5Final( digest, &ctx );
+
+  char hex[MD5_DIGEST_LENGTH * 2 + 1];
+  for ( int i = 0; i < MD5_DIGEST_LENGTH; ++i )
+    Q_snprintf( hex + i * 2, 3, "%02x", digest[i] );
+  hex[MD5_DIGEST_LENGTH * 2] = '\0';
+
+  filesystem->CreateDirHierarchy( "dupes", "MOD" );
+
+  char dupePath[MAX_PATH];
+  Q_snprintf( dupePath, sizeof( dupePath ), "dupes/%s.dupe", hex );
+  if ( filesystem->FileExists( dupePath, "MOD" ) )
+    return 0;
+
+  CUtlBuffer dupeBuf( 0, 0, 0 );
+  dupeBuf.Put( "DUP3", 4 );
+  if ( data && dataLen > 0 )
+    dupeBuf.Put( data, static_cast<int>( dataLen ) );
+  filesystem->WriteFile( dupePath, "MOD", dupeBuf );
+
+  char jpgPath[MAX_PATH];
+  Q_snprintf( jpgPath, sizeof( jpgPath ), "dupes/%s.jpg", hex );
+  CUtlBuffer jpgBuf( 0, 0, 0 );
+  jpgBuf.EnsureCapacity( 1 );
+  if ( jpeg && jpegLen > 0 )
+    jpgBuf.Put( jpeg, static_cast<int>( jpegLen ) );
+  filesystem->WriteFile( jpgPath, "MOD", jpgBuf );
+
+  lua_pushboolean( L, 1 );
+  return 1;
+}
+
+static int engine_OpenDupe (lua_State *L) {
+  const char *path = luaL_checkstring( L, 1 );
+  if ( !filesystem || !HL2SB_IsValidRelativeDupePath( path ) )
+    return 0;
+
+  CUtlBuffer buf( 0, 0, 0 );
+  if ( !filesystem->ReadFile( path, "MOD", buf ) )
+    return 0;
+
+  const int totalSize = buf.TellMaxPut();
+  if ( totalSize < 4 )
+    return 0;
+
+  const unsigned char *bytes = static_cast<const unsigned char *>( buf.Base() );
+  if ( !bytes || bytes[0] != 'D' || bytes[1] != 'U' || bytes[2] != 'P' )
+    return 0;
+
+  int headerSize = 0;
+  if ( bytes[3] == '1' )
+    headerSize = 16;
+  else if ( bytes[3] == '3' )
+    headerSize = 4;
+  else
+    return 0;
+
+  const int remaining = totalSize - headerSize;
+  if ( remaining < 1 || remaining > 2097152 ) {
+    Warning( "Dupe Filesize is crazy (%i)\n", remaining );
+    return 0;
+  }
+
+  lua_newtable( L );
+  lua_pushlstring( L, reinterpret_cast<const char *>( bytes + headerSize ), static_cast<size_t>( remaining ) );
+  lua_setfield( L, -2, "data" );
+  return 1;
 }
 
 
@@ -775,6 +878,11 @@ LUALIB_API int luaopen_engine (lua_State *L) {
     lua_setfield( L, -2, "GetLocalWorkshopContent" );
     lua_pushcfunction( L, menu_GetAddonStatus );
     lua_setglobal( L, "GetAddonStatus" );
+  } else {
+    lua_pushcfunction( L, engine_WriteDupe );
+    lua_setfield( L, -2, "WriteDupe" );
+    lua_pushcfunction( L, engine_OpenDupe );
+    lua_setfield( L, -2, "OpenDupe" );
   }
   return 1;
 }

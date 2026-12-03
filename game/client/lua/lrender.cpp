@@ -712,6 +712,20 @@ LUA_BINDING_BEGIN( Renders, DrawBox, "library", "Draws an oriented box with the 
 }
 LUA_BINDING_END()
 
+LUA_BINDING_BEGIN( Renders, DrawWireframeBox, "library", "Draws a wireframe box in 3D space.", "client" )
+{
+    const Vector origin = luaL_checkvector( L, 1 );
+    const QAngle angles = luaL_checkangle( L, 2 );
+    const Vector mins = luaL_checkvector( L, 3 );
+    const Vector maxs = luaL_checkvector( L, 4 );
+    const lua_Color color = luaL_optcolor( L, 5, Color( 255, 255, 255, 255 ) );
+    const bool writeZ = lua_toboolean( L, 6 ) != 0;
+    RenderWireframeBox( origin, angles, mins, maxs,
+        Color( color.r(), color.g(), color.b(), color.a() ), writeZ );
+    return 0;
+}
+LUA_BINDING_END()
+
 LUA_BINDING_BEGIN( Renders, SupportsPixelShaders_2_0, "library", "Queries pixel shader 2.0 support.", "client" )
 {
     lua_pushboolean( L, g_pMaterialSystemHardwareConfig &&

@@ -2387,9 +2387,12 @@ static int CBaseEntity_SetTrigger (lua_State *L) {
   return 0;
 }
 
-// Keep the networked spawn state outside the entity layout.
-struct HL2SBSpawnEffectState { bool enabled; float created; };
+// Keep the networked spawn and creation state outside the entity layout.
+struct HL2SBSpawnEffectState { bool enabled; float created; int creationID; };
 static CUtlDict<HL2SBSpawnEffectState, unsigned short> s_SpawnEffects;
+#ifndef CLIENT_DLL
+static int s_nHL2SBCreationID = 0;
+#endif
 
 static HL2SBSpawnEffectState *HL2SB_SpawnEffectState(CBaseEntity *entity, bool create) {
   if (!entity || !entity->GetRefEHandle().IsValid()) return NULL;
@@ -2398,7 +2401,14 @@ static HL2SBSpawnEffectState *HL2SB_SpawnEffectState(CBaseEntity *entity, bool c
   unsigned short index = s_SpawnEffects.Find(key);
   if (index == s_SpawnEffects.InvalidIndex()) {
     if (!create) return NULL;
-    HL2SBSpawnEffectState initial = {false, static_cast<float>(gpGlobals->curtime)};
+    int creationID = 0;
+#ifndef CLIENT_DLL
+    ++s_nHL2SBCreationID;
+    if ( s_nHL2SBCreationID > 10000000 )
+      s_nHL2SBCreationID = 1;
+    creationID = s_nHL2SBCreationID;
+#endif
+    HL2SBSpawnEffectState initial = {false, static_cast<float>(gpGlobals->curtime), creationID};
     index = s_SpawnEffects.Insert(key, initial);
   }
   return &s_SpawnEffects[index];
@@ -2426,6 +2436,20 @@ void HL2SB_ReceiveSpawnEffect(CBaseEntity *entity, bool enabled) {
 void HL2SB_ReceiveSpawnEffectTime(CBaseEntity *entity, float created) {
   HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState(entity, true);
   if (state) state->created = created;
+}
+
+int HL2SB_GetCreationID(CBaseEntity *entity) {
+#ifndef CLIENT_DLL
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState(entity, true);
+#else
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState(entity, false);
+#endif
+  return state ? state->creationID : 0;
+}
+
+void HL2SB_ReceiveCreationID(CBaseEntity *entity, int creationID) {
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState(entity, true);
+  if (state) state->creationID = creationID;
 }
 
 void HL2SB_ClearSpawnEffect(CBaseEntity *entity) {
@@ -2630,6 +2654,12 @@ static int CBaseEntity_MapCreationID (lua_State *L) {
   luaL_checkentity(L, 1);
   lua_pushinteger(L, -1);
 #endif
+  return 1;
+}
+
+static int CBaseEntity_GetCreationID (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  lua_pushinteger(L, HL2SB_GetCreationID(pEntity));
   return 1;
 }
 
@@ -7435,6 +7465,7 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"FireBullets", CBaseEntity_FireBullets},
   {"CreatedByMap", CBaseEntity_CreatedByMap},
   {"MapCreationID", CBaseEntity_MapCreationID},
+  {"GetCreationID", CBaseEntity_GetCreationID},
   {"GetModelBounds", CBaseEntity_GetModelBounds},
   {"GetRenderFX", CBaseEntity_GetRenderFX},
   {"SetRenderFX", CBaseEntity_SetRenderFX},

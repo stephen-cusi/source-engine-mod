@@ -285,12 +285,17 @@ extern bool HL2SB_HasCustomCollisionCheck( CBaseEntity *entity );
 static void SendProxy_CustomCollisionCheck(const SendProp *, const void *entity, const void *, DVariant *out, int, int) {
 	out->m_Int = HL2SB_HasCustomCollisionCheck((CBaseEntity *)entity) ? 1 : 0;
 }
+extern int HL2SB_GetCreationID(CBaseEntity *entity);
+static void SendProxy_CreationID(const SendProp *, const void *entity, const void *, DVariant *out, int, int) {
+	out->m_Int = HL2SB_GetCreationID((CBaseEntity *)entity);
+}
 #endif
 
 // This table encodes the CBaseEntity data.
 IMPLEMENT_SERVERCLASS_ST_NOBASE( CBaseEntity, DT_BaseEntity )
 #ifdef LUA_SDK
 	SendPropInt("m_bLuaCustomCollisionCheck", 0, sizeof(int), 1, SPROP_UNSIGNED, SendProxy_CustomCollisionCheck),
+	SendPropInt("m_iCreationID", 0, sizeof(int), 24, SPROP_UNSIGNED, SendProxy_CreationID),
 	SendPropArray3(SENDINFO_ARRAY3(m_GMOD_bool), SendPropInt(SENDINFO_ARRAY(m_GMOD_bool), 1, SPROP_UNSIGNED)),
 	SendPropArray3(SENDINFO_ARRAY3(m_GMOD_float), SendPropFloat(SENDINFO_ARRAY(m_GMOD_float), 0, SPROP_NOSCALE)),
 	SendPropArray3(SENDINFO_ARRAY3(m_GMOD_int), SendPropInt(SENDINFO_ARRAY(m_GMOD_int), 32, 0)),
