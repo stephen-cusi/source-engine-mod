@@ -156,6 +156,10 @@ struct WaterRenderInfo_t
 	bool m_bReflectEntities : 1;
 	bool m_bDrawWaterSurface : 1;
 	bool m_bOpaqueWater : 1;
+#ifdef HL2SB
+	bool m_bReflect2DSkybox : 1;
+	bool m_bReflect3DSkybox : 1;
+#endif
 
 };
 

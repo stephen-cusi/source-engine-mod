@@ -398,12 +398,25 @@ protected:
 	bool			GetSkyboxFogEnable();
 
 	void			Enable3dSkyboxFog( void );
-	void			DrawInternal( view_id_t iSkyBoxViewID, bool bInvokePreAndPostRender, ITexture *pRenderTarget, ITexture *pDepthTarget );
+	void			DrawInternal( view_id_t iSkyBoxViewID, bool bInvokePreAndPostRender, ITexture *pRenderTarget, ITexture *pDepthTarget, const float *pWaterReflectionHeight = NULL );
 
 	sky3dparams_t *	PreRender3dSkyboxWorld( SkyboxVisibility_t nSkyboxVisible );
 
 	sky3dparams_t *m_pSky3dParams;
 };
+
+#ifdef HL2SB
+class CWaterSkyboxReflectionView : public CSkyboxView
+{
+public:
+	CWaterSkyboxReflectionView( CViewRender *pMainView ) : CSkyboxView( pMainView ) {}
+	bool Setup( const CViewSetup &reflectedView, float waterHeight, bool bDraw2DSkybox );
+	void Draw() override;
+
+private:
+	float m_flWaterHeight;
+};
+#endif
 
 //-----------------------------------------------------------------------------
 // 3d skybox view when drawing portals
@@ -570,7 +583,11 @@ public:
 	public:
 		CReflectionView(CViewRender *pMainView) : CBaseWorldView( pMainView ) {}
 
+#ifdef HL2SB
+		void Setup( bool bReflectEntities, bool bDraw2DSkybox, bool bDrew3DSkybox );
+#else
 		void Setup( bool bReflectEntities );
+#endif
 		void Draw();
 
 	private:
@@ -2561,6 +2578,10 @@ void CViewRender::DetermineWaterRenderInfo( const VisibleFogVolumeInfo_t &fogVol
 	info.m_bReflectEntities = false;
 	info.m_bDrawWaterSurface = false;
 	info.m_bOpaqueWater = true;
+#ifdef HL2SB
+	info.m_bReflect2DSkybox = true;
+	info.m_bReflect3DSkybox = false;
+#endif
 
 
 
@@ -2692,6 +2713,17 @@ void CViewRender::DetermineWaterRenderInfo( const VisibleFogVolumeInfo_t &fogVol
 	info.m_bReflect = bLocalReflection;
 	if ( info.m_bReflect )
 	{
+#ifdef HL2SB
+		bool bFound = false;
+		IMaterialVar *pReflect2DSkybox = pWaterMaterial->FindVar( "$reflect2dskybox", &bFound, false );
+		if ( bFound && pReflect2DSkybox )
+			info.m_bReflect2DSkybox = pReflect2DSkybox->GetIntValueFast() != 0;
+
+		bFound = false;
+		IMaterialVar *pReflect3DSkybox = pWaterMaterial->FindVar( "$reflect3dskybox", &bFound, false );
+		if ( bFound && pReflect3DSkybox )
+			info.m_bReflect3DSkybox = pReflect3DSkybox->GetIntValueFast() != 0;
+#endif
 		if( bForceReflectEntities )
 		{
 			info.m_bReflectEntities = true;
@@ -5003,10 +5035,10 @@ sky3dparams_t *CSkyboxView::PreRender3dSkyboxWorld( SkyboxVisibility_t nSkyboxVi
 //-----------------------------------------------------------------------------
 // 
 //-----------------------------------------------------------------------------
-void CSkyboxView::DrawInternal( view_id_t iSkyBoxViewID, bool bInvokePreAndPostRender, ITexture *pRenderTarget, ITexture *pDepthTarget )
+void CSkyboxView::DrawInternal( view_id_t iSkyBoxViewID, bool bInvokePreAndPostRender, ITexture *pRenderTarget, ITexture *pDepthTarget, const float *pWaterReflectionHeight )
 {
 #if defined ( LUA_SDK )
-	if ( L != NULL && engine->IsInGame() )
+	if ( !pWaterReflectionHeight && L != NULL && engine->IsInGame() )
 	{
 		BEGIN_LUA_CALL_HOOK( "PreDrawSkyBox" );
 		END_LUA_CALL_HOOK( 0, 1 );
@@ -5048,7 +5080,20 @@ void CSkyboxView::DrawInternal( view_id_t iSkyBoxViewID, bool bInvokePreAndPostR
 	// cluster with sky.  Then we could just connect the areas to do our vis.
 	//m_bOverrideVisOrigin could hose us here, so call direct
 	render->ViewSetupVis( false, 1, &m_pSky3dParams->origin.Get() );
+	if ( pWaterReflectionHeight && mat_clipz.GetBool() )
+	{
+		const float scale = m_pSky3dParams->scale > 0.0f ? ( 1.0f / m_pSky3dParams->scale ) : 1.0f;
+		float clipZ = *pWaterReflectionHeight * scale + m_pSky3dParams->origin.Get().z;
+		if ( g_pMaterialSystemHardwareConfig->UseFastClipping() && origin.z > clipZ - r_eyewaterepsilon.GetFloat() )
+			clipZ = origin.z + r_eyewaterepsilon.GetFloat();
+
+		CMatRenderContextPtr pRenderContext( materials );
+		pRenderContext->SetHeightClipZ( clipZ );
+		pRenderContext->SetHeightClipMode( MATERIAL_HEIGHTCLIPMODE_RENDER_ABOVE_HEIGHT );
+	}
 	render->Push3DView( (*this), m_ClearFlags, pRenderTarget, GetFrustum(), pDepthTarget );
+	if ( pWaterReflectionHeight )
+		SetLightmapScaleForWater();
 
 	// Store off view origin and angles
 	SetupCurrentView( origin, angles, iSkyBoxViewID );
@@ -5070,7 +5115,8 @@ void CSkyboxView::DrawInternal( view_id_t iSkyBoxViewID, bool bInvokePreAndPostR
 	BuildRenderableRenderLists( iSkyBoxViewID );
 	render->EndUpdateLightmaps();
 
-	g_pClientShadowMgr->ComputeShadowTextures( (*this), m_pWorldListInfo->m_LeafCount, m_pWorldListInfo->m_pLeafList );
+	if ( !pWaterReflectionHeight )
+		g_pClientShadowMgr->ComputeShadowTextures( (*this), m_pWorldListInfo->m_LeafCount, m_pWorldListInfo->m_pLeafList );
 
 	DrawWorld( 0.0f );
 	// Iterate over all leaves and render objects in those leaves
@@ -5097,9 +5143,19 @@ void CSkyboxView::DrawInternal( view_id_t iSkyBoxViewID, bool bInvokePreAndPostR
 	}
 
 	render->PopView( GetFrustum() );
+	if ( pWaterReflectionHeight )
+	{
+		CMatRenderContextPtr pRenderContext( materials );
+		pRenderContext->SetHeightClipMode( MATERIAL_HEIGHTCLIPMODE_DISABLE );
+		if ( SavedLinearLightMapScale.x >= 0.0f )
+		{
+			pRenderContext->SetToneMappingScaleLinear( SavedLinearLightMapScale );
+			SavedLinearLightMapScale.x = -1.0f;
+		}
+	}
 
 #if defined ( LUA_SDK )
-	if ( L != NULL && engine->IsInGame() )
+	if ( !pWaterReflectionHeight && L != NULL && engine->IsInGame() )
 	{
 		BEGIN_LUA_CALL_HOOK( "PostDrawSkyBox" );
 		END_LUA_CALL_HOOK( 0, 0 );
@@ -5161,6 +5217,35 @@ void CSkyboxView::Draw()
 
 	DrawInternal(VIEW_3DSKY, true, pRTColor, pRTDepth );
 }
+
+#ifdef HL2SB
+bool CWaterSkyboxReflectionView::Setup( const CViewSetup &reflectedView, float waterHeight, bool bDraw2DSkybox )
+{
+	m_pSky3dParams = PreRender3dSkyboxWorld( SKYBOX_3DSKYBOX_VISIBLE );
+	if ( !m_pSky3dParams )
+		return false;
+
+	CRendering3dView::Setup( reflectedView );
+	m_flWaterHeight = waterHeight;
+	m_ClearFlags = VIEW_CLEAR_DEPTH | ( bDraw2DSkybox ? 0 : VIEW_CLEAR_COLOR );
+	m_DrawFlags = DF_RENDER_REFLECTION | DF_CLIP_Z | DF_CLIP_BELOW | DF_RENDER_ABOVEWATER;
+	if ( bDraw2DSkybox )
+		m_DrawFlags |= DF_DRAWSKYBOX;
+	return true;
+}
+
+void CWaterSkyboxReflectionView::Draw()
+{
+	const Vector savedOrigin = CurrentViewOrigin();
+	const QAngle savedAngles = CurrentViewAngles();
+	const view_id_t savedViewID = CurrentViewID();
+	const int visOcclusion = r_visocclusion.GetInt();
+	r_visocclusion.SetValue( 0 );
+	DrawInternal( VIEW_REFLECTION, false, GetWaterReflectionTexture(), NULL, &m_flWaterHeight );
+	r_visocclusion.SetValue( visOcclusion );
+	SetupCurrentView( savedOrigin, savedAngles, savedViewID );
+}
+#endif
 
 
 #ifdef PORTAL
@@ -5404,6 +5489,21 @@ void CFreezeFrameView::Draw( void )
 //-----------------------------------------------------------------------------
 // Pops a water render target
 //-----------------------------------------------------------------------------
+static void AdjustWaterReflectionView( CViewSetup &view, float waterHeight )
+{
+	ITexture *pTexture = GetWaterReflectionTexture();
+	// Reflect the Y offset in a custom projection, but keep the parent aspect ratio.
+	if ( view.m_bViewToProjectionOverride )
+		view.m_ViewToProjection[1][2] = -view.m_ViewToProjection[1][2];
+
+	view.x = view.y = 0;
+	view.width = pTexture->GetActualWidth();
+	view.height = pTexture->GetActualHeight();
+	view.angles[PITCH] = -view.angles[PITCH];
+	view.angles[ROLL] = -view.angles[ROLL];
+	view.origin.z -= 2.0f * ( view.origin.z - waterHeight );
+}
+
 bool CBaseWorldView::AdjustView( float waterHeight )
 {
 	if( m_DrawFlags & DF_RENDER_REFRACTION )
@@ -5420,24 +5520,7 @@ bool CBaseWorldView::AdjustView( float waterHeight )
 
 	if( m_DrawFlags & DF_RENDER_REFLECTION )
 	{
-		ITexture *pTexture = GetWaterReflectionTexture();
-
-		// If the main view is overriding the projection matrix (for Stereo or
-		// some other nefarious purpose) make sure to include any Y offset in 
-		// the custom projection matrix in our reflected overridden projection
-		// matrix.
-		if( m_bViewToProjectionOverride )
-		{
-			m_ViewToProjection[1][2] = -m_ViewToProjection[1][2];
-		}
-
-		// Use the aspect ratio of the main view! So, don't recompute it here
-		x = y = 0;
-		width = pTexture->GetActualWidth();
-		height = pTexture->GetActualHeight();
-		angles[0] = -angles[0];
-		angles[2] = -angles[2];
-		origin[2] -= 2.0f * ( origin[2] - (waterHeight));
+		AdjustWaterReflectionView( *this, waterHeight );
 		return true;
 	}
 
@@ -6076,7 +6159,26 @@ void CAboveWaterView::Draw()
 	// render the reflection
 	if( m_waterInfo.m_bReflect )
 	{
+#ifdef HL2SB
+		const bool bDraw2DSkybox = m_waterInfo.m_bReflect2DSkybox && r_skybox.GetBool();
+		bool bDrew3DSkybox = false;
+		if ( m_waterInfo.m_bReflect3DSkybox && r_3dsky.GetBool() )
+		{
+			CViewSetup reflectedView = *this;
+			AdjustWaterReflectionView( reflectedView, m_fogInfo.m_flWaterHeight );
+			CWaterSkyboxReflectionView skyView( m_pMainView );
+			bDrew3DSkybox = skyView.Setup( reflectedView, m_fogInfo.m_flWaterHeight, bDraw2DSkybox );
+			if ( bDrew3DSkybox )
+			{
+				m_pMainView->AddViewToScene( &skyView );
+				unsigned int visFlags;
+				m_pMainView->SetupVis( *this, visFlags, m_pCustomVisibility );
+			}
+		}
+		m_ReflectionView.Setup( m_waterInfo.m_bReflectEntities, bDraw2DSkybox, bDrew3DSkybox );
+#else
 		m_ReflectionView.Setup( m_waterInfo.m_bReflectEntities );
+#endif
 		m_pMainView->AddViewToScene( &m_ReflectionView );
 	}
 	
@@ -6136,20 +6238,30 @@ void CAboveWaterView::Draw()
 //-----------------------------------------------------------------------------
 // 
 //-----------------------------------------------------------------------------
+#ifdef HL2SB
+void CAboveWaterView::CReflectionView::Setup( bool bReflectEntities, bool bDraw2DSkybox, bool bDrew3DSkybox )
+#else
 void CAboveWaterView::CReflectionView::Setup( bool bReflectEntities )
+#endif
 {
 	BaseClass::Setup( *GetOuter() );
 
 	m_ClearFlags = VIEW_CLEAR_DEPTH;
 
-	// NOTE: Clearing the color is unnecessary since we're drawing the skybox
-	// and dest-alpha is never used in the reflection
 	m_DrawFlags = DF_RENDER_REFLECTION | DF_CLIP_Z | DF_CLIP_BELOW | 
 		DF_RENDER_ABOVEWATER;
 
-	// NOTE: This will cause us to draw the 2d skybox in the reflection 
-	// (which we want to do instead of drawing the 3d skybox)
+#ifdef HL2SB
+	if ( !bDrew3DSkybox )
+	{
+		if ( bDraw2DSkybox )
+			m_DrawFlags |= DF_DRAWSKYBOX;
+		else
+			m_ClearFlags |= VIEW_CLEAR_COLOR;
+	}
+#else
 	m_DrawFlags |= DF_DRAWSKYBOX;
+#endif
 
 	if( bReflectEntities )
 	{
