@@ -19,6 +19,7 @@
 #include "input.h"
 #include "iviewrender.h"
 #include "iclientmode.h"
+#include "ienginevgui.h"
 #include "tier0/icommandline.h"
 #include "vgui/ISurface.h"
 #include "vgui_controls/Controls.h"
@@ -153,7 +154,7 @@ void SetVGUICursorPos( int x, int y );
 //-----------------------------------------------------------------------------
 void CInput::ActivateMouse (void)
 {
-	if ( m_fMouseActive )
+	if ( m_fMouseActive || ( enginevgui && enginevgui->IsGameUIVisible() ) )
 		return;
 
 	if ( m_fMouseInitialized )
@@ -172,13 +173,7 @@ void CInput::ActivateMouse (void)
 		engine->GetMouseDelta( dx, dy, true );
 #endif
 
-		// Clear accumulated error, too
-		m_flAccumulatedMouseXMovement = 0;
-		m_flAccumulatedMouseYMovement = 0;
-
-		// clear raw mouse accumulated data
-		int rawX, rawY;
-		inputsystem->GetRawMouseAccumulators(rawX, rawY);
+		ClearStates();
 	}
 }
 
@@ -200,16 +195,13 @@ void CInput::DeactivateMouse (void)
 			SystemParametersInfo( SPI_SETMOUSE, 0, m_rgOrigMouseParms, 0 );
 #endif
 		}
+		ClearStates();
 		m_fMouseActive = false;
 		vgui::surface()->SetCursor( vgui::dc_arrow );
 #if !defined( PLATFORM_WINDOWS )
 		// now put the mouse back in the middle of the screen
 		ResetMouse();
 #endif
-
-		// Clear accumulated error, too
-		m_flAccumulatedMouseXMovement = 0;
-		m_flAccumulatedMouseYMovement = 0;
 	}
 }
 
@@ -593,6 +585,10 @@ void CInput::ApplyMouse( QAngle& viewangles, CUserCmd *cmd, float mouse_x, float
 //-----------------------------------------------------------------------------
 void CInput::AccumulateMouse( void )
 {
+	// The sound update can sample independently of gameplay movement.
+	if ( !m_fMouseActive || ( enginevgui && enginevgui->IsGameUIVisible() ) )
+		return;
+
 	if( !cl_mouseenable.GetBool() )
 	{
 		return;
@@ -678,6 +674,9 @@ void CInput::SetMousePos(int x, int y)
 //-----------------------------------------------------------------------------
 void CInput::MouseMove( CUserCmd *cmd )
 {
+	if ( enginevgui && enginevgui->IsGameUIVisible() )
+		return;
+
 	float	mouse_x, mouse_y;
 	float	mx, my;
 	QAngle	viewangles;
@@ -880,6 +879,10 @@ void CInput::ClearStates (void)
 
 	m_flAccumulatedMouseXMovement = 0;
 	m_flAccumulatedMouseYMovement = 0;
+	m_flPreviousMouseXPosition = 0;
+	m_flPreviousMouseYPosition = 0;
+	s_iHL2SBLastMouseDx = s_iHL2SBLastMouseDy = 0;
+	s_iHL2SBCmdMouseDx = s_iHL2SBCmdMouseDy = 0;
 
 	// clear raw mouse accumulated data
 	int rawX, rawY;

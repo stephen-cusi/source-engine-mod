@@ -896,6 +896,12 @@ static int Panel_DrawOutlinedRect (lua_State *L) {
   return 0;
 }
 
+static int Panel_DrawTexturedRect (lua_State *L) {
+  Panel *panel = luaL_checkpanel(L, 1);
+  surface()->DrawTexturedRect(0, 0, panel->GetWide(), panel->GetTall());
+  return 0;
+}
+
 static int Panel_IsWithinTraverse (lua_State *L) {
   lua_pushboolean(L, luaL_checkpanel(L, 1)->IsWithinTraverse(luaL_checkint(L, 2), luaL_checkint(L, 3), luaL_checkboolean(L, 4)));
   return 1;
@@ -4065,6 +4071,7 @@ static const luaL_Reg Panelmeta[] = {
   {"SetWorldClicker", Panel_SetWorldClicker},
   {"DrawFilledRect", Panel_DrawFilledRect},
   {"DrawOutlinedRect", Panel_DrawOutlinedRect},
+  {"DrawTexturedRect", Panel_DrawTexturedRect},
   // HL2SB: GMod spells this IsHovered - DButton and DPanel call self:IsHovered()
   // throughout derma - but this fork only ever bound IsCursorOver, so every such
   // call died on a nil method.  Same function, GMod's name.

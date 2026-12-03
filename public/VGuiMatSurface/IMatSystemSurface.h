@@ -126,6 +126,15 @@ public:
 	virtual void PopModelMatrix() = 0;
 };
 
+// Optional paint scope for camera bindings that own the render matrices.
+#define HL2SB_CAMERA_SURFACE_PAINT_VERSION "HL2SBCameraSurfacePaint001"
+class IHL2SBCameraSurfacePaint
+{
+public:
+	virtual void PushCameraPaint( int width, int height ) = 0;
+	virtual void PopCameraPaint() = 0;
+};
+
 
 #endif // IMATSYSTEMSURFACE_H
 

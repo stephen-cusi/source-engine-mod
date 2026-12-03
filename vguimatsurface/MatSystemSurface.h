@@ -52,6 +52,8 @@ public:
 // Implementation of the VGUI surface on top of the material system
 //
 //-----------------------------------------------------------------------------
+struct SurfaceDrawingState;
+
 class CMatSystemSurface : public CTier3AppSystem< IMatSystemSurface >
 {
 	typedef CTier3AppSystem< IMatSystemSurface > BaseClass;
@@ -240,6 +242,8 @@ public:
 	// the tail of IMatSystemSurface so old binaries keep their vtable slots).
 	virtual void PushModelMatrix( const VMatrix &matrix ) OVERRIDE;
 	virtual void PopModelMatrix() OVERRIDE;
+	void PushCameraPaint( int width, int height );
+	void PopCameraPaint();
 
 	// Disable clipping during rendering
 	virtual void DisableClipping( bool bDisable ) OVERRIDE;
@@ -363,6 +367,8 @@ public:
 	virtual void DrawSetTextureFrame( int id, int nFrame, unsigned int *pFrameCache );
 
 private:
+	SurfaceDrawingState SaveDrawingState();
+	void RestoreDrawingState( const SurfaceDrawingState &state );
 	//void DrawRenderCharInternal( const FontCharRenderInfo& info );
 	void DrawRenderCharInternal( const CharRenderInfo& info );
 

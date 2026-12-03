@@ -75,7 +75,7 @@ ILauncherMgr *g_pLauncherMgr = NULL;
 // of vguimatsurface for no gain; only StartDrawing() and the two new
 // IMatSystemSurface methods below touch it.
 static CUtlVector< VMatrix > g_SurfaceModelMatrixStack;
-struct SurfaceModelDrawingState
+struct SurfaceDrawingState
 {
 	bool wasDrawing;
 	bool scissorEnabled;
@@ -83,7 +83,8 @@ struct SurfaceModelDrawingState
 	int translateX, translateY;
 	int extents[4];
 };
-static CUtlVector< SurfaceModelDrawingState > g_SurfaceModelDrawingStack;
+static CUtlVector< SurfaceDrawingState > g_SurfaceModelDrawingStack;
+static CUtlVector< SurfaceDrawingState > g_CameraPaintStack;
 
 #if defined( WIN32 ) && !defined( _X360 )
 struct MemoryFontResource
@@ -193,6 +194,18 @@ static CFontTextureCache	g_FontTextureCache;
 // Singleton instance
 //-----------------------------------------------------------------------------
 CMatSystemSurface g_MatSystemSurface;
+
+namespace
+{
+class CCameraSurfacePaint : public IHL2SBCameraSurfacePaint
+{
+public:
+	void PushCameraPaint( int width, int height ) OVERRIDE { g_MatSystemSurface.PushCameraPaint( width, height ); }
+	void PopCameraPaint() OVERRIDE { g_MatSystemSurface.PopCameraPaint(); }
+};
+
+CCameraSurfacePaint g_CameraSurfacePaint;
+}
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CMatSystemSurface, ISurface, 
 						VGUI_SURFACE_INTERFACE_VERSION, g_MatSystemSurface );
 
@@ -340,6 +353,9 @@ void CMatSystemSurface::Disconnect()
 //-----------------------------------------------------------------------------
 void *CMatSystemSurface::QueryInterface( const char *pInterfaceName )
 {
+	if ( !Q_strcmp( pInterfaceName, HL2SB_CAMERA_SURFACE_PAINT_VERSION ) )
+		return static_cast<IHL2SBCameraSurfacePaint *>( &g_CameraSurfacePaint );
+
 	// We also implement the IMatSystemSurface interface
 	if (!Q_strncmp(	pInterfaceName, MAT_SYSTEM_SURFACE_INTERFACE_VERSION, Q_strlen(MAT_SYSTEM_SURFACE_INTERFACE_VERSION) + 1))
 		return (IMatSystemSurface*)this;
@@ -3554,23 +3570,62 @@ void CMatSystemSurface::EndSkinCompositionPainting()
 // matrix (see StartDrawing); meshes read the render-context matrix that the
 // cam bindings push separately.
 //-----------------------------------------------------------------------------
-void CMatSystemSurface::PushModelMatrix( const VMatrix &matrix )
+SurfaceDrawingState CMatSystemSurface::SaveDrawingState()
 {
-	// HUDPaint already has a surface drawing scope. Do not close it here:
-	// cam.Start3D has pushed view/projection matrices above that scope.
-	const bool wasDrawing = g_bInDrawing;
-	if ( wasDrawing )
+	if ( g_bInDrawing )
 		DrawFlushText();
-	SurfaceModelDrawingState state;
-	state.wasDrawing = wasDrawing;
+	SurfaceDrawingState state;
+	state.wasDrawing = g_bInDrawing;
 	GetScissorRect( state.left, state.top, state.right, state.bottom, state.scissorEnabled );
 	state.translateX = m_nTranslateX;
 	state.translateY = m_nTranslateY;
 	for ( int i = 0; i < 4; ++i )
 		state.extents[i] = m_pSurfaceExtents[i];
+	return state;
+}
+
+void CMatSystemSurface::RestoreDrawingState( const SurfaceDrawingState &state )
+{
+	g_bInDrawing = state.wasDrawing;
+	m_nTranslateX = state.translateX;
+	m_nTranslateY = state.translateY;
+	for ( int i = 0; i < 4; ++i )
+		m_pSurfaceExtents[i] = state.extents[i];
+	SetScissorRect( state.left, state.top, state.right, state.bottom );
+	EnableScissor( state.scissorEnabled );
+}
+
+void CMatSystemSurface::PushCameraPaint( int width, int height )
+{
+	g_CameraPaintStack.AddToTail( SaveDrawingState() );
+	g_bInDrawing = true;
+	m_nTranslateX = m_nTranslateY = 0;
+	// The device viewport supplies its origin. Surface coordinates are local.
+	m_pSurfaceExtents[0] = m_pSurfaceExtents[1] = 0;
+	m_pSurfaceExtents[2] = width;
+	m_pSurfaceExtents[3] = height;
+	SetScissorRect( 0, 0, width, height );
+	EnableScissor( true );
+}
+
+void CMatSystemSurface::PopCameraPaint()
+{
+	const int index = g_CameraPaintStack.Count() - 1;
+	if ( index < 0 )
+		return;
+	DrawFlushText();
+	RestoreDrawingState( g_CameraPaintStack[index] );
+	g_CameraPaintStack.Remove( index );
+}
+
+void CMatSystemSurface::PushModelMatrix( const VMatrix &matrix )
+{
+	// HUDPaint already has a surface drawing scope. Do not close it here:
+	// cam.Start3D has pushed view/projection matrices above that scope.
+	const SurfaceDrawingState state = SaveDrawingState();
 	g_SurfaceModelMatrixStack.AddToTail( matrix );
 	g_SurfaceModelDrawingStack.AddToTail( state );
-	if ( !wasDrawing )
+	if ( !state.wasDrawing )
 		StartDrawing();
 	m_nTranslateX = m_nTranslateY = 0;
 	EnableScissor( false );
@@ -3583,17 +3638,12 @@ void CMatSystemSurface::PopModelMatrix()
 	if ( g_bInDrawing )
 		DrawFlushText();
 	const int index = g_SurfaceModelMatrixStack.Count() - 1;
-	const SurfaceModelDrawingState state = g_SurfaceModelDrawingStack[index];
+	const SurfaceDrawingState state = g_SurfaceModelDrawingStack[index];
 	if ( !state.wasDrawing && g_bInDrawing )
 		FinishDrawing();
 	g_SurfaceModelDrawingStack.Remove( index );
 	g_SurfaceModelMatrixStack.Remove( index );
-	m_nTranslateX = state.translateX;
-	m_nTranslateY = state.translateY;
-	for ( int i = 0; i < 4; ++i )
-		m_pSurfaceExtents[i] = state.extents[i];
-	SetScissorRect( state.left, state.top, state.right, state.bottom );
-	EnableScissor( state.scissorEnabled );
+	RestoreDrawingState( state );
 }
 
 

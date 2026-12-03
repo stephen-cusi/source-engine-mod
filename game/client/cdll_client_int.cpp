@@ -451,6 +451,8 @@ public:
 
 	void OnGameUIActivated( void )
 	{
+		// Hand off the cursor before a subsequent VGUI frame updates its lock.
+		input->DeactivateMouse();
 #ifdef LUA_SDK
 		VGui_SetClientLuaRootVisible( false );
 #endif
@@ -1899,6 +1901,12 @@ void CHLClient::LevelInitPreEntity( char const* pMapName )
 	// the same function; the .hl2sb_gma marker makes the second call cheap.
 	HL2SB_MountGMAAddons();
 
+	// Client modules can capture RealFrameTime at load time. Load the stock
+	// client utilities, including the spawnicon helpers, after their matproxy
+	// prerequisite and before either module directory is scanned.
+	luasrc_dofile_includes( L, "modules/matproxy.lua" );
+	luasrc_dofile_includes( L, "util/client.lua" );
+
 	if ( gpGlobals->maxClients > 1 )
 	{
 		luasrc_dofolder( L, LUA_PATH_CACHE LUA_PATH_EXTENSIONS );
@@ -1952,8 +1960,6 @@ void CHLClient::LevelInitPreEntity( char const* pMapName )
 	// TODO(port): make Material a real engine binding, then move this call back
 	// to the top of the pass (see the plan's "engine-side" rule).
 	luasrc_dofile_includes( L, "init.lua" );
-	// Original spawnicon camera helpers must exist before native ModelImage jobs.
-	luasrc_dofile_includes( L, "util/client.lua" );
 
 	luasrc_dofolder( L, LUA_PATH_GAME_SHARED );
 	luasrc_dofolder( L, LUA_PATH_GAME_CLIENT );
