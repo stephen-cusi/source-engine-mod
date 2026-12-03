@@ -40,7 +40,9 @@ public:
 	int ActivityListCount( void );
 
 	void			Precache( void );
-#ifndef CLIENT_DLL
+#ifdef CLIENT_DLL
+	bool			ShouldDrawCrosshair( void ) override;
+#else
 	void			Spawn() override;
 #endif
 	void			InitScriptedWeapon( void );

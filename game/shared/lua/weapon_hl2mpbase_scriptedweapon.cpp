@@ -1328,6 +1328,23 @@ bool CHL2MPScriptedWeapon::DrawAmmo() const
 #endif
 }
 
+#ifdef CLIENT_DLL
+bool CHL2MPScriptedWeapon::ShouldDrawCrosshair( void )
+{
+#ifdef LUA_SDK
+	if ( L != NULL )
+	{
+		lua_pushweaponfield( L, m_nTableReference, "DrawCrosshair" );
+		const bool bHidden = lua_isboolean( L, -1 ) && !lua_toboolean( L, -1 );
+		lua_pop( L, 1 );
+		if ( bHidden )
+			return false;
+	}
+#endif
+	return BaseClass::ShouldDrawCrosshair();
+}
+#endif
+
 int CHL2MPScriptedWeapon::GetWeight( void ) const
 {
 #if defined ( LUA_SDK )
