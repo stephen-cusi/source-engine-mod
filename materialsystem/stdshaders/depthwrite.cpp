@@ -81,7 +81,15 @@ BEGIN_VS_SHADER_FLAGS( DepthWrite, "Help for Depth Write", SHADER_NOT_EDITABLE )
 				SET_STATIC_VERTEX_SHADER_COMBO( COLOR_DEPTH, nColorDepth );
 				SET_STATIC_VERTEX_SHADER( depthwrite_vs20 );
 				
-				if ( bAlphaClip || g_pHardwareConfig->PlatformRequiresNonNullPixelShaders() || nColorDepth )
+#if defined( WOA )
+				// The Adreno Vulkan driver can reject DXVK's fixed-function fragment
+				// shader for this depth-only pass. Use the existing depth-write shader.
+				const bool bRequiresPixelShader = true;
+#else
+				const bool bRequiresPixelShader = g_pHardwareConfig->PlatformRequiresNonNullPixelShaders();
+#endif
+
+				if ( bAlphaClip || bRequiresPixelShader || nColorDepth )
 				{
 					if( bAlphaClip )
 					{
