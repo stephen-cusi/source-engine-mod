@@ -218,7 +218,6 @@ $Project "Client (HL2SB)"
 
 	$Folder "Gunmod"
 	{
-		$File "$SRCDIR/game/shared/hl2sb/weapon_toolgun.cpp"
 		$File "gunmod/c_grenade_stickybomb.cpp"
 		$File "menu/neofetch.cpp"
 	}
