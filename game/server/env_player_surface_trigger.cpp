@@ -13,6 +13,11 @@
 
 LINK_ENTITY_TO_CLASS( env_player_surface_trigger, CEnvPlayerSurfaceTrigger );
 
+#ifdef HL2SB
+const int SF_SURFACE_TRIGGER_ON_AIR = 0x01;
+const int SF_SURFACE_TRIGGER_PLAYER_ACTIVATOR = 0x02;
+#endif
+
 BEGIN_DATADESC( CEnvPlayerSurfaceTrigger )
 	DEFINE_KEYFIELD( m_iTargetGameMaterial, FIELD_INTEGER, "gamematerial" ),
 	DEFINE_FIELD( m_iCurrentGameMaterial, FIELD_INTEGER ),
@@ -69,9 +74,11 @@ void CEnvPlayerSurfaceTrigger::OnRestore( void )
 //-----------------------------------------------------------------------------
 void CEnvPlayerSurfaceTrigger::SetPlayerSurface( CBasePlayer *pPlayer, char gameMaterial )
 {
+#ifndef HL2SB
 	// Ignore players in the air (stops bunny hoppers escaping triggers)
 	if ( gameMaterial == 0 )
 		return;
+#endif
 
 	// Loop through the surface triggers and tell them all about the change
 	int iCount = g_PlayerSurfaceTriggers.Count();
@@ -89,6 +96,11 @@ void CEnvPlayerSurfaceTrigger::PlayerSurfaceChanged( CBasePlayer *pPlayer, char 
 	if ( m_bDisabled )
 		return;
 
+#ifdef HL2SB
+	if ( gameMaterial == 0 && !HasSpawnFlags( SF_SURFACE_TRIGGER_ON_AIR ) )
+		return;
+#endif
+
 	// Fire the output if we've changed, but only if it involves the target material
 	if ( gameMaterial != (char)m_iCurrentGameMaterial &&
 	     ( gameMaterial == m_iTargetGameMaterial || m_iCurrentGameMaterial == m_iTargetGameMaterial ) )
@@ -96,6 +108,16 @@ void CEnvPlayerSurfaceTrigger::PlayerSurfaceChanged( CBasePlayer *pPlayer, char 
 		DevMsg( 2, "Player changed material to %d (was %d)\n", gameMaterial, m_iCurrentGameMaterial );
 
 		m_iCurrentGameMaterial = (int)gameMaterial;
+
+#ifdef HL2SB
+		if ( HasSpawnFlags( SF_SURFACE_TRIGGER_PLAYER_ACTIVATOR ) )
+		{
+			COutputEvent &output = gameMaterial == m_iTargetGameMaterial
+				? m_OnSurfaceChangedToTarget : m_OnSurfaceChangedFromTarget;
+			output.FireOutput( pPlayer, this );
+			return;
+		}
+#endif
 
 		SetThink( &CEnvPlayerSurfaceTrigger::UpdateMaterialThink );
 		SetNextThink( gpGlobals->curtime );

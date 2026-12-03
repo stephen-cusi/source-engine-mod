@@ -4492,6 +4492,10 @@ int CTriggerImpact::DrawDebugTextOverlays(void)
 
 const int SF_TRIGGER_MOVE_AUTODISABLE				= 0x80;		// disable auto movement
 const int SF_TRIGGER_AUTO_DUCK						= 0x800;	// Duck automatically
+#ifdef HL2SB
+const int SF_TRIGGER_AUTO_WALK = 0x1000;
+const int SF_TRIGGER_DISABLE_JUMP = 0x2000;
+#endif
 
 class CTriggerPlayerMovement : public CBaseTrigger
 {
@@ -4549,6 +4553,16 @@ void CTriggerPlayerMovement::StartTouch( CBaseEntity *pOther )
 		pPlayer->ForceButtons( IN_DUCK );
 	}
 
+#ifdef HL2SB
+	if ( HasSpawnFlags( SF_TRIGGER_AUTO_WALK ) )
+	{
+		pPlayer->ForceButtons( IN_WALK );
+		pPlayer->DisableButtons( IN_SPEED );
+	}
+	if ( HasSpawnFlags( SF_TRIGGER_DISABLE_JUMP ) )
+		pPlayer->DisableButtons( IN_JUMP );
+#endif
+
 	// UNDONE: Currently this is the only operation this trigger can do
 	if ( HasSpawnFlags(SF_TRIGGER_MOVE_AUTODISABLE) )
 	{
@@ -4570,6 +4584,16 @@ void CTriggerPlayerMovement::EndTouch( CBaseEntity *pOther )
 	{
 		pPlayer->UnforceButtons( IN_DUCK );
 	}
+
+#ifdef HL2SB
+	if ( HasSpawnFlags( SF_TRIGGER_AUTO_WALK ) )
+	{
+		pPlayer->UnforceButtons( IN_WALK );
+		pPlayer->EnableButtons( IN_SPEED );
+	}
+	if ( HasSpawnFlags( SF_TRIGGER_DISABLE_JUMP ) )
+		pPlayer->EnableButtons( IN_JUMP );
+#endif
 
 	if ( HasSpawnFlags(SF_TRIGGER_MOVE_AUTODISABLE) )
 	{
