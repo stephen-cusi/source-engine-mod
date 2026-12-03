@@ -92,6 +92,9 @@ public:
 	void			TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr, CDmgAccumulator *pAccumulator );
 	int				OnTakeDamage( const CTakeDamageInfo &info );
 	void			InputShatter( inputdata_t &inputdata );
+#ifdef HL2SB
+	void			InputRestore( inputdata_t &inputdata );
+#endif
 	void			VPhysicsCollision( int index, gamevcollisionevent_t *pEvent );
 private:
 	// One bit per pane

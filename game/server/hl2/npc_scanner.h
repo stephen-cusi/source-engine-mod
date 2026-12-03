@@ -61,6 +61,9 @@ public:
 	Activity		NPC_TranslateActivity( Activity eNewActivity );
 
 	void			InputDisableSpotlight( inputdata_t &inputdata );
+#ifdef HL2SB
+	void			InputEnableSpotlight( inputdata_t &inputdata );
+#endif
 	void			InputSetFollowTarget( inputdata_t &inputdata );
 	void			InputClearFollowTarget( inputdata_t &inputdata );
 	void			InputInspectTargetPhoto( inputdata_t &inputdata );

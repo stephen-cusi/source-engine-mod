@@ -183,6 +183,9 @@ BEGIN_DATADESC( CBreakableSurface )
 	DEFINE_ENTITYFUNC( SurfaceTouch ),
 
 	DEFINE_INPUTFUNC( FIELD_VECTOR,	"Shatter", InputShatter ),
+#ifdef HL2SB
+	DEFINE_INPUTFUNC( FIELD_VOID,	"Restore", InputRestore ),
+#endif
 
 	// DEFINE_FIELD( m_ForceUpdateClientData, CBitVec < MAX_PLAYERS > ),  // No need to save/restore this, it's just a temporary flag field
 END_DATADESC()
@@ -713,6 +716,24 @@ void CBreakableSurface::Die( CBaseEntity *pBreaker, const Vector &vAttackDir )
 	AddSolidFlags( FSOLID_NOT_SOLID );
 	SetTouch(&CBreakableSurface::SurfaceTouch);
 }
+
+#ifdef HL2SB
+void CBreakableSurface::InputRestore( inputdata_t &inputdata )
+{
+	if ( !m_bIsBroken )
+		return;
+
+	m_bIsBroken = false;
+	CreateVPhysics();
+	RemoveSolidFlags( FSOLID_TRIGGER | FSOLID_NOT_SOLID );
+	SetTouch( NULL );
+	SetThink( NULL );
+	m_nNumBrokenPanes = 0;
+
+	for ( int i = 0; i < MAX_NUM_PANELS * MAX_NUM_PANELS; ++i )
+		m_RawPanelBitVec.Set( i, true );
+}
+#endif
 
 //------------------------------------------------------------------------------
 // Purpose: Set an instaneous force on the rope.

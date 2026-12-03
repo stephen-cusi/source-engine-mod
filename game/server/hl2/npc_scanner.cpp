@@ -170,6 +170,9 @@ BEGIN_DATADESC( CNPC_CScanner )
 	DEFINE_KEYFIELD( m_bNoLight, FIELD_BOOLEAN, "SpotlightDisabled" ),
 
 	DEFINE_INPUTFUNC( FIELD_VOID, "DisableSpotlight", InputDisableSpotlight ),
+#ifdef HL2SB
+	DEFINE_INPUTFUNC( FIELD_VOID, "EnableSpotlight", InputEnableSpotlight ),
+#endif
 	DEFINE_INPUTFUNC( FIELD_STRING, "InspectTargetPhoto", InputInspectTargetPhoto ),
 	DEFINE_INPUTFUNC( FIELD_STRING, "InspectTargetSpotlight", InputInspectTargetSpotlight ),
 	DEFINE_INPUTFUNC( FIELD_INTEGER, "InputShouldInspect", InputShouldInspect ),
@@ -2735,6 +2738,13 @@ void CNPC_CScanner::InputDisableSpotlight( inputdata_t &inputdata )
 {
 	m_bNoLight = true;
 }
+
+#ifdef HL2SB
+void CNPC_CScanner::InputEnableSpotlight( inputdata_t &inputdata )
+{
+	m_bNoLight = false;
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: 
