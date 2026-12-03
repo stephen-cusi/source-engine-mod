@@ -253,24 +253,6 @@ LUA_BINDING_END()
 ** IMaterial:GetTexture has to hand back.  luaopen_IMaterial() runs earlier in
 ** luasrc_openLibs(), so the metatable below already exists when we extend it.
 */
-/*
-** HL2SB: resolve a material's texture, tolerating the material object the engine
-** handed to Lua.
-**
-** FindMaterial() can give Lua an object that is not the one registered in the
-** material dictionary: in the measured case the dictionary's material was
-** precached correctly (mat=...B7F0, found=1, shader='UnlitGeneric') while the one
-** the Derma skin held (mat=...B8C0) had no shader params at all, so every
-** GetTexture( "$basetexture" ) returned nil and the skin atlas drawers died with
-**
-**   lua/derma/derma_gwen.lua:14: attempt to index a nil value (local 'tex')
-**
-** (surface.SetMaterial() is fine either way: it resolves by NAME, and the name
-** finds the good dictionary material.)  For an image material the material name
-** IS the texture name, so fall back to the texture system -- which resolves
-** materials/gwenskin/gmoddefault.png through the image fallback in
-** CTextureManager::LoadTexture.
-*/
 static ITexture *HL2SB_MaterialTexture( IMaterial *pMaterial, const char *pTextureVarName, bool &bFound )
 {
     bFound = false;
@@ -279,17 +261,25 @@ static ITexture *HL2SB_MaterialTexture( IMaterial *pMaterial, const char *pTextu
         return NULL;
 
     IMaterialVar *pVar = pMaterial->FindVar( pTextureVarName, &bFound, false );
-    return ( pVar && bFound ) ? pVar->GetTextureValue() : NULL;
+    if ( !pVar || !bFound )
+        return NULL;
 
-    /*
-    ** NOTE: a name-based "materials->FindTexture( material name )" fallback lived
-    ** here for one revision and is deliberately gone.  It ran while a Lua panel
-    ** was painting, i.e. mid-frame inside the render context, where
-    ** CTextureManager::LoadTexture may create a texture -- the crashes reported
-    ** after that build (access violation ~1s after the first undo, right after
-    ** "DrawElements: No bound shader") point at it.  The materialsystem now
-    ** returns a properly precached material instead, so no fallback is needed.
-    */
+    // FindVar only loads shader parameters. Shader initialization can set
+    // the texture later, so let it finish before rejecting a non-texture type.
+    if ( !pVar->IsTexture() && !pMaterial->IsPrecached() )
+    {
+        pMaterial->GetMappingWidth();
+        pVar = pMaterial->FindVar( pTextureVarName, &bFound, false );
+        if ( !pVar || !bFound )
+            return NULL;
+    }
+
+    if ( pVar->IsTexture() )
+        return pVar->GetTextureValue();
+
+    // A queued write can still hold a texture in the variable's render mirror.
+    CMatRenderContextPtr pRenderContext( materials );
+    return pRenderContext->GetCallQueue() ? pVar->GetTextureValue() : NULL;
 }
 
 static int HL2SB_IMaterial_GetTexture( lua_State *L )
@@ -300,25 +290,8 @@ static int HL2SB_IMaterial_GetTexture( lua_State *L )
     bool bFound = false;
     ITexture *pTexture = HL2SB_MaterialTexture( pMaterial, pTextureVarName, bFound );
 
-    if ( pTexture == NULL && pMaterial != NULL )
-    {
-        // Once per material: which object held no params, and did the name-based
-        // fallback save it?  (See HL2SB_MaterialTexture.)
-        static CUtlDict< int, int > s_LoggedFailures;
-
-        if ( s_LoggedFailures.Find( pMaterial->GetName() ) == s_LoggedFailures.InvalidIndex() )
-        {
-            s_LoggedFailures.Insert( pMaterial->GetName(), 1 );
-            Msg( "[HL2SB] GetTexture could not resolve '%s' for material='%s' mat=%p found=%d shader='%s'\n",
-                pTextureVarName, pMaterial->GetName(), pMaterial, bFound, pMaterial->GetShaderName() );
-        }
-    }
-
-    if ( pTexture == NULL )
-    {
-        lua_pushnil( L );
-        return 1;
-    }
+    if ( IsErrorTexture( pTexture ) )
+        return 0;
 
     lua_pushitexture( L, pTexture );
     return 1;
@@ -326,11 +299,11 @@ static int HL2SB_IMaterial_GetTexture( lua_State *L )
 
 static ITexture *HL2SB_MaterialBaseTexture( IMaterial *pMaterial )
 {
-    if ( !pMaterial )
-        return NULL;
-
     bool bFound = false;
-    return HL2SB_MaterialTexture( pMaterial, "$basetexture", bFound );
+    ITexture *pTexture = HL2SB_MaterialTexture( pMaterial, "$basetexture", bFound );
+    // Like GMod's dimension lookup, a present non-texture slot uses the
+    // built-in error texture's dimensions without reporting a type error.
+    return !pTexture && bFound ? materials->FindTexture( "error", TEXTURE_GROUP_OTHER, true ) : pTexture;
 }
 
 static int HL2SB_IMaterial_Width( lua_State *L )
