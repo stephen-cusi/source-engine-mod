@@ -277,10 +277,6 @@ END_RECV_TABLE()
 		RecvPropEHandle( RECVINFO(m_hVehicle) ),
 		RecvPropEHandle( RECVINFO(m_hUseEntity) ),
 
-		RecvPropInt		(RECVINFO(m_iHealth)),
-		// HL2SB: recv props are matched to send props BY NAME
-		// (dt_recv_eng.cpp FindRecvProp), not by index.
-		RecvPropInt		(RECVINFO(m_iMaxHealth)),
 		// HL2SB (2026-10-02): the server's DT_BasePlayer now sends
 		// m_ArmorValue -- Player:Armor()'s client source.
 		RecvPropInt		(RECVINFO(m_ArmorValue)),

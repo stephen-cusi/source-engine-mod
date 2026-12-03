@@ -22,6 +22,10 @@
 #include "effect_dispatch_data.h"
 #include "te_effect_dispatch.h"
 
+#ifdef LUA_SDK
+#include "hl2sb_undo.h"
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -900,6 +904,9 @@ void CPropAPC::CreateCorpse( )
 	for ( int i = 0; i < APC_MAX_GIBS; ++i )
 	{
 		CPhysicsProp *pGib = assert_cast<CPhysicsProp*>(CreateEntityByName( "prop_physics" ));
+		if ( !pGib )
+			continue;
+
 		pGib->SetAbsOrigin( GetAbsOrigin() );
 		pGib->SetAbsAngles( GetAbsAngles() );
 		pGib->SetAbsVelocity( GetAbsVelocity() );
@@ -938,6 +945,12 @@ void CPropAPC::CreateCorpse( )
 		{
 			pGib->Ignite( 60, false );
 		}
+#ifdef LUA_SDK
+		if ( flMass >= 200.0f )
+		{
+			HL2SB_ReplaceEntityInUndoAndCleanup( this, pGib );
+		}
+#endif
 	}
 
 	AddSolidFlags( FSOLID_NOT_SOLID );

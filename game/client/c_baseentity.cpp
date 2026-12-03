@@ -572,6 +572,9 @@ BEGIN_RECV_TABLE_NOBASE(C_BaseEntity, DT_BaseEntity)
 	// HL2SB: matches the m_spawnflags send prop in DT_BaseEntity (inserted at
 	// the same position -- table order must stay aligned).
 	RecvPropInt(RECVINFO(m_spawnflags)),
+	// Reference behavior: matches DT_BaseEntity in game/server/baseentity.cpp.
+	RecvPropInt(RECVINFO(m_iHealth)),
+	RecvPropInt(RECVINFO(m_iMaxHealth)),
 	RecvPropInt(RECVINFO(m_CollisionGroup)),
 	RecvPropFloat(RECVINFO(m_flElasticity)),
 	RecvPropFloat(RECVINFO(m_flShadowCastDistance)),
@@ -1167,6 +1170,7 @@ void C_BaseEntity::Clear( void )
 
 	index = -1;
 	m_iHealth = 0;
+	m_iMaxHealth = 0;
 	m_Collision.Init( this );
 	SetLocalOrigin( vec3_origin );
 	SetLocalAngles( vec3_angle );

@@ -82,6 +82,7 @@ extern CNetworkStringTableContainer *networkStringTableContainerServer;
 extern CNetworkStringTableContainer *networkStringTableContainerClient;
 static void OnHibernateWhenEmptyChanged( IConVar *var, const char *pOldValue, float flOldValue );
 ConVar sv_hibernate_when_empty( "sv_hibernate_when_empty", "1", 0, "Puts the server into extremely low CPU usage mode when no clients connected", OnHibernateWhenEmptyChanged );
+static ConVar sv_hibernate_think( "sv_hibernate_think", "0", FCVAR_NONE, "Forces the server to think even when hibernating" );
 //ConVar sv_hibernate_ms( "sv_hibernate_ms", "20", 0, "# of milliseconds to sleep per frame while hibernating" );
 //ConVar sv_hibernate_ms_vgui( "sv_hibernate_ms_vgui", "20", 0, "# of milliseconds to sleep per frame while hibernating but running the vgui dedicated server frontend" );
 //static ConVar sv_hibernate_postgame_delay( "sv_hibernate_postgame_delay", "5", 0, "# of seconds to wait after final client leaves before hibernating.");
@@ -2936,7 +2937,7 @@ void SV_Frame( bool finalTick )
 	sv.RunFrame(); // read network input etc
 
 	bool simulated = false;
-	if ( SV_HasPlayers() )
+	if ( SV_HasPlayers() || sv_hibernate_think.GetBool() )
 	{	
 		bool serverCanSimulate = ( serverGameDLL && !serverGameDLL->IsRestoring() ) ? true : false;
 

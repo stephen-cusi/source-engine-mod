@@ -256,3 +256,57 @@ void HL2SB_UndoRecord( CBasePlayer *pOwner, CBaseEntity *pEnt )
 {
 	HL2SB_UndoRecord( pOwner, pEnt, NULL );
 }
+
+#ifdef LUA_SDK
+//-----------------------------------------------------------------------------
+// Purpose: Call <pszModule>.ReplaceEntity( pFrom, pTo ) in Lua, leaving the
+//          Lua stack balanced on every path.
+//-----------------------------------------------------------------------------
+static void HL2SB_CallReplaceEntity( lua_State *pL, const char *pszModule, CBaseEntity *pFrom, CBaseEntity *pTo )
+{
+	lua_getglobal( pL, pszModule );					// [ mod ]
+	if ( !lua_istable( pL, -1 ) )
+	{
+		lua_pop( pL, 1 );							// []
+		return;
+	}
+
+	lua_getfield( pL, -1, "ReplaceEntity" );		// [ mod, func ]
+	if ( !lua_isfunction( pL, -1 ) )
+	{
+		lua_pop( pL, 2 );							// []
+		return;
+	}
+
+	lua_pushentity( pL, pFrom );					// [ mod, func, pFrom ]
+	lua_pushentity( pL, pTo );						// [ mod, func, pFrom, pTo ]
+
+	int iStatus = luasrc_pcall( pL, 2, 0, 0 );		// [ mod ] or [ mod, err ]
+	if ( iStatus != 0 )
+	{
+		const char *pszErr = lua_tostring( pL, -1 );
+		Warning( "[HL2SB undo] %s.ReplaceEntity() failed: %s\n", pszModule, pszErr ? pszErr : "(no message)" );
+		lua_pop( pL, 1 );							// [ mod ]
+	}
+
+	lua_pop( pL, 1 );								// []
+}
+#endif
+
+//-----------------------------------------------------------------------------
+// Purpose: Replace entity references in Lua's undo and cleanup modules.
+//-----------------------------------------------------------------------------
+void HL2SB_ReplaceEntityInUndoAndCleanup( CBaseEntity *pFrom, CBaseEntity *pTo )
+{
+#ifdef LUA_SDK
+	lua_State *pL = L;
+	if ( !pL || !pFrom || !pTo )
+		return;
+
+	HL2SB_CallReplaceEntity( pL, "undo", pFrom, pTo );
+	HL2SB_CallReplaceEntity( pL, "cleanup", pFrom, pTo );
+#else
+	(void)pFrom;
+	(void)pTo;
+#endif
+}

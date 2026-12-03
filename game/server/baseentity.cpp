@@ -333,6 +333,10 @@ IMPLEMENT_SERVERCLASS_ST_NOBASE( CBaseEntity, DT_BaseEntity )
 	// keyvalue lands server-side only (DEFINE_KEYFIELD above), so without
 	// this prop the client copy would always answer 0.
 	SendPropInt		(SENDINFO(m_spawnflags),	32, SPROP_UNSIGNED),
+	// Reference behavior: GMod networks m_iHealth and m_iMaxHealth on all
+	// entities in DT_BaseEntity rather than only DT_BasePlayer.
+	SendPropInt		(SENDINFO(m_iHealth),		-1, SPROP_VARINT | SPROP_CHANGES_OFTEN ),
+	SendPropInt		(SENDINFO(m_iMaxHealth),	-1, 0 ),
 	SendPropInt		(SENDINFO(m_CollisionGroup), 5, SPROP_UNSIGNED),
 	SendPropFloat	(SENDINFO(m_flElasticity), 0, SPROP_COORD),
 	SendPropFloat	(SENDINFO(m_flShadowCastDistance), 12, SPROP_UNSIGNED ),
@@ -434,6 +438,8 @@ CBaseEntity::CBaseEntity( bool bServerOnly )
 	m_flShadowCastDistance = m_flDesiredShadowCastDistance = 0;
 	SetRenderColor( 255, 255, 255, 255 );
 	m_iTeamNum = m_iInitialTeamNum = TEAM_UNASSIGNED;
+	m_iHealth = 0;
+	m_iMaxHealth = 0;
 	m_nLastThinkTick = gpGlobals->tickcount;
 	m_nSimulationTick = -1;
 	SetIdentityMatrix( m_rgflCoordinateFrame );

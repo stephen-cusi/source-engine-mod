@@ -1182,14 +1182,6 @@ static ConVar lua_showerrors_sv( "lua_showerrors_sv", "1", FCVAR_ARCHIVE,
 	"Show Serverside Lua errors in the console (GMod-parity name)" );
 #endif
 
-#ifdef CLIENT_DLL
-// HL2SB: GMod's multicore experiment toggle is client-side there too.
-// No behaviour is wired behind it in this fork yet; registered so addons
-// that read it get GMod's default ("0") instead of nil.
-static ConVar gmod_mcore_test( "gmod_mcore_test", "0", FCVAR_ARCHIVE,
-	"Toggles multicore processing experiments (compatibility stub)." );
-#endif
-
 static const char *s_pszLuaLogFile = "hl2sb_lua.log";
 
 void luasrc_LuaLogToFile( const char *pszText, char cSeverity )
@@ -5293,8 +5285,6 @@ static ConVar cl_steamoverlay_pos( "cl_steamoverlay_pos", "1", FCVAR_ARCHIVE,
 	"Corner in which Steam notifications appear (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right). No overlay in this build; registered for compatibility" );
 static ConVar gmod_delete_temp_files( "gmod_delete_temp_files", "1", FCVAR_ARCHIVE,
 	"Delete temporary files downloaded from servers such as sprays." );
-static ConVar gmod_unload_test( "gmod_unload_test", "0", FCVAR_ARCHIVE,
-	"Unload materials and models on disconnect. Unstable. Use at your own risk." );
 #else
 static ConVar gmod_sneak_attack( "gmod_sneak_attack", "1", FCVAR_REPLICATED,
 	"If set to 0 disables HL2's sneak attack, where headshotting NPCs that have not seen the player is an instant kill" );

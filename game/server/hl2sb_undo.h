@@ -69,4 +69,10 @@ void HL2SB_UndoRecordProp( CBasePlayer *pOwner, CBaseEntity *pEnt );
 void HL2SB_UndoRecordGeneric( CBasePlayer *pOwner, CBaseEntity *pEnt,
                               const char *pszKind, const char *pszDisplay );
 
+//-----------------------------------------------------------------------------
+// Purpose: Replace an entity reference in both Lua's undo and cleanup tables
+//          (e.g., when a vehicle transforms into a persistent wreck prop).
+//-----------------------------------------------------------------------------
+void HL2SB_ReplaceEntityInUndoAndCleanup( CBaseEntity *pFrom, CBaseEntity *pTo );
+
 #endif // HL2SB_UNDO_H

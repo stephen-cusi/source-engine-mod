@@ -769,8 +769,8 @@ public:
 
 	// anything that has health can override this...
 	virtual void					SetHealth(int iHealth) {}
-	virtual int						GetHealth() const { return 0; }
-	virtual int						GetMaxHealth() const { return 1; }
+	virtual int						GetHealth() const { return m_iHealth; }
+	virtual int						GetMaxHealth() const { return m_iMaxHealth; }
 	virtual bool					IsVisibleToTargetID( void ) { return false; }
 
 	// Returns the health fraction
@@ -1362,17 +1362,9 @@ public:
 
 	int								m_iHealth;
 
-	// HL2SB: the server's m_iMaxHealth is a CNetworkVarForDerived on CBaseEntity and
-	// was in no client table at all, so C_BaseEntity::GetMaxHealth() handed its
-	// hardcoded 1 to every script.  weapon_medkit does
-	//     if ( health >= maxhealth ) then self:HealFail( ent ) return false end
-	// which on the client was therefore true for every living entity: the predicted
-	// heal always took the failure path, so it played the deny sound and never
-	// animated the viewmodel.  (The local player's viewmodel is PREDICTED, so the
-	// server's own successful animation never reaches the player's screen.)
-	// Networked for the player in DT_BasePlayer, mirroring m_iHealth: the prop must
-	// sit in the same position in player.cpp's send table and c_baseplayer.cpp's
-	// recv table, because recv props are matched to send props BY INDEX.
+	// Reference behavior: GMod networks m_iHealth and m_iMaxHealth in
+	// DT_BaseEntity for all entities (players, NPCs, props) and returns
+	// m_iMaxHealth directly from C_BaseEntity::GetMaxHealth().
 	int								m_iMaxHealth;
 
 	// was pev->speed

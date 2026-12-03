@@ -31,6 +31,12 @@
 #include "EntityFlame.h"
 #include "entityblocker.h"
 #include "eventqueue.h"
+#include "physics_prop_ragdoll.h"
+
+#ifdef LUA_SDK
+#include "luamanager.h"
+#include "lbaseentity_shared.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -208,6 +214,7 @@ class CNPC_CombineDropship : public CBaseHelicopter
 	DECLARE_CLASS( CNPC_CombineDropship, CBaseHelicopter );
 
 public:
+	CNPC_CombineDropship();
 	~CNPC_CombineDropship();
 
 	// Setup
@@ -245,7 +252,9 @@ public:
 	void	StartCannon( void );
 	void	StopCannon( void );
 	void	MakeTracer( const Vector &vecTracerSrc, const trace_t &tr, int iTracerType );
+	void	TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr, CDmgAccumulator *pAccumulator );
 	int		OnTakeDamage_Alive( const CTakeDamageInfo &inputInfo );
+	void	Event_Killed( const CTakeDamageInfo &info );
 
 	// Input handlers.
 	void	InputLandLeave( inputdata_t &inputdata );
@@ -309,6 +318,7 @@ private:
 	float	m_flLandingSpeed;
 	float	m_flGunRange;
 	bool	m_bInvulnerable;
+	bool	m_bCanDie;
 
 	QAngle	m_vecAngAcceleration;
 	
@@ -770,6 +780,7 @@ BEGIN_DATADESC( CNPC_CombineDropship )
 	DEFINE_FIELD( m_hLandTarget, FIELD_EHANDLE ),
 	DEFINE_FIELD( m_bHasDroppedOff, FIELD_BOOLEAN ),
 	DEFINE_KEYFIELD( m_bInvulnerable, FIELD_BOOLEAN, "Invulnerable" ),
+	DEFINE_KEYFIELD( m_bCanDie, FIELD_BOOLEAN, "CanTakeDamageAndDie" ),
 	DEFINE_KEYFIELD( m_iszLandTarget, FIELD_STRING,	"LandTarget" ),
 	DEFINE_SOUNDPATCH( m_pRotorOnGroundSound ),
 	DEFINE_SOUNDPATCH( m_pDescendingWarningSound ),
@@ -828,6 +839,14 @@ BEGIN_DATADESC( CNPC_CombineDropship )
 
 END_DATADESC()
 
+
+//------------------------------------------------------------------------------
+// Purpose : Constructor
+//------------------------------------------------------------------------------
+CNPC_CombineDropship::CNPC_CombineDropship( void )
+{
+	m_bCanDie = false;
+}
 
 //------------------------------------------------------------------------------
 // Purpose : Destructor
@@ -1005,6 +1024,7 @@ void CNPC_CombineDropship::Spawn( void )
 	}
 
 	m_iHealth = 100;
+	SetMaxHealth( GetHealth() );
 	m_flFieldOfView = 0.5; // 60 degrees
 	m_iBurstRounds = 15;
 
@@ -1122,6 +1142,8 @@ void CNPC_CombineDropship::Precache( void )
 	PrecacheScriptSound( "NPC_CombineDropship.OnGroundRotorLoop" );
 	PrecacheScriptSound( "NPC_CombineDropship.DescendingWarningLoop" );
 	PrecacheScriptSound( "NPC_CombineDropship.NearRotorLoop" );
+	PrecacheScriptSound( "NPC_CombineDropship.Pain" );
+	PrecacheScriptSound( "NPC_CombineDropship.DyingSound" );
 
 	if ( m_sRollermineTemplate != NULL_STRING )
 	{
@@ -1397,6 +1419,20 @@ void CNPC_CombineDropship::Flight( void )
 
 
 //------------------------------------------------------------------------------
+// Purpose : Allow sandbox dropships to take hull trace damage
+//------------------------------------------------------------------------------
+void CNPC_CombineDropship::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr, CDmgAccumulator *pAccumulator )
+{
+	if ( m_bCanDie )
+	{
+		CAI_BaseNPC::TraceAttack( info, vecDir, ptr, pAccumulator );
+		return;
+	}
+
+	BaseClass::TraceAttack( info, vecDir, ptr, pAccumulator );
+}
+
+//------------------------------------------------------------------------------
 // Deals damage to what's behing carried
 //------------------------------------------------------------------------------
 int CNPC_CombineDropship::OnTakeDamage_Alive( const CTakeDamageInfo &inputInfo ) 
@@ -1413,8 +1449,80 @@ int CNPC_CombineDropship::OnTakeDamage_Alive( const CTakeDamageInfo &inputInfo )
 		}
 	}
 
-	// don't die
-	return 0; 
+	if ( !m_bCanDie )
+	{
+		// don't die
+		return 0;
+	}
+
+	EmitSound( "NPC_CombineDropship.Pain" );
+
+	Vector damageDir = inputInfo.GetDamageForce();
+	if ( !IsFinite( damageDir.x ) )
+		damageDir.x = 10000.0f;
+	if ( !IsFinite( damageDir.y ) )
+		damageDir.y = 10000.0f;
+	if ( !IsFinite( damageDir.z ) )
+		damageDir.z = 10000.0f;
+	VectorNormalize( damageDir );
+
+	Vector gibVelocity = GetAbsVelocity() + ( -damageDir * 200.0f );
+
+	CPVSFilter filter( GetAbsOrigin() );
+	for ( int i = 0; i < 10; i++ )
+	{
+		int iModelIndex = modelinfo->GetModelIndex( g_PropDataSystem.GetRandomChunkModel( "MetalChunks" ) );
+		if ( iModelIndex != -1 )
+		{
+			te->BreakModel( filter, 0.0, GetAbsOrigin(), vec3_angle, Vector( 40, 40, 40 ), gibVelocity, iModelIndex, 400, 1, 2.5f, BREAK_METAL );
+		}
+	}
+
+	return CAI_BaseNPC::OnTakeDamage_Alive( inputInfo );
+}
+
+//------------------------------------------------------------------------------
+// Purpose : Ragdoll and remove dropship when killed (reference behavior)
+//------------------------------------------------------------------------------
+void CNPC_CombineDropship::Event_Killed( const CTakeDamageInfo &info )
+{
+	if ( m_lifeState != LIFE_ALIVE )
+		return;
+
+	m_lifeState = LIFE_DYING;
+
+	SetMoveType( MOVETYPE_FLYGRAVITY );
+	SetGravity( UTIL_ScaleForGravity( 240 ) );
+
+	StopLoopingSounds();
+
+	m_iHealth = 0;
+	m_takedamage = DAMAGE_NO;
+
+	StopRotorWash();
+
+	m_OnDeath.FireOutput( info.GetAttacker(), this );
+
+#if defined ( LUA_SDK )
+	if ( L != NULL )
+	{
+		BEGIN_LUA_CALL_HOOK( "OnNPCKilled" );
+			lua_pushentity( L, this );
+			lua_pushentity( L, info.GetAttacker() );
+			lua_pushentity( L, info.GetInflictor() );
+		END_LUA_CALL_HOOK( 3, 0 );
+	}
+#endif
+
+	EmitSound( "NPC_CombineDropship.DyingSound" );
+	SendOnKilledGameEvent( info );
+
+	if ( !( info.GetDamageType() & DMG_REMOVENORAGDOLL ) )
+	{
+		CreateServerRagdoll( this, 1, info, COLLISION_GROUP_NONE, false );
+	}
+
+	UTIL_Remove( this );
 }
 
 //------------------------------------------------------------------------------
