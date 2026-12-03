@@ -281,6 +281,13 @@ public:
 	}
 
 private:
+#ifdef HL2SB
+	void InputSetText( inputdata_t &inputdata );
+	void InputSetPosX( inputdata_t &inputdata );
+	void InputSetPosY( inputdata_t &inputdata );
+	void InputSetTextColor( inputdata_t &inputdata );
+	void InputSetTextColor2( inputdata_t &inputdata );
+#endif
 
 	string_t m_iszMessage;
 	hudtextparms_t	m_textParms;
@@ -310,6 +317,13 @@ BEGIN_DATADESC( CGameText )
 
 	// Inputs
 	DEFINE_INPUTFUNC( FIELD_VOID, "Display", InputDisplay ),
+#ifdef HL2SB
+	DEFINE_INPUTFUNC( FIELD_STRING, "SetText", InputSetText ),
+	DEFINE_INPUTFUNC( FIELD_FLOAT, "SetPosX", InputSetPosX ),
+	DEFINE_INPUTFUNC( FIELD_FLOAT, "SetPosY", InputSetPosY ),
+	DEFINE_INPUTFUNC( FIELD_COLOR32, "SetTextColor", InputSetTextColor ),
+	DEFINE_INPUTFUNC( FIELD_COLOR32, "SetTextColor2", InputSetTextColor2 ),
+#endif
 
 END_DATADESC()
 
@@ -346,6 +360,41 @@ void CGameText::InputDisplay( inputdata_t &inputdata )
 {
 	Display( inputdata.pActivator );
 }
+
+#ifdef HL2SB
+void CGameText::InputSetText( inputdata_t &inputdata )
+{
+	MessageSet( inputdata.value.String() );
+}
+
+void CGameText::InputSetPosX( inputdata_t &inputdata )
+{
+	m_textParms.x = inputdata.value.Float();
+}
+
+void CGameText::InputSetPosY( inputdata_t &inputdata )
+{
+	m_textParms.y = inputdata.value.Float();
+}
+
+void CGameText::InputSetTextColor( inputdata_t &inputdata )
+{
+	const color32 color = inputdata.value.Color32();
+	m_textParms.r1 = color.r;
+	m_textParms.g1 = color.g;
+	m_textParms.b1 = color.b;
+	m_textParms.a1 = color.a;
+}
+
+void CGameText::InputSetTextColor2( inputdata_t &inputdata )
+{
+	const color32 color = inputdata.value.Color32();
+	m_textParms.r2 = color.r;
+	m_textParms.g2 = color.g;
+	m_textParms.b2 = color.b;
+	m_textParms.a2 = color.a;
+}
+#endif
 
 void CGameText::Display( CBaseEntity *pActivator )
 {
@@ -575,6 +624,9 @@ void CGamePlayerHurt::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TY
 // Flag: USE Only
 
 #define SF_PLAYEREQUIP_USEONLY			0x0001
+#ifdef HL2SB
+#define SF_PLAYEREQUIP_STRIPALL			0x0002
+#endif
 #define MAX_EQUIP		32
 
 class CGamePlayerEquip : public CRulePointEntity
@@ -592,7 +644,11 @@ public:
 
 private:
 
-	void		EquipPlayer( CBaseEntity *pPlayer );
+#ifdef HL2SB
+	void InputTriggerForAllPlayers( inputdata_t &inputdata );
+	void InputTriggerForActivatedPlayer( inputdata_t &inputdata );
+#endif
+	void EquipPlayer( CBasePlayer *pPlayer, const char *pszItem = NULL );
 
 	string_t	m_weaponNames[MAX_EQUIP];
 	int			m_weaponCount[MAX_EQUIP];
@@ -607,6 +663,10 @@ BEGIN_DATADESC( CGamePlayerEquip )
 
 	DEFINE_AUTO_ARRAY( m_weaponNames,		FIELD_STRING ),
 	DEFINE_AUTO_ARRAY( m_weaponCount,		FIELD_INTEGER ),
+#ifdef HL2SB
+	DEFINE_INPUTFUNC( FIELD_VOID, "TriggerForAllPlayers", InputTriggerForAllPlayers ),
+	DEFINE_INPUTFUNC( FIELD_STRING, "TriggerForActivatedPlayer", InputTriggerForActivatedPlayer ),
+#endif
 
 END_DATADESC()
 
@@ -645,15 +705,24 @@ void CGamePlayerEquip::Touch( CBaseEntity *pOther )
 	if ( UseOnly() )
 		return;
 
-	EquipPlayer( pOther );
+	EquipPlayer( ToBasePlayer( pOther ) );
 }
 
-void CGamePlayerEquip::EquipPlayer( CBaseEntity *pEntity )
+void CGamePlayerEquip::EquipPlayer( CBasePlayer *pPlayer, const char *pszItem )
 {
-	CBasePlayer *pPlayer = ToBasePlayer(pEntity);
-
 	if ( !pPlayer )
 		return;
+
+#ifdef HL2SB
+	if ( HasSpawnFlags( SF_PLAYEREQUIP_STRIPALL ) )
+		pPlayer->RemoveAllItems( true );
+#endif
+
+	if ( pszItem )
+	{
+		pPlayer->GiveNamedItem( pszItem );
+		return;
+	}
 
 	for ( int i = 0; i < MAX_EQUIP; i++ )
 	{
@@ -669,9 +738,27 @@ void CGamePlayerEquip::EquipPlayer( CBaseEntity *pEntity )
 
 void CGamePlayerEquip::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value )
 {
-	EquipPlayer( pActivator );
+	EquipPlayer( ToBasePlayer( pActivator ) );
 }
 
+#ifdef HL2SB
+void CGamePlayerEquip::InputTriggerForAllPlayers( inputdata_t &inputdata )
+{
+	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
+	{
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex( i );
+		if ( pPlayer && CanFireForActivator( pPlayer ) )
+			EquipPlayer( pPlayer );
+	}
+}
+
+void CGamePlayerEquip::InputTriggerForActivatedPlayer( inputdata_t &inputdata )
+{
+	CBasePlayer *pPlayer = ToBasePlayer( inputdata.pActivator );
+	if ( pPlayer && CanFireForActivator( pPlayer ) )
+		EquipPlayer( pPlayer, inputdata.value.String() );
+}
+#endif
 
 //
 // CGamePlayerTeam / game_player_team	-- Changes the team of the player who fired it
