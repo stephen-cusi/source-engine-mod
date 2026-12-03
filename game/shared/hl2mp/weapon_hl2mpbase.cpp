@@ -179,8 +179,10 @@ void CWeaponHL2MPBase::Materialize( void )
 
 	if ( HasSpawnFlags( SF_NORESPAWN ) == false )
 	{
+#ifndef HL2SB
 		VPhysicsInitNormal( SOLID_BBOX, GetSolidFlags() | FSOLID_TRIGGER, false );
 		SetMoveType( MOVETYPE_VPHYSICS );
+#endif
 
 		HL2MPRules()->AddLevelDesignerPlacedObject( this );
 	}
@@ -212,6 +214,12 @@ void CWeaponHL2MPBase::FallInit( void )
 	SetModel( GetWorldModel() );
 	VPhysicsDestroyObject();
 
+#ifdef HL2SB
+	// Sandbox world weapons can spawn beyond the floor trace's reach. Start
+	// with the world model's physics so they can fall from the spawn point.
+	const SolidType_t solidType = SOLID_VPHYSICS;
+#else
+	const SolidType_t solidType = SOLID_BBOX;
 	if ( HasSpawnFlags( SF_NORESPAWN ) == false )
 	{
 		SetMoveType( MOVETYPE_NONE );
@@ -221,8 +229,9 @@ void CWeaponHL2MPBase::FallInit( void )
 		UTIL_DropToFloor( this, MASK_SOLID );
 	}
 	else
+#endif
 	{
-		if ( !VPhysicsInitNormal( SOLID_BBOX, GetSolidFlags() | FSOLID_TRIGGER, false ) )
+		if ( !VPhysicsInitNormal( solidType, GetSolidFlags() | FSOLID_TRIGGER, false ) )
 		{
 			SetMoveType( MOVETYPE_NONE );
 			SetSolid( SOLID_BBOX );
