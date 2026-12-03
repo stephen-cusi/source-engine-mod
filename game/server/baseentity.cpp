@@ -6945,13 +6945,11 @@ void CBaseEntity::InputAddOutput( inputdata_t &inputdata )
 	if ( sChar )
 	{
 		*sChar = '\0';
-		// Now replace all the :'s in the string with ,'s.
-		// Has to be done this way because Hammer doesn't allow ,'s inside parameters.
-		char *sColon = strchr( sChar+1, ':' );
-		while ( sColon )
+		// Match Hammer's ESC separator so a literal comma survives in the parameter.
+		for ( char *pField = sChar + 1; *pField; ++pField )
 		{
-			*sColon = ',';
-			sColon = strchr( sChar+1, ':' );
+			if ( *pField == ':' )
+				*pField = '\x1B';
 		}
 		KeyValue( sOutputName, sChar+1 );
 	}
