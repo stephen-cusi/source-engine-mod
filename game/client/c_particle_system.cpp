@@ -10,6 +10,9 @@
 #include "particles_new.h"
 #include "networkstringtable_clientdll.h"
 #include "tier0/vprof.h"
+#if defined( HL2SB )
+#include "lua/lnewparticle.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -175,6 +178,23 @@ void C_ParticleSystem::ClientThink( void )
 //======================================================================================================================
 // PARTICLE SYSTEM DISPATCH EFFECT
 //======================================================================================================================
+#if defined( HL2SB )
+const char *HL2SB_ResolveImpactParticleName( const char *pszName )
+{
+	// This sniper pack names an explosive impact absent from current MW Base.
+	// Use the base attachment's default when no mounted content defines it.
+	const char *pszBaseImpact = "mwb_he_impact_effect";
+	if ( pszName && !Q_strcmp( pszName, "smoke_explosion_he" ) &&
+	     g_pParticleSystemMgr &&
+	     !g_pParticleSystemMgr->FindParticleSystem( pszName ) &&
+	     g_pParticleSystemMgr->FindParticleSystem( pszBaseImpact ) )
+	{
+		return pszBaseImpact;
+	}
+	return pszName;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
@@ -223,6 +243,9 @@ void ParticleEffectCallback( const CEffectData &data )
 			pszName = GameRules()->TranslateEffectForVisionFilter( "particles", pszName );
 		}
 
+#if defined( HL2SB )
+		pszName = HL2SB_ResolveImpactParticleName( pszName );
+#endif
 		pEffect = CNewParticleEffect::Create( NULL, pszName );
 		if ( pEffect->IsValid() )
 		{

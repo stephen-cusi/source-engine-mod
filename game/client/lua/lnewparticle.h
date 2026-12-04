@@ -30,6 +30,9 @@ class QAngle;
 // metatable).  NULL hands back nil, exactly like GMod.
 void HL2SB_PushNewParticleEffect( lua_State *L, CNewParticleEffect *pEffect );
 
+// Resolve missing impact effects when the client has loaded its particle files.
+const char *HL2SB_ResolveImpactParticleName( const char *pszName );
+
 // The client half of Global.ParticleEffect: create locally, no TE involved.
 // pParent == NULL spawns a free-standing system at vecPos with CP0/CP1 set to
 // it and CP0 oriented by angOrient (GMod: "the angles only take effect when

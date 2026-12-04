@@ -130,7 +130,7 @@ CNewParticleEffect *HL2SB_ClientCreateParticleEffect( const char *pszName,
 	const Vector &vecPos, const QAngle &angOrient, CBaseEntity *pParent )
 {
 	if ( pParent == NULL || pParent->IsDormant() )
-		return HL2SB_CreateAt( pszName, vecPos, angOrient );
+		return HL2SB_CreateAt( HL2SB_ResolveImpactParticleName( pszName ), vecPos, angOrient );
 
 	// Parented: follow the entity's origin, and orient CP0 by the given
 	// angles -- the wiki note "you must provide the entity argument for the
