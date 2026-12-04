@@ -422,7 +422,7 @@ void C_OP_RenderSprites::RenderNonSpriteCardCameraFacing( CParticleCollection *p
 			int nGroup = hParticle / 4;
 			int nOffset = hParticle & 0x3;
 
-			unsigned char ac = pSortList->m_nAlpha;
+			unsigned char ac = pSortList->GetAlpha();
 			if ( ac == 0 )
 				continue;
 
@@ -530,7 +530,7 @@ void C_OP_RenderSprites::RenderNonSpriteCardZRotating( CMeshBuilder &meshBuilder
 	int nGroup = hParticle / 4;
 	int nOffset = hParticle & 0x3;
 
-	unsigned char ac = pSortList->m_nAlpha;
+	unsigned char ac = pSortList->GetAlpha();
 	if ( ac == 0 )
 		return;
 
@@ -709,7 +709,7 @@ void C_OP_RenderSprites::RenderNonSpriteCardOriented(
 	int nGroup = hParticle / 4;
 	int nOffset = hParticle & 0x3;
 
-	unsigned char ac = pSortList->m_nAlpha;
+	unsigned char ac = pSortList->GetAlpha();
 	if ( ac == 0 )
 		return;
 
@@ -921,7 +921,7 @@ void C_OP_RenderSprites::RenderSpriteCard( CMeshBuilder &meshBuilder, C_OP_Rende
 	unsigned char rc = FastFToC( r );
 	unsigned char gc = FastFToC( g );
 	unsigned char bc = FastFToC( b );
-	unsigned char ac = pSortList->m_nAlpha;
+	unsigned char ac = pSortList->GetAlpha();
 
 	float rad = pSortList->m_flRadius;
 	if ( !IsFinite( rad ) )
@@ -1043,7 +1043,7 @@ void C_OP_RenderSprites::RenderTwoSequenceSpriteCard( CMeshBuilder &meshBuilder,
 	unsigned char rc = FastFToC( r );
 	unsigned char gc = FastFToC( g );
 	unsigned char bc = FastFToC( b );
-	unsigned char ac = pSortList->m_nAlpha;
+	unsigned char ac = pSortList->GetAlpha();
 
 	bool bCameraBias = ( &pCtx->m_VisibilityData )->m_flCameraBias != 0.0f;
 	float flCameraBias = ( &pCtx->m_VisibilityData )->m_flCameraBias;
@@ -1435,7 +1435,7 @@ void C_OP_RenderSpritesTrail::RenderSpriteTrail( CMeshBuilder &meshBuilder,
 	int nOffset = hParticle & 0x3;
 
 	// Setup our alpha
-	unsigned char ac = pSortList->m_nAlpha;
+	unsigned char ac = pSortList->GetAlpha();
 	if ( ac == 0 )
 		return;
 
