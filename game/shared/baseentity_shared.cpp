@@ -1700,6 +1700,26 @@ private:
 
 const CScopedBulletTracer *CScopedBulletTracer::current = NULL;
 
+#ifdef LUA_SDK
+// Defined in game/shared/lua/lbaseentity_shared.cpp (luamanager.h is not on
+// this file's include path).
+struct lua_State;
+extern void HL2SB_ConsumeLuaBulletOptions( lua_State **ppCallbackState, int *pnCallbackRef, EHANDLE *phInflictor );
+extern void HL2SB_ReleaseLuaBulletCallback( lua_State *pState, int nCallbackRef );
+extern void HL2SB_InvokeLuaBulletCallback( lua_State *pState, int nCallbackRef, CBaseEntity *pAttacker, trace_t &tr, CTakeDamageInfo &dmgInfo, bool *pbDoDamage, bool *pbDoEffects );
+
+class CScopedLuaBulletCallback
+{
+public:
+	CScopedLuaBulletCallback( lua_State *pState, int nRef ) : m_pState( pState ), m_nRef( nRef ) {}
+	~CScopedLuaBulletCallback() { HL2SB_ReleaseLuaBulletCallback( m_pState, m_nRef ); }
+
+private:
+	lua_State *m_pState;
+	int m_nRef;
+};
+#endif
+
 void HL2SB_SetNextBulletTracerName( const char *pszName )
 {
 	s_bHL2SB_NextBulletFromLua = true;
@@ -1726,6 +1746,12 @@ bool HL2SB_UseDefaultShotTracer( void )
 void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 {
 #ifdef LUA_SDK
+  lua_State *pLuaCallbackState = NULL;
+  int nLuaCallbackRef = -2;
+  EHANDLE hLuaInflictor;
+  HL2SB_ConsumeLuaBulletOptions( &pLuaCallbackState, &nLuaCallbackRef, &hLuaInflictor );
+  CScopedLuaBulletCallback scopedLuaCallback( pLuaCallbackState, nLuaCallbackRef );
+
   CBaseCombatWeapon *shotWeapon = dynamic_cast<CBaseCombatWeapon *>(this);
   CBaseCombatCharacter *shooter = MyCombatCharacterPointer();
   if (!shotWeapon && shooter) shotWeapon = shooter->GetActiveWeapon();
@@ -1779,11 +1805,11 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 #endif
 
 #if defined( GAME_DLL )
-	if( IsPlayer() )
+	if ( CBasePlayer *pPlayer = ToBasePlayer( this ) )
 	{
-		CBasePlayer *pPlayer = dynamic_cast<CBasePlayer*>(this);
-
-		int rumbleEffect = pPlayer->GetActiveWeapon()->GetRumbleEffect();
+		// A scripted shot can outlive the weapon that started it.
+		CBaseCombatWeapon *pWeapon = pPlayer->GetActiveWeapon();
+		int rumbleEffect = pWeapon ? pWeapon->GetRumbleEffect() : RUMBLE_INVALID;
 
 		if( rumbleEffect != RUMBLE_INVALID )
 		{
@@ -1812,6 +1838,8 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 
 	// the default attacker is ourselves
 	CBaseEntity *pAttacker = info.m_pAttacker ? info.m_pAttacker : this;
+	EHANDLE hSelf( this );
+	EHANDLE hAttacker( pAttacker );
 
 	// Make sure we don't have a dangling damage target from a recursive call
 	if ( g_MultiDamage.GetTarget() != NULL )
@@ -2039,6 +2067,7 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 		}
 
 		Vector vecTracerDest = tr.endpos;
+		bool bCallbackEffects = true;
 
 		// do damage, paint decals
 		if (tr.fraction != 1.0)
@@ -2057,12 +2086,22 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 			{
 				bHitWater = HandleShotImpactingWater( info, vecEnd, &traceFilter, &vecTracerDest );
 			}
+		}
 
+		const bool bHitSomething = ( tr.fraction != 1.0 && tr.m_pEnt != NULL );
+		const bool bDoDamageAndImpact = bHitSomething && ( !bHitWater || ( ( info.m_nFlags & FIRE_BULLETS_DONT_HIT_UNDERWATER ) == 0 ) );
+		bool bRunCallback = false;
+#ifdef LUA_SDK
+		bRunCallback = ( nLuaCallbackRef >= 0 );
+#endif
+
+		if ( bDoDamageAndImpact || bRunCallback )
+		{
 			float flActualDamage = info.m_flDamage;
 
 			// If we hit a player, and we have player damage specified, use that instead
 			// Adrian: Make sure to use the currect value if we hit a vehicle the player is currently driving.
-			if ( iPlayerDamage )
+			if ( bHitSomething && iPlayerDamage )
 			{
 				if ( tr.m_pEnt->IsPlayer() )
 				{
@@ -2082,48 +2121,95 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 			int nActualDamageType = nDamageType;
 			if ( flActualDamage == 0.0 )
 			{
-				flActualDamage = g_pGameRules->GetAmmoDamage( pAttacker, tr.m_pEnt, info.m_iAmmoType );
+				if ( bHitSomething )
+				{
+					flActualDamage = g_pGameRules->GetAmmoDamage( pAttacker, tr.m_pEnt, info.m_iAmmoType );
+				}
 			}
 			else
 			{
 				nActualDamageType = nDamageType | ((flActualDamage > 16) ? DMG_ALWAYSGIB : DMG_NEVERGIB );
 			}
 
-			if ( !bHitWater || ((info.m_nFlags & FIRE_BULLETS_DONT_HIT_UNDERWATER) == 0) )
+			CBaseEntity *pInflictor = this;
+#ifdef LUA_SDK
+			if ( hLuaInflictor.Get() != NULL )
 			{
-				// Damage specified by function parameter
-				CTakeDamageInfo dmgInfo( this, pAttacker, flActualDamage, nActualDamageType );
-				ModifyFireBulletsDamage( &dmgInfo );
-				CalculateBulletDamageForce( &dmgInfo, info.m_iAmmoType, vecDir, tr.endpos );
-				dmgInfo.ScaleDamageForce( info.m_flDamageForceScale );
-				dmgInfo.SetAmmoType( info.m_iAmmoType );
-				tr.m_pEnt->DispatchTraceAttack( dmgInfo, vecDir, &tr );
-			
-				if ( ToBaseCombatCharacter( tr.m_pEnt ) )
+				pInflictor = hLuaInflictor.Get();
+			}
+#endif
+
+			// Damage specified by function parameter
+			CTakeDamageInfo dmgInfo( pInflictor, pAttacker, flActualDamage, nActualDamageType );
+			ModifyFireBulletsDamage( &dmgInfo );
+			CalculateBulletDamageForce( &dmgInfo, info.m_iAmmoType, vecDir, tr.endpos );
+			dmgInfo.ScaleDamageForce( info.m_flDamageForceScale );
+			dmgInfo.SetAmmoType( info.m_iAmmoType );
+
+			bool bCallbackDamage = true;
+
+#ifdef LUA_SDK
+			if ( nLuaCallbackRef >= 0 )
+			{
+				EHANDLE hHitEntity( tr.m_pEnt );
+
+				// Flush accumulated MultiDamage before Lua runs: util.BlastDamage or a
+				// recursive FireBullets inside Callback resets g_MultiDamage.
+				if ( g_MultiDamage.GetTarget() != NULL )
 				{
-					flCumulativeDamage += dmgInfo.GetDamage();
+					ApplyMultiDamage();
+				}
+				ClearMultiDamage();
+
+				HL2SB_InvokeLuaBulletCallback( pLuaCallbackState, nLuaCallbackRef, pAttacker, tr, dmgInfo, &bCallbackDamage, &bCallbackEffects );
+
+				if ( g_MultiDamage.GetTarget() != NULL )
+				{
+					ApplyMultiDamage();
+				}
+				ClearMultiDamage();
+				g_MultiDamage.SetDamageType( nDamageType | DMG_NEVERGIB );
+
+				tr.m_pEnt = hHitEntity.Get();
+				pAttacker = hAttacker.Get();
+			}
+#endif
+
+			if ( bDoDamageAndImpact && tr.m_pEnt != NULL )
+			{
+				if ( bCallbackDamage )
+				{
+					tr.m_pEnt->DispatchTraceAttack( dmgInfo, vecDir, &tr );
+
+					if ( ToBaseCombatCharacter( tr.m_pEnt ) )
+					{
+						flCumulativeDamage += dmgInfo.GetDamage();
+					}
 				}
 
-				if ( bStartedInWater || !bHitWater || (info.m_nFlags & FIRE_BULLETS_ALLOW_WATER_SURFACE_IMPACTS) )
+				if ( bCallbackEffects )
 				{
-					if ( bDoServerEffects == true )
+					if ( bStartedInWater || !bHitWater || (info.m_nFlags & FIRE_BULLETS_ALLOW_WATER_SURFACE_IMPACTS) )
 					{
-						DoImpactEffect( tr, nDamageType );
+						if ( bDoServerEffects == true )
+						{
+							DoImpactEffect( tr, nDamageType );
+						}
+						else
+						{
+							bDoImpacts = true;
+						}
 					}
 					else
 					{
-						bDoImpacts = true;
+						// We may not impact, but we DO need to affect ragdolls on the client
+						CEffectData data;
+						data.m_vStart = tr.startpos;
+						data.m_vOrigin = tr.endpos;
+						data.m_nDamageType = nDamageType;
+
+						DispatchEffect( "RagdollImpact", data );
 					}
-				}
-				else
-				{
-					// We may not impact, but we DO need to affect ragdolls on the client
-					CEffectData data;
-					data.m_vStart = tr.startpos;
-					data.m_vOrigin = tr.endpos;
-					data.m_nDamageType = nDamageType;
-					
-					DispatchEffect( "RagdollImpact", data );
 				}
 	
 #ifdef GAME_DLL
@@ -2136,8 +2222,11 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 			}
 		}
 
+		if ( hSelf.Get() == NULL )
+			break;
+
 		// See if we hit glass
-		if ( tr.m_pEnt != NULL )
+		if ( bCallbackEffects && tr.m_pEnt != NULL )
 		{
 #ifdef GAME_DLL
 			surfacedata_t *psurf = physprops->GetSurfaceData( tr.surface.surfaceProps );
@@ -2247,7 +2336,7 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 		TE_HL2MPFireBullets( entindex(),
 							 ( bHasScriptedTracerSrc ) ? vecScriptedTracerSrc : tr.startpos,
 							 info.m_vecDirShooting, info.m_iAmmoType, iEffectSeed, info.m_iShots, info.m_vecSpread.x, bDoTracers, bDoImpacts,
-							 ( szScriptedTracerName[ 0 ] != '\0' ) ? szScriptedTracerName : GetTracerType(),
+							 bDoTracers ? ( ( szScriptedTracerName[ 0 ] != '\0' ) ? szScriptedTracerName : GetTracerType() ) : NULL,
 							 ( pFiringWeapon != NULL ) ? pFiringWeapon->entindex() : 0 );
 	}
 #endif
@@ -2255,11 +2344,14 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 #ifdef GAME_DLL
 	ApplyMultiDamage();
 
-	if ( IsPlayer() && flCumulativeDamage > 0.0f )
+	if ( hSelf.Get() != NULL && IsPlayer() && flCumulativeDamage > 0.0f )
 	{
 		CBasePlayer *pPlayer = static_cast< CBasePlayer * >( this );
-		CTakeDamageInfo dmgInfo( this, pAttacker, flCumulativeDamage, nDamageType );
-		gamestats->Event_WeaponHit( pPlayer, info.m_bPrimaryAttack, pPlayer->GetActiveWeapon()->GetClassname(), dmgInfo );
+		if ( CBaseCombatWeapon *pWeapon = pPlayer->GetActiveWeapon() )
+		{
+			CTakeDamageInfo dmgInfo( this, hAttacker.Get(), flCumulativeDamage, nDamageType );
+			gamestats->Event_WeaponHit( pPlayer, info.m_bPrimaryAttack, pWeapon->GetClassname(), dmgInfo );
+		}
 	}
 
 #if defined( LUA_SDK ) && !defined( CLIENT_DLL )

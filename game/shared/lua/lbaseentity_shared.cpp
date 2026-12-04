@@ -1049,8 +1049,141 @@ static int CBaseEntity_EyePosition (lua_State *L) {
   return 1;
 }
 
+// HL2SB GMod compat: per-call Lua FireBullets options (Callback + Inflictor).
+// Published immediately before CBaseEntity::FireBullets() and consumed at the
+// very top of FireBullets() onto its call stack, so recursive FireBullets()
+// calls inside Callback (ricochet/penetration) or C++ FireBullets() calls
+// (e.g. triggered by util.BlastDamage) never overwrite or leak callbacks.
+struct HL2SB_PendingLuaBullet_t
+{
+  lua_State *pState;
+  int nCallbackRef;
+  EHANDLE hInflictor;
+};
+
+static HL2SB_PendingLuaBullet_t s_PendingLuaBullet = { NULL, LUA_NOREF, EHANDLE() };
+
+class CHL2SB_PendingLuaBulletGuard
+{
+public:
+  CHL2SB_PendingLuaBulletGuard( lua_State *pState, int nCallbackRef, CBaseEntity *pInflictor )
+  {
+    s_PendingLuaBullet.pState = pState;
+    s_PendingLuaBullet.nCallbackRef = nCallbackRef;
+    s_PendingLuaBullet.hInflictor = pInflictor;
+  }
+
+  ~CHL2SB_PendingLuaBulletGuard()
+  {
+    if ( s_PendingLuaBullet.nCallbackRef >= 0 )
+    {
+      lua_unref( s_PendingLuaBullet.pState, s_PendingLuaBullet.nCallbackRef );
+    }
+    s_PendingLuaBullet.pState = NULL;
+    s_PendingLuaBullet.nCallbackRef = LUA_NOREF;
+    s_PendingLuaBullet.hInflictor = NULL;
+  }
+};
+
+void HL2SB_ConsumeLuaBulletOptions( lua_State **ppCallbackState, int *pnCallbackRef, EHANDLE *phInflictor )
+{
+  *ppCallbackState = s_PendingLuaBullet.pState;
+  *pnCallbackRef = s_PendingLuaBullet.nCallbackRef;
+  *phInflictor = s_PendingLuaBullet.hInflictor;
+  s_PendingLuaBullet.pState = NULL;
+  s_PendingLuaBullet.nCallbackRef = LUA_NOREF;
+  s_PendingLuaBullet.hInflictor = NULL;
+}
+
+void HL2SB_ReleaseLuaBulletCallback( lua_State *L, int nCallbackRef )
+{
+  if ( nCallbackRef >= 0 )
+  {
+    lua_unref( L, nCallbackRef );
+  }
+}
+
+void HL2SB_InvokeLuaBulletCallback(
+  lua_State *L,
+  int nCallbackRef,
+  CBaseEntity *pAttacker,
+  trace_t &tr,
+  CTakeDamageInfo &dmgInfo,
+  bool *pbDoDamage,
+  bool *pbDoEffects )
+{
+  if ( L == NULL || nCallbackRef < 0 )
+    return;
+
+  if ( !lua_checkstack( L, 32 ) )
+    return;
+
+  // Anchor the mutable CTakeDamageInfo userdata below the call so edits made
+  // by Lua (e.g. dmgInfo:SetDamageType / SetDamage) propagate back into
+  // DispatchTraceAttack, even if the callback invokes recursive FireBullets.
+  const bool bHadAttacker = dmgInfo.GetAttacker() != NULL;
+  const bool bHadInflictor = dmgInfo.GetInflictor() != NULL;
+
+  lua_pushdamageinfo( L, dmgInfo );
+  const int nDamageIndex = lua_gettop( L );
+
+  lua_getref( L, nCallbackRef );
+  if ( lua_isfunction( L, -1 ) )
+  {
+    if ( pAttacker && pAttacker->IsPlayer() )
+      CBaseEntity::PushLuaInstanceSafe( L, pAttacker );
+    else
+      lua_pushentity( L, pAttacker );
+
+    lua_pushtrace( L, tr );
+    lua_pushvalue( L, nDamageIndex );
+
+    const int iError = luasrc_pcall_named( L, 3, 1, 0, "FireBullets", "Callback" );
+    if ( iError == 0 && lua_istable( L, -1 ) )
+    {
+      lua_pushliteral( L, "damage" );
+      lua_rawget( L, -2 );
+      if ( !lua_isnil( L, -1 ) )
+        *pbDoDamage = ( lua_toboolean( L, -1 ) != 0 );
+      lua_pop( L, 1 );
+
+      lua_pushliteral( L, "effects" );
+      lua_rawget( L, -2 );
+      if ( !lua_isnil( L, -1 ) )
+        *pbDoEffects = ( lua_toboolean( L, -1 ) != 0 );
+      lua_pop( L, 1 );
+    }
+    lua_pop( L, 1 ); // pop return value (table, nil, or error placeholder nil)
+  }
+  else
+  {
+    lua_pop( L, 1 );
+  }
+
+  dmgInfo = lua_todamageinfo( L, nDamageIndex );
+  lua_pop( L, 1 ); // pop anchored CTakeDamageInfo
+
+  if ( ( bHadAttacker && dmgInfo.GetAttacker() == NULL ) ||
+       ( bHadInflictor && dmgInfo.GetInflictor() == NULL ) )
+  {
+#ifdef GAME_DLL
+    CBaseEntity *pFallback = GetWorldEntity();
+    if ( pFallback && !pFallback->IsMarkedForDeletion() )
+    {
+      if ( bHadAttacker && dmgInfo.GetAttacker() == NULL )
+        dmgInfo.SetAttacker( pFallback );
+      if ( bHadInflictor && dmgInfo.GetInflictor() == NULL )
+        dmgInfo.SetInflictor( pFallback );
+    }
+#endif
+  }
+}
+
 static int CBaseEntity_FireBullets (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  // Parse the bullet table first so any type error throws before allocating a
+  // Callback registry ref or publishing TracerName/pending options.
+  FireBulletsInfo_t info = lua_tofirebulletsinfo(L, 2);
 
   /*
   ** HL2SB GMod compat: GMod's bullet tables carry TracerName
@@ -1068,6 +1201,9 @@ static int CBaseEntity_FireBullets (lua_State *L) {
   // HL2SB_SetNextBulletTracerName in baseentity_shared.h/.cpp).  Cleared first,
   // so a shot with no TracerName cannot inherit the previous shot's name.
   HL2SB_SetNextBulletTracerName( NULL );
+
+  int nCallbackRef = LUA_NOREF;
+  CBaseEntity *pInflictor = NULL;
 
   if (lua_istable(L, 2)) {
     lua_getfield(L, 2, "TracerName");
@@ -1133,9 +1269,21 @@ static int CBaseEntity_FireBullets (lua_State *L) {
       }
     }
     lua_pop(L, 1);
+
+    lua_getfield(L, 2, "Callback");
+    if (lua_isfunction(L, -1))
+      nCallbackRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+      lua_pop(L, 1);
+
+    lua_getfield(L, 2, "Inflictor");
+    if (!lua_isnil(L, -1))
+      pInflictor = lua_toentity(L, -1);
+    lua_pop(L, 1);
   }
 
-  pEntity->FireBullets(lua_tofirebulletsinfo(L, 2));
+  CHL2SB_PendingLuaBulletGuard pendingBullet(L, nCallbackRef, pInflictor);
+  pEntity->FireBullets(info);
   return 0;
 }
 
