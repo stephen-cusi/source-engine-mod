@@ -359,13 +359,8 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 	// and that value is not LUA_NOREF (-2) -- so the old test fell into the
 	// "already loaded" branch below and tried table.merge() against a bogus
 	// reference on every subsequent Spawn.
-	// HL2SB (2026-10-04) GMod-faithful bind: fresh (no ref yet) loads the class
-	// table; a re-run merges it into an existing instance table.  The re-run is
-	// the healed path for the burnable one-shot the OnDataChanged gate used to
-	// have (a pre-bind Lua field write allocates the auto-instance table via
-	// CBaseAnimating___newindex and used to veto the bind forever) -- GMod's
-	// bind is a re-runnable content copy (scripted_ents.Get(name, retval)), so
-	// the merge + reseed below is the fork-idiomatic equivalent.
+	// A table reference can exist before the class is bound, because writing a
+	// Lua field can allocate the instance table. Such tables still need binding.
 	const bool bFreshBind = ( m_nTableReference < 0 );
 
 	if ( bFreshBind )
@@ -426,36 +421,39 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 	}
 	else
 	{
-		lua_getglobal( L, "table" );
-		if ( lua_istable( L, -1 ) )
+		lua_getref( L, m_nTableReference );
+		bool reuseBoundTable = false;
+#ifndef CLIENT_DLL
+		// GMod's scripted Spawn calls Initialize on the existing script object.
+		// Class defaults must not overwrite values set between Create and Spawn.
+		if ( bCallInitialize && lua_istable( L, -1 ) )
 		{
-			lua_getfield( L, -1, "Merge" );
-			if ( lua_isfunction( L, -1 ) )
-			{
-				lua_remove( L, -2 );
-				lua_getref( L, m_nTableReference );
-				LoadScriptedEntity();
-				luasrc_pcall( L, 2, 0, 0 );
-				/* NOTE: no pop here.  The pcall was requested with ZERO results,
-				** so table.merge's return never lands on the stack - success and
-				** the error path (no nil placeholder at nresults=0) both leave
-				** exactly [].  Popping "the merge result" here underflowed the
-				** shared Lua stack and aborted at map load (2026-10-08).  The
-				** only extra slot this branch pushes is the getref below, and
-				** the bFreshBind else-branch pops that one. */
-			}
-			else
-			{
-				lua_pop( L, 2 );
-			}
-		}
-		else
-		{
+			lua_getfield( L, -1, "ClassName" );
+			const char *boundClass = lua_tostring( L, -1 );
+			reuseBoundTable = boundClass && !Q_stricmp( boundClass, className );
 			lua_pop( L, 1 );
 		}
-
-		// put the instance table back on top for the shared seeding below
-		lua_getref( L, m_nTableReference );
+#endif
+		if ( !reuseBoundTable )
+		{
+			const int instance = lua_gettop( L );
+			lua_getglobal( L, "table" );
+			if ( lua_istable( L, -1 ) )
+			{
+				lua_getfield( L, -1, "Merge" );
+				if ( lua_isfunction( L, -1 ) )
+				{
+					lua_pushvalue( L, instance );
+					LoadScriptedEntity();
+					luasrc_pcall( L, 2, 0, 0 );
+				}
+				else
+				{
+					lua_pop( L, 1 );
+				}
+			}
+			lua_pop( L, 1 );
+		}
 	}
 
 	// Preserve creation-time script state when Spawn reuses the instance.
