@@ -1680,6 +1680,9 @@ void CWeaponGravityGun::AttachObject( CBaseEntity *pObject, IPhysicsObject *pPhy
 //=========================================================
 void CWeaponGravityGun::PrimaryAttack( void )
 {
+	if ( m_flNextPrimaryAttack > gpGlobals->curtime )
+		return;
+
 	if ( !m_active )
 	{
 		EffectCreate();
@@ -2119,20 +2122,22 @@ void CWeaponGravityGun::ItemPostFrame( void )
 	// GMod keeps the final pose after the deploy/grab/freeze animation.
 	// ItemPostFrame does not start a looping idle animation.
 
-	// HL2SB GMod compat: SecondaryAttack (freeze)
-	if ( pOwner->m_afButtonPressed & IN_ATTACK2 )
-	{
-		SecondaryAttack();
-	}
-
 	// HL2SB GMod compat: R works whether or not LMB is held (unfreeze aimed /
 	// dragged / everything on double-tap)
 	if ( pOwner->m_afButtonPressed & IN_RELOAD )
 	{
 		Reload();
+		return;
 	}
 
-	if ( pOwner->m_nButtons & IN_ATTACK )
+	// HL2SB GMod compat: SecondaryAttack (freeze)
+	if ( pOwner->m_afButtonPressed & IN_ATTACK2 )
+	{
+		SecondaryAttack();
+		return;
+	}
+
+	if ( ( pOwner->m_nButtons & ( IN_ATTACK | IN_ATTACK2 ) ) == IN_ATTACK )
 	{
 		PrimaryAttack();
 	}
@@ -2140,13 +2145,15 @@ void CWeaponGravityGun::ItemPostFrame( void )
 	{
 		// HL2SB GMod compat: LMB up -> the freeze-release latch lifts, the
 		// scan may grab (and unfreeze) again on the next click.
-		m_bFreezeReleaseLatch = false;
+		if ( !( pOwner->m_nButtons & IN_ATTACK ) )
+		{
+			m_bFreezeReleaseLatch = false;
+		}
 		if ( m_active )
 		{
 			EffectDestroy();
 			SoundDestroy();
 		}
-
 
 		return;
 	}
