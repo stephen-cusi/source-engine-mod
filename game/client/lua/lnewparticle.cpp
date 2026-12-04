@@ -337,11 +337,9 @@ LUA_BINDING_END()
 // StopEmissionAndDestroyImmediately()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, StopEmissionAndDestroyImmediately, "method", "Stops the particle effect and destroys it immediately.", "client" )
 {
-	LuaNewParticleUD *pUD = LuaNewParticle_checkudata( L, 1 );
-	CNewParticleEffect *pEffect = pUD->m_pEffect();
-	if ( pEffect == NULL )
-		return luaL_error( L, "Tried to use a NULL CNewParticleEffect!" );
-	if ( !pEffect->IsValid() )
+	// The particle manager can expire this handle while Lua still holds it.
+	CNewParticleEffect *pEffect = LuaNewParticle_getalive( L, 1 );
+	if ( !pEffect || !pEffect->IsValid() )
 		return 0;
 	CBaseEntity *pOwner = pEffect->GetOwner();
 	if ( pOwner && pOwner->ParticleProp() )
