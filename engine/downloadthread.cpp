@@ -192,7 +192,13 @@ void ReadData( RequestContext_t& rc )
 		}
 		if ( !dwSize )
 		{
-			// if InternetReadFile() succeeded, but we read 0 bytes, we're at the end of the file.
+			// EOF alone does not guarantee that the response body was complete.
+			if ( rc.nBytesCurrent != rc.nBytesTotal )
+			{
+				rc.error = HTTP_ERROR_CONNECTION_CLOSED;
+				rc.status = HTTP_ERROR;
+				return;
+			}
 
 			// if the file doesn't exist, write it out
 			WriteFileFromRequestContext( rc );
@@ -891,20 +897,24 @@ void DownloadThread( void *voidPtr )
 	
 	if ( res == CURLE_OK )
 	{
-		curl_easy_getinfo( hCURL , CURLINFO_RESPONSE_CODE , &rc.status );
-		if ( rc.status == HTTPStatus_t(200) || rc.status == HTTPStatus_t(206) )
+		long responseCode = 0;
+		curl_easy_getinfo( hCURL, CURLINFO_RESPONSE_CODE, &responseCode );
+		if ( responseCode != 200 && responseCode != 206 )
 		{
-			// write the file before we change the status to DONE, so that the write
-			// will finish before the main thread goes on and starts messing with the file
-			WriteFileFromRequestContext( rc );
-	
-			rc.status = HTTP_DONE;
-			rc.error = HTTP_ERROR_NONE;
+			rc.error = HTTP_ERROR_FILE_NONEXISTENT;
+			rc.status = HTTP_ERROR;
+		}
+		else if ( !rc.nBytesTotal || rc.nBytesCurrent != rc.nBytesTotal )
+		{
+			rc.error = rc.nBytesTotal ? HTTP_ERROR_CONNECTION_CLOSED : HTTP_ERROR_ZERO_LENGTH_FILE;
+			rc.status = HTTP_ERROR;
 		}
 		else
 		{
-			rc.status = HTTP_ERROR;
-			rc.error = HTTP_ERROR_FILE_NONEXISTENT;
+			// Finish writing before the main thread processes the completed file.
+			WriteFileFromRequestContext( rc );
+			rc.error = HTTP_ERROR_NONE;
+			rc.status = HTTP_DONE;
 		}
 	}
 	else 

@@ -1105,6 +1105,11 @@ bool CNetChan::CreateFragmentsFromFile( const char *filename, int stream, unsign
 	}
 
 	int totalBytes = g_pFileSystem->Size( filename, pPathID );
+	if ( totalBytes == 0 )
+	{
+		ConMsg( "CreateFragmentsFromFile: '%s' is empty.\n", filename );
+		return false;
+	}
 
 	if ( totalBytes >= (net_maxfilesize.GetInt()*1024*1024) )
 	{
