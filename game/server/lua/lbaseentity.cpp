@@ -767,6 +767,42 @@ static int CBaseEntity_IsItem (lua_State *L) {
   return 1;
 }
 
+// HL2SB: bound how deep the EntityFireBullets hook pair may re-enter itself.
+// A hook that fires bullets re-enters CBaseEntity::FireBullets, which runs the
+// hooks again - the same unbounded native+Lua stack growth that the FireBullets
+// callback guard covers.
+static int  s_nLuaFireBulletsHookDepth = 0;
+static bool s_bLuaFireBulletsHookDepthWarned = false;
+static const int kMaxLuaFireBulletsHookDepth = 8;
+
+class CHL2SB_LuaFireBulletsHookDepthGuard
+{
+public:
+  CHL2SB_LuaFireBulletsHookDepthGuard() { ++s_nLuaFireBulletsHookDepth; }
+  ~CHL2SB_LuaFireBulletsHookDepthGuard()
+  {
+    if ( --s_nLuaFireBulletsHookDepth <= 0 )
+    {
+      s_nLuaFireBulletsHookDepth = 0;
+      s_bLuaFireBulletsHookDepthWarned = false;
+    }
+  }
+};
+
+static bool HL2SB_LuaFireBulletsHookDepthExceeded()
+{
+  if ( s_nLuaFireBulletsHookDepth < kMaxLuaFireBulletsHookDepth )
+    return false;
+
+  if ( !s_bLuaFireBulletsHookDepthWarned )
+  {
+    s_bLuaFireBulletsHookDepthWarned = true;
+    luasrc_LuaWarnMsgF( "[HL2SB] EntityFireBullets hook recursion limit (%d) reached - nested hooks are skipped\n",
+      kMaxLuaFireBulletsHookDepth );
+  }
+  return true;
+}
+
 // HL2SB GMod compat (2026-10-03): hook.Run( "EntityFireBullets", ent, bullet )
 // fired from CBaseEntity::FireBullets before the shot goes out.  GMod's hook
 // may return a modified bullet table which replaces the shot; nothing in this
@@ -777,6 +813,11 @@ bool HL2SB_LuaEntityFireBullets( CBaseEntity *pShooter, const FireBulletsInfo_t 
 {
   if ( L == NULL )
     return false;
+
+  if ( HL2SB_LuaFireBulletsHookDepthExceeded() )
+    return false;
+
+  CHL2SB_LuaFireBulletsHookDepthGuard luaFireBulletsHookDepthGuard;
 
   BEGIN_LUA_CALL_HOOK( "EntityFireBullets" );
     if ( pShooter && pShooter->IsPlayer() ) CBaseEntity::PushLuaInstanceSafe( L, pShooter );
@@ -807,6 +848,11 @@ void HL2SB_LuaPostEntityFireBullets( CBaseEntity *pShooter, const FireBulletsInf
 {
   if ( L == NULL )
     return;
+
+  if ( HL2SB_LuaFireBulletsHookDepthExceeded() )
+    return;
+
+  CHL2SB_LuaFireBulletsHookDepthGuard luaFireBulletsHookDepthGuard;
 
   BEGIN_LUA_CALL_HOOK( "PostEntityFireBullets" );
     if ( pShooter && pShooter->IsPlayer() ) CBaseEntity::PushLuaInstanceSafe( L, pShooter );

@@ -563,6 +563,10 @@ void CPoseDebuggerImpl::AccumulatePose( const CStudioHdr *pStudioHdr, CIKContext
 		for ( int k = 0; k < seqdesc.numiklocks; ++ k )
 		{
 			mstudioiklock_t *plock = seqdesc.pIKLock( k );
+			// HL2SB (2026-12-04): sequence IK locks are model data; ignore chain
+			// indices the model does not actually have.
+			if ( plock->chain < 0 || plock->chain >= pStudioHdr->numikchains() )
+				continue;
 			mstudioikchain_t *pchain = pStudioHdr->pIKChain( plock->chain );
 
 			sprintf( chBuffer + strlen( chBuffer ), "%s ", pchain->pszName() );

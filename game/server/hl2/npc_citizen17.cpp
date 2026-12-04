@@ -2400,6 +2400,14 @@ bool CNPC_Citizen::CanJoinPlayerSquad()
 		return false;
 #endif
 
+	// HL2SB (2026-12-04): a dying citizen (LIFE_DYING, NPC state not DEAD yet) can
+	// still be evaluated here or +USEd while its death animation plays.
+	// CAI_Squad::AddToSquad() refuses anything that is not alive, which leaves
+	// m_pSquad NULL, and FixupPlayerSquad() then called NumMembers() through that
+	// NULL pointer (0xC0000005 reading [NULL + 0x90]).
+	if ( !IsAlive() )
+		return false;
+
 	if ( m_NPCState == NPC_STATE_SCRIPT || m_NPCState == NPC_STATE_PRONE )
 		return false;
 
@@ -2838,6 +2846,12 @@ void CNPC_Citizen::AddToPlayerSquad()
 	Assert( !IsInPlayerSquad() );
 
 	AddToSquad( AllocPooledString(PLAYER_SQUADNAME) );
+
+	// HL2SB (2026-12-04): AddToSquad() silently refuses dead NPCs, so m_pSquad can
+	// still be NULL here - do not continue into FixupPlayerSquad().
+	if ( !m_pSquad )
+		return;
+
 	m_hSavedFollowGoalEnt = m_FollowBehavior.GetFollowGoal();
 	m_FollowBehavior.SetFollowGoalDirect( NULL );
 
@@ -3203,6 +3217,10 @@ int CNPC_Citizen::PlayerSquadCandidateSortFunc( const SquadCandidate_t *pLeft, c
 //-----------------------------------------------------------------------------
 void CNPC_Citizen::FixupPlayerSquad()
 {
+	// HL2SB (2026-12-04): never walk a squad we were not actually added to.
+	if ( !m_pSquad )
+		return;
+
 #ifndef HL2SB
 	if ( !AI_IsSinglePlayer() )
 		return;

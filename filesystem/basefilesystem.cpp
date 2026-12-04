@@ -3371,6 +3371,7 @@ int CBaseFileSystem::FPrintf( FileHandle_t file, const char *pFormat, ... )
 	if ( !fh )
 	{
 		Warning( FILESYSTEM_WARNING, "FS:  Tried to FPrintf NULL file handle!\n" );
+		va_end( args );
 		return 0;
 	}
 /*
@@ -3382,14 +3383,41 @@ int CBaseFileSystem::FPrintf( FileHandle_t file, const char *pFormat, ... )
 	*/
 
 
-	char buffer[65535];
-	int len = vsnprintf( buffer, sizeof( buffer), pFormat, args );
-	len = fh->Write( buffer, len );
+	// HL2SB: format into a small stack buffer, heap only for long lines.
+	// This used to be `char buffer[65535]`, which cost 64 KB of stack per log
+	// line: any deep recursion (a Lua FireBullets callback that re-enters
+	// FireBullets, for example) exhausted the thread stack inside vsnprintf and
+	// died with STATUS_STACK_OVERFLOW (0xC00000FD).  It also handed vsnprintf's
+	// return value straight to Write, so a line longer than the buffer wrote
+	// past the end of it.
+	char szStack[1024];
+	va_list argsCopy;
+	va_copy( argsCopy, args );
+	const int nNeeded = vsnprintf( szStack, sizeof( szStack ), pFormat, argsCopy );
+	va_end( argsCopy );
+
+	int nWritten = 0;
+	if ( nNeeded > 0 && nNeeded < (int)sizeof( szStack ) )
+	{
+		// Common case: the formatted text already fits in szStack.
+		nWritten = fh->Write( szStack, nNeeded );
+	}
+	else if ( nNeeded > 0 )
+	{
+		const size_t nBufferSize = static_cast<size_t>( nNeeded ) + 1;
+		char *pBuffer = new char[nBufferSize];
+		const int nLen = vsnprintf( pBuffer, nBufferSize, pFormat, args );
+		if ( nLen > 0 && nLen <= nNeeded )
+		{
+			nWritten = fh->Write( pBuffer, nLen );
+		}
+		delete[] pBuffer;
+	}
 	//int len = FS_vfprintf( fh->GetFileHandle() , pFormat, args );
 	va_end( args );
 
 	
-	return len;
+	return nWritten;
 }
 
 //-----------------------------------------------------------------------------
