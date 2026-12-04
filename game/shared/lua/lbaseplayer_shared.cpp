@@ -61,6 +61,7 @@ extern bool HL2SB_GetWorldClickDirection( Vector &direction, const CViewSetup *s
 #include "player_resource.h"
 #include "player_pickup.h"
 #endif
+#include "baseviewmodel_shared.h"
 #include "lbasecombatweapon_shared.h"
 #include "lbaseentity_shared.h"
 #include "lgametrace.h"
@@ -1117,6 +1118,27 @@ static int CBasePlayer_GetViewModel (lua_State *L) {
       : 0;
   lua_pushanimating( L, pPlayer->GetViewModel( nIndex ) );
   return 1;
+}
+
+// Hide only the selected native viewmodel. Lua viewmodels still use the pass.
+static int CBasePlayer_DrawViewModel( lua_State *L )
+{
+  CBasePlayer *pPlayer = luaL_checkplayer( L, 1 );
+  const lua_Number requested = lua_type( L, 3 ) == LUA_TNUMBER ? lua_tonumber( L, 3 ) : 0;
+  const int nSlot = requested >= 0 ? static_cast<int>( MIN( requested, lua_Number( 2 ) ) ) : 0;
+  if ( nSlot >= MAX_VIEWMODELS )
+    return 0;
+
+  CBaseViewModel *pViewModel = pPlayer->GetViewModel( nSlot );
+  const bool bHide = !lua_toboolean( L, 2 );
+  if ( !pViewModel || pViewModel->IsEffectActive( EF_NODRAW ) == bHide )
+    return 0;
+
+  if ( bHide )
+    pViewModel->AddEffects( EF_NODRAW );
+  else
+    pViewModel->RemoveEffects( EF_NODRAW );
+  return 0;
 }
 
 static int CBasePlayer_GetWaterJumpTime (lua_State *L) {
@@ -3581,6 +3603,7 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"GetUserGroup", CBasePlayer_GetUserGroup},
 
   {"GetViewModel", CBasePlayer_GetViewModel},
+  {"DrawViewModel", CBasePlayer_DrawViewModel},
   {"GetWaterJumpTime", CBasePlayer_GetWaterJumpTime},
   {"HasWeapon", CBasePlayer_HasWeapon},
   {"GetWeapon", CBasePlayer_GetWeapon},
