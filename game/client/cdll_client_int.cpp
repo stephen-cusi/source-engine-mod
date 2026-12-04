@@ -1047,8 +1047,14 @@ static void OPGMOS_CleanTempFiles( void )
 	OPGMOS_DeleteTempTree( "downloads/server/" );
 }
 
+// Kept so code outside the Init chain (e.g. viewrender) can look up engine
+// interfaces through the same factory the launcher handed us.
+CreateInterfaceFn g_pClientAppSystemFactory = NULL;
+
 int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physicsFactory, CGlobalVarsBase *pGlobals )
 {
+	g_pClientAppSystemFactory = appSystemFactory;
+
 	InitCRTMemDebug();
 	MathLib_Init( 2.2f, 2.2f, 0.0f, 2.0f );
 

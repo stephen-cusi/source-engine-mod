@@ -360,11 +360,23 @@ static int HL2SB_IMaterial_IsError( lua_State *L )
 //-----------------------------------------------------------------------------
 bool HL2SB_UploadPNGToTexture( int nTextureID, const char *pszPath )
 {
+	if ( !pszPath || !pszPath[0] || pszPath[0] == '/' || pszPath[0] == '\\' ||
+		Q_strstr( pszPath, ":" ) || Q_strstr( pszPath, ".." ) )
+		return false;
 	CUtlBuffer bufFile;
-	if ( !g_pFullFileSystem->ReadFile( pszPath, "GAME", bufFile ) || bufFile.TellPut() <= 0 )
+	// Workshop previews live under DEFAULT_WRITE_PATH; other menu images retain
+	// their normal GAME lookup. Limit encoded bytes and decoded dimensions.
+	const bool cachedPreview = !Q_strnicmp( pszPath, ".cache/workshop/", 16 );
+	const char *pathID = cachedPreview ? "DEFAULT_WRITE_PATH" : "GAME";
+	const int maxBytes = 1024 * 1024;
+	if ( !g_pFullFileSystem->ReadFile( pszPath, pathID, bufFile, maxBytes + 1 ) ||
+		bufFile.TellPut() <= 0 || bufFile.TellPut() > maxBytes )
 		return false;
 
 	int nWidth = 0, nHeight = 0, nChannels = 0;
+	if ( !stbi_info_from_memory( (const stbi_uc *)bufFile.Base(), bufFile.TellPut(), &nWidth, &nHeight, &nChannels ) ||
+		nWidth <= 0 || nHeight <= 0 || nWidth > 4096 || nHeight > 4096 )
+		return false;
 	unsigned char *pRGBA = stbi_load_from_memory( (const stbi_uc *)bufFile.Base(), bufFile.TellPut(), &nWidth, &nHeight, &nChannels, 4 );
 	if ( pRGBA == NULL )
 		return false;

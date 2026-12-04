@@ -43,6 +43,8 @@ def build(bld):
 		'cbenchmark.cpp',
 		'console.cpp',
 		'render_pch.cpp',
+		'renderbackend_bridge.cpp',
+		'renderbackend_worldgl.cpp',
 		'decals.cpp',
 		'disp.cpp',
 		'disp_interface.cpp',
@@ -346,6 +348,7 @@ def build(bld):
 
 	includes = [
 		'.',
+		'..',
 		'../public',
 		'../public/tier0',
 		'../public/tier1',
@@ -357,16 +360,27 @@ def build(bld):
 
 	defines = []
 
-	libs = ['tier0','vgui_controls','dmxloader','tier1','tier2','tier3','bitmap','vstdlib','appframework','datamodel','vtf','mathlib','steam_api','matsys_controls','BZ2','SDL2','JPEG','ZLIB','OPENAL','CURL' ]
+	libs = ['tier0','vgui_controls','dmxloader','tier1','tier2','tier3','bitmap','vstdlib','appframework','datamodel','vtf','mathlib','steam_api','matsys_controls','BZ2','SDL2','JPEG','ZLIB','OPENAL','CURL','renderbackend' ]
 
 	if bld.env.DEST_OS == 'android':
 		libs += ['SSL', 'CRYPTO'] # android curl was built with openssl
 	elif bld.env.DEST_OS == 'win32':
-		libs += ['USER32', 'WINMM', 'WININET', 'DSOUND', 'DXGUID', 'GDI32', 'bzip2']
+		libs += ['USER32', 'WINMM', 'WININET', 'DSOUND', 'DXGUID', 'GDI32', 'bzip2', 'opengl32']
 	elif bld.env.DEST_OS == 'darwin' and not bld.env.DEDICATED:
 		libs += ['APPKIT', 'COREAUDIO', 'AUDIOTOOLBOX', 'SYSTEMCONFIGURATION']
 		
 	install_path = bld.env.LIBDIR
+
+	bld.program(
+		source = ['decal_batch_test.cpp'],
+		target = 'decal_batch_test',
+		name = 'decal_batch_test',
+		features = 'c cxx',
+		includes = ['.'],
+		install_path = bld.env.TESTDIR,
+		subsystem = 'CONSOLE' if bld.env.DEST_OS == 'win32' else bld.env.MSVC_SUBSYSTEM,
+		idx = bld.get_taskgen_count()
+	)
 
 	bld.shlib(
 		source   = source,

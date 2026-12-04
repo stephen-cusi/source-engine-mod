@@ -1,0 +1,412 @@
+# renderbackend — API 中立的渲染接口（OpenGL 4.6 实现）
+
+> **原生客户端入口**：Windows 使用 `waf-gl46.bat configure ...` / `waf-gl46.bat install`。
+> 它设置 `--native-gl46`，直接加载 `shaderapigl`，整个窗口由 OpenGL 4.6 Core 绘制并 `SwapBuffers`。
+> 不使用 ToGL，不创建 D3D9 设备，也不执行 GL→CPU→DX9 的合成。
+> 下文第 10–13 节描述的是早期离屏世界实验；原生客户端不启用该实验。新的接入见第 14 节。
+
+本模块提供**一个与图形 API 无关的帧包 + 一个后端契约**，用来挂接自研/可替换的渲染器。
+当前已实现 OpenGL 4.6 后端与一个"只校验不出图"的 null 后端；Vulkan 后端留待后续。
+
+```
+游戏/引擎代码 ──记录──► RenderFrame_t（纯 CPU、不可变、扁平 POD）
+                              │
+                              ▼
+                    IRenderDevice::BeginFrame / RenderFrame / EndFrame
+                       ├── CGLOpenGLDevice   (renderbackend/renderdevicegl.cpp)
+                       └── CNullRenderDevice (renderbackend/renderdevicenull.cpp)
+```
+
+## 1. 文件
+
+| 文件 | 作用 |
+|---|---|
+| `public/renderbackend/irenderdevice.h` | 全部公共类型 + `IRenderDevice` + 帧包构造 helper |
+| `public/renderbackend/irendershadertranslator.h` | HLSL→GLSL 翻译槽（复用 stdshaders 的入口） |
+| `renderbackend/rendercore.{h,cpp}` | 句柄表（世代+类型+延迟销毁）、帧包池、校验、dump |
+| `renderbackend/renderdevicegl.cpp` | OpenGL 4.6 后端 |
+| `renderbackend/renderdevicenull.cpp` | 校验用 null 后端 |
+| `renderbackend/rendershadertranslator.cpp` | 默认翻译器（v1 明确拒绝 HLSL） |
+| `renderbackend/renderbackend_selftest.cpp` | 独立自检程序（自带 4.6 context） |
+| `renderbackend/glad/` | 官方 glad 生成物（gl 4.6, compatibility, 含别名宏） |
+
+## 2. 帧包里有什么
+
+一帧 = 相机常量 + 若干 **Pass** + 有序 **Draw** + 资源绑定池 + 上传队列 + push-constant 池。
+
+| 结构 | 内容 |
+|---|---|
+| `RenderFrame_t` | view/projection、相机、雾、视口、各池指针与计数 |
+| `RenderPassDesc_t` | 最多 4 个 color RT + 1 个 depth RT、viewport、clear 标志、draw 区间 |
+| `RenderDrawItem_t` | **完整状态键**（`RenderPipelineKey_t`）+ 图元 + binding/vertex-stream 区间 + index 区间 + push-constant 区间 |
+| `RenderBinding_t` | 资源句柄 + slot + stage 掩码 + 内联 sampler 状态（GL 用 sampler 对象 / Vk 用 descriptor） |
+| `RenderVertexStream_t` | VBO 句柄 + offset + stride（stride=2/4 时索引缓冲也用它表达元素大小） |
+| `RenderUpload_t` | BeginFrame 阶段统一施加的延迟上传 |
+
+**关键设计**：每个 draw 携带的是**完整状态**而不是增量。原因：GL 上漏设一个状态会沿用上一个 draw 的值（隐蔽 bug），而 Vulkan 的 `VkPipeline` 根本不允许增量。
+
+## 3. 后端契约（8 个入口）
+
+```cpp
+bool Init(const RenderDeviceInit_t&);   void Shutdown();
+RenderHandle_t CreateBuffer/CreateTexture/CreateShader/CreateVertexLayout(...);
+void Destroy(RenderHandle_t);           // 延迟到 N 帧后真正释放
+void BeginFrame(RenderFrame_t&);        // 校验 + 上传 + 绑定帧常量
+void RenderFrame(const RenderFrame_t&); // 逐 pass / 逐 draw 执行（唯一有 API 差异的函数）
+void EndFrame(RenderFrame_t&);          // flush / present 钩子 + 延迟回收
+void ResizeBackBuffer(int,int); void WaitIdle();
+const RenderDeviceCaps_t& GetCaps() const; const RenderStats_t& GetStats() const;
+void SetShaderTranslator(IRenderShaderTranslator*);
+```
+
+## 4. 记录一帧的最小示例
+
+```cpp
+CRenderFramePools pools;
+pools.Init( RenderFramePoolConfig_t() );      // 一次性分配，帧内不再 malloc
+
+RenderFrame_t frame; memset( &frame, 0, sizeof(frame) );
+pools.AttachTo( frame );                      // 挂上池并重置计数
+
+RenderPassDesc_t *pass = RenderFrame_AddPass( frame );
+pass->m_ColorTargets[0] = rtHandle;  pass->m_nColorTargetCount = 1;   // 留空 = 默认帧缓冲
+pass->m_bClearColor = 1;             pass->m_ClearColor[3] = 1.0f;
+
+RenderDrawItem_t *draw = RenderFrame_AddDraw( frame );
+draw->m_Pipeline.m_VertexShader = vs;  draw->m_Pipeline.m_PixelShader = ps;
+draw->m_Pipeline.m_VertexLayout = layout;
+draw->m_IndexBuffer = ib;  draw->m_nIndexCount = 3;
+
+RenderVertexStream_t *stream = RenderFrame_AddDrawVertexStream( frame, draw );  // 自动维护区间
+stream->m_Handle = vb;  stream->m_nStride = sizeof(Vertex_t);
+
+RenderFrame_ClosePass( frame, pass );         // draw 区间自动收口
+
+device->BeginFrame( frame );
+device->RenderFrame( frame );
+device->EndFrame( frame );
+```
+
+> 不要手工拼 `m_nFirstVertexStream / m_nVertexStreamCount`——用 `RenderFrame_AddDrawVertexStream`
+> （binding 同理用 `RenderFrame_AddDrawBinding`）。手拼是产生越界帧包最常见的原因。
+
+## 5. GL 后端做了什么
+
+- **状态缓存**（`GLStateCache_t`）：只发脏字段，2000 draw 的帧不会产生 2 万次 `glEnable`。
+- **program 缓存**：`(vs, fs)` → 链接好的 GLSL program，等价于 Vulkan 的 pipeline 对象。
+- **VAO 解耦**：VAO 只描述格式（DSA `glVertexArrayAttribFormat`），VBO 由每个 draw 用
+  `glBindVertexBuffer` 绑定，所以同一 layout 可服务任意 draw。
+- **组合 FBO 缓存**：`(color, depth)` 句柄对 → FBO；单个 RT 复用其自带 FBO；无 attachment 走 FBO 0。
+- **延迟销毁**：`Destroy()` 只是标记，`EndFrame` 里按 `GL_FRAMES_IN_FLIGHT` 回收。
+- 缓冲/纹理走 Direct State Access（GL 4.5+），无隐式绑定状态。
+- push-constant 池：帧首一次性上传到 streaming UBO，每个 draw 只 `glBindBufferRange`。
+
+## 6. 着色器复用（HLSL → GLSL）
+
+`CreateShader()` 接受三种语言：
+
+| `m_Language` | 处理 |
+|---|---|
+| `RENDER_SHADER_LANG_GLSL_SOURCE` | 直接编译（GLSL 4.60） |
+| `RENDER_SHADER_LANG_HLSL9_BYTECODE` | 交给 `IRenderShaderTranslator`（stdshaders 复用路径） |
+| `RENDER_SHADER_LANG_GLSL_SPIRV` | GL 后端拒绝（需要 `ARB_gl_spirv`，非 4.6 核心） |
+
+接翻译器的位置：`renderbackend/rendershadertranslator.cpp` 顶部注释写明了如何复用
+`togl/linuxwin/dx9asmtogl2.cpp`（现成的 vs_2_0/ps_2_0 汇编 → GLSL 转换）。默认实现故意
+**报错而不是猜**：一个 shader 失败只丢一个 draw，不会黑屏。
+
+注册方式：
+
+```cpp
+pDevice->SetShaderTranslator( MyToglTranslator() );   // 首次 CreateShader 之前
+```
+
+## 7. 自检
+
+```powershell
+.\waf.bat configure -T release --prefix=<你的安装目录> --disable-warns --build-games=hl2sb --enable-opus
+.\waf.bat build --targets=renderbackend_selftest
+$env:PATH = "<安装目录>\bin;" + $env:PATH
+.\build\renderbackend\renderbackend_selftest.exe
+```
+
+覆盖：帧包校验（正/负例）、句柄世代与类型安全、延迟销毁语义、null 后端帧执行、
+GL 4.6 资源创建、GLSL 4.60 编译、离屏渲染 + 像素回读、program 缓存跨帧复用。
+退出码 0 = 通过；无 4.6 驱动的机器会把 GL 标为 `SKIPPED`（不算失败）。
+
+## 8. v1 明确未实现（有意留白，不是遗漏）
+
+- MSAA 渲染目标（请求会降级为 1 sample 并告警）。
+- 多 color target 的合并 FBO（`m_nColorTargets[1..3]` 目前被忽略）。
+- `RenderUpload_t::m_nRowPitch`（上传按紧凑行距处理）。
+- 独立的 `RENDER_BIND_SAMPLER`（sampler 状态内联在 texture binding 上）。
+- 常量的 `bForce`/范围去重（每 draw 都重新 `glBindBufferRange`）。
+- `ResizeBackBuffer` 只记录尺寸，交换链由窗口层负责。
+
+## 9. 引擎接入（已完成，`mat_renderbackend`）
+
+记录点（全部只在 `mat_renderbackend 1` 时生效，关闭时每条路径只多一次 ConVar 读取）：
+
+| 位置 | 记录内容 |
+|---|---|
+| `engine/view.cpp` `V_RenderView()` | 帧边界（Begin/End） |
+| `CRender::Push3DView` / `Push2DView` / `PopView` | pass 边界（含真实视口尺寸） |
+| `Shader_DrawChainsStatic`（批量静态链，世界主要路径） | 每个材质 group 一次 draw（材质 + 三角形数） |
+| `Shader_DrawSurfaceDynamic`（动态链、位移面、水面） | 每个 surface 一次 draw |
+| `CModelRender::DrawModelExecute` | studio 模型（模型名 + 1） |
+
+材质解析（每个材质首次出现时做一次，之后命中缓存）：
+
+- 材质名 → 虚拟 shader 对（null 后端不编译，只占句柄）
+- `$basetexture` / `$bumpmap` / `$detail` / `$phongexponenttexture` → 虚拟纹理句柄（带真实尺寸）
+- 每个 draw 携带 texture binding，slot 顺序与上面参数顺序一致
+
+实测（RTX 4070，`sb_field`，1024x600）：
+
+```
+[renderbackend] 1.0s: last-frame passes=8 draws=6 (world=4 models=2) bindings=10 textures=8 dropped=0 pipelineSwitches=6 invalidFrames=0
+```
+
+- `invalidFrames=0`：引擎产出的每一帧都通过 `RenderFrame_Validate`
+- `world=4` / `models=2`：世界材质 group 与 studio 模型都被记录
+- `bindings=10` / `textures=8`：材质 → 纹理绑定链路生效
+
+> 注意：世界走的是**批量静态链**（`Shader_DrawChains` → `Shader_DrawChainsStatic`），
+> 只有水面/动态表面/位移面才走 `Shader_DrawSurfaceDynamic`。只 hook 后者会得到 `world=0`。
+
+### 9.1 状态键的来源
+
+真正的 `StateSnapshot_t` 在 shaderapidx9 内部，engine 取不到；记录层因此从
+`IMaterial` 推导等价状态（`RB_FillPipelineFromMaterial`）：
+
+| 材质属性 / 变量 | 写入的 pipeline key |
+|---|---|
+| `IsTranslucent()` | `m_bBlendEnable=1`，`(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)`，`m_bDepthWrite=0` |
+| `$additive` | `(ONE, ONE)`，`m_bDepthWrite=0`（覆盖半透明因子） |
+| `IsAlphaTested()` | `m_bAlphaTest=1`，`GREATER`，`m_AlphaRef` 来自 `$alphatestreference`（默认 0.5） |
+| `IsTwoSided()` | `m_bCullEnable=0` |
+| `$decal` | `m_bDepthBias=1` |
+
+这些正是 stdshader 家族会转成 shadow state 的属性，因此对绝大多数材质与 D3D9 实际
+下发的状态一致。
+
+端到端验证（自检程序，不依赖场景）：先画不透明渐变三角形，再以半透明绿叠加，
+读回中心像素：
+
+```
+center = (62,64,129,255)          ← 不透明
+blend center = (31,159,65,127)    ← 混合后（与理论值逐通道吻合）
+```
+
+## 10. 真实 GL 绘制（`mat_renderbackend_gl`）
+
+`engine/renderbackend_worldgl.cpp` 用一条**完全独立的 GL 4.6 路径**把世界几何真正画出来：
+
+| 环节 | 实现 |
+|---|---|
+| Context | 私有隐藏窗口 + WGL 4.6 **compatibility** profile（D3DToGL 产出 GLSL 1.20 语法） |
+| 几何来源 | `worldbrushdata_t`：brush 面扇形三角化；**位移面** `pDispInfo` → `CDispInfo::TesselateDisplacement()` → `m_Verts`（含真实法线与 UV） |
+| 纹理 | 每个 `$basetexture` 解析 `.vtf`（`filesystem->ReadFile` + `UnserializeVTFTextureFromFile`），支持 BGRA/RGBA/BGR/RGB8888 与 **DXT1/3/5 压缩上传**；**逐级上传完整 mip 链**；按 `ITexture*` 缓存 |
+| UV | brush 面：`mtexinfo_t::textureVecsTexelsPerWorldUnits` / 纹理尺寸；位移面：`CDispRenderVert::m_vTexCoord` |
+| 静态 prop | `IStaticPropMgrClient::GetAllStaticProps()`（engine 工厂查询）→ `ICollideable::WorldSpaceTriggerBounds()` → 12 三角形包围盒占位 |
+| 分批 | 每个 surface / prop 一个 batch（相邻同纹理合并），绘制时按 batch 绑定纹理 + `glDrawElements` 区间 |
+| 材质色 | `$basetexture` 的 `GetLowResColorSample()` 平均色写入顶点色，作为无纹理时的回退与色调 |
+| 上传 | `glCreateBuffers` + `glNamedBufferData`（DSA），VAO 用 `glVertexArrayAttribFormat` 分离格式 |
+| 着色 | 手写 GLSL 4.60：`texture(uBase, uv) * 顶点色 * 方向光 * 世界坐标微带` |
+| 相机 | `Push3DView` 时由记录层保存 `CViewSetup`（`ViewGetCurrent()` 在帧末已失效） |
+| 读回 | **双 PBO + 延迟一帧**（`glReadPixels` 到 PBO，下一帧 `glMapBufferRange`），GPU 有一整帧完成 DMA |
+| 输出 | **1024×1024** 离屏 FBO（RGBA8 + D24S8），`glReadPixels` 统计覆盖率与平均亮度 |
+| 深度约定 | `glClipControl( GL_LOWER_LEFT, GL_ZERO_TO_ONE )` —— Source 的投影矩阵是 D3D 约定（z∈[0,1]），GL 默认 [-1,1] 会把所有片元压进深度后半段导致 **z-fighting 闪烁** |
+| 调试器 | 导入 `wglGetProcAddress`（`#pragma comment(lib,"opengl32.lib")`）+ GL 1.1 回退，让 RenderDoc 能 hook 到所有 GL 调用 |
+
+实测（RTX 4070 / `sb_wasteland`）：
+
+```
+worldgl: exported 2757 vertices / 9216 indices from 345 surfaces (13 displacements, 6 static props, 351 batches, 4/0 textures uploaded/failed)
+worldgl: composition ready (1024x1024)
+worldgl: 3072 triangles / 345 surfaces -> coverage 100.0%, mean luma 40.5
+worldgl: composited 2040 frames at 1024x600
+```
+
+- `13 displacements`：位移面地形（含真实法线 + 自带 UV）
+- `6 static props`：静态 prop 包围盒（+72 三角形）
+- `351 batches`：345 世界 surface + 6 prop
+- `4/0 textures`：4 张 DXT 纹理含完整 mip 链上传成功
+- `composited 2040 frames`：PBO 路径每帧上屏
+
+
+
+
+### 10.1 HLSL 翻译器（已实现，待真值验证）
+
+`renderbackend/rendershadertranslator_dx9asm.cpp` 包装了 togl 的 `D3DToGL`：
+
+- 直接吃 vs_/ps_ 字节码（**不需要** D3DX 反汇编），输出 GLSL 文本
+- `renderbackend/wscript` 编译 `togl/linuxwin/dx9asmtogl2.cpp`，并补上它缺失的
+  `SAMPLER_TYPE_*` 与 `GLMDebugPrintf` 依赖
+- 用 `SetShaderTranslator( RenderShaderTranslator_CreateDX9Asm() )` 注册
+- 真值验证（用真实 stdshader 字节码）待记录层拿到 shader 字节码后再做
+
+## 11. 上屏（`mat_renderbackend_gl_composite`）
+
+**时机由客户端决定**：engine 暴露 `IHL2SBRenderBackendGL`
+（`public/hl2sb_renderbackend_gl.h`），客户端在 `CViewRender`
+的 `DrawWorldAndEntities()` 之后、HUD 之前调用 `CompositeWorld()`，所以 **UI 正常叠在
+GL 画面之上**。engine 每帧只负责"画 + 读回"（它拥有相机和 worldbrushdata_t），像素留在
+`s_Pixels` 里等客户端来取。
+
+接口每帧通过 `g_pClientAppSystemFactory` 查询（与 skybox / vgui paint 回调同一模式），
+避免 engine 模块重载后调用到悬空指针。
+
+上传链路（无 ABI 改动）：
+
+1. `materials->CreateProceduralTexture( "_rt_RenderBackendGL", ..., IMAGE_FORMAT_BGRA8888, ... )`
+2. `ITexture::SetTextureRegenerator( &regenerator )` —— 公共 `ITexture` 没有 `Lock`，
+   程序化纹理的 regenerator 就是官方上传路径
+3. `ITexture::Download()` → `RegenerateTextureBits()` 把 GL 像素写进 VTF 表面
+   （同时做 下→上 翻转 和 RGBA→BGRA）
+4. `materials->CreateMaterial( "UnlitGeneric", $basetexture="_rt_RenderBackendGL" )`
+5. `IMatRenderContext::DrawScreenSpaceRectangle()` 铺满当前 render target
+
+实测：
+
+```
+worldgl: composition ready (512x512)
+worldgl: composited 2280 frames at 1024x600
+```
+
+## 12. 已知限制
+
+1. **静态 prop 是包围盒占位**：`GetAllStaticProps()` 给的是 `ICollideable`，只能拿
+   `WorldSpaceTriggerBounds()`；真实 studio 网格需要 studiorender 的蒙皮路径。
+2. **HLSL 翻译器在独立宿主里不可验证**：`D3DToGL::TranslateShader` 依赖
+   shaderapidx9 的全局状态，自检里对 ps_2_0 字节码调用会 fault（自检已用 SEH 捕获并
+   标为 SKIP，不影响整体 PASS）。真实路径应在游戏内由 shaderapidx9 验证。
+3. **`luma` 比平均色版本低**（40 vs 77~91）：这是真实纹理的明暗，不是缺陷。
+4. **静态 prop 材质**：占位盒用固定灰，没有取 prop 的 skin 材质。
+5. **上屏延迟一帧**：PBO 双缓冲的代价（约 16 ms）。
+
+## 13. 用 RenderDoc 抓帧
+
+引擎里的 GL 调用是可被 hook 的：
+
+1. `wglCreateContext` / `wglMakeCurrent` / `wglGetProcAddress` 都用**导入表符号**
+   （`#pragma comment(lib,"opengl32.lib")`），RenderDoc 的 WGL hook 能看到我们创建 context。
+2. glad 通过 `RB_GLGetProcAddress` 加载函数：先 `wglGetProcAddress`（被 hook），
+   失败再回退 `opengl32.dll` 导出（GL 1.1 函数，`wglGetProcAddress` 不返回它们）。
+3. GL context 建在一个**隐藏窗口**上，独立于 D3D9 —— RenderDoc 会把它列成第二个 context。
+
+抓帧步骤：
+
+- RenderDoc → Launch Application → `hl2_launcher.exe`，参数照常加
+  `+mat_renderbackend_gl 1 +mat_renderbackend_gl_composite 1`
+- 进地图后 F12（或 Capture Frame）
+- Event Browser 里选中那个 GL context（窗口标题 `renderbackend worldgl`）
+- 每帧顺序：`glClipControl` → FBO 绑定 → `glClear` → 351 次 `glDrawElements`
+
+看不到 GL context 时依次确认：
+
+1. 日志里有 `worldgl: NVIDIA ...`（说明 INIT 成功）
+2. 有 `worldgl: exported ...`（说明几何导出成功）
+3. 有 `worldgl: composited N frames`（说明在跑）
+
+早期版本看不到，因为 `gladLoadGL()` 内部用 `GetProcAddress("wglGetProcAddress")`
+拿到了**未被 hook 的**函数指针；现在改为导入符号 + 1.1 回退，这个问题已修。
+
+## 14. 原生 OpenGL 4.6 客户端（不使用 ToGL / D3D9）
+
+原生入口是 `materialsystem/shaderapigl`，直接实现 Source 的 `IShaderDeviceMgr`、
+`IShaderDevice`、`IShaderAPI`、`IShaderShadow` 和 `IMesh`。世界、位移面、studio 模型、
+粒子和 VGUI 的网格最终都经 `GL46_DrawMesh` 交给 `IRenderDevice`，使用原生 GLSL 4.60。
+`shaderapidx9` 不属于该配置的构建项目，ToGL 及其字节码翻译器也不参与链接。
+原有 stdshader 名称仍用于材质解析与顶点格式初始化；名称里的 `dx9` 不表示创建 D3D9 设备。
+
+### 构建和启动
+
+```bat
+cd /d I:\MyProgramDev\source-engine
+call waf-gl46.bat configure -T release --prefix=I:\MyGames\HL2_SandBox --disable-warns --build-games=hl2sb --enable-opus
+call waf-gl46.bat install -j32
+I:\MyGames\HL2_SandBox\hl2_launcher.exe -game hl2sb -window -w 1920 -h 1080 -mainmenusource -shaderapi shaderapigl +mat_renderbackend_gl 0 +mat_renderbackend_gl_composite 0
+```
+
+`waf-gl46.bat` 使用独立锁文件和 `build-native-gl46` 输出目录，隐含 `--native-gl46`。
+此选项要求 Windows 原生窗口客户端，拒绝 ToGL、ToGLES、SDL、WoA 和 dedicated 组合。
+初始化失败直接报告错误；不会切回 DX9。老的离屏 worldgl 在该配置中强制关闭，
+避免隐藏 GL context 抢占主渲染 context。
+
+### 实现
+
+| 文件 | 职责 |
+|---|---|
+| `shaderapigl.cpp` / `shaderapigl_backend.h` | 严格 WGL 4.6 Core context、窗口交换、独立 CPU 网格、Lock/Modify/Append、静态/动态 buffer、颜色/flex stream |
+| `shaderapigl_runtime.cpp` | 顶点转换、蒙皮与模型光照、原生 GLSL、纹理/光照贴图采样、完整 draw packet、clear pass |
+| `shaderapigl_state.{h,cpp}` | 矩阵栈、快照、深度/混合/颜色 mask、骨骼、灯光、scissor 和 stencil 状态 |
+| `shaderapigl_textures.{h,cpp}` | 管理纹理 handles、VTF/RGBA 上传、mip/cubemap/volume、RT 深度附件、拷贝与回读 |
+| `shaderapigl_selftest.cpp` | 不启动游戏的原生 API/GPU 回读测试 |
+
+窗口通过 `wglCreateContextAttribsARB` 请求 4.6 Core，glad 经导入表中的
+`wglGetProcAddress` 加载入口。深度统一使用 `glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE)`。
+呈现直接 `SwapBuffers`，没有 PBO→CPU→程序化 DX9 纹理的合成步骤。
+
+GPU 自检运行方式：
+
+```bat
+cd /d I:\MyGames\HL2_SandBox\bin
+shaderapigl_selftest.exe
+```
+
+已在 RTX 4070 / NVIDIA OpenGL 4.6 上验证 **62 项检查、0 失败**：真实三角形像素、清屏、纹理上传与更新的精确 RGBA
+回读、独立顶点/索引缓冲、非零 byte offset/first index/min vertex、灯光状态、快照 alpha 混合、
+scissor 内外像素、动态 stencil reference 切换，以及真实游戏
+窗口中的世界、武器模型和 HUD。运行进程模块检查只出现 `shaderapigl.dll` / `OPENGL32.dll`，
+未出现 `shaderapidx9.dll`、`d3d9.dll`、`d3dx9.dll` 或 `togl.dll`。
+
+### 当前画质范围
+
+这是原生全画面绘制链路的基础实现，尚未实现所有 stdshader 特效的视觉等价。
+当前原生材质程序支持 base texture、lightmap、顶点颜色/alpha、材质颜色、alpha test、
+透明/加色混合、UV transform 和动画帧；模型支持骨骼、flex position 增量、ambient cube 和局部灯。
+法线贴图、PBR/Phong、反射折射、水面特效、HDR 后处理、完整 fog/clip plane、硬件 morph、
+32 位索引及多 color attachment 的 MRT 仍需后续实现。MSAA 当前降为单采样。
+纹理 min/mag 过滤分别通过原生 texture 参数设置。不能据此宣称画面与旧渲染器逐像素一致。
+
+### 14.1 场景亮度、批量提交和字体对齐
+
+- LDR lightmap 是预缩放的 gamma 编码数据，上传为 sRGB 纹理。硬件采样解码后须乘
+  `pow(2, 2.2)`（约 4.594793），与 Source 原材质链一致。整数 HDR 采样乘 16，浮点 HDR 乘 1。
+- 静态模型颜色流由 `LinearToVertexLight` 编码，CPU 光照阶段用 `pow(color * 2, 2.2)` 恢复。
+  ambient cube 和局部灯已经在线性空间中。场景结果在原生片元程序末尾执行一次 sRGB 编码；
+  关闭额外的 framebuffer sRGB 编码，GUI 非 sRGB 字体图集保持字节颜色不变。
+- half/float/UNORM16 纹理不再先转 RGBA8，浮点上传、锁定与回读保留大于 1 的值和高精度。
+- 连续 draw 的顶点、索引、绑定和按 UBO 对齐的常量暂存在批次中，统一上传并执行。只转换 draw
+  实际引用的 min/max 顶点范围，避免每个材质 draw 重复上传整个大静态网格。流式 VBO/IB/UBO
+  使用 orphan 取得新存储，避免覆盖前一批仍被 GPU 使用的数据。
+- scissor、stencil 和 depth range 变化时先提交旧批；clear、纹理修改/销毁、copy/readback、
+  上下文释放和窗口 present 都维持原有执行顺序。`SetViewports` / `SetScissorRect` 记录状态，
+  不提前改动待绘制批次的 GL 状态。
+- 原生 GL 配置下 VGUI 的默认 pixel offset 为 0，保留旧后端的 0.5 和命令行覆盖能力。
+  字体继续 LINEAR 过滤。高频 8×8 glyph 的 1:1 GPU 回读逐字节一致、灰色样本为 0；
+  旧 0.5 offset 负控制产生 108 个混合灰色样本。
+
+提交微基准运行方式（第一个参数为选定 DLL 的绝对路径）：
+
+```bat
+shaderapigl_selftest.exe I:\MyGames\HL2_SandBox\bin\shaderapigl.dll --benchmark
+```
+
+同一 RTX 4070、2000 次 draw、一次预热后测量并在末尾同步：修复前 36.264 ms，修复后 1.875 ms，
+中心像素均为 `(240,80,40,255)`。这是提交微基准，不代表完整游戏帧率等比例提升。
+实际 `sb_field` / 1280×720 截图显示 161 FPS；不同视角和游戏状态不能直接作严格 FPS 对照。
+
+### 14.2 贴花批次和 Source 材质兼容等级
+
+贴花按材质/光照贴图分桶，单个动态网格最多保留 128 个批次。批次、顶点或索引
+容量用完时先提交已有网格，再在新网格继续当前贴花，不丢掉后面的桶。三角扇真实
+索引数是 `3 * (顶点数 - 2)`；退化或大于空网格容量的多边形直接跳过。
+`tests/decal_batch_test.exe` 覆盖 129 桶、索引边界和空网格的前进条件。
+
+原生 GL 将 Source 的材质兼容等级默认为 90；这只是引擎材质/选项兼容标识，
+不表示创建了 D3D 设备，也不意味着所有原 DX9 特效都已实现。首次启动会将旧
+原生 GL 配置中误存的 80/81 一次性迁移为 90，显式 `-dxlevel` 或 `+mat_dxlevel`
+仍有优先权。HDR、MSAA、深度阴影、硬件 morph 等尚未实现的特性继续报告不支持。

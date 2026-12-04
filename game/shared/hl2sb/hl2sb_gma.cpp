@@ -20,8 +20,10 @@
 #include "utlstring.h"
 #include "utlvector.h"
 #include "tier0/icommandline.h"
+#include "tier1/keyvaluesjson.h"
 #include "lua.hpp"
 #include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 #ifdef _WIN32
@@ -376,6 +378,149 @@ static std::vector<MountedWorkshopArchive> GetMountedWorkshopArchives( const cha
 	return archives;
 }
 
+// Metadata is untrusted archive input. Validate the complete index before using a
+// candidate header layout, and cache both successes and failures by file state.
+struct GmaMetadata
+{
+	bool valid = false;
+	bool headerValid = false;
+	unsigned int size = 0;
+	time_t modified = 0;
+	std::string title, description, author;
+};
+
+static bool GmaRead( FileHandle_t file, void *out, int bytes )
+{
+	return filesystem->Read( out, bytes, file ) == bytes;
+}
+
+static bool GmaInteger( FileHandle_t file, int bytes, uint64 &value )
+{
+	unsigned char data[8];
+	if ( !GmaRead( file, data, bytes ) ) return false;
+	value = 0;
+	for ( int i = bytes - 1; i >= 0; --i ) value = ( value << 8 ) | data[i];
+	return true;
+}
+
+static bool GmaString( FileHandle_t file, std::string &value, size_t limit = 4096 )
+{
+	value.clear();
+	for ( size_t i = 0; i < limit; ++i )
+	{
+		unsigned char c;
+		if ( !GmaRead( file, &c, 1 ) ) return false;
+		if ( !c ) return true;
+		value += static_cast<char>( c );
+	}
+	return false;
+}
+
+static bool GmaMetadataVariant( FileHandle_t file, unsigned int size, int requiredMode,
+	int versionMode, GmaMetadata &result, bool &suspicious )
+{
+	filesystem->Seek( file, 0, FILESYSTEM_SEEK_HEAD );
+	unsigned char header[5];
+	if ( !GmaRead( file, header, 5 ) || memcmp( header, "GMAD", 4 ) || header[4] < 1 || header[4] > 3 ) return false;
+	uint64 value;
+	if ( header[4] >= 3 && ( !GmaInteger( file, 8, value ) || !GmaInteger( file, 8, value ) ) ) return false;
+	std::string text;
+	suspicious = false;
+	for ( int i = 0; i < ( requiredMode ? 1 : 64 ); ++i )
+	{
+		if ( !GmaString( file, text ) ) return false;
+		if ( text.empty() ) break;
+		if ( text.find_first_of( "/\\\\." ) == std::string::npos ) suspicious = true;
+		if ( !requiredMode && i == 63 ) return false;
+	}
+	if ( !GmaString( file, result.title ) || !GmaString( file, result.description ) || !GmaString( file, result.author ) ) return false;
+	if ( ( versionMode == 1 || ( versionMode == 2 && header[4] >= 3 ) ) && !GmaInteger( file, 4, value ) ) return false;
+	uint64 total = 0;
+	for ( int count = 0; count <= 256 * 1024; ++count )
+	{
+		if ( !GmaInteger( file, 4, value ) ) return false;
+		if ( value == 0 )
+		{
+			const unsigned int offset = filesystem->Tell( file );
+			return count > 0 && offset <= size && total <= size - offset;
+		}
+		if ( count == 256 * 1024 || !GmaString( file, text, 512 ) || text.empty() ||
+			!GmaInteger( file, 8, value ) || value >= 0xFFFFFFF0ull || value > size || total > size - value ) return false;
+		// Match the mount parser's first-entry sanity check so malformed headers
+		// cannot be mistaken for another layout merely because an index fits.
+		if ( count == 0 )
+			for ( unsigned char c : text )
+				if ( c < 32 || c == 127 ) return false;
+		total += value;
+		if ( !GmaInteger( file, 4, value ) ) return false;
+	}
+	return false;
+}
+
+static GmaMetadata ReadGmaMetadata( const std::string &path )
+{
+	static std::map<std::string, GmaMetadata> cache;
+	GmaMetadata result;
+	result.size = filesystem->Size( path.c_str() );
+	result.modified = filesystem->GetFileTime( path.c_str() );
+	auto found = cache.find( path );
+	if ( found != cache.end() && found->second.size == result.size && found->second.modified == result.modified ) return found->second;
+	FileHandle_t file = filesystem->Open( path.c_str(), "rb" );
+	if ( file == FILESYSTEM_INVALID_HANDLE ) return result;
+	{
+		unsigned char header[5];
+		result.headerValid = result.size >= 22 && GmaRead( file, header, 5 ) &&
+			!memcmp( header, "GMAD", 4 ) && header[4] >= 1 && header[4] <= 3;
+		if ( result.headerValid )
+		{
+			const int variants[][2] = { {0,2}, {1,2}, {0,0}, {1,0}, {0,1}, {1,1} };
+			GmaMetadata fallback = result;
+			bool hasFallback = false;
+			for ( size_t i = 0; i < ARRAYSIZE( variants ); ++i )
+			{
+				GmaMetadata candidate = result;
+				bool suspicious;
+				if ( !GmaMetadataVariant( file, result.size, variants[i][0], variants[i][1], candidate, suspicious ) ) continue;
+				candidate.valid = true;
+				if ( !suspicious ) { result = candidate; break; }
+				if ( !hasFallback ) { fallback = candidate; hasFallback = true; }
+			}
+			if ( !result.valid && hasFallback ) result = fallback;
+		}
+		filesystem->Close( file );
+	}
+	// Keep previously cached archives stable when the catalog exceeds the cap.
+	// Clearing the entire cache here makes large catalogs reparse every archive
+	// on every refresh; uncached overflow entries are safer than a cache storm.
+	if ( found != cache.end() )
+		found->second = result;
+	else if ( cache.size() < 16384 )
+		cache[path] = result;
+	return result;
+}
+
+static void PushGmaMetadata( lua_State *L, const GmaMetadata &metadata, const std::string &id )
+{
+	const std::string &title = metadata.valid && !metadata.title.empty() ? metadata.title : id;
+	lua_pushlstring( L, title.data(), title.size() ); lua_setfield( L, -2, "title" );
+	std::string description = metadata.description;
+	// GMA v3 often stores addon.json in the description field. Expose its
+	// human-readable description while preserving plain text from older packs.
+	if ( !description.empty() && description[0] == '{' )
+	{
+		KeyValuesJSONParser parser( description.data(), static_cast<int>( description.size() ) );
+		KeyValues *parsed = parser.ParseFile();
+		KeyValues::AutoDelete release( parsed );
+		if ( parsed )
+		{
+			const char *value = parsed->GetString( "description", parsed->GetString( "desc", "" ) );
+			description = value;
+		}
+	}
+	lua_pushlstring( L, description.data(), description.size() ); lua_setfield( L, -2, "description" );
+	lua_pushlstring( L, metadata.author.data(), metadata.author.size() ); lua_setfield( L, -2, "author" );
+}
+
 void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex )
 {
 	std::vector<std::string> reportedIds;
@@ -389,12 +534,14 @@ void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex )
 		const std::string file = archive.path.substr( archive.fileStart );
 		lua_newtable( L );
 		lua_pushstring( L, id.c_str() ); lua_setfield( L, -2, "wsid" );
-		lua_pushstring( L, id.c_str() ); lua_setfield( L, -2, "title" );
+		const GmaMetadata metadata = ReadGmaMetadata( archive.path );
+		PushGmaMetadata( L, metadata, id );
+		lua_pushnumber( L, static_cast<lua_Number>( metadata.size ) ); lua_setfield( L, -2, "size" );
 		lua_pushstring( L, file.c_str() ); lua_setfield( L, -2, "file" );
 		lua_pushliteral( L, "" ); lua_setfield( L, -2, "tags" );
 		lua_pushboolean( L, true ); lua_setfield( L, -2, "mounted" );
 		lua_pushboolean( L, true ); lua_setfield( L, -2, "downloaded" );
-		const char *emptyFields[] = { "models", "timeadded", "updated", "size" };
+		const char *emptyFields[] = { "models", "timeadded", "updated" };
 		for ( size_t i = 0; i < ARRAYSIZE( emptyFields ); ++i )
 		{
 			lua_pushinteger( L, 0 );
@@ -410,6 +557,8 @@ struct LocalWorkshopItem
 	time_t updated;
 	bool installed;
 	std::string file;
+	std::string metadataPath;
+	GmaMetadata metadata;
 };
 
 static bool ReadWorkshopItem( const std::string &root, const char *id, LocalWorkshopItem *item )
@@ -431,17 +580,10 @@ static bool ReadWorkshopItem( const std::string &root, const char *id, LocalWork
 		if ( archive.size() >= MAX_PATH )
 			continue;
 
-		FileHandle_t file = filesystem->Open( archive.c_str(), "rb" );
-		if ( file == FILESYSTEM_INVALID_HANDLE )
+		const GmaMetadata metadata = ReadGmaMetadata( archive );
+		if ( !metadata.headerValid )
 			continue;
-
-		unsigned char header[5];
-		const int bytes = filesystem->Read( header, sizeof( header ), file );
-		const unsigned int archiveSize = filesystem->Size( file );
-		filesystem->Close( file );
-		if ( bytes != (int)sizeof( header ) || archiveSize < 22 || memcmp( header, "GMAD", 4 ) ||
-			header[4] < 1 || header[4] > 3 )
-			continue;
+		const unsigned int archiveSize = metadata.size;
 
 		hasArchive = true;
 		if ( !item )
@@ -453,7 +595,12 @@ static bool ReadWorkshopItem( const std::string &root, const char *id, LocalWork
 			item->installed = true;
 		}
 		item->size += archiveSize;
-		const time_t updated = filesystem->GetFileTime( archive.c_str() );
+		if ( metadata.valid && ( item->metadataPath.empty() || archive < item->metadataPath ) )
+		{
+			item->metadataPath = archive;
+			item->metadata = metadata;
+		}
+		const time_t updated = metadata.modified;
 		if ( updated > item->updated )
 			item->updated = updated;
 	}
@@ -486,9 +633,9 @@ void HL2SB_PushLocalWorkshopContent( lua_State *L, const char *gameDirectory )
 
 		lua_newtable( L );
 		lua_pushstring( L, id.c_str() ); lua_setfield( L, -2, "wsid" );
-		lua_pushstring( L, id.c_str() ); lua_setfield( L, -2, "title" );
+		PushGmaMetadata( L, item.metadata, id );
 		lua_pushliteral( L, "" ); lua_setfield( L, -2, "tags" );
-		lua_pushinteger( L, item.size ); lua_setfield( L, -2, "size" );
+		lua_pushnumber( L, static_cast<lua_Number>( item.size ) ); lua_setfield( L, -2, "size" );
 		lua_pushinteger( L, item.updated ); lua_setfield( L, -2, "updated" );
 		lua_pushinteger( L, item.updated ); lua_setfield( L, -2, "timeadded" );
 		lua_pushboolean( L, false ); lua_setfield( L, -2, "mounted" );

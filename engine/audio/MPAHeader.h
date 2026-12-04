@@ -29,7 +29,21 @@ public:
 	uint32 GetBytesPerSecond() const { return m_dwBitrate / 8; };
 	// calc number of seconds from number of frames
 	uint32 GetLengthSecond(uint32 dwNumFrames) const { return dwNumFrames * m_dwSamplesPerFrame / m_dwSamplesPerSec; };
-	uint32 GetBytesPerSecond( uint32 dwNumFrames, uint32 dwNumBytes ) const { return dwNumBytes / GetLengthSecond( dwNumFrames ); };
+	uint32 GetBytesPerSecond( uint32 dwNumFrames, uint32 dwNumBytes ) const
+	{
+		// HL2SB (2026-12-04): this used to be "dwNumBytes / GetLengthSecond( dwNumFrames )",
+		// which divided by zero for any VBR file shorter than one second - the frame
+		// count truncates to 0 seconds (e.g. 29 frames * 1152 samples / 44100 Hz == 0),
+		// so precaching a short XING/VBRI-tagged mp3 crashed the engine with
+		// 0xC0000094 in CVBRHeader's constructor.  Do the division in 64 bits on the
+		// exact sample count instead, which both avoids the zero divisor and keeps the
+		// sub-second durations accurate.
+		uint64 nSamples = (uint64)dwNumFrames * m_dwSamplesPerFrame;
+		if ( nSamples == 0 || m_dwSamplesPerSec == 0 )
+			return 0;
+
+		return (uint32)( ( (uint64)dwNumBytes * m_dwSamplesPerSec ) / nSamples );
+	};
 	bool IsMono() const { return (m_ChannelMode == SingleChannel)?true:false; };
 	// true if MPEG2/2.5 otherwise false
 	bool IsLSF() const { return m_bLSF;	};	

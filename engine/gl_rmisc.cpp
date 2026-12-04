@@ -36,6 +36,9 @@
 #include "../utils/common/bsplib.h"
 #include "ibsppack.h"
 
+#include "renderbackend_bridge.h"
+#include "renderbackend_worldgl.h"
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -123,6 +126,8 @@ void R_Init (void)
 //-----------------------------------------------------------------------------
 void R_Shutdown( void )
 {
+	RB_Bridge_Shutdown();
+	RB_WorldGL_Shutdown();
 }
 
 //-----------------------------------------------------------------------------

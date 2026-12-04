@@ -19,6 +19,7 @@
 #include "Overlay.h"
 #include "cl_main.h"
 #include "r_decal.h"
+#include "decal_batch.h"
 #include "materialsystem/materialsystem_config.h"
 
 #include "tier0/vprof.h"
@@ -886,8 +887,15 @@ void DispInfo_DrawDecalsGroup( int iGroup, int iTreeType )
 					hFrag = s_DispDecalFragments.Next( hFrag );
 					nCount = fragment.m_nVerts;
 
-					// Overflow - new mesh, batch.
-					if ( ( ( nVertCount + nCount ) >= nDecalSortMaxVerts ) || ( nIndexCount + ( nCount - 2 ) >= nDecalSortMaxIndices ) )
+					int nPolygonIndices;
+					DecalBatchAction_t action = DecalBatch_GetAction( nCount, nDecalSortMaxVerts, nDecalSortMaxIndices,
+						nVertCount, nIndexCount, meshList.m_aBatches.Count(), meshList.m_aBatches.NumAllocated(),
+						!bMeshInit, bBatchInit, nPolygonIndices );
+					if ( action == DECAL_BATCH_SKIP )
+						continue;
+
+					// The fixed material/lightmap table must flush just like geometry.
+					if ( action == DECAL_BATCH_FLUSH )
 					{
 						// Finish this batch.
 						if ( pBatch )
@@ -933,8 +941,11 @@ void DispInfo_DrawDecalsGroup( int iGroup, int iTreeType )
 					if ( bBatchInit )
 					{
 						// Create a batch for this bucket = material/lightmap pair.
+						Assert( meshList.m_aBatches.Count() < meshList.m_aBatches.NumAllocated() );
 						int iBatchList = meshList.m_aBatches.AddToTail();
 						pBatch = &meshList.m_aBatches[iBatchList];
+						*pBatch = DecalBatchList_t();
+						pBatch->m_iLightmapPage = MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE;
 						pBatch->m_iStartIndex = nIndexCount;
 						
 						if ( !bMatWireframe )
@@ -976,7 +987,7 @@ void DispInfo_DrawDecalsGroup( int iGroup, int iTreeType )
 					
 					// Update counters.
 					nVertCount += nCount;
-					nIndexCount += ( nTriCount * 3 );
+					nIndexCount += nPolygonIndices;
 				}
 				
 				if ( pBatch )

@@ -69,7 +69,9 @@ projects={
 		'materialsystem',
 #		'materialsystem/shaderapiempty',
 		'materialsystem/shaderapidx9',
+		'materialsystem/shaderapigl',
 		'materialsystem/shaderlib',
+		'renderbackend',
 		'materialsystem/stdshaders',
 		'mathlib',
 		'particles',
@@ -188,6 +190,14 @@ def define_platform(conf):
 	conf.env.DEDICATED = conf.options.DEDICATED
 	conf.env.TESTS = conf.options.TESTS
 	conf.env.TOGLES = conf.options.TOGLES
+	conf.env.NATIVE_GL46 = conf.options.NATIVE_GL46
+	if conf.env.NATIVE_GL46:
+		if conf.options.GL or conf.options.TOGLES or conf.options.SDL or conf.options.DEDICATED or conf.options.TESTS or conf.options.WOA:
+			conf.fatal('--native-gl46 requires the native Windows client (no ToGL/SDL/WoA)')
+		if conf.env.DEST_OS != 'win32':
+			conf.fatal('--native-gl46 currently requires Windows')
+		conf.define('RENDERBACKEND_OPENGL46', 1)
+		projects['game'] = [p for p in projects['game'] if p != 'materialsystem/shaderapidx9']
 	conf.env.GL = conf.options.GL and not conf.options.TESTS and not conf.options.DEDICATED
 	conf.env.OPUS = conf.options.OPUS or bool(conf.options.OPUS_LIB)
 
@@ -314,6 +324,9 @@ def options(opt):
 
 	grp.add_option('--use-togl', action = 'store', dest = 'GL', type = 'int', default = sys.platform != 'win32',
 		help = 'build engine with ToGL [default: %default]')
+
+	grp.add_option('--native-gl46', action='store_true', dest='NATIVE_GL46', default=False,
+		help='use the native renderbackend OpenGL 4.6 client, without D3D9 or ToGL')
 
 	grp.add_option('--build-games', action = 'store', dest = 'GAMES', type = 'string', default = 'hl2',
 		help = 'build games [default: %default]')
@@ -449,8 +462,9 @@ def check_deps(conf):
 			conf.check(lib='libz', uselib_store='ZLIB', define_name='USE_ZLIB')
 			conf.check(lib='libjpeg', uselib_store='JPEG', define_name='HAVE_JPEG')
 			conf.check(lib='libpng', uselib_store='PNG', define_name='HAVE_PNG')
-			conf.check(lib='d3dx9', uselib_store='D3DX9')
-			conf.check(lib='d3d9', uselib_store='D3D9')
+			if not conf.env.NATIVE_GL46:
+				conf.check(lib='d3dx9', uselib_store='D3DX9')
+				conf.check(lib='d3d9', uselib_store='D3D9')
 		conf.check(lib='dsound', uselib_store='DSOUND')
 		conf.check(lib='dxguid', uselib_store='DXGUID')
 		if conf.env.WOA and conf.env.OPUS:
@@ -808,6 +822,8 @@ def build(bld):
 		elif bld.env.GL:
 			projects['game'] += ['togl']
 
+		if bld.env.NATIVE_GL46:
+			projects['game'] = [p for p in projects['game'] if p != 'materialsystem/shaderapidx9']
 		bld.add_subproject(projects['game'])
 		if bld.env.WOA:
 			return

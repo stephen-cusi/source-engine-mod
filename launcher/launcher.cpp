@@ -751,10 +751,33 @@ bool CSourceAppSystemGroup::Create()
 
 	// Load up the appropriate shader DLL
 	// This has to be done before connection.
+	char szShaderAPIDLL[MAX_PATH];
+#if defined( RENDERBACKEND_OPENGL46 )
+	char const* pDLLName = "shaderapigl" DLL_EXT_STRING;
+#else
 	char const* pDLLName = "shaderapidx9" DLL_EXT_STRING;
+#endif
 	if ( CommandLine()->FindParm( "-noshaderapi" ) )
 	{
 		pDLLName = "shaderapiempty" DLL_EXT_STRING;
+	}
+	else
+	{
+		// -shaderapi <name> picks the backend (shaderapidx9 / shaderapigl / ...).
+		const int nShaderAPIParm = CommandLine()->FindParm( "-shaderapi" );
+		const char *pRequested = ( nShaderAPIParm && CommandLine()->ParmCount() > ( nShaderAPIParm + 1 ) )
+			? CommandLine()->GetParm( nShaderAPIParm + 1 )
+			: NULL;
+
+		if ( pRequested && pRequested[0] && pRequested[0] != '-' )
+		{
+#if defined( RENDERBACKEND_OPENGL46 )
+			if ( Q_stricmp( pRequested, "shaderapigl" ) )
+				Error( "This build requires the native shaderapigl backend.\n" );
+#endif
+			V_snprintf( szShaderAPIDLL, sizeof( szShaderAPIDLL ), "%s%s", pRequested, DLL_EXT_STRING );
+			pDLLName = szShaderAPIDLL;
+		}
 	}
 
 	pMaterialSystem->SetShaderAPI( pDLLName );

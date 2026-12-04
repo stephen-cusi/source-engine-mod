@@ -6,6 +6,7 @@
 
 #include "render_pch.h"
 #include "r_decal.h"
+#include "decal_batch.h"
 #include "client.h"
 #include <materialsystem/imaterialsystemhardwareconfig.h>
 #include "decal.h"
@@ -2363,11 +2364,12 @@ void R_DrawDecalsAll_GatherDecals( IMatRenderContext *pRenderContext, int iGroup
 
 void R_DecalsGetMaxMesh( IMatRenderContext *pRenderContext, int &nDecalSortMaxVerts, int &nDecalSortMaxIndices )
 {
-	nDecalSortMaxVerts = g_nMaxDecals * 5;
-	nDecalSortMaxIndices = nDecalSortMaxVerts * 3;
-	int nMaxIndices = pRenderContext->GetMaxIndicesToRender();
-	nDecalSortMaxIndices = MIN(nDecalSortMaxIndices, nMaxIndices);
-	nDecalSortMaxVerts = MIN(nDecalSortMaxVerts, 8192); // just a guess, you should be able to do 8K dynamic verts in any material and this is no big loss on batching
+	// Bound the multiplication before applying renderer limits. Batch start/count
+	// fields are unsigned shorts even when the backend accepts larger buffers.
+	nDecalSortMaxVerts = MIN( MAX( g_nMaxDecals, 0 ), 8192 ) * 5;
+	nDecalSortMaxVerts = MIN( nDecalSortMaxVerts, 8192 );
+	int nMaxIndices = MAX( pRenderContext->GetMaxIndicesToRender(), 0 );
+	nDecalSortMaxIndices = MIN( nDecalSortMaxVerts * 3, MIN( nMaxIndices, 65535 ) );
 }
 
 void R_DrawDecalsAll_Gathered( IMatRenderContext *pRenderContext, decal_t **ppDecals, int iDecalCount, const Vector &vModelOrg, float flFade )
@@ -2419,19 +2421,35 @@ void R_DrawDecalsAll_Gathered( IMatRenderContext *pRenderContext, decal_t **ppDe
 
 			if ( pDecal == DECALMARKERS_SWITCHBUCKET )
 			{
-				//find the new head decal
-				for( int j = i + 1; j != iDecalCount; ++j )
+				// A bucket can become empty before queued work executes. Never
+				// carry a marker (including -1) or another bucket's head into the draw.
+				pDecalHead = NULL;
+				vertexFormat = 0;
+				for ( int j = i + 1; j < iDecalCount; ++j )
 				{
-					pDecalHead = ppDecals[j];
-					if( (pDecalHead != DECALMARKERS_SWITCHSORTTREE) && (pDecalHead != DECALMARKERS_SWITCHBUCKET) )
+					decal_t *pCandidate = ppDecals[j];
+					if ( pCandidate == DECALMARKERS_SWITCHSORTTREE || pCandidate == DECALMARKERS_SWITCHBUCKET )
 						break;
+					if ( pCandidate && pCandidate->material && pCandidate->surfID )
+					{
+						pDecalHead = pCandidate;
+						break;
+					}
 				}
-
-				vertexFormat = GetUncompressedFormat( pDecalHead->material );
+				if ( pDecalHead )
+					vertexFormat = GetUncompressedFormat( pDecalHead->material );
+			}
+			else
+			{
+				pDecalHead = NULL;
+				vertexFormat = 0;
 			}
 
 			continue;
 		}
+
+		if ( !pDecal || !pDecalHead || !vertexFormat || !pDecal->material || !pDecal->surfID )
+			continue;
 
 		// Add the decal to the list of decals to be destroyed if need be.
 		if ( ( pDecal->flags & FDECAL_DYNAMIC ) && !( pDecal->flags & FDECAL_HASUPDATED ) )
@@ -2453,8 +2471,16 @@ void R_DrawDecalsAll_Gathered( IMatRenderContext *pRenderContext, decal_t **ppDe
 			continue;
 		nCount = pDecal->clippedVertCount;
 
-		// Overflow - new mesh, batch.
-		if ( ( ( nVertCount + nCount ) > nDecalSortMaxVerts ) || ( nIndexCount + ( nCount - 2 ) > nDecalSortMaxIndices ) )
+		int nPolygonIndices;
+		DecalBatchAction_t action = DecalBatch_GetAction( nCount, nDecalSortMaxVerts, nDecalSortMaxIndices,
+			nVertCount, nIndexCount, meshList.m_aBatches.Count(), meshList.m_aBatches.NumAllocated(),
+			!bMeshInit, bBatchInit, nPolygonIndices );
+		if ( action == DECAL_BATCH_SKIP )
+			continue;
+
+		// The fixed batch table is a third mesh limit, independent of geometry.
+		// Submit the populated mesh and then append this same decal to a new one.
+		if ( action == DECAL_BATCH_FLUSH )
 		{
 			// Finish this batch.
 			if ( pBatch )
@@ -2500,17 +2526,13 @@ void R_DrawDecalsAll_Gathered( IMatRenderContext *pRenderContext, decal_t **ppDe
 		if ( bBatchInit )
 		{
 			// Create a batch for this bucket = material/lightmap pair.
-			// Todo: we also could flush it right here and continue.
-			if ( meshList.m_aBatches.Size() + 1 > meshList.m_aBatches.NumAllocated() )
-			{
-				Warning( "R_DrawDecalsAll: overflowing m_aBatches. Reduce %d decals in the scene.\n", nDecalSortMaxVerts * meshList.m_aBatches.NumAllocated() );
-				meshBuilder.End();
-				R_DrawDecalMeshList( meshList );
-				return;
-			}
+			// Capacity was checked before mesh creation, so no decal is dropped here.
+			Assert( meshList.m_aBatches.Count() < meshList.m_aBatches.NumAllocated() );
 
 			int iBatchList = meshList.m_aBatches.AddToTail();
 			pBatch = &meshList.m_aBatches[iBatchList];
+			*pBatch = DecalBatchList_t();
+			pBatch->m_iLightmapPage = MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE;
 			pBatch->m_iStartIndex = nIndexCount;
 
 			if ( bWireframe )
@@ -2598,7 +2620,7 @@ void R_DrawDecalsAll_Gathered( IMatRenderContext *pRenderContext, decal_t **ppDe
 
 		// Update counters.
 		nVertCount += nCount;
-		nIndexCount += ( nTriCount * 3 );
+		nIndexCount += nPolygonIndices;
 	}
 
 	if ( pBatch )
@@ -2708,8 +2730,15 @@ void R_DrawDecalsAll( IMatRenderContext *pRenderContext, int iGroup, int iTreeTy
 					continue;
 				nCount = pDecal->clippedVertCount;
 				
-				// Overflow - new mesh, batch.
-				if ( ( ( nVertCount + nCount ) > nDecalSortMaxVerts ) || ( nIndexCount + ( nCount - 2 ) > nDecalSortMaxIndices ) )
+				int nPolygonIndices;
+				DecalBatchAction_t action = DecalBatch_GetAction( nCount, nDecalSortMaxVerts, nDecalSortMaxIndices,
+					nVertCount, nIndexCount, meshList.m_aBatches.Count(), meshList.m_aBatches.NumAllocated(),
+					!bMeshInit, bBatchInit, nPolygonIndices );
+				if ( action == DECAL_BATCH_SKIP )
+					continue;
+
+				// Submit before exhausting geometry or the material/lightmap batch table.
+				if ( action == DECAL_BATCH_FLUSH )
 				{
 					// Finish this batch.
 					if ( pBatch )
@@ -2754,17 +2783,13 @@ void R_DrawDecalsAll( IMatRenderContext *pRenderContext, int iGroup, int iTreeTy
 				if ( bBatchInit )
 				{
 					// Create a batch for this bucket = material/lightmap pair.
-					// Todo: we also could flush it right here and continue.
-					if ( meshList.m_aBatches.Size() + 1 > meshList.m_aBatches.NumAllocated() )
-					{
-						Warning( "R_DrawDecalsAll: overflowing m_aBatches. Reduce %d decals in the scene.\n", nDecalSortMaxVerts * meshList.m_aBatches.NumAllocated() );
-						meshBuilder.End();
-						R_DrawDecalMeshList( meshList );
-						return;
-					}
+					// A full batch table already caused a mesh flush above.
+					Assert( meshList.m_aBatches.Count() < meshList.m_aBatches.NumAllocated() );
 
 					int iBatchList = meshList.m_aBatches.AddToTail();
 					pBatch = &meshList.m_aBatches[iBatchList];
+					*pBatch = DecalBatchList_t();
+					pBatch->m_iLightmapPage = MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE;
 					pBatch->m_iStartIndex = nIndexCount;
 					
 					if ( bWireframe )
@@ -2837,7 +2862,7 @@ void R_DrawDecalsAll( IMatRenderContext *pRenderContext, int iGroup, int iTreeTy
 				
 				// Update counters.
 				nVertCount += nCount;
-				nIndexCount += ( nTriCount * 3 );
+				nIndexCount += nPolygonIndices;
 			}
 			
 			if ( pBatch )

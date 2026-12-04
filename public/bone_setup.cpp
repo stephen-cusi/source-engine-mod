@@ -3268,6 +3268,34 @@ void CIKContext::Init( const CStudioHdr *pStudioHdr, const QAngle &angles, const
 	m_boneMask = boneMask;
 }
 
+//-----------------------------------------------------------------------------
+// HL2SB (2026-12-04): IK chains and IK locks are model data, and a virtual model
+// can carry locks from an $includemodel while pIKChain() is resolved against the
+// base model.  Viewmodel arms (Regular_Carms.mdl, 39 bones) include f_anm.mdl,
+// which ships 4 chains and autoplay locks on chains 2/3 - the arms themselves have
+// numikchains == 0, so pIKChain( 2 ) walked into unrelated model bytes.  The bogus
+// link bone index was then used to index pos[]/q[] and wrote past the top of the
+// stack (0xC0000005 in SolveBone).  Every model-supplied chain index goes through
+// here now.
+//-----------------------------------------------------------------------------
+static mstudioikchain_t *HL2SB_SafeIKChain( const CStudioHdr *pStudioHdr, int iChain, int nLinksNeeded )
+{
+	if ( pStudioHdr == NULL || iChain < 0 || iChain >= pStudioHdr->numikchains() )
+		return NULL;
+
+	mstudioikchain_t *pchain = pStudioHdr->pIKChain( iChain );
+	if ( pchain == NULL || pchain->numlinks < nLinksNeeded )
+		return NULL;
+
+	for ( int i = 0; i < nLinksNeeded; i++ )
+	{
+		int bone = pchain->pLink( i )->bone;
+		if ( bone < 0 || bone >= pStudioHdr->numbones() )
+			return NULL;
+	}
+	return pchain;
+}
+
 void CIKContext::AddDependencies( mstudioseqdesc_t &seqdesc, int iSequence, float flCycle, const float poseParameters[], float flWeight )
 {
 	int i;
@@ -3316,11 +3344,16 @@ void CIKContext::AddDependencies( mstudioseqdesc_t &seqdesc, int iSequence, floa
 			continue;
 
 		// don't add rule if the bone isn't going to be calculated
-		int bone = m_pStudioHdr->pIKChain( ikrule.chain )->pLink( 2 )->bone;
+		mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, ikrule.chain, 3 );
+		if ( pchain == NULL )
+			continue;
+		int bone = pchain->pLink( 2 )->bone;
 		if ( !(m_pStudioHdr->boneFlags( bone ) & m_boneMask))
 			continue;
 
 		// or if its relative bone isn't going to be calculated
+		if ( ikrule.bone >= m_pStudioHdr->numbones() )
+			continue;
 		if ( ikrule.bone >= 0 && !(m_pStudioHdr->boneFlags( ikrule.bone ) & m_boneMask))
 			continue;
 
@@ -3375,7 +3408,15 @@ void CIKContext::AddAutoplayLocks( Vector pos[], Quaternion q[] )
 	for (int i = 0; i < m_pStudioHdr->GetNumIKAutoplayLocks(); i++)
 	{
 		const mstudioiklock_t &lock = ((CStudioHdr *)m_pStudioHdr)->pIKAutoplayLock( i );
-		mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( lock.chain );
+
+		// HL2SB (2026-12-04): an $includemodel can contribute autoplay locks whose
+		// chain index lives in the include's chain space (f_anm.mdl locks chains 2/3)
+		// even when the base model has no chains at all.  Skip the setup here, and
+		// SolveLock() rejects the same locks when they are applied.
+		mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, lock.chain, 3 );
+		if ( pchain == NULL )
+			continue;
+
 		int bone = pchain->pLink( 2 )->bone;
 
 		// don't bother with iklock if the bone isn't going to be calculated
@@ -3434,7 +3475,9 @@ void CIKContext::AddSequenceLocks( mstudioseqdesc_t &seqdesc, Vector pos[], Quat
 	for (int i = 0; i < seqdesc.numiklocks; i++)
 	{
 		mstudioiklock_t *plock = seqdesc.pIKLock( i );
-		mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( plock->chain );
+		mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, plock->chain, 3 );
+		if ( pchain == NULL )
+			continue;
 		int bone = pchain->pLink( 2 )->bone;
 
 		// don't bother with iklock if the bone isn't going to be calculated
@@ -3525,6 +3568,12 @@ void SolveBone(
 	)
 {
 	int iParent = pStudioHdr->boneParent( iBone );
+
+	// HL2SB (2026-12-04): callers feed this from IK chain links (model data, and
+	// possibly from an $includemodel), so never index pos[]/q[]/pBoneToWorld[] with
+	// a bone that is not part of this model.
+	if ( iBone < 0 || iBone >= pStudioHdr->numbones() || iParent < 0 || iParent >= pStudioHdr->numbones() )
+		return;
 
 	matrix3x4_t worldToBone;
 	MatrixInvert( pBoneToWorld[iParent], worldToBone );
@@ -3835,7 +3884,9 @@ void CIKContext::UpdateTargets( Vector pos[], Quaternion q[], matrix3x4_t boneTo
 		CIKTarget *pTarget = &m_target[i];
 		if (pTarget->est.flWeight > 0.0)
 		{
-			mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( pTarget->chain );
+			mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, pTarget->chain, 3 );
+			if ( pchain == NULL )
+				continue;
 			// ikchainresult_t *pChainRule = &chainRule[ i ];
 			int bone = pchain->pLink( 2 )->bone;
 
@@ -4009,7 +4060,7 @@ void CIKContext::AutoIKRelease( void )
 				// this code is crashing for some unknown reason.
 				if ( pTarget->chain >= 0 && pTarget->chain < m_pStudioHdr->numikchains())
 				{
-					mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( pTarget->chain );
+					mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, pTarget->chain, 3 );
 					if (pchain != NULL)
 					{
 						int bone = pchain->pLink( 2 )->bone;
@@ -4073,14 +4124,16 @@ void CIKContext::SolveDependencies( Vector pos[], Quaternion q[], matrix3x4_t bo
 	ikchainresult_t chainResult[32]; // allocate!!!
 
 	// init chain rules
-	for (i = 0; i < m_pStudioHdr->numikchains(); i++)
+	for (i = 0; i < m_pStudioHdr->numikchains() && i < (int)( sizeof(chainResult) / sizeof(chainResult[0]) ); i++)
 	{
-		mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( i );
 		ikchainresult_t *pChainResult = &chainResult[ i ];
-		int bone = pchain->pLink( 2 )->bone;
-
 		pChainResult->target = -1;
 		pChainResult->flWeight = 0.0;
+
+		mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, i, 3 );
+		if ( pchain == NULL )
+			continue;
+		int bone = pchain->pLink( 2 )->bone;
 
 		// don't bother with chain if the bone isn't going to be calculated
 		if ( !(m_pStudioHdr->boneFlags( bone ) & m_boneMask))
@@ -4097,6 +4150,8 @@ void CIKContext::SolveDependencies( Vector pos[], Quaternion q[], matrix3x4_t bo
 		for (i = 0; i < m_ikChainRule.Element( j ).Count(); i++)
 		{
 			ikcontextikrule_t *pRule = &m_ikChainRule.Element( j ).Element( i );
+			if ( pRule->chain < 0 || pRule->chain >= (int)( sizeof(chainResult) / sizeof(chainResult[0]) ) )
+				continue;
 			ikchainresult_t *pChainResult = &chainResult[ pRule->chain ];
 			pChainResult->target = -1;
 
@@ -4109,7 +4164,7 @@ void CIKContext::SolveDependencies( Vector pos[], Quaternion q[], matrix3x4_t bo
 					matrix3x4_t local;
 					QuaternionMatrix( pRule->q, pRule->pos, local );
 					// eval target bone space
-					if (pRule->bone != -1)
+					if (pRule->bone >= 0 && pRule->bone < m_pStudioHdr->numbones())
 					{
 						BuildBoneChain( pos, q, pRule->bone, boneToWorld, boneComputed );
 						ConcatTransforms( boneToWorld[pRule->bone], local, worldTarget );
@@ -4149,7 +4204,9 @@ void CIKContext::SolveDependencies( Vector pos[], Quaternion q[], matrix3x4_t bo
 				{
 					// move target back towards original location
 					float flWeight = pRule->flWeight * pRule->flRuleWeight;
-					mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( pRule->chain );
+					mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, pRule->chain, 3 );
+					if ( pchain == NULL )
+						break;
 					int bone = pchain->pLink( 2 )->bone;
 
 					Vector p2;
@@ -4215,12 +4272,12 @@ void CIKContext::SolveDependencies( Vector pos[], Quaternion q[], matrix3x4_t bo
 		}
 	}
 
-	for (i = 0; i < m_pStudioHdr->numikchains(); i++)
+	for (i = 0; i < m_pStudioHdr->numikchains() && i < (int)( sizeof(chainResult) / sizeof(chainResult[0]) ); i++)
 	{
 		ikchainresult_t *pChainResult = &chainResult[ i ];
-		mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( i );
+		mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, i, 3 );
 
-		if (pChainResult->flWeight > 0.0)
+		if ( pchain != NULL && pChainResult->flWeight > 0.0)
 		{
 			Vector tmp;
 			MatrixPosition( boneToWorld[pchain->pLink( 2 )->bone], tmp );
@@ -4351,7 +4408,9 @@ void CIKContext::AddAllLocks( Vector pos[], Quaternion q[] )
 
 	for (int i = 0; i < m_pStudioHdr->GetNumIKChains(); i++)
 	{
-		mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( i );
+		mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, i, 3 );
+		if ( pchain == NULL )
+			continue;
 		int bone = pchain->pLink( 2 )->bone;
 
 		// don't bother with iklock if the bone isn't going to be calculated
@@ -4428,7 +4487,14 @@ void CIKContext::SolveLock(
 	CBoneBitList &boneComputed
 	)
 {
-	mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( plock->chain );
+	// HL2SB (2026-12-04): SolveAutoplayLocks() walks the merged lock list, so a
+	// lock contributed by an $includemodel arrives here even when the base model has
+	// no such chain (Regular_Carms.mdl includes f_anm.mdl).  Resolving that chain
+	// yields garbage link bones, which then index pos[]/q[] below.
+	mstudioikchain_t *pchain = HL2SB_SafeIKChain( m_pStudioHdr, plock->chain, 3 );
+	if ( pchain == NULL )
+		return;
+
 	int bone = pchain->pLink( 2 )->bone;
 
 	// don't bother with iklock if the bone isn't going to be calculated

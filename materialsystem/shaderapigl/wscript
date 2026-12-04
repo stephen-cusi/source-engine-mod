@@ -1,0 +1,69 @@
+#! /usr/bin/env python
+# encoding: utf-8
+
+from waflib import Utils
+import os
+
+top = '.'
+PROJECT_NAME = 'shaderapigl'
+
+def options(opt):
+	# stub
+	return
+
+def configure(conf):
+	conf.env.append_unique('DEFINES',[
+		'SHADER_DLL_EXPORT',
+		'PROTECTED_THINGS_ENABLE'
+	])
+
+def build(bld):
+	source = [
+		'shaderapigl.cpp',
+		'shaderapigl_runtime.cpp',
+		'shaderapigl_state.cpp',
+		'shaderapigl_textures.cpp',
+		'../../public/tier0/memoverride.cpp'
+	]
+
+	includes = [
+		'.',
+		'../../public',
+		'../../public/tier0',
+		'../../public/tier1',
+		'../../common',
+		'../'
+	] + bld.env.INCLUDES_SDL2
+
+	defines = []
+
+	libs = ['tier0','tier1','renderbackend','mathlib','bitmap','vtf']
+
+	install_path = bld.env.LIBDIR
+
+	if bld.env.DEST_OS == 'win32':
+		bld.program(
+			source = ['shaderapigl_selftest.cpp', '../../public/tier0/memoverride.cpp'],
+			target = 'shaderapigl_selftest',
+			name = 'shaderapigl_selftest',
+			features = 'c cxx',
+			includes = includes,
+			use = ['tier0', 'tier1', 'tier2', 'mathlib', 'vstdlib', 'USER32'],
+			install_path = install_path,
+			subsystem = 'CONSOLE',
+			idx = bld.get_taskgen_count()
+		)
+
+	bld.shlib(
+		source   = source,
+		target   = PROJECT_NAME,
+		name     = PROJECT_NAME,
+		features = 'c cxx',
+		includes = includes,
+		defines  = defines,
+		use      = libs,
+		install_path = install_path,
+		subsystem = bld.env.MSVC_SUBSYSTEM,
+		idx      = bld.get_taskgen_count()
+	)
+

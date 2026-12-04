@@ -739,8 +739,16 @@ void CMatSystemSurface::StartDrawingIn3DSpace( const VMatrix &screenToWorld, int
 // so in theory we shouldn't need to do any adjustments for setting up the screen
 // HOWEVER, we must do the offset, else the driver will think the text is something that should
 // be antialiased, so the text will look broken if antialiasing is turned on (usually forced on in the driver)
+// Native OpenGL samples pixel centers at half-integer window coordinates.
+// Glyph quads use integer edges and atlas texel-boundary UVs, so an additional
+// half-pixel projection offset would linearly blend adjacent glyph texels.
+#if defined( RENDERBACKEND_OPENGL46 )
+float g_flPixelOffsetX = 0.0f;
+float g_flPixelOffsetY = 0.0f;
+#else
 float g_flPixelOffsetX = 0.5f;
 float g_flPixelOffsetY = 0.5f;
+#endif
 
 bool g_bCheckedCommandLine = false;
 
