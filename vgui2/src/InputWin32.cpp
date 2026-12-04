@@ -1176,10 +1176,11 @@ bool CInputSystem::IsChildOfModalPanel(VPANEL panel, bool checkModalSubTree /*= 
 
 	InputContext_t *pContext = GetInputContext( m_hContext );
 
-	// if we are in modal state, make sure this panel is a child of us.
-	if (pContext->_appModalPanel)
+	// A modal hidden by its parent (for example, when opening GameUI) cannot own input.
+	VPanel *pModalPanel = pContext->_appModalPanel;
+	if (pModalPanel && pModalPanel->IsFullyVisible())
 	{	
-		if (!((VPanel *)panel)->HasParent(pContext->_appModalPanel))
+		if (!((VPanel *)panel)->HasParent(pModalPanel))
 		{
 			return false;
 		}

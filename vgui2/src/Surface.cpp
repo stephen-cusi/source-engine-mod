@@ -3054,11 +3054,13 @@ void CWin32Surface::setFocus(VPANEL panel)
 		VPANEL focus = panel;
 		if (focus && ((VPanel *)focus)->HasParent((VPanel *)panel))
 		{
-			// Must be a child of the modal surface, if set
-			if ( g_pInput->GetAppModalSurface() && !((VPanel *)focus)->HasParent((VPanel *)g_pInput->GetAppModalSurface()) )
+			// Only a visible modal surface can reclaim focus.
+			const VPANEL modal = g_pInput->GetAppModalSurface();
+			VPanel *pModalPanel = (VPanel *)modal;
+			if ( pModalPanel && pModalPanel->IsFullyVisible() && !((VPanel *)focus)->HasParent(pModalPanel) )
 			{
 				// trying to set focus to something that's not the modal panel, set it back
-				SetForegroundWindow(g_pInput->GetAppModalSurface());
+				SetForegroundWindow(modal);
 			}
 			else
 			{

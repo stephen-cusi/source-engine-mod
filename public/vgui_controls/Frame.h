@@ -232,7 +232,9 @@ private:
 	int		m_iClientInsetY;
 	int		m_iTitleTextInsetX;
 	int		m_nGripperWidth;
-	VPANEL	m_hPreviousModal;
+	void RestorePreviousModal();
+
+	HPanel	m_hPreviousModal;
 	HFont	m_hCustomTitleFont;
 
 	bool	_sizeable : 1;

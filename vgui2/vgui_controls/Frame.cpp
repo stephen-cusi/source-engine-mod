@@ -16,6 +16,7 @@
 #include "vgui/IInput.h"
 #include "vgui/ILocalize.h"
 #include "vgui/IPanel.h"
+#include "vgui/IVGui.h"
 #include "vgui/ISurface.h"
 #include "vgui/IScheme.h"
 #include "vgui/KeyCode.h"
@@ -759,7 +760,7 @@ Frame::Frame(Panel *parent, const char *panelName, bool showTaskbarIcon /*=true*
 		MakePopup(showTaskbarIcon);
 	}
 
-	m_hPreviousModal = 0;
+	m_hPreviousModal = INVALID_PANEL;
 
 	_title=null;
 	_moveable=true;
@@ -856,15 +857,7 @@ Frame::Frame(Panel *parent, const char *panelName, bool showTaskbarIcon /*=true*
 //-----------------------------------------------------------------------------
 Frame::~Frame()
 {
-	if ( input()->GetAppModalSurface() == GetVPanel() )
-	{
-		vgui::input()->ReleaseAppModalSurface();
-		if ( m_hPreviousModal != 0 )
-		{
-			vgui::input()->SetAppModalSurface( m_hPreviousModal );
-			m_hPreviousModal = 0;
-		}
-	}
+	RestorePreviousModal();
 
 #if !defined( _X360 )
 	delete _topGrip;
@@ -955,8 +948,22 @@ void Frame::DoModal( )
 	MoveToCenterOfScreen();
 	InvalidateLayout();
 	Activate();
-	m_hPreviousModal = vgui::input()->GetAppModalSurface();
-	vgui::input()->SetAppModalSurface( GetVPanel() );
+	const VPANEL currentModal = input()->GetAppModalSurface();
+	if ( currentModal != GetVPanel() )
+	{
+		m_hPreviousModal = ivgui()->PanelToHandle( currentModal );
+		input()->SetAppModalSurface( GetVPanel() );
+	}
+}
+
+void Frame::RestorePreviousModal()
+{
+	if ( input()->GetAppModalSurface() != GetVPanel() )
+		return;
+
+	const VPANEL previousModal = ivgui()->HandleToPanel( m_hPreviousModal );
+	m_hPreviousModal = INVALID_PANEL;
+	input()->SetAppModalSurface( previousModal );
 }
 
 
@@ -965,12 +972,7 @@ void Frame::DoModal( )
 //-----------------------------------------------------------------------------
 void Frame::CloseModal()
 {
-	vgui::input()->ReleaseAppModalSurface();
-	if ( m_hPreviousModal != 0 )
-	{
-		vgui::input()->SetAppModalSurface( m_hPreviousModal );
-		m_hPreviousModal = 0;
-	}
+	RestorePreviousModal();
 	PostMessage( this, new KeyValues("Close") );
 }
 
@@ -1815,15 +1817,7 @@ const char *Frame::GetDescription()
 void Frame::OnClose()
 {
 	// if we're modal, release that before we hide the window else the wrong window will get focus
-	if (input()->GetAppModalSurface() == GetVPanel())
-	{
-		input()->ReleaseAppModalSurface();
-		if ( m_hPreviousModal != 0 )
-		{
-			vgui::input()->SetAppModalSurface( m_hPreviousModal );
-			m_hPreviousModal = 0;
-		}
-	}
+	RestorePreviousModal();
 	
 	BaseClass::OnClose();
 

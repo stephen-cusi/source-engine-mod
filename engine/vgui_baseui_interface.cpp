@@ -451,6 +451,7 @@ private:
 	bool					m_bNotAllowedToShowGameUI : 1;
 
 	vgui::IInputInternal *m_pInputInternal;
+	vgui::HPanel m_hSuspendedClientModal;
 
 	// used to start the progress from an arbitrary position
 	float					m_ProgressBias;
@@ -555,6 +556,7 @@ CEngineVGui::CEngineVGui()
 	m_bNotAllowedToHideGameUI = false;
 	m_bNotAllowedToShowGameUI = false;
 	m_pInputInternal = NULL;
+	m_hSuspendedClientModal = vgui::INVALID_PANEL;
 	m_ProgressBias = 0;
 }
 
@@ -1075,6 +1077,7 @@ void CEngineVGui::Shutdown()
 	Sys_UnloadModule(m_hStaticGameUIModule);
 	m_hStaticGameUIModule = NULL;
 	m_GameUIFactory = NULL;
+	m_hSuspendedClientModal = vgui::INVALID_PANEL;
 	m_pInputInternal = NULL;
 }
 
@@ -1165,6 +1168,14 @@ void CEngineVGui::ActivateGameUI()
 	// clear any keys that might be stuck down
 	ClearIOStates();
 
+	// Keep the game dialog separate from engine dialogs opened by the menu.
+	const vgui::VPANEL activeModal = vgui::input()->GetAppModalSurface();
+	if ( activeModal && vgui::ipanel()->HasParent( activeModal, staticClientDLLPanel->GetVPanel() ) )
+	{
+		m_hSuspendedClientModal = vgui::ivgui()->PanelToHandle( activeModal );
+		vgui::input()->ReleaseAppModalSurface();
+	}
+
 	staticGameUIPanel->SetVisible(true);
 	staticGameUIPanel->MoveToFront();	
 
@@ -1247,6 +1258,16 @@ bool CEngineVGui::HideGameUI()
 		SetEngineVisible( true );
 
 		staticGameUIFuncs->OnGameUIHidden();
+
+		const vgui::VPANEL clientModal = vgui::ivgui()->HandleToPanel( m_hSuspendedClientModal );
+		m_hSuspendedClientModal = vgui::INVALID_PANEL;
+		const vgui::VPANEL activeModal = vgui::input()->GetAppModalSurface();
+		if ( clientModal && vgui::ipanel()->IsFullyVisible( clientModal ) &&
+			vgui::ipanel()->HasParent( clientModal, staticClientDLLPanel->GetVPanel() ) &&
+			( !activeModal || !vgui::ipanel()->IsFullyVisible( activeModal ) ) )
+		{
+			vgui::input()->SetAppModalSurface( clientModal );
+		}
 	}
 	else
 	{
