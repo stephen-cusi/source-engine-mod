@@ -839,6 +839,8 @@ public:
 // Helper for backends that expose a single device.
 IRenderDevice *RenderDevice_CreateGL( const char *pDeviceName );
 IRenderDevice *RenderDevice_CreateNull( const char *pDeviceName );
+// Native GL interop for copies/readback. Returns zero for stale or foreign handles.
+unsigned int RenderDeviceGL_GetNativeTexture( IRenderDevice *pDevice, RenderHandle_t handle );
 
 #endif // IRENDERDEVICE_H
 

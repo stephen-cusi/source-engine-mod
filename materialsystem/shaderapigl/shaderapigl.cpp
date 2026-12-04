@@ -16,6 +16,12 @@
 #include "tier0/dbg.h"
 #include "materialsystem/idebugtextureinfo.h"
 #include "materialsystem/deformations.h"
+#include "shaderapigl_textures.h"
+#include "shaderapigl_state.h"
+#include "shaderapigl_backend.h"
+#include "../shaderapidx9/meshbase.h"
+
+extern IShaderUtil* g_pShaderUtil;
 
 //-----------------------------------------------------------------------------
 // shaderapigl: the OpenGL 4.6 backend.
@@ -30,6 +36,8 @@
 #pragma comment( lib, "gdi32.lib" )
 #pragma comment( lib, "user32.lib" )
 #include "../../renderbackend/glad/glad.h"
+#include "shaderapigl_runtime.h"
+#include "shaderapigl_textures.h"
 
 static HWND		s_hGLWindow = NULL;
 static HDC		s_hGLDC = NULL;
@@ -58,11 +66,14 @@ public:
 	virtual void Spew( int nVertexCount, const VertexDesc_t &desc );
 	virtual void ValidateData( int nVertexCount, const VertexDesc_t & desc );
 	virtual bool IsDynamic() const { return m_bIsDynamic; }
-	virtual void BeginCastBuffer( VertexFormat_t format ) {}
-	virtual void BeginCastBuffer( MaterialIndexFormat_t format ) {}
+	virtual void BeginCastBuffer( VertexFormat_t format ) { SetFormat( format ); }
+	virtual void BeginCastBuffer( MaterialIndexFormat_t format );
 	virtual void EndCastBuffer( ) {}
-	virtual int GetRoomRemaining() const { return 0; }
-	virtual MaterialIndexFormat_t IndexFormat() const { return MATERIAL_INDEX_FORMAT_UNKNOWN; }
+	virtual int GetRoomRemaining() const;
+	virtual MaterialIndexFormat_t IndexFormat() const { return MATERIAL_INDEX_FORMAT_16BIT; }
+	void SetFormat( VertexFormat_t format );
+	void Configure( VertexFormat_t format, IMaterial *material, IMesh *vertices = NULL, IMesh *indices = NULL );
+	bool GetData( GL46MeshData &data ) const;
 
 	void LockMesh( int numVerts, int numIndices, MeshDesc_t& desc );
 	void UnlockMesh( int numVerts, int numIndices, MeshDesc_t& desc );
@@ -101,23 +112,22 @@ public:
 
 	void SetColorMesh( IMesh *pColorMesh, int nVertexOffset )
 	{
+		if ( nVertexOffset < 0 ) Error( "[shaderapigl] negative color stream byte offset\n" );
+		m_pColorMesh = static_cast<CGLMesh *>( pColorMesh );
+		m_nColorOffsetInBytes = nVertexOffset;
 	}
 
-
-	virtual int IndexCount() const
+	virtual int IndexCount() const { return m_nIndexCount; }
+	virtual void SetFlexMesh( IMesh *pMesh, int nVertexOffset )
 	{
-		return 0;
+		if ( nVertexOffset < 0 ) Error( "[shaderapigl] negative flex stream byte offset\n" );
+		m_pFlexMesh = static_cast<CGLMesh *>( pMesh );
+		m_nFlexOffsetInBytes = nVertexOffset;
 	}
-
-	virtual void SetFlexMesh( IMesh *pMesh, int nVertexOffset ) {}
-
-	virtual void DisableFlexMesh() {}
-
+	virtual void DisableFlexMesh() { m_pFlexMesh = NULL; m_nFlexOffsetInBytes = 0; }
 	virtual void MarkAsDrawn() {}
-
-	virtual unsigned ComputeMemoryUsed() { return 0; }
-
-	virtual VertexFormat_t GetVertexFormat() const { return VERTEX_POSITION; }
+	virtual unsigned ComputeMemoryUsed() { return m_VertexMemory.Count() + m_IndexMemory.Count() * sizeof(unsigned short); }
+	virtual VertexFormat_t GetVertexFormat() const { return m_VertexFormat; }
 
 	virtual IMesh *GetMesh()
 	{
@@ -125,15 +135,42 @@ public:
 	}
 
 private:
-	enum
-	{
-		VERTEX_BUFFER_SIZE = 1024 * 1024
-	};
-
-	unsigned char* m_pVertexMemory;
+	CUtlVector<unsigned char> m_VertexMemory;
+	CUtlVector<unsigned short> m_IndexMemory;
+	VertexFormat_t m_VertexFormat;
+	MaterialPrimitiveType_t m_PrimitiveType;
+	IMaterial *m_pMaterial;
+	CGLMesh *m_pVertexOverride;
+	CGLMesh *m_pIndexOverride;
+	CGLMesh *m_pColorMesh;
+	CGLMesh *m_pFlexMesh;
+	int m_nColorOffsetInBytes;
+	int m_nFlexOffsetInBytes;
+	int m_nVertexCount, m_nIndexCount;
+	int m_nVertexLockFirst, m_nVertexLockCount;
+	int m_nIndexLockFirst, m_nIndexLockCount;
+	bool m_bVertexLocked, m_bIndexLocked;
 	bool m_bIsDynamic;
 };
 
+
+struct GL46VertexBinding
+{
+	IVertexBuffer *buffer;
+	int offset, firstVertex, vertexCount;
+	VertexFormat_t usage;
+	GL46VertexBinding() : buffer(NULL), offset(0), firstVertex(0), vertexCount(0), usage(0) {}
+};
+
+struct GL46BufferBindings
+{
+	GL46VertexBinding streams[4];
+	IIndexBuffer *indices;
+	int indexOffset;
+	GL46BufferBindings() : indices(NULL), indexOffset(0) {}
+};
+
+static bool GL46_SliceVertexBinding( const GL46VertexBinding &binding, GL46MeshData &data );
 
 //-----------------------------------------------------------------------------
 // The empty shader shadow
@@ -221,51 +258,65 @@ public:
 	// Convert from linear to gamma color space on writes to frame buffer.
 	void EnableSRGBWrite( bool bEnable )
 	{
+		GL46_GetState().shadowPipeline.srgbWrite = bEnable;
 	}
 
 	void EnableSRGBRead( Sampler_t stage, bool bEnable )
 	{
+		if ( (unsigned)stage < 16 ) GL46_GetState().shadowPipeline.samplers[stage].srgbRead = bEnable;
 	}
 
 	virtual void FogMode( ShaderFogMode_t fogMode )
 	{
+		GL46_GetState().shadowPipeline.fogMode = fogMode;
 	}
 
 	virtual void DisableFogGammaCorrection( bool bDisable )
 	{
+		GL46_GetState().shadowPipeline.disableFogGammaCorrection = bDisable;
 	}
 
 	virtual void SetDiffuseMaterialSource( ShaderMaterialSource_t materialSource )
 	{
+		GL46_GetState().shadowPipeline.diffuseMaterialSource = materialSource;
 	}
 
 	virtual void SetMorphFormat( MorphFormat_t flags )
 	{
+		GL46_GetState().shadowPipeline.morphFormat = flags;
 	}
 
 	virtual void EnableStencil( bool bEnable )
 	{
+		GL46_GetState().shadowPipeline.stencil = bEnable;
 	}
 	virtual void StencilFunc( ShaderStencilFunc_t stencilFunc )
 	{
+		GL46_GetState().shadowPipeline.stencilFunc = stencilFunc;
 	}
 	virtual void StencilPassOp( ShaderStencilOp_t stencilOp )
 	{
+		GL46_GetState().shadowPipeline.stencilPass = stencilOp;
 	}
 	virtual void StencilFailOp( ShaderStencilOp_t stencilOp )
 	{
+		GL46_GetState().shadowPipeline.stencilFail = stencilOp;
 	}
 	virtual void StencilDepthFailOp( ShaderStencilOp_t stencilOp )
 	{
+		GL46_GetState().shadowPipeline.stencilDepthFail = stencilOp;
 	}
 	virtual void StencilReference( int nReference )
 	{
+		GL46_GetState().shadowPipeline.stencilReference = nReference;
 	}
 	virtual void StencilMask( int nMask )
 	{
+		GL46_GetState().shadowPipeline.stencilMask = nMask;
 	}
 	virtual void StencilWriteMask( int nMask )
 	{
+		GL46_GetState().shadowPipeline.stencilWriteMask = nMask;
 	}
 
 	virtual void ExecuteCommandBuffer( uint8 *pBuf ) 
@@ -276,15 +327,17 @@ public:
 	
 	virtual void SetShadowDepthFiltering( Sampler_t stage )
 	{
+		if ( (unsigned)stage < 16 ) GL46_GetState().shadowPipeline.samplers[stage].shadowDepthFiltering = true;
 	}
 
-	virtual void BlendOp( ShaderBlendOp_t blendOp ) {}
-	virtual void BlendOpSeparateAlpha( ShaderBlendOp_t blendOp ) {}
+	virtual void BlendOp( ShaderBlendOp_t blendOp ) {
+		GL46_GetState().shadowPipeline.blendOp = blendOp;
+	}
+	virtual void BlendOpSeparateAlpha( ShaderBlendOp_t blendOp ) {
+		GL46_GetState().shadowPipeline.alphaBlendOp = blendOp;
+	}
 
-	bool m_IsTranslucent;
-	bool m_IsAlphaTested;
-	bool m_bIsDepthWriteEnabled;
-	bool m_bUsesVertexAndPixelShaders;
+
 };
 
 
@@ -298,11 +351,11 @@ public:
 
 	// Methods of IShaderDevice
 	virtual int GetCurrentAdapter() const { return 0; }
-	virtual bool IsUsingGraphics() const { return false; }
+	virtual bool IsUsingGraphics() const { return s_hGLRC != NULL; }
 	virtual void SpewDriverInfo() const;
 	virtual ImageFormat GetBackBufferFormat() const { return IMAGE_FORMAT_RGB888; }
 	virtual void GetBackBufferDimensions( int& width, int& height ) const;
-	virtual int  StencilBufferBits() const { return 0; }
+	virtual int  StencilBufferBits() const { return 8; }
 	virtual bool IsAAEnabled() const { return false; }
 	virtual void Present( )
 	{
@@ -441,7 +494,7 @@ public:
 	// Sets the mode...
 	bool SetMode( void* hwnd, int nAdapter, const ShaderDeviceInfo_t &info )
 	{
-		return true;
+		return s_ShaderDeviceMgrGL.SetMode( hwnd, nAdapter, info ) != NULL;
 	}
 
 	void ChangeVideoMode( const ShaderDeviceInfo_t &info )
@@ -520,7 +573,8 @@ public:
 	void BindLightmap( TextureStage_t stage );
 	void BindLightmapAlpha( TextureStage_t stage )
 	{
-	}
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_LIGHTMAP );
+}
 	void BindBumpLightmap( TextureStage_t stage );
 	void BindFullbrightLightmap( TextureStage_t stage );
 	void BindWhite( TextureStage_t stage );
@@ -529,15 +583,18 @@ public:
 	void BindFBTexture( TextureStage_t stage, int textureIdex );
 	void CopyRenderTargetToTexture( ShaderAPITextureHandle_t texID )
 	{
-	}
+	GL46_CopyRenderTarget( 0, texID, NULL, NULL, true );
+}
 
 	void CopyRenderTargetToTextureEx( ShaderAPITextureHandle_t texID, int nRenderTargetID, Rect_t *pSrcRect, Rect_t *pDstRect )
 	{
-	}
+	GL46_CopyRenderTarget( nRenderTargetID, texID, pSrcRect, pDstRect, true );
+}
 
 	void CopyTextureToRenderTargetEx( int nRenderTargetID, ShaderAPITextureHandle_t textureHandle, Rect_t *pSrcRect, Rect_t *pDstRect )
 	{
-	}
+	GL46_CopyRenderTarget( nRenderTargetID, textureHandle, pSrcRect, pDstRect, false );
+}
 
 	// Special system flat normal map binding.
 	void BindFlatNormalMap( TextureStage_t stage );
@@ -567,7 +624,18 @@ public:
 	void PushMatrix();
 	void PopMatrix();
 	void LoadMatrix( float *m );
-	void LoadBoneMatrix( int boneIndex, const float *m ) {}
+	void LoadBoneMatrix( int boneIndex, const float *m )
+	{
+		if ( !m || (unsigned)boneIndex >= 128 ) return;
+		GL46State &s = GL46_GetState();
+		memcpy(s.boneMatrices[boneIndex].Base(), m, sizeof(float)*12);
+		s.numBones = Max(s.numBones, boneIndex + 1);
+		if ( boneIndex == 0 )
+		{
+			s.matrices[MATERIAL_MODEL].Tail().Init(s.boneMatrices[0]);
+			s.UpdateMVP();
+		}
+	}
 	void MultMatrix( float *m );
 	void MultMatrixLocal( float *m );
 	void GetMatrix( MaterialMatrixMode_t matrixMode, float *dst );
@@ -661,11 +729,13 @@ public:
 
 	void SetRenderTarget( ShaderAPITextureHandle_t colorTextureHandle, ShaderAPITextureHandle_t depthTextureHandle )
 	{
-	}
+	GL46_SetRenderTarget( 0, colorTextureHandle, depthTextureHandle );
+}
 
 	void SetRenderTargetEx( int nRenderTargetID, ShaderAPITextureHandle_t colorTextureHandle, ShaderAPITextureHandle_t depthTextureHandle )
 	{
-	}
+	GL46_SetRenderTarget( nRenderTargetID, colorTextureHandle, depthTextureHandle );
+}
 
 	// Indicates we're going to be modifying this texture
 	// TexImage2D, TexSubImage2D, TexWrap, TexMinFilter, and TexMagFilter
@@ -913,8 +983,8 @@ public:
 		return 0;
 	}
 
-	virtual void AcquireThreadOwnership() {}
-	virtual void ReleaseThreadOwnership() {}
+	virtual void AcquireThreadOwnership() { if(s_hGLRC && !wglMakeCurrent(s_hGLDC,s_hGLRC))Error("[shaderapigl] GL context ownership failed\n"); }
+	virtual void ReleaseThreadOwnership() { if(wglGetCurrentContext()==s_hGLRC)wglMakeCurrent(NULL,NULL); }
 
 	virtual bool SupportsBorderColor() const { return false; }
 	virtual bool SupportsFetch4() const { return false; }
@@ -954,16 +1024,23 @@ public:
 	// Binds a standard texture
 	virtual void BindStandardTexture( Sampler_t stage, StandardTextureId_t id )
 	{
-	}
+	ShaderAPITextureHandle_t handle = GL46_GetStandardTexture( id );
+	if ( GL46_IsTexture( handle ) ) GL46_BindTexture( (int)stage, handle );
+	else if ( g_pShaderUtil ) g_pShaderUtil->BindStandardTexture( stage, id );
+}
 
 	virtual void BindStandardVertexTexture( VertexTextureSampler_t stage, StandardTextureId_t id )
 	{
-	}
+	if ( g_pShaderUtil ) g_pShaderUtil->BindStandardVertexTexture( stage, id );
+}
 
 	virtual void GetStandardTextureDimensions( int *pWidth, int *pHeight, StandardTextureId_t id )
 	{
-		*pWidth = *pHeight = 0;
-	}
+	ShaderAPITextureHandle_t handle = GL46_GetStandardTexture( id );
+	if ( GL46_IsTexture( handle ) ) GL46_GetTextureSize( handle, pWidth, pHeight );
+	else if ( g_pShaderUtil ) g_pShaderUtil->GetStandardTextureDimensions( pWidth, pHeight, id );
+	else { if ( pWidth ) *pWidth = 0; if ( pHeight ) *pHeight = 0; }
+}
 
 
 	virtual void SetFlashlightState( const FlashlightState_t &state, const VMatrix &worldToTexture )
@@ -1017,7 +1094,8 @@ public:
 	// Binds a vertex texture to a particular texture stage in the vertex pipe
 	virtual void BindVertexTexture( VertexTextureSampler_t nSampler, ShaderAPITextureHandle_t hTexture )
 	{
-	}
+	GL46_BindTexture( (int)nSampler, hTexture );
+}
 
 	// Sets morph target factors
 	virtual void SetFlexWeights( int nFirstWeight, int nCount, const MorphWeight_t* pWeights )
@@ -1089,38 +1167,68 @@ public:
 	// Methods related to stencil
 	void SetStencilEnable(bool onoff)
 	{
+		GL46State &state = GL46_GetState();
+		state.pipeline.stencil = state.stencilOverride.enabled = onoff;
+		state.stencilOverride.fields |= GL46StencilOverride::ENABLE;
 	}
 
 	void SetStencilFailOperation(StencilOperation_t op)
 	{
+		// Material stencil enums begin at one; shader shadow enums begin at zero.
+		GL46State &state = GL46_GetState();
+		state.pipeline.stencilFail = state.stencilOverride.fail = (op >= STENCILOPERATION_KEEP && op <= STENCILOPERATION_DECR)
+			? static_cast<ShaderStencilOp_t>(static_cast<int>(op) - 1) : SHADER_STENCILOP_KEEP;
+		state.stencilOverride.fields |= GL46StencilOverride::FAIL;
 	}
 
 	void SetStencilZFailOperation(StencilOperation_t op)
 	{
+		GL46State &state = GL46_GetState();
+		state.pipeline.stencilDepthFail = state.stencilOverride.depthFail = (op >= STENCILOPERATION_KEEP && op <= STENCILOPERATION_DECR)
+			? static_cast<ShaderStencilOp_t>(static_cast<int>(op) - 1) : SHADER_STENCILOP_KEEP;
+		state.stencilOverride.fields |= GL46StencilOverride::DEPTH_FAIL;
 	}
 
 	void SetStencilPassOperation(StencilOperation_t op)
 	{
+		GL46State &state = GL46_GetState();
+		state.pipeline.stencilPass = state.stencilOverride.pass = (op >= STENCILOPERATION_KEEP && op <= STENCILOPERATION_DECR)
+			? static_cast<ShaderStencilOp_t>(static_cast<int>(op) - 1) : SHADER_STENCILOP_KEEP;
+		state.stencilOverride.fields |= GL46StencilOverride::PASS;
 	}
 
 	void SetStencilCompareFunction(StencilComparisonFunction_t cmpfn)
 	{
+		GL46State &state = GL46_GetState();
+		state.pipeline.stencilFunc = state.stencilOverride.function = (cmpfn >= STENCILCOMPARISONFUNCTION_NEVER && cmpfn <= STENCILCOMPARISONFUNCTION_ALWAYS)
+			? static_cast<ShaderStencilFunc_t>(static_cast<int>(cmpfn) - 1) : SHADER_STENCILFUNC_ALWAYS;
+		state.stencilOverride.fields |= GL46StencilOverride::FUNCTION;
 	}
 
 	void SetStencilReferenceValue(int ref)
 	{
+		GL46State &state = GL46_GetState();
+		state.pipeline.stencilReference = state.stencilOverride.reference = ref;
+		state.stencilOverride.fields |= GL46StencilOverride::REFERENCE;
 	}
 
 	void SetStencilTestMask(uint32 msk)
 	{
+		GL46State &state = GL46_GetState();
+		state.pipeline.stencilMask = state.stencilOverride.testMask = msk;
+		state.stencilOverride.fields |= GL46StencilOverride::TEST_MASK;
 	}
 
 	void SetStencilWriteMask(uint32 msk)
 	{
+		GL46State &state = GL46_GetState();
+		state.pipeline.stencilWriteMask = state.stencilOverride.writeMask = msk;
+		state.stencilOverride.fields |= GL46StencilOverride::WRITE_MASK;
 	}
 
 	void ClearStencilBufferRectangle( int xmin, int ymin, int xmax, int ymax,int value)
 	{
+		GL46_ClearStencilRectangle( xmin, ymin, xmax, ymax, value );
 	}
 
 	virtual void GetDXLevelDefaults(uint &max_dxlevel,uint &recommended_dxlevel)
@@ -1146,7 +1254,12 @@ public:
 	}
 	virtual int CompareSnapshots( StateSnapshot_t snapshot0, StateSnapshot_t snapshot1 ) { return 0; }
 
-	virtual void DisableAllLocalLights() {}
+	virtual void DisableAllLocalLights()
+	{
+		GL46State &state = GL46_GetState();
+		for ( int light = 0; light < 4; ++light ) state.lights[light].m_Type = MATERIAL_LIGHT_DISABLE;
+		state.lightCount = 0;
+	}
 
 	virtual bool SupportsMSAAMode( int nMSAAMode ) { return false; }
 
@@ -1157,7 +1270,11 @@ public:
 	virtual void EndPIXEvent() {}
 	virtual void SetPIXMarker( unsigned long color, const char *szName ) {}
 
-	virtual void ComputeVertexDescription( unsigned char* pBuffer, VertexFormat_t vertexFormat, MeshDesc_t& desc ) const {}
+	virtual void ComputeVertexDescription( unsigned char* pBuffer, VertexFormat_t vertexFormat, MeshDesc_t& desc ) const
+	{
+		memset( &desc, 0, sizeof(desc) );
+		ComputeVertexDesc( pBuffer, vertexFormat, desc );
+	}
 
 	virtual bool SupportsShadowDepthTextures() { return false; }
 
@@ -1176,15 +1293,9 @@ public:
 	virtual void ShaderUnlock() {}
 
 // ------------ New Vertex/Index Buffer interface ----------------------------
-	void BindVertexBuffer( int streamID, IVertexBuffer *pVertexBuffer, int nOffsetInBytes, int nFirstVertex, int nVertexCount, VertexFormat_t fmt, int nRepetitions1 )
-	{
-	}
-	void BindIndexBuffer( IIndexBuffer *pIndexBuffer, int nOffsetInBytes )
-	{
-	}
-	void Draw( MaterialPrimitiveType_t primitiveType, int firstIndex, int numIndices )
-	{
-	}
+	void BindVertexBuffer( int streamID, IVertexBuffer *pVertexBuffer, int nOffsetInBytes, int nFirstVertex, int nVertexCount, VertexFormat_t fmt, int nRepetitions1 );
+	void BindIndexBuffer( IIndexBuffer *pIndexBuffer, int nOffsetInBytes );
+	void Draw( MaterialPrimitiveType_t primitiveType, int firstIndex, int numIndices );
 // ------------ End ----------------------------
 
 	virtual int  GetVertexBufferCompression( void ) const { return 0; };
@@ -1217,9 +1328,10 @@ public:
 		return 0;
 	}
 
-	void SetStandardTextureHandle(StandardTextureId_t,ShaderAPITextureHandle_t)
+	void SetStandardTextureHandle(StandardTextureId_t id,ShaderAPITextureHandle_t handle)
 	{
-	}
+	GL46_SetStandardTexture( id, handle );
+}
 
 	virtual void ExecuteCommandBuffer( uint8 *pData )
 	{
@@ -1229,22 +1341,31 @@ public:
 
 	virtual void CopyRenderTargetToScratchTexture( ShaderAPITextureHandle_t srcRt, ShaderAPITextureHandle_t dstTex, Rect_t *pSrcRect = NULL, Rect_t *pDstRect = NULL ) 
 	{
-	}
+	GL46_CopyTexture( srcRt, dstTex, pSrcRect, pDstRect );
+}
 
 	// Allows locking and unlocking of very specific surface types.
 	virtual void LockRect( void** pOutBits, int* pOutPitch, ShaderAPITextureHandle_t texHandle, int mipmap, int x, int y, int w, int h, bool bWrite, bool bRead ) 
 	{
-	}
+	GL46_LockRect( pOutBits, pOutPitch, texHandle, mipmap, x, y, w, h, bWrite, bRead );
+}
 
 	virtual void UnlockRect( ShaderAPITextureHandle_t texHandle, int mipmap )
 	{
-	}
+	GL46_TexUnlock();
+}
 
-	virtual void TexLodClamp( int finest ) {}
+	virtual void TexLodClamp( int finest ) {
+	GL46_SetLod( finest, 0.0f, false );
+}
 
-	virtual void TexLodBias( float bias ) {}
+	virtual void TexLodBias( float bias ) {
+	GL46_SetLod( 0, bias, true );
+}
 
-	virtual void CopyTextureToTexture( ShaderAPITextureHandle_t srcTex, ShaderAPITextureHandle_t dstTex ) {}
+	virtual void CopyTextureToTexture( ShaderAPITextureHandle_t srcTex, ShaderAPITextureHandle_t dstTex ) {
+	GL46_CopyTexture( srcTex, dstTex, NULL, NULL );
+}
 	
 	void PrintfVA( char *fmt, va_list vargs ) {}
 	void Printf( const char *fmt, ... ) {}
@@ -1260,6 +1381,7 @@ private:
 	};
 
 	CGLMesh m_Mesh;
+	GL46BufferBindings m_BufferBindings;
 
 	void EnableAlphaToCoverage() {} ;
 	void DisableAlphaToCoverage() {} ;
@@ -1355,6 +1477,8 @@ InitReturnVal_t CShaderDeviceMgrGL::Init()
 void CShaderDeviceMgrGL::Shutdown()
 {
 
+ if(s_hGLRC){wglMakeCurrent(s_hGLDC,s_hGLRC);GL46_ShutdownRenderer();wglMakeCurrent(NULL,NULL);wglDeleteContext(s_hGLRC);s_hGLRC=NULL;}
+ if(s_hGLDC){ReleaseDC(s_hGLWindow,s_hGLDC);s_hGLDC=NULL;}s_hGLWindow=NULL;
 }
 
 // Sets the adapter
@@ -1366,75 +1490,73 @@ bool CShaderDeviceMgrGL::SetAdapter( int nAdapter, int nFlags )
 // FIXME: Is this a public interface? Might only need to be private to shaderapi
 CreateInterfaceFn CShaderDeviceMgrGL::SetMode( void *hWnd, int nAdapter, const ShaderDeviceInfo_t& mode ) 
 {
-	s_hGLWindow = (HWND)hWnd;
-	if ( !s_hGLWindow )
-	{
-		Warning( "[shaderapigl] SetMode called without a window\n" );
-		return NULL;
-	}
-
-	s_hGLDC = GetDC( s_hGLWindow );
-	if ( !s_hGLDC )
-	{
-		Warning( "[shaderapigl] GetDC failed (error %lu)\n", GetLastError() );
-		return NULL;
-	}
-
-	PIXELFORMATDESCRIPTOR pfd;
-	memset( &pfd, 0, sizeof( pfd ) );
-	pfd.nSize			= sizeof( pfd );
-	pfd.nVersion		= 1;
-	pfd.dwFlags			= PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-	pfd.iPixelType		= PFD_TYPE_RGBA;
-	pfd.cColorBits		= 32;
-	pfd.cDepthBits		= 24;
-	pfd.cStencilBits	= 8;
-	pfd.iLayerType		= PFD_MAIN_PLANE;
-
-	const int nFormat = ChoosePixelFormat( s_hGLDC, &pfd );
-	if ( !nFormat || !SetPixelFormat( s_hGLDC, nFormat, &pfd ) )
-	{
-		Warning( "[shaderapigl] SetPixelFormat failed (error %lu)\n", GetLastError() );
-		return NULL;
-	}
-
-	s_hGLRC = wglCreateContext( s_hGLDC );
-	if ( !s_hGLRC || !wglMakeCurrent( s_hGLDC, s_hGLRC ) )
-	{
-		Warning( "[shaderapigl] wglCreateContext/wglMakeCurrent failed (error %lu)\n", GetLastError() );
-		return NULL;
-	}
-
-	if ( !gladLoadGL() || !GLAD_GL_VERSION_4_6 )
-	{
-		Warning( "[shaderapigl] OpenGL 4.6 is required, got '%s'\n",
-			glGetString ? (const char *)glGetString( GL_VERSION ) : "?" );
-		return NULL;
-	}
-
-	// Source's projection matrices use the D3D z range; keep it.
-	glClipControl( GL_LOWER_LEFT, GL_ZERO_TO_ONE );
-
-	const int nWidth = ( mode.m_DisplayMode.m_nWidth > 0 ) ? mode.m_DisplayMode.m_nWidth : 1024;
-	const int nHeight = ( mode.m_DisplayMode.m_nHeight > 0 ) ? mode.m_DisplayMode.m_nHeight : 600;
-
-	glViewport( 0, 0, nWidth, nHeight );
-	glClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
-	glEnable( GL_DEPTH_TEST );
-	glDepthFunc( GL_LEQUAL );
-	glDisable( GL_CULL_FACE );
-
-	Msg( "[shaderapigl] %s | %s | %dx%d\n",
-		(const char *)glGetString( GL_RENDERER ), (const char *)glGetString( GL_VERSION ),
-		nWidth, nHeight );
-
-	return ShaderInterfaceFactory;
+ static bool rendererReady = false;
+ // Every failed initialization leaves the same empty state as a fresh start.
+ // Renderer resources must be released while their owning context is current.
+ const auto cleanup = [&]()
+ {
+  rendererReady = false;
+  if(s_hGLRC)
+  {
+   if(GL46_GetDevice() && wglMakeCurrent(s_hGLDC,s_hGLRC)) GL46_ShutdownRenderer();
+   if(wglGetCurrentContext()==s_hGLRC) wglMakeCurrent(NULL,NULL);
+   wglDeleteContext(s_hGLRC);
+   s_hGLRC=NULL;
+  }
+  if(s_hGLDC){ReleaseDC(s_hGLWindow,s_hGLDC);s_hGLDC=NULL;}
+  s_hGLWindow=NULL;
+ };
+ const int w=MAX(1,mode.m_DisplayMode.m_nWidth),h=MAX(1,mode.m_DisplayMode.m_nHeight);
+ if(rendererReady && s_hGLRC && GL46_GetDevice() && s_hGLWindow==(HWND)hWnd)
+ {
+  if(!wglMakeCurrent(s_hGLDC,s_hGLRC)){cleanup();return NULL;}
+  GL46_SetBackBufferSize(w,h);
+  return ShaderInterfaceFactory;
+ }
+ cleanup();
+ s_hGLWindow=(HWND)hWnd;
+ if(!s_hGLWindow)return NULL;
+ s_hGLDC=GetDC(s_hGLWindow);
+ if(!s_hGLDC){cleanup();return NULL;}
+ PIXELFORMATDESCRIPTOR pfd={};pfd.nSize=sizeof(pfd);pfd.nVersion=1;pfd.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER;pfd.iPixelType=PFD_TYPE_RGBA;pfd.cColorBits=32;pfd.cDepthBits=24;pfd.cStencilBits=8;
+ if(!GetPixelFormat(s_hGLDC))
+ {
+  int format=ChoosePixelFormat(s_hGLDC,&pfd);
+  if(!format || !SetPixelFormat(s_hGLDC,format,&pfd)){cleanup();return NULL;}
+ }
+ s_hGLRC=wglCreateContext(s_hGLDC);
+ if(!s_hGLRC || !wglMakeCurrent(s_hGLDC,s_hGLRC)){cleanup();return NULL;}
+ typedef HGLRC(WINAPI *CreateContextAttribs)(HDC,HGLRC,const int*);
+ PROC entry=wglGetProcAddress("wglCreateContextAttribsARB");
+ CreateContextAttribs create=(entry && entry!=(PROC)1 && entry!=(PROC)2 && entry!=(PROC)3 && entry!=(PROC)-1)?(CreateContextAttribs)entry:NULL;
+ const int attrs[]={0x2091,4,0x2092,6,0x9126,1,0}; // OpenGL 4.6 core
+ HGLRC context=create?create(s_hGLDC,NULL,attrs):NULL;
+ wglMakeCurrent(NULL,NULL);wglDeleteContext(s_hGLRC);s_hGLRC=context;
+ if(!s_hGLRC || !wglMakeCurrent(s_hGLDC,s_hGLRC))
+ {
+  Warning("[shaderapigl] A native OpenGL 4.6 core context is required\n");
+  cleanup();return NULL;
+ }
+ if(!gladLoadGLLoader([](const char *name)->void*{PROC proc=wglGetProcAddress(name);if(proc && proc!=(PROC)1 && proc!=(PROC)2 && proc!=(PROC)3 && proc!=(PROC)-1)return (void*)proc;return (void*)GetProcAddress(GetModuleHandleA("opengl32.dll"),name);}) || !GLAD_GL_VERSION_4_6)
+ {
+  Warning("[shaderapigl] OpenGL 4.6 entry points unavailable\n");
+  cleanup();return NULL;
+ }
+ glClipControl(GL_LOWER_LEFT,GL_ZERO_TO_ONE);
+ if(!GL46_InitRenderer(w,h))
+ {
+  Warning("[shaderapigl] Native renderer resource initialization failed\n");
+  cleanup();return NULL;
+ }
+ rendererReady=true;
+ Msg("[shaderapigl] Native OpenGL 4.6: %s | %s | %dx%d; no D3D9/ToGL\n",glGetString(GL_RENDERER),glGetString(GL_VERSION),w,h);
+ return ShaderInterfaceFactory;
 }
 
 // Gets the number of adapters...
 int	 CShaderDeviceMgrGL::GetAdapterCount() const
 {
-	return 0;
+ return 1;
 }
 
 bool CShaderDeviceMgrGL::GetRecommendedConfigurationInfo( int nAdapter, int nDXLevel, KeyValues *pKeyValues ) 
@@ -1445,23 +1567,24 @@ bool CShaderDeviceMgrGL::GetRecommendedConfigurationInfo( int nAdapter, int nDXL
 // Returns info about each adapter
 void CShaderDeviceMgrGL::GetAdapterInfo( int adapter, MaterialAdapterInfo_t& info ) const
 {
-	memset( &info, 0, sizeof( info ) );
-	info.m_nDXSupportLevel = 90;
+ memset(&info,0,sizeof(info));info.m_nDXSupportLevel=90;Q_strncpy(info.m_pDriverName,"Native OpenGL 4.6",sizeof(info.m_pDriverName));
 }
 
 // Returns the number of modes
 int	 CShaderDeviceMgrGL::GetModeCount( int nAdapter ) const
 {
-	return 0;
+ DEVMODE dm={};dm.dmSize=sizeof(dm);int count=0;while(EnumDisplaySettings(NULL,count,&dm))++count;return count;
 }
 
 // Returns mode information..
 void CShaderDeviceMgrGL::GetModeInfo( ShaderDisplayMode_t *pInfo, int nAdapter, int nMode ) const
 {
+ DEVMODE dm={};dm.dmSize=sizeof(dm);memset(pInfo,0,sizeof(*pInfo));if(EnumDisplaySettings(NULL,nMode,&dm)){pInfo->m_nWidth=dm.dmPelsWidth;pInfo->m_nHeight=dm.dmPelsHeight;pInfo->m_Format=IMAGE_FORMAT_BGRX8888;pInfo->m_nRefreshRateNumerator=dm.dmDisplayFrequency;pInfo->m_nRefreshRateDenominator=1;}
 }
 
 void CShaderDeviceMgrGL::GetCurrentModeInfo( ShaderDisplayMode_t* pInfo, int nAdapter ) const
 {
+ DEVMODE dm={};dm.dmSize=sizeof(dm);memset(pInfo,0,sizeof(*pInfo));if(EnumDisplaySettings(NULL,ENUM_CURRENT_SETTINGS,&dm)){pInfo->m_nWidth=dm.dmPelsWidth;pInfo->m_nHeight=dm.dmPelsHeight;pInfo->m_Format=IMAGE_FORMAT_BGRX8888;pInfo->m_nRefreshRateNumerator=dm.dmDisplayFrequency;pInfo->m_nRefreshRateDenominator=1;}
 }
 
 
@@ -1472,20 +1595,18 @@ void CShaderDeviceMgrGL::GetCurrentModeInfo( ShaderDisplayMode_t* pInfo, int nAd
 //-----------------------------------------------------------------------------
 void CShaderDeviceGL::GetWindowSize( int &width, int &height ) const
 {
-	width = 0;
-	height = 0;
+ RECT rect={};if(s_hGLWindow && GetClientRect(s_hGLWindow,&rect)){width=rect.right;height=rect.bottom;}else GL46_GetBackBufferSize(width,height);
 }
 
 void CShaderDeviceGL::GetBackBufferDimensions( int& width, int& height ) const
 {
-	width = 1024;
-	height = 768;
+ GL46_GetBackBufferSize(width,height);
 }
 
 // Use this to spew information about the 3D layer 
 void CShaderDeviceGL::SpewDriverInfo() const
 {
-	Warning("Empty shader\n");
+ Msg("Native OpenGL 4.6 renderbackend\n");
 }
 
 // Creates/ destroys a child window
@@ -1514,52 +1635,50 @@ void CShaderDeviceGL::ReacquireResources()
 // Creates/destroys Mesh
 IMesh* CShaderDeviceGL::CreateStaticMesh( VertexFormat_t fmt, const char *pTextureBudgetGroup, IMaterial * pMaterial )
 {
-	return &m_Mesh;
+	CGLMesh *mesh = new CGLMesh( false );
+	mesh->Configure( fmt, pMaterial );
+	return mesh;
 }
 
 void CShaderDeviceGL::DestroyStaticMesh( IMesh* mesh )
 {
+	if ( mesh && mesh != &m_Mesh && mesh != &m_DynamicMesh ) delete static_cast<CGLMesh *>(mesh);
 }
 
-// Creates/destroys static vertex + index buffers
 IVertexBuffer *CShaderDeviceGL::CreateVertexBuffer( ShaderBufferType_t type, VertexFormat_t fmt, int nVertexCount, const char *pTextureBudgetGroup )
 {
-	return ( type == SHADER_BUFFER_TYPE_STATIC || type == SHADER_BUFFER_TYPE_STATIC_TEMP ) ? &m_Mesh : &m_DynamicMesh;
+	CGLMesh *mesh = new CGLMesh( type == SHADER_BUFFER_TYPE_DYNAMIC || type == SHADER_BUFFER_TYPE_DYNAMIC_TEMP );
+	mesh->SetFormat( fmt );
+	return mesh;
 }
 
 void CShaderDeviceGL::DestroyVertexBuffer( IVertexBuffer *pVertexBuffer )
 {
-
+	if ( pVertexBuffer && pVertexBuffer != &m_Mesh && pVertexBuffer != &m_DynamicMesh ) delete pVertexBuffer;
 }
 
 IIndexBuffer *CShaderDeviceGL::CreateIndexBuffer( ShaderBufferType_t bufferType, MaterialIndexFormat_t fmt, int nIndexCount, const char *pTextureBudgetGroup )
 {
-	switch( bufferType )
-	{
-	case SHADER_BUFFER_TYPE_STATIC:
-	case SHADER_BUFFER_TYPE_STATIC_TEMP:
-		return &m_Mesh;
-	default:
-		Assert( 0 );
-	case SHADER_BUFFER_TYPE_DYNAMIC:
-	case SHADER_BUFFER_TYPE_DYNAMIC_TEMP:
-		return &m_DynamicMesh;
-	}
+	CGLMesh *mesh = new CGLMesh( bufferType == SHADER_BUFFER_TYPE_DYNAMIC || bufferType == SHADER_BUFFER_TYPE_DYNAMIC_TEMP );
+	mesh->BeginCastBuffer( fmt );
+	return mesh;
 }
 
 void CShaderDeviceGL::DestroyIndexBuffer( IIndexBuffer *pIndexBuffer )
 {
-
+	if ( pIndexBuffer && pIndexBuffer != &m_Mesh && pIndexBuffer != &m_DynamicMesh ) delete static_cast<CGLMesh *>(pIndexBuffer);
 }
 
 IVertexBuffer *CShaderDeviceGL::GetDynamicVertexBuffer( int streamID, VertexFormat_t vertexFormat, bool bBuffered )
 {
+	m_DynamicMesh.SetFormat( vertexFormat );
 	return &m_DynamicMesh;
 }
 
 IIndexBuffer *CShaderDeviceGL::GetDynamicIndexBuffer( MaterialIndexFormat_t fmt, bool bBuffered )
 {
-	return &m_Mesh;
+	m_DynamicMesh.BeginCastBuffer( fmt );
+	return &m_DynamicMesh;
 }
 
 
@@ -1571,110 +1690,184 @@ IIndexBuffer *CShaderDeviceGL::GetDynamicIndexBuffer( MaterialIndexFormat_t fmt,
 //-----------------------------------------------------------------------------
 CGLMesh::CGLMesh( bool bIsDynamic ) : m_bIsDynamic( bIsDynamic )
 {
-	m_pVertexMemory = new unsigned char[VERTEX_BUFFER_SIZE];
+	m_VertexFormat = VERTEX_POSITION;
+	m_PrimitiveType = MATERIAL_TRIANGLES;
+	m_pMaterial = NULL;
+	m_pVertexOverride = m_pIndexOverride = m_pColorMesh = m_pFlexMesh = NULL;
+	m_nColorOffsetInBytes = m_nFlexOffsetInBytes = 0;
+	m_nVertexCount = m_nIndexCount = 0;
+	m_nVertexLockFirst = m_nVertexLockCount = m_nIndexLockFirst = m_nIndexLockCount = 0;
+	m_bVertexLocked = m_bIndexLocked = false;
 }
 
 CGLMesh::~CGLMesh()
 {
-	delete[] m_pVertexMemory;
+}
+
+void CGLMesh::SetFormat( VertexFormat_t format )
+{
+	if ( !format ) format = VERTEX_POSITION;
+	if ( m_VertexFormat == format ) return;
+	if ( m_bVertexLocked )
+		Error( "[shaderapigl] changing a locked mesh vertex format\n" );
+	m_VertexFormat = format;
+	m_nVertexCount = 0;
+	m_VertexMemory.RemoveAll();
+}
+
+void CGLMesh::Configure( VertexFormat_t format, IMaterial *material, IMesh *vertices, IMesh *indices )
+{
+	SetFormat( format );
+	m_pMaterial = material;
+	m_pVertexOverride = static_cast<CGLMesh *>( vertices );
+	m_pIndexOverride = static_cast<CGLMesh *>( indices );
+	m_pColorMesh = m_pFlexMesh = NULL;
+	m_nColorOffsetInBytes = m_nFlexOffsetInBytes = 0;
+}
+
+void CGLMesh::BeginCastBuffer( MaterialIndexFormat_t format )
+{
+	if ( format != MATERIAL_INDEX_FORMAT_16BIT && format != MATERIAL_INDEX_FORMAT_UNKNOWN )
+		Error( "[shaderapigl] unsupported mesh index format %d\n", (int)format );
+}
+
+int CGLMesh::GetRoomRemaining() const
+{
+	return Max( 0, 65535 - m_nVertexCount );
 }
 
 bool CGLMesh::Lock( int nMaxIndexCount, bool bAppend, IndexDesc_t& desc )
 {
-	static int s_BogusIndex;
-	desc.m_pIndices = (unsigned short*)&s_BogusIndex;
-	desc.m_nIndexSize = 0;
-	desc.m_nFirstIndex = 0;
-	desc.m_nOffset = 0;
+	memset( &desc, 0, sizeof(desc) );
+	if ( m_bIndexLocked || nMaxIndexCount < 0 || nMaxIndexCount > 16 * 1024 * 1024 ) return false;
+	m_nIndexLockFirst = bAppend ? m_nIndexCount : 0;
+	m_nIndexLockCount = nMaxIndexCount;
+	int required = m_nIndexLockFirst + nMaxIndexCount;
+	if ( required < m_nIndexLockFirst || required > 16 * 1024 * 1024 ) return false;
+	if ( m_IndexMemory.Count() < Max( required, 1 ) ) m_IndexMemory.SetCount( Max( required, 1 ) );
+	if ( !bAppend ) m_nIndexCount = 0;
+	m_bIndexLocked = true;
+	desc.m_pIndices = m_IndexMemory.Base() + m_nIndexLockFirst;
+	desc.m_nIndexSize = 1;
+	desc.m_nFirstIndex = m_nIndexLockFirst;
+	desc.m_nOffset = m_nIndexLockFirst * sizeof(unsigned short);
 	return true;
 }
 
 void CGLMesh::Unlock( int nWrittenIndexCount, IndexDesc_t& desc )
 {
+	if ( !m_bIndexLocked ) return;
+	if ( nWrittenIndexCount < 0 || nWrittenIndexCount > m_nIndexLockCount )
+		Error( "[shaderapigl] index unlock exceeds locked range\n" );
+	m_nIndexCount = Max( m_nIndexCount, m_nIndexLockFirst + nWrittenIndexCount );
+	m_bIndexLocked = false;
 }
 
 void CGLMesh::ModifyBegin( bool bReadOnly, int nFirstIndex, int nIndexCount, IndexDesc_t& desc )
 {
-	Lock( nIndexCount, false, desc );
+	memset( &desc, 0, sizeof(desc) );
+	if ( m_bIndexLocked || nFirstIndex < 0 || nIndexCount < 0 || nFirstIndex > m_nIndexCount - nIndexCount )
+		Error( "[shaderapigl] index modify range outside mesh\n" );
+	m_bIndexLocked = true;
+	m_nIndexLockFirst = nFirstIndex;
+	m_nIndexLockCount = nIndexCount;
+	desc.m_pIndices = m_IndexMemory.Base() + nFirstIndex;
+	desc.m_nIndexSize = 1;
+	desc.m_nFirstIndex = nFirstIndex;
+	desc.m_nOffset = nFirstIndex * sizeof(unsigned short);
 }
 
 void CGLMesh::ModifyEnd( IndexDesc_t& desc )
 {
+	m_bIndexLocked = false;
 }
 
 void CGLMesh::Spew( int nIndexCount, const IndexDesc_t & desc )
 {
+	Msg( "[shaderapigl] mesh %p: %d indices, %d vertices\n", this, m_nIndexCount, m_nVertexCount );
 }
 
 void CGLMesh::ValidateData( int nIndexCount, const IndexDesc_t &desc )
 {
+	Assert( nIndexCount >= 0 && desc.m_pIndices && desc.m_nIndexSize == 1 );
 }
 
 bool CGLMesh::Lock( int nVertexCount, bool bAppend, VertexDesc_t &desc )
 {
-	// Who cares about the data?
-	desc.m_pPosition = (float*)m_pVertexMemory;
-	desc.m_pNormal = (float*)m_pVertexMemory;
-	desc.m_pColor = m_pVertexMemory;
-
-	int i;
-	for ( i = 0; i < VERTEX_MAX_TEXTURE_COORDINATES; ++i)
-	{
-		desc.m_pTexCoord[i] = (float*)m_pVertexMemory;
-	}
-
-	desc.m_pBoneWeight = (float*)m_pVertexMemory;
-	desc.m_pBoneMatrixIndex = (unsigned char*)m_pVertexMemory;
-	desc.m_pTangentS = (float*)m_pVertexMemory;
-	desc.m_pTangentT = (float*)m_pVertexMemory;
-	desc.m_pUserData = (float*)m_pVertexMemory;
-	desc.m_NumBoneWeights = 2;
-
-	desc.m_VertexSize_Position = 0;
-	desc.m_VertexSize_BoneWeight = 0;
-	desc.m_VertexSize_BoneMatrixIndex = 0;
-	desc.m_VertexSize_Normal = 0;
-	desc.m_VertexSize_Color = 0;
-	for( i=0; i < VERTEX_MAX_TEXTURE_COORDINATES; i++ )
-	{
-		desc.m_VertexSize_TexCoord[i] = 0;
-	}
-	desc.m_VertexSize_TangentS = 0;
-	desc.m_VertexSize_TangentT = 0;
-	desc.m_VertexSize_UserData = 0;
-	desc.m_ActualVertexSize = 0;	// Size of the vertices.. Some of the m_VertexSize_ elements above
-
-	desc.m_nFirstVertex = 0;
-	desc.m_nOffset = 0;
+	memset( &desc, 0, sizeof(desc) );
+	if ( m_bVertexLocked || nVertexCount < 0 || nVertexCount > 65535 ) return false;
+	ComputeVertexDesc( NULL, m_VertexFormat, desc );
+	const int stride = desc.m_ActualVertexSize;
+	m_nVertexLockFirst = bAppend ? m_nVertexCount : 0;
+	m_nVertexLockCount = nVertexCount;
+	int required = m_nVertexLockFirst + nVertexCount;
+	if ( required > 65535 || stride <= 0 || stride > 4096 ) return false;
+	if ( m_VertexMemory.Count() < Max( required, 1 ) * stride )
+		m_VertexMemory.SetCount( Max( required, 1 ) * stride );
+	if ( !bAppend ) m_nVertexCount = 0;
+	ComputeVertexDesc( m_VertexMemory.Base() + m_nVertexLockFirst * stride, m_VertexFormat, desc );
+	desc.m_nFirstVertex = m_nVertexLockFirst;
+	desc.m_nOffset = m_nVertexLockFirst * stride;
+	m_bVertexLocked = true;
 	return true;
 }
 
 void CGLMesh::Unlock( int nVertexCount, VertexDesc_t &desc )
 {
+	if ( !m_bVertexLocked ) return;
+	if ( nVertexCount < 0 || nVertexCount > m_nVertexLockCount )
+		Error( "[shaderapigl] vertex unlock exceeds locked range\n" );
+	m_nVertexCount = Max( m_nVertexCount, m_nVertexLockFirst + nVertexCount );
+	m_bVertexLocked = false;
 }
 
-void CGLMesh::Spew( int nVertexCount, const VertexDesc_t &desc ) 
+void CGLMesh::Spew( int nVertexCount, const VertexDesc_t &desc )
 {
+	Msg( "[shaderapigl] mesh %p: stride %d, %d vertices\n", this, desc.m_ActualVertexSize, m_nVertexCount );
 }
 
 void CGLMesh::ValidateData( int nVertexCount, const VertexDesc_t & desc )
 {
+	Assert( nVertexCount >= 0 && desc.m_ActualVertexSize > 0 );
 }
 
 void CGLMesh::LockMesh( int numVerts, int numIndices, MeshDesc_t& desc )
 {
-	Lock( numVerts, false, *static_cast<VertexDesc_t*>( &desc ) );
-	Lock( numIndices, false, *static_cast<IndexDesc_t*>( &desc ) );
+	if ( !Lock( numVerts, false, static_cast<VertexDesc_t&>(desc) ) )
+		Error( "[shaderapigl] failed to lock %d mesh vertices\n", numVerts );
+	if ( numIndices >= 0 )
+	{
+		if ( !Lock( numIndices, false, static_cast<IndexDesc_t&>(desc) ) )
+			Error( "[shaderapigl] failed to lock %d mesh indices\n", numIndices );
+	}
+	else
+	{
+		memset( static_cast<IndexDesc_t *>(&desc), 0, sizeof(IndexDesc_t) );
+	}
 }
 
 void CGLMesh::UnlockMesh( int numVerts, int numIndices, MeshDesc_t& desc )
 {
+	Unlock( numVerts, static_cast<VertexDesc_t&>(desc) );
+	Unlock( numIndices, static_cast<IndexDesc_t&>(desc) );
 }
 
 void CGLMesh::ModifyBeginEx( bool bReadOnly, int firstVertex, int numVerts, int firstIndex, int numIndices, MeshDesc_t& desc )
 {
-	Lock( numVerts, false, *static_cast<VertexDesc_t*>( &desc ) );
-	Lock( numIndices, false, *static_cast<IndexDesc_t*>( &desc ) );
+	if ( numVerts == -1 ) numVerts = m_nVertexCount - firstVertex;
+	if ( m_bVertexLocked || firstVertex < 0 || numVerts < 0 || firstVertex > m_nVertexCount - numVerts )
+		Error( "[shaderapigl] vertex modify range outside mesh\n" );
+	VertexDesc_t &vertex = static_cast<VertexDesc_t&>(desc);
+	memset( &vertex, 0, sizeof(vertex) );
+	ComputeVertexDesc( m_VertexMemory.Base(), m_VertexFormat, vertex );
+	const int stride = vertex.m_ActualVertexSize;
+	ComputeVertexDesc( m_VertexMemory.Base() + firstVertex * stride, m_VertexFormat, vertex );
+	vertex.m_nFirstVertex = firstVertex;
+	vertex.m_nOffset = firstVertex * stride;
+	m_nVertexLockFirst = firstVertex;
+	m_nVertexLockCount = numVerts;
+	m_bVertexLocked = true;
+	ModifyBegin( bReadOnly, firstIndex, numIndices, static_cast<IndexDesc_t&>(desc) );
 }
 
 void CGLMesh::ModifyBegin( int firstVertex, int numVerts, int firstIndex, int numIndices, MeshDesc_t& desc )
@@ -1684,26 +1877,311 @@ void CGLMesh::ModifyBegin( int firstVertex, int numVerts, int firstIndex, int nu
 
 void CGLMesh::ModifyEnd( MeshDesc_t& desc )
 {
+	m_bVertexLocked = m_bIndexLocked = false;
 }
 
-// returns the # of vertices (static meshes only)
 int CGLMesh::VertexCount() const
 {
-	return 0;
+	return m_nVertexCount;
 }
 
-// Sets the primitive type
 void CGLMesh::SetPrimitiveType( MaterialPrimitiveType_t type )
 {
+	if ( g_pShaderUtil && !g_pShaderUtil->OnSetPrimitiveType( this, type ) ) return;
+	m_PrimitiveType = type;
 }
 
-// Draws the entire mesh
+bool CGLMesh::GetData( GL46MeshData &data ) const
+{
+	memset( &data, 0, sizeof(data) );
+	const CGLMesh *vertices = m_pVertexOverride ? m_pVertexOverride : this;
+	const CGLMesh *indices = m_pIndexOverride ? m_pIndexOverride : this;
+	if ( vertices->m_bVertexLocked || indices->m_bIndexLocked ||
+		(vertices->m_nVertexCount <= 0 && indices->m_nIndexCount <= 0) ) return false;
+	data.m_pMesh = const_cast<CGLMesh *>(this);
+	data.m_pMaterial = m_pMaterial;
+	data.m_VertexFormat = vertices->m_VertexFormat;
+	data.m_PrimitiveType = m_PrimitiveType;
+	data.m_pVertices = vertices->m_VertexMemory.Base();
+	data.m_nVertexCount = vertices->m_nVertexCount;
+	ComputeVertexDesc( const_cast<unsigned char *>(data.m_pVertices), data.m_VertexFormat, data.m_VertexDesc );
+	data.m_nVertexStride = data.m_VertexDesc.m_ActualVertexSize;
+	data.m_nIndexCount = indices->m_nIndexCount;
+	data.m_pIndices = indices->m_nIndexCount ? indices->m_IndexMemory.Base() : NULL;
+	if ( m_pColorMesh && m_pColorMesh->m_nVertexCount > 0 )
+	{
+		data.m_pColorVertices = m_pColorMesh->m_VertexMemory.Base();
+		ComputeVertexDesc( const_cast<unsigned char *>(data.m_pColorVertices), m_pColorMesh->m_VertexFormat, data.m_ColorDesc );
+		const int colorStride = data.m_ColorDesc.m_ActualVertexSize;
+		if ( colorStride <= 0 || m_nColorOffsetInBytes % colorStride != 0 )
+			Error( "[shaderapigl] unaligned color stream byte offset\n" );
+		data.m_nColorVertexOffset = m_nColorOffsetInBytes / colorStride;
+		data.m_nColorVertexCount = m_pColorMesh->m_nVertexCount;
+	}
+	if ( m_pFlexMesh && m_pFlexMesh->m_nVertexCount > 0 && !m_pFlexMesh->m_bVertexLocked )
+	{
+		data.m_pFlexVertices = m_pFlexMesh->m_VertexMemory.Base();
+		ComputeVertexDesc( const_cast<unsigned char *>(data.m_pFlexVertices), m_pFlexMesh->m_VertexFormat, data.m_FlexDesc );
+		data.m_nFlexOffsetInBytes = m_nFlexOffsetInBytes;
+		data.m_nFlexVertexCount = m_pFlexMesh->m_nVertexCount;
+	}
+	return true;
+}
+
+bool GL46_GetMeshData( IMesh *mesh, GL46MeshData &data )
+{
+	return mesh && static_cast<CGLMesh *>(mesh)->GetData( data );
+}
+
+bool GL46_RunMeshSelfTest()
+{
+	const VertexFormat_t format = VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR |
+		VERTEX_TEXCOORD_SIZE( 0, 2 ) | VERTEX_TEXCOORD_SIZE( 1, 2 );
+	CGLMesh first( false ), second( false );
+	first.SetFormat( format );
+	second.SetFormat( format );
+	MeshDesc_t a, b;
+	first.LockMesh( 3, 3, a );
+	second.LockMesh( 3, 3, b );
+	bool passed = a.m_ActualVertexSize > 0 && a.m_pPosition != a.m_pNormal &&
+		a.m_pPosition != a.m_pTexCoord[0] && a.m_pTexCoord[0] != a.m_pTexCoord[1] &&
+		a.m_pPosition != b.m_pPosition && a.m_pIndices != b.m_pIndices && a.m_nIndexSize == 1;
+	a.m_pPosition[0] = 17.0f;
+	a.m_pNormal[0] = 0.5f;
+	a.m_pColor[0] = 128;
+	a.m_pTexCoord[0][0] = 0.25f;
+	a.m_pTexCoord[1][0] = 0.75f;
+	for ( int i = 0; i < 3; ++i ) a.m_pIndices[i] = i;
+	first.UnlockMesh( 3, 3, a );
+	second.UnlockMesh( 3, 3, b );
+	VertexDesc_t appended;
+	passed = first.Lock( 1, true, appended ) && passed;
+	passed = appended.m_nFirstVertex == 3 && appended.m_nOffset == 3 * a.m_ActualVertexSize && passed;
+	appended.m_pPosition[0] = 31.0f;
+	first.Unlock( 1, appended );
+	IndexDesc_t appendedIndices;
+	passed = first.Lock( 1, true, appendedIndices ) && passed;
+	passed = appendedIndices.m_nFirstIndex == 3 && appendedIndices.m_nOffset == 6 && passed;
+	appendedIndices.m_pIndices[0] = 3;
+	first.Unlock( 1, appendedIndices );
+	MeshDesc_t modified;
+	first.ModifyBeginEx( false, 1, 1, 1, 1, modified );
+	passed = modified.m_nFirstVertex == 1 && modified.VertexDesc_t::m_nOffset == (unsigned)a.m_ActualVertexSize && passed;
+	modified.m_pPosition[0] = 23.0f;
+	modified.m_pIndices[0] = 2;
+	first.ModifyEnd( modified );
+	GL46MeshData data;
+	passed = first.GetData( data ) && passed;
+	passed = data.m_nVertexCount == 4 && data.m_nIndexCount == 4 &&
+		data.m_VertexDesc.m_pPosition[0] == 17.0f && data.m_VertexDesc.m_pNormal[0] == 0.5f &&
+		data.m_VertexDesc.m_pColor[0] == 128 && data.m_VertexDesc.m_pTexCoord[0][0] == 0.25f &&
+		data.m_VertexDesc.m_pTexCoord[1][0] == 0.75f && data.m_pIndices[1] == 2 && data.m_pIndices[3] == 3 && passed;
+	passed = *(const float *)(data.m_pVertices + data.m_nVertexStride) == 23.0f &&
+		*(const float *)(data.m_pVertices + data.m_nVertexStride * 3) == 31.0f && passed;
+	GL46VertexBinding slice;
+	slice.buffer = &first;
+	slice.offset = data.m_nVertexStride;
+	slice.firstVertex = 1;
+	slice.vertexCount = 2;
+	GL46MeshData sliced;
+	passed = GL46_SliceVertexBinding( slice, sliced ) && passed;
+	passed = sliced.m_pVertices == data.m_pVertices + 2 * data.m_nVertexStride &&
+		sliced.m_VertexDesc.m_pPosition == (float *)sliced.m_pVertices && sliced.m_nVertexCount == 2 && passed;
+	CGLMesh indexOnly( false );
+	IndexDesc_t indexDesc;
+	passed = indexOnly.Lock( 3, false, indexDesc ) && passed;
+	indexDesc.m_pIndices[0] = 0; indexDesc.m_pIndices[1] = 1; indexDesc.m_pIndices[2] = 2;
+	indexOnly.Unlock( 3, indexDesc );
+	GL46MeshData indexData;
+	passed = indexOnly.GetData( indexData ) && indexData.m_nVertexCount == 0 && indexData.m_nIndexCount == 3 && passed;
+	CGLMesh flex( true );
+	flex.SetFormat( VERTEX_POSITION | VERTEX_WRINKLE | VERTEX_NORMAL );
+	MeshDesc_t flexDesc;
+	flex.LockMesh( 4, 0, flexDesc );
+	flexDesc.m_pPosition[0] = 0.5f;
+	const int flexStride = flexDesc.m_ActualVertexSize;
+	flex.UnlockMesh( 4, 0, flexDesc );
+	first.SetFlexMesh( &flex, flexStride );
+	passed = first.GetData( data ) && data.m_pFlexVertices != NULL &&
+		data.m_nFlexOffsetInBytes == flexStride && data.m_nFlexVertexCount == 4 && passed;
+	first.DisableFlexMesh();
+	passed = first.GetData( data ) && !data.m_pFlexVertices && passed;
+	Msg( "[shaderapigl] CPU mesh storage self-test: %s\n", passed ? "PASSED" : "FAILED" );
+	return passed;
+}
+
+static void GL46_SubmitMesh( GL46MeshData data )
+{
+	if ( data.m_nVertexCount <= 0 || data.m_nDrawIndexCount <= 0 ) return;
+	CUtlVector<unsigned short> sequentialIndices;
+	if ( !data.m_pIndices )
+	{
+		if ( data.m_nFirstIndex < 0 || data.m_nFirstIndex > data.m_nVertexCount - data.m_nDrawIndexCount )
+			Error( "[shaderapigl] nonindexed draw exceeds vertex range\n" );
+		sequentialIndices.SetCount( data.m_nDrawIndexCount );
+		for ( int i = 0; i < data.m_nDrawIndexCount; ++i ) sequentialIndices[i] = data.m_nFirstIndex + i;
+		data.m_pIndices = sequentialIndices.Base();
+		data.m_nIndexCount = data.m_nDrawIndexCount;
+		data.m_nFirstIndex = 0;
+	}
+	else if ( data.m_nFirstIndex < 0 || data.m_nFirstIndex > data.m_nIndexCount - data.m_nDrawIndexCount )
+	{
+		Error( "[shaderapigl] draw exceeds index range\n" );
+	}
+	for ( int i = 0; i < data.m_nDrawIndexCount; ++i )
+	{
+		if ( data.m_pIndices[data.m_nFirstIndex + i] >= data.m_nVertexCount )
+			Error( "[shaderapigl] draw index references a vertex outside the mesh\n" );
+	}
+	GL46_GetState().staticLightVertex = data.m_pColorVertices != NULL;
+	GL46_DrawMesh( data );
+}
+
 void CGLMesh::Draw( int firstIndex, int numIndices )
 {
+	if ( g_pShaderUtil && !g_pShaderUtil->OnDrawMesh( this, firstIndex, numIndices ) ) return;
+	GL46MeshData data;
+	if ( !GetData( data ) ) return;
+	if ( firstIndex == -1 || numIndices == 0 )
+	{
+		firstIndex = 0;
+		numIndices = data.m_pIndices ? data.m_nIndexCount : data.m_nVertexCount;
+	}
+	int available = data.m_pIndices ? data.m_nIndexCount : data.m_nVertexCount;
+	if ( firstIndex < 0 || numIndices < 0 || firstIndex > available - numIndices )
+		Error( "[shaderapigl] draw range outside mesh\n" );
+	data.m_nFirstIndex = firstIndex;
+	data.m_nDrawIndexCount = numIndices;
+	if ( numIndices ) GL46_SubmitMesh( data );
 }
 
-void CGLMesh::Draw(CPrimList *pPrims, int nPrims)
+void CGLMesh::Draw( CPrimList *pPrims, int nPrims )
 {
+	if ( !pPrims || nPrims <= 0 ) return;
+	if ( g_pShaderUtil && !g_pShaderUtil->OnDrawMesh( this, pPrims, nPrims ) ) return;
+	GL46MeshData data;
+	if ( !GetData( data ) ) return;
+	int available = data.m_pIndices ? data.m_nIndexCount : data.m_nVertexCount;
+	for ( int i = 0; i < nPrims; ++i )
+	{
+		if ( pPrims[i].m_FirstIndex < 0 || pPrims[i].m_NumIndices < 0 || pPrims[i].m_FirstIndex > available - pPrims[i].m_NumIndices )
+			Error( "[shaderapigl] primitive list outside mesh\n" );
+		data.m_nFirstIndex = pPrims[i].m_FirstIndex;
+		data.m_nDrawIndexCount = pPrims[i].m_NumIndices;
+		if ( data.m_nDrawIndexCount ) GL46_SubmitMesh( data );
+	}
+}
+
+void CShaderAPIGL::BindVertexBuffer( int streamID, IVertexBuffer *pVertexBuffer, int nOffsetInBytes, int nFirstVertex, int nVertexCount, VertexFormat_t fmt, int nRepetitions1 )
+{
+	if ( streamID < 0 || streamID >= 4 ) Error( "[shaderapigl] invalid vertex stream %d\n", streamID );
+	GL46VertexBinding &binding = m_BufferBindings.streams[streamID];
+	binding = GL46VertexBinding();
+	if ( !pVertexBuffer ) return;
+	if ( nOffsetInBytes < 0 || nFirstVertex < 0 || nVertexCount < 0 )
+		Error( "[shaderapigl] negative vertex binding range\n" );
+	if ( nRepetitions1 != 1 ) Error( "[shaderapigl] instanced vertex bindings are not supported\n" );
+	binding.buffer = pVertexBuffer;
+	binding.offset = nOffsetInBytes;
+	binding.firstVertex = nFirstVertex;
+	binding.vertexCount = nVertexCount;
+	binding.usage = fmt;
+}
+
+void CShaderAPIGL::BindIndexBuffer( IIndexBuffer *pIndexBuffer, int nOffsetInBytes )
+{
+	if ( nOffsetInBytes < 0 || (nOffsetInBytes % sizeof(unsigned short)) != 0 )
+		Error( "[shaderapigl] invalid index buffer byte offset\n" );
+	if ( pIndexBuffer && pIndexBuffer->IndexFormat() != MATERIAL_INDEX_FORMAT_16BIT )
+		Error( "[shaderapigl] native buffer drawing requires 16-bit indices\n" );
+	m_BufferBindings.indices = pIndexBuffer;
+	m_BufferBindings.indexOffset = nOffsetInBytes;
+}
+
+static bool GL46_SliceVertexBinding( const GL46VertexBinding &binding, GL46MeshData &data )
+{
+	if ( !binding.buffer || !GL46_GetMeshData( static_cast<IMesh *>(binding.buffer), data ) ) return false;
+	if ( data.m_nVertexStride <= 0 || binding.offset % data.m_nVertexStride != 0 )
+		Error( "[shaderapigl] vertex byte offset is not aligned to its layout\n" );
+	const int baseVertex = binding.offset / data.m_nVertexStride;
+	if ( baseVertex > data.m_nVertexCount || binding.firstVertex > data.m_nVertexCount - baseVertex ||
+		binding.vertexCount > data.m_nVertexCount - baseVertex - binding.firstVertex )
+		Error( "[shaderapigl] vertex binding exceeds uploaded buffer\n" );
+	data.m_pVertices += (baseVertex + binding.firstVertex) * data.m_nVertexStride;
+	data.m_nVertexCount = binding.vertexCount;
+	// Usage can omit fields, but must never change the physical storage layout.
+	ComputeVertexDesc( const_cast<unsigned char *>(data.m_pVertices), data.m_VertexFormat, data.m_VertexDesc );
+	data.m_nColorVertexOffset += baseVertex + binding.firstVertex;
+	data.m_nFlexOffsetInBytes += (baseVertex + binding.firstVertex) * data.m_FlexDesc.m_ActualVertexSize;
+	return true;
+}
+
+void CShaderAPIGL::Draw( MaterialPrimitiveType_t primitiveType, int firstIndex, int numIndices )
+{
+	if ( numIndices <= 0 ) return;
+	if ( firstIndex < 0 ) Error( "[shaderapigl] negative buffer draw index\n" );
+	const GL46VertexBinding &primary = m_BufferBindings.streams[0];
+	GL46MeshData data;
+	if ( !GL46_SliceVertexBinding( primary, data ) || data.m_nVertexCount <= 0 ) return;
+	data.m_pMaterial = GL46_GetState().boundMaterial;
+	data.m_PrimitiveType = primitiveType;
+	for ( int stream = 1; stream < 4; ++stream )
+	{
+		const GL46VertexBinding &binding = m_BufferBindings.streams[stream];
+		if ( !binding.buffer ) continue;
+		GL46MeshData auxiliary;
+		if ( !GL46_SliceVertexBinding( binding, auxiliary ) ) continue;
+		const int relativeFirst = primary.firstVertex - binding.firstVertex;
+		if ( relativeFirst < 0 || relativeFirst > auxiliary.m_nVertexCount - data.m_nVertexCount )
+			Error( "[shaderapigl] auxiliary vertex stream does not cover draw vertices\n" );
+		unsigned char *base = const_cast<unsigned char *>(auxiliary.m_pVertices) + relativeFirst * auxiliary.m_nVertexStride;
+		VertexDesc_t desc;
+		memset( &desc, 0, sizeof(desc) );
+		ComputeVertexDesc( base, auxiliary.m_VertexFormat, desc );
+		const VertexFormat_t usage = binding.usage ? binding.usage : auxiliary.m_VertexFormat;
+		if ( usage & VERTEX_COLOR )
+		{
+			if ( !(auxiliary.m_VertexFormat & VERTEX_COLOR) ) Error( "[shaderapigl] color stream has no color attribute\n" );
+			data.m_pColorVertices = base;
+			data.m_ColorDesc = desc;
+			data.m_nColorVertexOffset = 0;
+			data.m_nColorVertexCount = data.m_nVertexCount;
+		}
+		else if ( usage & (VERTEX_POSITION | VERTEX_NORMAL) )
+		{
+			data.m_pFlexVertices = base;
+			data.m_FlexDesc = desc;
+			data.m_nFlexOffsetInBytes = 0;
+			data.m_nFlexVertexCount = data.m_nVertexCount;
+		}
+		else Error( "[shaderapigl] unsupported auxiliary vertex stream layout\n" );
+	}
+	CUtlVector<unsigned short> rebasedIndices;
+	data.m_pIndices = NULL;
+	data.m_nIndexCount = 0;
+	data.m_nFirstIndex = firstIndex;
+	data.m_nDrawIndexCount = numIndices;
+	if ( m_BufferBindings.indices )
+	{
+		GL46MeshData indices;
+		if ( !GL46_GetMeshData( static_cast<IMesh *>(m_BufferBindings.indices), indices ) ) return;
+		const int first = m_BufferBindings.indexOffset / sizeof(unsigned short);
+		if ( first > indices.m_nIndexCount || firstIndex > indices.m_nIndexCount - first ||
+			numIndices > indices.m_nIndexCount - first - firstIndex )
+			Error( "[shaderapigl] buffer draw exceeds bound index buffer\n" );
+		rebasedIndices.SetCount( numIndices );
+		for ( int i = 0; i < numIndices; ++i )
+		{
+			const int index = indices.m_pIndices[first + firstIndex + i];
+			if ( index < primary.firstVertex || index - primary.firstVertex >= primary.vertexCount )
+				Error( "[shaderapigl] buffer draw index lies outside bound vertex range\n" );
+			rebasedIndices[i] = index - primary.firstVertex;
+		}
+		data.m_pIndices = rebasedIndices.Base();
+		data.m_nIndexCount = numIndices;
+		data.m_nFirstIndex = 0;
+	}
+	GL46_SubmitMesh( data );
 }
 
 // Copy verts and/or indices to a mesh builder. This only works for temp meshes!
@@ -1715,23 +2193,42 @@ void CGLMesh::CopyToMeshBuilder(
 	int indexOffset,	// This is added to each index.
 	CMeshBuilder &builder )
 {
+	GL46MeshData data;
+	if ( !GetData( data ) ) return;
+	if ( iStartVert < 0 || nVerts < 0 || iStartVert > data.m_nVertexCount - nVerts ||
+		iStartIndex < 0 || nIndices < 0 || iStartIndex > data.m_nIndexCount - nIndices )
+		Error( "[shaderapigl] mesh copy range outside mesh\n" );
+	if ( nVerts )
+	{
+		if ( builder.VertexSize() != data.m_nVertexStride )
+			Error( "[shaderapigl] mesh copy requires matching vertex layouts\n" );
+		memcpy( (void *)builder.Position(), data.m_pVertices + iStartVert * data.m_nVertexStride, nVerts * data.m_nVertexStride );
+		builder.AdvanceVertices( nVerts );
+	}
+	for ( int i = 0; i < nIndices; ++i )
+	{
+		const int index = data.m_pIndices[iStartIndex + i] + indexOffset;
+		if ( index < 0 || index > 65535 ) Error( "[shaderapigl] mesh copy index overflow\n" );
+		builder.Index( index );
+		builder.AdvanceIndex();
+	}
 }
 
-// Spews the mesh data
 void CGLMesh::Spew( int numVerts, int numIndices, const MeshDesc_t & desc )
 {
+	Spew( numVerts, static_cast<const VertexDesc_t&>(desc) );
+	Spew( numIndices, static_cast<const IndexDesc_t&>(desc) );
 }
 
 void CGLMesh::ValidateData( int numVerts, int numIndices, const MeshDesc_t & desc )
 {
+	ValidateData( numVerts, static_cast<const VertexDesc_t&>(desc) );
+	ValidateData( numIndices, static_cast<const IndexDesc_t&>(desc) );
 }
 
-// gets the associated material
 IMaterial* CGLMesh::GetMaterial()
 {
-	// umm. this don't work none
-	Assert(0);
-	return 0;
+	return m_pMaterial;
 }
 
 //-----------------------------------------------------------------------------
@@ -1739,10 +2236,7 @@ IMaterial* CGLMesh::GetMaterial()
 //-----------------------------------------------------------------------------
 CShaderShadowGL::CShaderShadowGL()
 {
-	m_IsTranslucent = false;
-	m_IsAlphaTested = false;
-	m_bIsDepthWriteEnabled = true;
-	m_bUsesVertexAndPixelShaders = false;
+	SetDefaultState();
 }
 
 CShaderShadowGL::~CShaderShadowGL()
@@ -1752,100 +2246,115 @@ CShaderShadowGL::~CShaderShadowGL()
 // Sets the default *shadow* state
 void CShaderShadowGL::SetDefaultState()
 {
-	m_IsTranslucent = false;
-	m_IsAlphaTested = false;
-	m_bIsDepthWriteEnabled = true;
-	m_bUsesVertexAndPixelShaders = false;
+	GL46_GetState().shadowPipeline = RenderPipelineKey();
 }
 
 // Methods related to depth buffering
 void CShaderShadowGL::DepthFunc( ShaderDepthFunc_t depthFunc )
 {
+	GL46_GetState().shadowPipeline.depthFunc = depthFunc;
 }
 
 void CShaderShadowGL::EnableDepthWrites( bool bEnable )
 {
-	m_bIsDepthWriteEnabled = bEnable;
+	GL46_GetState().shadowPipeline.depthWrite = bEnable;
 }
 
 void CShaderShadowGL::EnableDepthTest( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.depthTest = bEnable;
 }
 
 void CShaderShadowGL::EnablePolyOffset( PolygonOffsetMode_t nOffsetMode )
 {
+	GL46_GetState().shadowPipeline.polygonOffset = nOffsetMode;
 }
 
 // Suppresses/activates color writing 
 void CShaderShadowGL::EnableColorWrites( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.colorWrite = bEnable;
 }
 
 // Suppresses/activates alpha writing 
 void CShaderShadowGL::EnableAlphaWrites( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.alphaWrite = bEnable;
 }
 
 // Methods related to alpha blending
 void CShaderShadowGL::EnableBlending( bool bEnable )
 {
-	m_IsTranslucent = bEnable;
+	GL46_GetState().shadowPipeline.blend = bEnable;
 }
 
 void CShaderShadowGL::BlendFunc( ShaderBlendFactor_t srcFactor, ShaderBlendFactor_t dstFactor )
 {
+	GL46_GetState().shadowPipeline.srcBlend = srcFactor;
+	GL46_GetState().shadowPipeline.dstBlend = dstFactor;
 }
 
 // A simpler method of dealing with alpha modulation
 void CShaderShadowGL::EnableAlphaPipe( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.alphaPipe = bEnable;
 }
 
 void CShaderShadowGL::EnableConstantAlpha( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.constantAlpha = bEnable;
 }
 
 void CShaderShadowGL::EnableVertexAlpha( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.vertexAlpha = bEnable;
 }
 
 void CShaderShadowGL::EnableTextureAlpha( TextureStage_t stage, bool bEnable )
 {
+	if ( (unsigned)stage < 16 ) GL46_GetState().shadowPipeline.samplers[stage].textureAlpha = bEnable;
 }
 
 
 // Alpha testing
 void CShaderShadowGL::EnableAlphaTest( bool bEnable )
 {
-	m_IsAlphaTested = bEnable;
+	GL46_GetState().shadowPipeline.alphaTest = bEnable;
 }
 
 void CShaderShadowGL::AlphaFunc( ShaderAlphaFunc_t alphaFunc, float alphaRef /* [0-1] */ )
 {
+	GL46_GetState().shadowPipeline.alphaFunc = alphaFunc;
+	GL46_GetState().shadowPipeline.alphaRef = clamp( alphaRef, 0.0f, 1.0f );
 }
 
 
 // Wireframe/filled polygons
 void CShaderShadowGL::PolyMode( ShaderPolyModeFace_t face, ShaderPolyMode_t polyMode )
 {
+	if ( face != SHADER_POLYMODEFACE_BACK ) GL46_GetState().shadowPipeline.polygonMode[0] = polyMode;
+	if ( face != SHADER_POLYMODEFACE_FRONT ) GL46_GetState().shadowPipeline.polygonMode[1] = polyMode;
 }
 
 
 // Back face culling
 void CShaderShadowGL::EnableCulling( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.cull = bEnable;
 }
 
 
 // Alpha to coverage
 void CShaderShadowGL::EnableAlphaToCoverage( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.alphaToCoverage = bEnable;
 }
 
 
 // constant color + transparency
 void CShaderShadowGL::EnableConstantColor( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.constantColor = bEnable;
 }
 
 // Indicates the vertex format for use with a vertex shader
@@ -1857,72 +2366,99 @@ void CShaderShadowGL::VertexShaderVertexFormat( unsigned int nFlags,
 												   int* pTexCoordDimensions,
 												   int nUserDataSize )
 {
+	VertexFormat_t format = (nFlags & ~(VERTEX_BONE_INDEX | VERTEX_FORMAT_COMPRESSED)) |
+		VERTEX_POSITION | VERTEX_FORMAT_VERTEX_SHADER | VERTEX_USERDATA_SIZE( clamp(nUserDataSize, 0, 4) );
+	for ( int i = 0; i < nTexCoordCount && i < 8; ++i )
+		format |= VERTEX_TEXCOORD_SIZE( i, pTexCoordDimensions ? clamp(pTexCoordDimensions[i], 0, 4) : 2 );
+	GL46_GetState().shadowPipeline.vertexFormat = format;
 }
 
 // Indicates we're going to light the model
 void CShaderShadowGL::EnableLighting( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.lighting = bEnable;
 }
 
 void CShaderShadowGL::EnableSpecular( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.specular = bEnable;
 }
 
 // Activate/deactivate skinning
 void CShaderShadowGL::EnableVertexBlend( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.vertexBlend = bEnable;
 }
 
 // per texture unit stuff
 void CShaderShadowGL::OverbrightValue( TextureStage_t stage, float value )
 {
+	if ( (unsigned)stage < 16 ) GL46_GetState().shadowPipeline.samplers[stage].overbright = value;
 }
 
 void CShaderShadowGL::EnableTexture( Sampler_t stage, bool bEnable )
 {
+	if ( (unsigned)stage < 16 ) GL46_GetState().shadowPipeline.samplers[stage].enabled = bEnable;
 }
 
 void CShaderShadowGL::EnableCustomPixelPipe( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.customPixelPipe = bEnable;
 }
 
 void CShaderShadowGL::CustomTextureStages( int stageCount )
 {
+	GL46_GetState().shadowPipeline.customTextureStages = stageCount;
 }
 
 void CShaderShadowGL::CustomTextureOperation( TextureStage_t stage, ShaderTexChannel_t channel, 
 	ShaderTexOp_t op, ShaderTexArg_t arg1, ShaderTexArg_t arg2 )
 {
+	if ( (unsigned)stage >= 16 || (unsigned)channel >= 2 ) return;
+	GL46TextureStage &s = GL46_GetState().shadowPipeline.samplers[stage];
+	s.operation[channel] = op;
+	s.argument1[channel] = arg1;
+	s.argument2[channel] = arg2;
 }
 
 void CShaderShadowGL::EnableTexGen( TextureStage_t stage, bool bEnable )
 {
+	if ( (unsigned)stage < 16 ) GL46_GetState().shadowPipeline.samplers[stage].texGen = bEnable;
 }
 
 void CShaderShadowGL::TexGen( TextureStage_t stage, ShaderTexGenParam_t param )
 {
+	if ( (unsigned)stage < 16 ) GL46_GetState().shadowPipeline.samplers[stage].texGenParam = param;
 }
 
 // Sets the vertex and pixel shaders
 void CShaderShadowGL::SetVertexShader( const char *pShaderName, int vshIndex )
 {
-	m_bUsesVertexAndPixelShaders = ( pShaderName != NULL );
+	RenderPipelineKey &p = GL46_GetState().shadowPipeline;
+	V_strncpy( p.vertexShader, pShaderName ? pShaderName : "", sizeof(p.vertexShader) );
+	p.vertexShaderIndex = vshIndex;
 }
 
 void CShaderShadowGL::EnableBlendingSeparateAlpha( bool bEnable )
 {
+	GL46_GetState().shadowPipeline.separateAlphaBlend = bEnable;
 }
 void CShaderShadowGL::SetPixelShader( const char *pShaderName, int pshIndex )
 {
-	m_bUsesVertexAndPixelShaders = ( pShaderName != NULL );
+	RenderPipelineKey &p = GL46_GetState().shadowPipeline;
+	V_strncpy( p.pixelShader, pShaderName ? pShaderName : "", sizeof(p.pixelShader) );
+	p.pixelShaderIndex = pshIndex;
 }
 
 void CShaderShadowGL::BlendFuncSeparateAlpha( ShaderBlendFactor_t srcFactor, ShaderBlendFactor_t dstFactor )
 {
+	GL46_GetState().shadowPipeline.srcAlphaBlend = srcFactor;
+	GL46_GetState().shadowPipeline.dstAlphaBlend = dstFactor;
 }
 // indicates what per-vertex data we're providing
 void CShaderShadowGL::DrawFlags( unsigned int drawFlags )
 {
+	GL46_GetState().shadowPipeline.drawFlags = drawFlags;
 }
 
 
@@ -1937,7 +2473,7 @@ void CShaderShadowGL::DrawFlags( unsigned int drawFlags )
 // Constructor, destructor
 //-----------------------------------------------------------------------------
 
-CShaderAPIGL::CShaderAPIGL()  : m_Mesh( false )
+CShaderAPIGL::CShaderAPIGL()  : m_Mesh( true )
 {
 }
 
@@ -1954,23 +2490,25 @@ bool CShaderAPIGL::DoRenderTargetsNeedSeparateDepthBuffer() const
 // Can we download textures?
 bool CShaderAPIGL::CanDownloadTextures() const
 {
-	return false;
+ return true;
 }
 
 // Used to clear the transition table when we know it's become invalid.
 void CShaderAPIGL::ClearSnapshots()
 {
+	GL46_GetState().snapshots.RemoveAll();
+	GL46_GetState().currentSnapshot = (StateSnapshot_t)-1;
 }
 
 // Members of IMaterialSystemHardwareConfig
 bool CShaderAPIGL::HasDestAlphaBuffer() const
 {
-	return false;
+ return true;
 }
 
 bool CShaderAPIGL::HasStencilBuffer() const
 {
-	return false;
+ return true;
 }
 
 int CShaderAPIGL::MaxViewports() const
@@ -1985,22 +2523,17 @@ int CShaderAPIGL::GetShadowFilterMode() const
 
 int CShaderAPIGL::StencilBufferBits() const
 {
-	return 0;
+ return 8;
 }
 
 int	 CShaderAPIGL::GetFrameBufferColorDepth() const
 {
-	return 0;
+ return 32;
 }
 
 int  CShaderAPIGL::GetSamplerCount() const
 {
-	if ((ShaderUtil()->GetConfig().dxSupportLevel > 0) &&
-	    (ShaderUtil()->GetConfig().dxSupportLevel < 60))
-		return 1;
-	if (( ShaderUtil()->GetConfig().dxSupportLevel >= 60 ) && ( ShaderUtil()->GetConfig().dxSupportLevel < 80 ))
-		return 2;
-	return 4;
+ return 16;
 }
 
 bool CShaderAPIGL::HasSetDeviceGammaRamp() const
@@ -2010,7 +2543,7 @@ bool CShaderAPIGL::HasSetDeviceGammaRamp() const
 
 bool CShaderAPIGL::SupportsCompressedTextures() const
 {
-	return false;
+ return false; // Convert VTF to RGBA in the native texture upload path.
 }
 
 VertexCompressionType_t CShaderAPIGL::SupportsCompressedVertices() const
@@ -2087,7 +2620,7 @@ bool CShaderAPIGL::SupportsVertexShaders_2_0() const
 
 int  CShaderAPIGL::MaximumAnisotropicLevel() const
 {
-	return 0;
+ return 16;
 }
 
 void CShaderAPIGL::SetAnisotropicLevel( int nAnisotropyLevel )
@@ -2154,7 +2687,7 @@ bool CShaderAPIGL::SupportsMipmappedCubemaps() const
 
 int  CShaderAPIGL::GetTextureStageCount() const
 {
-	return 4;
+ return 16;
 }
 
 int	 CShaderAPIGL::NumVertexShaderConstants() const
@@ -2205,29 +2738,17 @@ bool CShaderAPIGL::SupportsHardwareLighting() const
 
 int	 CShaderAPIGL::MaxBlendMatrices() const
 {
-	if ((ShaderUtil()->GetConfig().dxSupportLevel > 0) &&
-	    (ShaderUtil()->GetConfig().dxSupportLevel < 70))
-	{
-		return 1;
-	}
-
-	return 0;
+ return 128;
 }
 
 int	 CShaderAPIGL::MaxBlendMatrixIndices() const
 {
-	if ((ShaderUtil()->GetConfig().dxSupportLevel > 0) &&
-	    (ShaderUtil()->GetConfig().dxSupportLevel < 70))
-	{
-		return 1;
-	}
-
-	return 0;
+ return 128;
 }
 
 int	 CShaderAPIGL::MaxVertexShaderBlendMatrices() const
 {
-	return 0;
+ return 128;
 }
 
 int	CShaderAPIGL::MaxUserClipPlanes() const
@@ -2268,94 +2789,132 @@ const char *CShaderAPIGL::GetHWSpecificShaderDLLName() const
 // Sets the default *dynamic* state
 void CShaderAPIGL::SetDefaultState()
 {
+	GL46_GetState().ResetDynamic();
 }
 
 
 // Returns the snapshot id for the shader state
 StateSnapshot_t	 CShaderAPIGL::TakeSnapshot( )
 {
-	StateSnapshot_t id = 0;
-	if (g_ShaderShadow.m_IsTranslucent)
-		id |= TRANSLUCENT;
-	if (g_ShaderShadow.m_IsAlphaTested)
-		id |= ALPHATESTED;
-	if (g_ShaderShadow.m_bUsesVertexAndPixelShaders)
-		id |= VERTEX_AND_PIXEL_SHADERS;
-	if (g_ShaderShadow.m_bIsDepthWriteEnabled)
-		id |= DEPTHWRITE;
-	return id;
+	GL46State &s = GL46_GetState();
+	if ( s.snapshots.Count() >= 32767 ) { Warning("GL46: snapshot limit reached\n"); return (StateSnapshot_t)-1; }
+	return (StateSnapshot_t)s.snapshots.AddToTail( s.shadowPipeline );
 }
 
 // Returns true if the state snapshot is transparent
 bool CShaderAPIGL::IsTranslucent( StateSnapshot_t id ) const
 {
-	return (id & TRANSLUCENT) != 0; 
+	const RenderPipelineKey *p = GL46_GetState().Snapshot(id);
+	return p && p->blend;
 }
 
 bool CShaderAPIGL::IsAlphaTested( StateSnapshot_t id ) const
 {
-	return (id & ALPHATESTED) != 0; 
+	const RenderPipelineKey *p = GL46_GetState().Snapshot(id);
+	return p && p->alphaTest;
 }
 
 bool CShaderAPIGL::IsDepthWriteEnabled( StateSnapshot_t id ) const
 {
-	return (id & DEPTHWRITE) != 0; 
+	const RenderPipelineKey *p = GL46_GetState().Snapshot(id);
+	return p && p->depthWrite;
 }
 
 bool CShaderAPIGL::UsesVertexAndPixelShaders( StateSnapshot_t id ) const
 {
-	return (id & VERTEX_AND_PIXEL_SHADERS) != 0; 
+	const RenderPipelineKey *p = GL46_GetState().Snapshot(id);
+	return p && p->vertexShader[0] && p->pixelShader[0];
 }
 
 // Gets the vertex format for a set of snapshot ids
 VertexFormat_t CShaderAPIGL::ComputeVertexFormat( int numSnapshots, StateSnapshot_t* pIds ) const
 {
-	return 0;
+	VertexFormat_t format = 0;
+	for ( int i = 0; pIds && i < numSnapshots; ++i )
+	{
+		const RenderPipelineKey *p = GL46_GetState().Snapshot(pIds[i]);
+		if ( !p ) continue;
+		format |= VertexFlags(p->vertexFormat);
+		const int weights = Max(NumBoneWeights(format), NumBoneWeights(p->vertexFormat));
+		const int userData = Max(UserDataSize(format), UserDataSize(p->vertexFormat));
+		format = (format & ~(VertexFormat_t)(VERTEX_BONE_WEIGHT_MASK | USER_DATA_SIZE_MASK)) |
+			VERTEX_BONEWEIGHT(weights) | VERTEX_USERDATA_SIZE(userData);
+		for ( int coord = 0; coord < 8; ++coord )
+		{
+			const int dimension = Max(TexCoordSize(coord, format), TexCoordSize(coord, p->vertexFormat));
+			format = (format & ~VERTEX_TEXCOORD_MASK(coord)) | VERTEX_TEXCOORD_SIZE(coord, dimension);
+		}
+	}
+	return format;
 }
 
 // Gets the vertex format for a set of snapshot ids
 VertexFormat_t CShaderAPIGL::ComputeVertexUsage( int numSnapshots, StateSnapshot_t* pIds ) const
 {
-	return 0;
+	return ComputeVertexFormat( numSnapshots, pIds );
 }
 
 // Uses a state snapshot
 void CShaderAPIGL::UseSnapshot( StateSnapshot_t snapshot )
 {
+	GL46State &s = GL46_GetState();
+	const RenderPipelineKey *p = s.Snapshot(snapshot);
+	if ( !p ) { Warning("GL46: invalid snapshot %d\n", (int)snapshot); return; }
+	s.pipeline = *p;
+	const GL46StencilOverride &stencil = s.stencilOverride;
+	if ( stencil.fields & GL46StencilOverride::ENABLE ) s.pipeline.stencil = stencil.enabled;
+	if ( stencil.fields & GL46StencilOverride::FAIL ) s.pipeline.stencilFail = stencil.fail;
+	if ( stencil.fields & GL46StencilOverride::DEPTH_FAIL ) s.pipeline.stencilDepthFail = stencil.depthFail;
+	if ( stencil.fields & GL46StencilOverride::PASS ) s.pipeline.stencilPass = stencil.pass;
+	if ( stencil.fields & GL46StencilOverride::FUNCTION ) s.pipeline.stencilFunc = stencil.function;
+	if ( stencil.fields & GL46StencilOverride::REFERENCE ) s.pipeline.stencilReference = stencil.reference;
+	if ( stencil.fields & GL46StencilOverride::TEST_MASK ) s.pipeline.stencilMask = stencil.testMask;
+	if ( stencil.fields & GL46StencilOverride::WRITE_MASK ) s.pipeline.stencilWriteMask = stencil.writeMask;
+	s.currentSnapshot = snapshot;
 }
 
 // Sets the color to modulate by
 void CShaderAPIGL::Color3f( float r, float g, float b )
 {
+	float *c = GL46_GetState().color;
+	c[0]=r; c[1]=g; c[2]=b;
 }
 
 void CShaderAPIGL::Color3fv( float const* pColor )
 {
+	if ( pColor ) Color3f(pColor[0],pColor[1],pColor[2]);
 }
 
 void CShaderAPIGL::Color4f( float r, float g, float b, float a )
 {
+	Color3f(r,g,b);
+	GL46_GetState().color[3]=a;
 }
 
 void CShaderAPIGL::Color4fv( float const* pColor )
 {
+	if ( pColor ) Color4f(pColor[0],pColor[1],pColor[2],pColor[3]);
 }
 
 // Faster versions of color
 void CShaderAPIGL::Color3ub( unsigned char r, unsigned char g, unsigned char b )
 {
+	Color3f(r/255.0f,g/255.0f,b/255.0f);
 }
 
 void CShaderAPIGL::Color3ubv( unsigned char const* rgb )
 {
+	if ( rgb ) Color3ub(rgb[0],rgb[1],rgb[2]);
 }
 
 void CShaderAPIGL::Color4ub( unsigned char r, unsigned char g, unsigned char b, unsigned char a )
 {
+	Color4f(r/255.0f,g/255.0f,b/255.0f,a/255.0f);
 }
 
 void CShaderAPIGL::Color4ubv( unsigned char const* rgba )
 {
+	if ( rgba ) Color4ub(rgba[0],rgba[1],rgba[2],rgba[3]);
 }
 
 // The shade mode
@@ -2366,28 +2925,37 @@ void CShaderAPIGL::ShadeMode( ShaderShadeMode_t mode )
 // Binds a particular material to render with
 void CShaderAPIGL::Bind( IMaterial* pMaterial )
 {
+	GL46_GetState().boundMaterial = pMaterial;
 }
 
 // Cull mode
 void CShaderAPIGL::CullMode( MaterialCullMode_t cullMode )
 {
+	GL46_GetState().cullMode = cullMode;
 }
 
 void CShaderAPIGL::ForceDepthFuncEquals( bool bEnable )
 {
+	GL46_GetState().forceDepthEquals = bEnable;
 }
 
 // Forces Z buffering on or off
 void CShaderAPIGL::OverrideDepthEnable( bool bEnable, bool bDepthEnable )
 {
+	GL46_GetState().overrideDepth = bEnable;
+	GL46_GetState().overriddenDepthWrite = bDepthEnable;
 }
 
 void CShaderAPIGL::OverrideAlphaWriteEnable( bool bOverrideEnable, bool bAlphaWriteEnable )
 {
+	GL46_GetState().overrideAlphaWrite = bOverrideEnable;
+	GL46_GetState().overriddenAlphaWrite = bAlphaWriteEnable;
 }
 
 void CShaderAPIGL::OverrideColorWriteEnable( bool bOverrideEnable, bool bColorWriteEnable )
 {
+	GL46_GetState().overrideColorWrite = bOverrideEnable;
+	GL46_GetState().overriddenColorWrite = bColorWriteEnable;
 }
 
 //legacy fast clipping linkage
@@ -2402,6 +2970,17 @@ void CShaderAPIGL::SetHeightClipMode( enum MaterialHeightClipMode_t heightClipMo
 // Sets the lights
 void CShaderAPIGL::SetLight( int lightNum, const LightDesc_t& desc )
 {
+	if ( lightNum < 0 || lightNum >= 4 )
+	{
+		Warning( "[shaderapigl] invalid local light slot %d\n", lightNum );
+		return;
+	}
+	GL46State &state = GL46_GetState();
+	state.lights[lightNum] = desc;
+	if ( desc.m_Type != MATERIAL_LIGHT_DISABLE ) state.lights[lightNum].RecalculateDerivedValues();
+	state.lightCount = 0;
+	for ( int i = 0; i < 4; ++i )
+		if ( state.lights[i].m_Type != MATERIAL_LIGHT_DISABLE ) state.lightCount = i + 1;
 }
 
 // Sets lighting origin for the current model
@@ -2411,22 +2990,25 @@ void CShaderAPIGL::SetLightingOrigin( Vector vLightingOrigin )
 
 void CShaderAPIGL::SetAmbientLight( float r, float g, float b )
 {
+	for ( int face = 0; face < 6; ++face ) GL46_GetState().ambientCube[face].Init( r, g, b, 0.0f );
 }
 
 void CShaderAPIGL::SetAmbientLightCube( Vector4D cube[6] )
 {
+	if ( cube ) memcpy( GL46_GetState().ambientCube, cube, sizeof(GL46_GetState().ambientCube) );
 }
 
-// Get lights
 int CShaderAPIGL::GetMaxLights( void ) const
 {
-	return 0;
+	return 4;
 }
 
 const LightDesc_t& CShaderAPIGL::GetLight( int lightNum ) const
 {
-	static LightDesc_t blah;
-	return blah;
+	if ( lightNum >= 0 && lightNum < 4 ) return GL46_GetState().lights[lightNum];
+	Warning( "[shaderapigl] invalid queried local light slot %d\n", lightNum );
+	static LightDesc_t disabled;
+	return disabled;
 }
 
 // Render state for the ambient light cube (vertex shaders)
@@ -2441,26 +3023,32 @@ void CShaderAPIGL::SetSkinningMatrices()
 // Lightmap texture binding
 void CShaderAPIGL::BindLightmap( TextureStage_t stage )
 {
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_LIGHTMAP );
 }
 
 void CShaderAPIGL::BindBumpLightmap( TextureStage_t stage )
 {
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_LIGHTMAP_BUMPED );
 }
 
 void CShaderAPIGL::BindFullbrightLightmap( TextureStage_t stage )
 {
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_LIGHTMAP_FULLBRIGHT );
 }
 
 void CShaderAPIGL::BindWhite( TextureStage_t stage )
 {
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_WHITE );
 }
 
 void CShaderAPIGL::BindBlack( TextureStage_t stage )
 {
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_BLACK );
 }
 
 void CShaderAPIGL::BindGrey( TextureStage_t stage )
 {
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_GREY );
 }
 
 // Gets the lightmap dimensions
@@ -2472,18 +3060,22 @@ void CShaderAPIGL::GetLightmapDimensions( int *w, int *h )
 // Special system flat normal map binding.
 void CShaderAPIGL::BindFlatNormalMap( TextureStage_t stage )
 {
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_NORMALMAP_FLAT );
 }
 
 void CShaderAPIGL::BindNormalizationCubeMap( TextureStage_t stage )
 {
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_NORMALIZATION_CUBEMAP );
 }
 
 void CShaderAPIGL::BindSignedNormalizationCubeMap( TextureStage_t stage )
 {
+	BindStandardTexture( (Sampler_t)stage, TEXTURE_NORMALIZATION_CUBEMAP_SIGNED );
 }
 
 void CShaderAPIGL::BindFBTexture( TextureStage_t stage, int textureIndex )
 {
+	BindStandardTexture( (Sampler_t)stage, textureIndex == 1 ? TEXTURE_FRAME_BUFFER_FULL_TEXTURE_1 : TEXTURE_FRAME_BUFFER_FULL_TEXTURE_0 );
 }
 
 // Flushes any primitives that are buffered
@@ -2496,96 +3088,192 @@ void CShaderAPIGL::FlushBufferedPrimitives()
 // call DestroyStaticMesh on the mesh returned by this call.
 IMesh* CShaderAPIGL::GetDynamicMesh( IMaterial* pMaterial, int nHWSkinBoneCount, bool buffered, IMesh* pVertexOverride, IMesh* pIndexOverride )
 {
+	m_Mesh.Configure( pMaterial ? pMaterial->GetVertexFormat() : VERTEX_POSITION, pMaterial, pVertexOverride, pIndexOverride );
 	return &m_Mesh;
 }
 
 IMesh* CShaderAPIGL::GetDynamicMeshEx( IMaterial* pMaterial, VertexFormat_t fmt, int nHWSkinBoneCount, bool buffered, IMesh* pVertexOverride, IMesh* pIndexOverride )
 {
+	m_Mesh.Configure( fmt ? fmt : (pMaterial ? pMaterial->GetVertexFormat() : VERTEX_POSITION), pMaterial, pVertexOverride, pIndexOverride );
 	return &m_Mesh;
 }
 
 IMesh* CShaderAPIGL::GetFlexMesh()
 {
-	return &m_Mesh;
+	// Flex deltas use a separate allocation so locking them cannot overwrite the draw mesh.
+	static CGLMesh flexMesh( true );
+	flexMesh.SetFormat( VERTEX_POSITION | VERTEX_WRINKLE | VERTEX_NORMAL );
+	return &flexMesh;
 }
 
 // Begins a rendering pass that uses a state snapshot
 void CShaderAPIGL::BeginPass( StateSnapshot_t snapshot  )
 {
+	UseSnapshot( snapshot );
+	GL46_GetState().passActive = GL46_GetState().Snapshot(snapshot) != NULL;
+	GL46_GetState().UpdateMVP();
 }
 
 // Renders a single pass of a material
 void CShaderAPIGL::RenderPass( int nPass, int nPassCount )
 {
+	GL46_GetState().pass = nPass;
+	GL46_GetState().passCount = nPassCount;
+	GL46_GetState().UpdateMVP();
 }
 
 // stuff related to matrix stacks
 void CShaderAPIGL::MatrixMode( MaterialMatrixMode_t matrixMode )
 {
+	if ( (unsigned)matrixMode < NUM_MATRIX_MODES ) GL46_GetState().matrixMode = matrixMode;
 }
 
 void CShaderAPIGL::PushMatrix()
 {
+	GL46State &s = GL46_GetState();
+	const VMatrix top = s.CurrentMatrix();
+	s.matrices[s.matrixMode].AddToTail(top);
 }
 
 void CShaderAPIGL::PopMatrix()
 {
+	GL46State &s = GL46_GetState();
+	if ( s.matrices[s.matrixMode].Count() > 1 ) s.matrices[s.matrixMode].RemoveMultipleFromTail(1);
+	s.UpdateMVP();
 }
 
 void CShaderAPIGL::LoadMatrix( float *m )
 {
+	if ( !m ) return;
+	VMatrix input;
+	memcpy( input.Base(), m, sizeof(float)*16 );
+	MatrixTranspose( input, GL46_GetState().CurrentMatrix() );
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::MultMatrix( float *m )
 {
+	if ( !m ) return;
+	VMatrix input, transposed, result;
+	memcpy(input.Base(), m, sizeof(float)*16);
+	MatrixTranspose(input, transposed);
+	MatrixMultiply(transposed, GL46_GetState().CurrentMatrix(), result);
+	GL46_GetState().CurrentMatrix() = result;
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::MultMatrixLocal( float *m )
 {
+	if ( !m ) return;
+	VMatrix input, transposed, result;
+	memcpy(input.Base(), m, sizeof(float)*16);
+	MatrixTranspose(input, transposed);
+	MatrixMultiply(GL46_GetState().CurrentMatrix(), transposed, result);
+	GL46_GetState().CurrentMatrix() = result;
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::GetMatrix( MaterialMatrixMode_t matrixMode, float *dst )
 {
+	if ( !dst || (unsigned)matrixMode >= NUM_MATRIX_MODES ) return;
+	VMatrix output;
+	MatrixTranspose( GL46_GetState().matrices[matrixMode].Tail(), output );
+	memcpy( dst, output.Base(), sizeof(float)*16 );
 }
 
 void CShaderAPIGL::LoadIdentity( void )
 {
+	GL46_GetState().CurrentMatrix().Identity();
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::LoadCameraToWorld( void )
 {
+	VMatrix inverse;
+	if ( !MatrixInverseGeneral(GL46_GetState().matrices[MATERIAL_VIEW].Tail(), inverse) ) inverse.Identity();
+	inverse[0][3] = inverse[1][3] = inverse[2][3] = 0.0f;
+	GL46_GetState().CurrentMatrix() = inverse;
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::Ortho( double left, double top, double right, double bottom, double zNear, double zFar )
 {
+	if ( left == right || top == bottom || zNear == zFar ) return;
+	VMatrix transform, result;
+	MatrixBuildOrtho( transform, left, top, right, bottom, zNear, zFar );
+	MatrixMultiply(GL46_GetState().CurrentMatrix(), transform, result);
+	GL46_GetState().CurrentMatrix() = result;
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::PerspectiveX( double fovx, double aspect, double zNear, double zFar )
 {
+	if ( aspect <= 0 || zNear <= 0 || zNear == zFar ) return;
+	VMatrix transform, result;
+	MatrixBuildPerspectiveX(transform, fovx, aspect, zNear, zFar);
+	MatrixMultiply(GL46_GetState().CurrentMatrix(), transform, result);
+	GL46_GetState().CurrentMatrix() = result;
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::PerspectiveOffCenterX( double fovx, double aspect, double zNear, double zFar, double bottom, double top, double left, double right )
 {
+	if ( aspect <= 0 || zNear <= 0 || zNear == zFar || left == right || top == bottom ) return;
+	const double width = 2.0 * zNear * tan(fovx * M_PI / 360.0);
+	const double height = width / aspect;
+	const double l = width * (left - 0.5), r = width * (right - 0.5);
+	const double b = height * (bottom - 0.5), t = height * (top - 0.5);
+	VMatrix transform, result;
+	transform.Init(2*zNear/(r-l),0,(l+r)/(r-l),0,
+		0,2*zNear/(t-b),(t+b)/(t-b),0,
+		0,0,zFar/(zNear-zFar),zNear*zFar/(zNear-zFar),
+		0,0,-1,0);
+	MatrixMultiply(GL46_GetState().CurrentMatrix(), transform, result);
+	GL46_GetState().CurrentMatrix() = result;
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::PickMatrix( int x, int y, int width, int height )
 {
+	if ( width <= 0 || height <= 0 ) return;
+	const ShaderViewport_t &v = GL46_GetState().viewport;
+	Translate( (v.m_nWidth - 2.0f * (x-v.m_nTopLeftX)) / width,
+		(v.m_nHeight - 2.0f * (y-v.m_nTopLeftY)) / height, 0.0f );
+	Scale( (float)v.m_nWidth/width, (float)v.m_nHeight/height, 1.0f );
 }
 
 void CShaderAPIGL::Rotate( float angle, float x, float y, float z )
 {
+	Vector axis(x,y,z);
+	if ( axis.NormalizeInPlace() == 0.0f ) return;
+	VMatrix transform, result;
+	MatrixBuildRotationAboutAxis(transform, axis, angle);
+	MatrixMultiply(GL46_GetState().CurrentMatrix(), transform, result);
+	GL46_GetState().CurrentMatrix() = result;
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::Translate( float x, float y, float z )
 {
+	VMatrix transform, result;
+	MatrixBuildTranslation(transform, x, y, z);
+	MatrixMultiply(GL46_GetState().CurrentMatrix(), transform, result);
+	GL46_GetState().CurrentMatrix() = result;
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::Scale( float x, float y, float z )
 {
+	VMatrix transform, result;
+	MatrixBuildScale(transform, x, y, z);
+	MatrixMultiply(GL46_GetState().CurrentMatrix(), transform, result);
+	GL46_GetState().CurrentMatrix() = result;
+	GL46_GetState().UpdateMVP();
 }
 
 void CShaderAPIGL::ScaleXY( float x, float y )
 {
+	Scale(x, y, 1.0f);
 }
 
 // Fog methods...
@@ -2655,27 +3343,36 @@ void CShaderAPIGL::FogColor3ubv( unsigned char const* rgb )
 
 void CShaderAPIGL::SetViewports( int nCount, const ShaderViewport_t* pViewports )
 {
-	if ( nCount <= 0 || !pViewports )
-		return;
-
-	glViewport( pViewports[0].m_nTopLeftX, pViewports[0].m_nTopLeftY,
-		pViewports[0].m_nWidth, pViewports[0].m_nHeight );
-	glScissor( pViewports[0].m_nTopLeftX, pViewports[0].m_nTopLeftY,
-		pViewports[0].m_nWidth, pViewports[0].m_nHeight );
+	if ( nCount <= 0 || !pViewports ) return;
+	GL46State &s = GL46_GetState();
+	s.viewport = pViewports[0];
+	s.viewportValid = true;
+	int width, height;
+	GetBackBufferDimensions(width, height);
+	const int y = height - s.viewport.m_nTopLeftY - s.viewport.m_nHeight;
+	if ( s_hGLRC )
+	{
+		glViewport(s.viewport.m_nTopLeftX, y, s.viewport.m_nWidth, s.viewport.m_nHeight);
+		glScissor(s.viewport.m_nTopLeftX, y, s.viewport.m_nWidth, s.viewport.m_nHeight);
+		glDepthRange(s.viewport.m_flMinZ, s.viewport.m_flMaxZ);
+	}
 }
 
 int CShaderAPIGL::GetViewports( ShaderViewport_t* pViewports, int nMax ) const
 {
-	return 1;
+	if ( pViewports && nMax > 0 ) pViewports[0] = GL46_GetState().viewport;
+	return GL46_GetState().viewportValid ? 1 : 0;
 }
 
 // Sets the vertex and pixel shaders
 void CShaderAPIGL::SetVertexShaderIndex( int vshIndex )
 {
+	GL46_GetState().pipeline.vertexShaderIndex = vshIndex;
 }
 
 void CShaderAPIGL::SetPixelShaderIndex( int pshIndex )
 {
+	GL46_GetState().pipeline.pixelShaderIndex = pshIndex;
 }
 
 // Sets the constant registers for vertex and pixel shaders
@@ -2709,12 +3406,12 @@ void CShaderAPIGL::InvalidateDelayedShaderConstants( void )
 
 float CShaderAPIGL::GammaToLinear_HardwareSpecific( float fGamma ) const
 {
-	return 0.0f;
+ return powf(fGamma,2.2f);
 }
 
 float CShaderAPIGL::LinearToGamma_HardwareSpecific( float fLinear ) const
 {
-	return 0.0f;
+ return powf(MAX(0.f,fLinear),1.f/2.2f);
 }
 
 void CShaderAPIGL::SetLinearToGammaConversionTextures( ShaderAPITextureHandle_t hSRGBWriteEnabledTexture, ShaderAPITextureHandle_t hIdentityTexture )
@@ -2736,15 +3433,17 @@ ImageFormat CShaderAPIGL::GetNearestRenderTargetFormat( ImageFormat fmt ) const
 // Sets the texture state
 void CShaderAPIGL::BindTexture( Sampler_t stage, ShaderAPITextureHandle_t textureHandle )
 {
+	GL46_BindTexture( (int)stage, textureHandle );
 }
 
 void CShaderAPIGL::ClearColor3ub( unsigned char r, unsigned char g, unsigned char b )
 {
+ GL46_SetClearColor(r,g,b,255);
 }
 
 void CShaderAPIGL::ClearColor4ub( unsigned char r, unsigned char g, unsigned char b, unsigned char a )
 {
-	glClearColor( r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f );
+ GL46_SetClearColor(r,g,b,a);
 }
 
 // Indicates we're going to be modifying this texture
@@ -2752,45 +3451,53 @@ void CShaderAPIGL::ClearColor4ub( unsigned char r, unsigned char g, unsigned cha
 // all use the texture specified by this function.
 void CShaderAPIGL::ModifyTexture( ShaderAPITextureHandle_t textureHandle )
 {
+	GL46_ModifyTexture( textureHandle );
 }
 
 // Texture management methods
 void CShaderAPIGL::TexImage2D( int level, int cubeFace, ImageFormat dstFormat, int zOffset, int width, int height, 
 						 ImageFormat srcFormat, bool bSrcIsTiled, void *imageData )
 {
+	if ( !bSrcIsTiled ) GL46_TexImage( level, cubeFace, 0, 0, zOffset, width, height, srcFormat, 0, imageData );
 }
 
 void CShaderAPIGL::TexSubImage2D( int level, int cubeFace, int xOffset, int yOffset, int zOffset, int width, int height,
 						 ImageFormat srcFormat, int srcStride, bool bSrcIsTiled, void *imageData )
 {
+	if ( !bSrcIsTiled ) GL46_TexImage( level, cubeFace, xOffset, yOffset, zOffset, width, height, srcFormat, srcStride, imageData );
 }
 
 void CShaderAPIGL::TexImageFromVTF( IVTFTexture *pVTF, int iVTFFrame )
 {
+	GL46_TexImageFromVTF( pVTF, iVTFFrame );
 }
 
 bool CShaderAPIGL::TexLock( int level, int cubeFaceID, int xOffset, int yOffset, 
 								int width, int height, CPixelWriter& writer )
 {
-	return false;
+	return GL46_TexLock( level, cubeFaceID, xOffset, yOffset, width, height, writer );
 }
 
 void CShaderAPIGL::TexUnlock( )
 {
+	GL46_TexUnlock();
 }
 
 
 // These are bound to the texture, not the texture environment
 void CShaderAPIGL::TexMinFilter( ShaderTexFilterMode_t texFilterMode )
 {
+	GL46_SetFilter( texFilterMode, true );
 }
 
 void CShaderAPIGL::TexMagFilter( ShaderTexFilterMode_t texFilterMode )
 {
+	GL46_SetFilter( texFilterMode, false );
 }
 
 void CShaderAPIGL::TexWrap( ShaderTexCoordComponent_t coord, ShaderTexWrapMode_t wrapMode )
 {
+	GL46_SetWrap( coord, wrapMode );
 }
 
 void CShaderAPIGL::TexSetPriority( int priority )
@@ -2808,7 +3515,7 @@ ShaderAPITextureHandle_t CShaderAPIGL::CreateTexture(
 	const char *pDebugName,
 	const char *pTextureGroupName )
 {
-	return 0;
+	return GL46_CreateTexture( width, height, depth, dstImageFormat, numMipLevels, flags, pDebugName );
 }
 
 // Create a multi-frame texture (equivalent to calling "CreateTexture" multiple times, but more efficient)
@@ -2825,48 +3532,46 @@ void CShaderAPIGL::CreateTextures(
 							const char *pDebugName,
 							const char *pTextureGroupName )
 {
-	for ( int k = 0; k < count; ++ k )
-		pHandles[ k ] = 0;
+	if ( !pHandles ) return;
+	for ( int k = 0; k < count; ++k )
+		pHandles[k] = GL46_CreateTexture( width, height, depth, dstImageFormat, numMipLevels, flags, pDebugName );
 }
 
 
 ShaderAPITextureHandle_t CShaderAPIGL::CreateDepthTexture( ImageFormat renderFormat, int width, int height, const char *pDebugName, bool bTexture )
 {
-	return 0;
+	return GL46_CreateTexture( width, height, 1, renderFormat, 1, TEXTURE_CREATE_DEPTHBUFFER | TEXTURE_CREATE_RENDERTARGET, pDebugName );
 }
 
 void CShaderAPIGL::DeleteTexture( ShaderAPITextureHandle_t textureHandle )
 {
+	GL46_DeleteTexture( textureHandle );
 }
 
 bool CShaderAPIGL::IsTexture( ShaderAPITextureHandle_t textureHandle )
 {
-	return true;
+	return GL46_IsTexture( textureHandle );
 }
 
 bool CShaderAPIGL::IsTextureResident( ShaderAPITextureHandle_t textureHandle )
 {
-	return false;
+	return GL46_IsTexture( textureHandle );
 }
 
 // stuff that isn't to be used from within a shader
 void CShaderAPIGL::ClearBuffers( bool bClearColor, bool bClearDepth, bool bClearStencil, int renderTargetWidth, int renderTargetHeight )
 {
-	GLbitfield nMask = 0;
-	if ( bClearColor )		nMask |= GL_COLOR_BUFFER_BIT;
-	if ( bClearDepth )		nMask |= GL_DEPTH_BUFFER_BIT;
-	if ( bClearStencil )	nMask |= GL_STENCIL_BUFFER_BIT;
-
-	if ( nMask )
-		glClear( nMask );
+ GL46_Clear(bClearColor,bClearDepth,bClearStencil);
 }
 
 void CShaderAPIGL::ClearBuffersObeyStencil( bool bClearColor, bool bClearDepth )
 {
+ GL46_Clear(bClearColor,bClearDepth,false);
 }
 
 void CShaderAPIGL::ClearBuffersObeyStencilEx( bool bClearColor, bool bClearAlpha, bool bClearDepth )
 {
+ GL46_Clear(bClearColor,bClearDepth,false);
 }
 
 void CShaderAPIGL::PerformFullScreenStencilOperation( void )
@@ -2875,27 +3580,47 @@ void CShaderAPIGL::PerformFullScreenStencilOperation( void )
 
 void CShaderAPIGL::SetScissorRect( const int nLeft, const int nTop, const int nRight, const int nBottom, const bool bEnableScissor )
 {
+	GL46State &state = GL46_GetState();
+	state.scissorEnabled = bEnableScissor;
+	state.scissorRect[0] = nLeft;
+	state.scissorRect[1] = nTop;
+	state.scissorRect[2] = nRight;
+	state.scissorRect[3] = nBottom;
+	if ( GL46_GetDevice() )
+	{
+		int width, height;
+		GL46_GetRenderTargetSize( width, height );
+		glScissor( nLeft, height - nBottom, MAX(0, nRight - nLeft), MAX(0, nBottom - nTop) );
+	}
 }
 
 void CShaderAPIGL::ReadPixels( int x, int y, int width, int height, unsigned char *data, ImageFormat dstFormat )
 {
+	Rect_t rect; rect.x = x; rect.y = y; rect.width = width; rect.height = height;
+	GL46_ReadPixels( &rect, NULL, data, dstFormat, 0 );
 }
 
 void CShaderAPIGL::ReadPixels( Rect_t *pSrcRect, Rect_t *pDstRect, unsigned char *data, ImageFormat dstFormat, int nDstStride )
 {
+	GL46_ReadPixels( pSrcRect, pDstRect, data, dstFormat, nDstStride );
 }
 
 void CShaderAPIGL::FlushHardware()
 {
+ if(glFlush)glFlush();
 }
 
 void CShaderAPIGL::ResetRenderState( bool bFullReset )
 {
+	GL46_GetState().ResetDynamic();
+	if ( bFullReset ) GL46_GetState().shadowPipeline = RenderPipelineKey();
 }
 
 // Set the number of bone weights
 void CShaderAPIGL::SetNumBoneWeights( int numBones )
 {
+	GL46_GetState().numBoneWeights = clamp(numBones, 0, 4);
+	if ( numBones == 0 ) GL46_GetState().numBones = 0;
 }
 
 void CShaderAPIGL::EnableHWMorphing( bool bEnable )
@@ -2941,10 +3666,12 @@ CMeshBuilder* CShaderAPIGL::GetVertexModifyBuilder()
 // Use this to begin and end the frame
 void CShaderAPIGL::BeginFrame()
 {
+ if(s_hGLRC && !wglMakeCurrent(s_hGLDC,s_hGLRC))Error("[shaderapigl] Could not acquire GL context\n");
 }
 
 void CShaderAPIGL::EndFrame()
 {
+ if(glFlush)glFlush();
 }
 
 // returns the current time in seconds....
@@ -2956,10 +3683,15 @@ double CShaderAPIGL::CurrentTime() const
 // Get the current camera position in world space.
 void CShaderAPIGL::GetWorldSpaceCameraPosition( float * pPos ) const
 {
+	if ( !pPos ) return;
+	VMatrix inverse;
+	if ( !MatrixInverseGeneral(GL46_GetState().matrices[MATERIAL_VIEW].Tail(), inverse) ) inverse.Identity();
+	pPos[0] = inverse[0][3]; pPos[1] = inverse[1][3]; pPos[2] = inverse[2][3];
 }
 
 void CShaderAPIGL::ForceHardwareSync( void )
 {
+ if(GL46_GetDevice())GL46_GetDevice()->WaitIdle();
 }
 
 void CShaderAPIGL::SetClipPlane( int index, const float *pPlane )
@@ -2980,7 +3712,7 @@ void CShaderAPIGL::EnableFastClip( bool bEnable )
 
 int CShaderAPIGL::GetCurrentNumBones( void ) const
 {
-	return 0;
+	return GL46_GetState().numBoneWeights;
 }
 
 bool CShaderAPIGL::IsHWMorphingEnabled( void ) const
@@ -2995,9 +3727,16 @@ int CShaderAPIGL::GetCurrentLightCombo( void ) const
 
 void CShaderAPIGL::GetDX9LightState( LightState_t *state ) const
 {
+	if ( !state ) return;
+	const GL46State &lighting = GL46_GetState();
 	state->m_nNumLights = 0;
+	for ( int light = 0; light < 4; ++light )
+		if ( lighting.lights[light].m_Type != MATERIAL_LIGHT_DISABLE ) ++state->m_nNumLights;
 	state->m_bAmbientLight = false;
-	state->m_bStaticLightVertex = false;
+	for ( int face = 0; face < 6; ++face )
+		if ( lighting.ambientCube[face].x != 0 || lighting.ambientCube[face].y != 0 || lighting.ambientCube[face].z != 0 )
+			state->m_bAmbientLight = true;
+	state->m_bStaticLightVertex = lighting.staticLightVertex;
 	state->m_bStaticLightTexel = false;
 }
 
@@ -3012,7 +3751,7 @@ void CShaderAPIGL::RecordString( const char *pStr )
 
 bool CShaderAPIGL::ReadPixelsFromFrontBuffer() const
 {
-	return true;
+	return false;
 }
 
 bool CShaderAPIGL::PreferDynamicTextures() const

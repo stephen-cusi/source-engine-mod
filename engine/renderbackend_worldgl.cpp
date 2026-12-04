@@ -1193,7 +1193,11 @@ static void RB_WorldGL_Composite( void )
 //-----------------------------------------------------------------------------
 bool RB_WorldGL_Enabled( void )
 {
+#if defined( RENDERBACKEND_OPENGL46 )
+	return false;
+#else
 	return mat_renderbackend_gl.GetInt() != 0;
+#endif
 }
 
 void RB_WorldGL_RenderOnce( void )

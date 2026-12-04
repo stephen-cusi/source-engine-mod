@@ -81,6 +81,8 @@ struct GLTexture_t
 {
 	GLuint				m_nTexture;
 	GLuint				m_nFBO;			// only for render targets
+	GLenum				m_nTarget;
+	uint32				m_nDepth;
 	uint32				m_nWidth;
 	uint32				m_nHeight;
 	uint32				m_nMipLevels;
@@ -90,6 +92,16 @@ struct GLTexture_t
 	bool				m_bCube;
 	bool				m_bRenderTarget;
 };
+
+// The pass API selects no face or slice. Use face/slice zero for layered
+// textures so combinations with ordinary 2D depth targets remain complete.
+static void AttachFramebufferTexture( GLuint fbo, GLenum attachment, const GLTexture_t &texture )
+{
+	if ( texture.m_nTarget == GL_TEXTURE_CUBE_MAP || texture.m_nTarget == GL_TEXTURE_3D )
+		glNamedFramebufferTextureLayer( fbo, attachment, texture.m_nTexture, 0, 0 );
+	else
+		glNamedFramebufferTexture( fbo, attachment, texture.m_nTexture, 0 );
+}
 
 struct GLShader_t
 {
@@ -125,6 +137,7 @@ struct GLStateCache_t
 	bool				m_bMultisample;
 	bool				m_bAlphaToCoverage;
 	bool				m_bColorMask;
+	bool				m_bAlphaMask;
 
 	RenderCompareFunc_t	m_DepthFunc;
 	RenderCullMode_t	m_CullMode;
@@ -368,6 +381,11 @@ public:
 
 	virtual void			SetShaderTranslator( IRenderShaderTranslator *pTranslator )	{ m_pTranslator = pTranslator; }
 	virtual IRenderShaderTranslator *GetShaderTranslator() const						{ return m_pTranslator; }
+	GLuint GetNativeTexture( RenderHandle_t handle )
+	{
+		const GLTexture_t *texture = m_Textures.Get( handle );
+		return texture ? texture->m_nTexture : 0;
+	}
 
 private:
 	// Creation helpers
@@ -736,14 +754,18 @@ RenderHandle_t CGLOpenGLDevice::CreateTextureInternal( const RenderTextureDesc_t
 	if ( desc.m_nWidth == 0 || desc.m_nHeight == 0 || format.m_nInternalFormat == 0 )
 		return RenderHandle_Invalid();
 
-	GLenum target = desc.m_bCubeMap ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+	GLenum target = desc.m_bCubeMap ? GL_TEXTURE_CUBE_MAP : ( desc.m_nDepth > 1 ? GL_TEXTURE_3D : GL_TEXTURE_2D );
 	glCreateTextures( target, 1, &texture.m_nTexture );
 	if ( !texture.m_nTexture )
 		return RenderHandle_Invalid();
 
 	const GLsizei nLevels = (GLsizei)( desc.m_nMipLevels ? desc.m_nMipLevels : 1 );
-	glTextureStorage2D( texture.m_nTexture, nLevels, format.m_nInternalFormat,
-		(GLsizei)desc.m_nWidth, (GLsizei)desc.m_nHeight );
+	if ( target == GL_TEXTURE_3D )
+		glTextureStorage3D( texture.m_nTexture, nLevels, format.m_nInternalFormat,
+			(GLsizei)desc.m_nWidth, (GLsizei)desc.m_nHeight, (GLsizei)desc.m_nDepth );
+	else
+		glTextureStorage2D( texture.m_nTexture, nLevels, format.m_nInternalFormat,
+			(GLsizei)desc.m_nWidth, (GLsizei)desc.m_nHeight );
 
 	GLint nMinFilter = ( nLevels > 1 ) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR;
 	glTextureParameteri( texture.m_nTexture, GL_TEXTURE_MIN_FILTER, nMinFilter );
@@ -756,9 +778,50 @@ RenderHandle_t CGLOpenGLDevice::CreateTextureInternal( const RenderTextureDesc_t
 
 	if ( desc.m_pInitialData && !format.m_bDepth )
 	{
-		glTextureSubImage2D( texture.m_nTexture, 0, 0, 0,
-			(GLsizei)desc.m_nWidth, (GLsizei)desc.m_nHeight,
-			format.m_nFormat, format.m_nType, desc.m_pInitialData );
+		const bool compressed = desc.m_Format == RENDER_FORMAT_BC1 || desc.m_Format == RENDER_FORMAT_BC2 ||
+			desc.m_Format == RENDER_FORMAT_BC3 || desc.m_Format == RENDER_FORMAT_BC6H || desc.m_Format == RENDER_FORMAT_BC7;
+		const GLsizei depth = target == GL_TEXTURE_CUBE_MAP ? 6 : (target == GL_TEXTURE_3D ? (GLsizei)desc.m_nDepth : 1);
+		const uint32 components = format.m_nFormat == GL_RED ? 1 : (format.m_nFormat == GL_RG ? 2 : (format.m_nFormat == GL_RGB ? 3 : 4));
+		const uint32 bytesPerComponent = format.m_nType == GL_UNSIGNED_BYTE ? 1 : (format.m_nType == GL_UNSIGNED_SHORT ? 2 : 4);
+		const uint64 dataBytes = compressed
+			? (uint64)((desc.m_nWidth + 3) / 4) * ((desc.m_nHeight + 3) / 4) * depth * (desc.m_Format == RENDER_FORMAT_BC1 ? 8 : 16)
+			: (uint64)desc.m_nWidth * desc.m_nHeight * depth * components * bytesPerComponent;
+		if ( dataBytes > 0x7fffffff || (desc.m_nInitialDataSize && desc.m_nInitialDataSize < dataBytes) )
+		{
+			Warning( "[renderbackend] gl: initial texture data too small or too large ('%s')\n", desc.m_pDebugName ? desc.m_pDebugName : "?" );
+			glDeleteTextures( 1, &texture.m_nTexture );
+			return RenderHandle_Invalid();
+		}
+
+		// Client uploads must not inherit a previous PBO, row stride or slice
+		// stride. Restore all unpack state afterwards; DSA preserves bindings.
+		const GLenum unpackNames[] = { GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_IMAGE_HEIGHT,
+			GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_IMAGES, GL_UNPACK_SWAP_BYTES, GL_UNPACK_LSB_FIRST };
+		GLint unpackValues[8], unpackBuffer;
+		glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		for ( int i = 0; i < 8; ++i )
+		{
+			glGetIntegerv( unpackNames[i], &unpackValues[i] );
+			glPixelStorei( unpackNames[i], i == 0 ? 1 : 0 );
+		}
+		if ( compressed )
+		{
+			if ( target == GL_TEXTURE_2D )
+				glCompressedTextureSubImage2D( texture.m_nTexture, 0, 0, 0, desc.m_nWidth, desc.m_nHeight,
+					format.m_nInternalFormat, (GLsizei)dataBytes, desc.m_pInitialData );
+			else
+				glCompressedTextureSubImage3D( texture.m_nTexture, 0, 0, 0, 0, desc.m_nWidth, desc.m_nHeight, depth,
+					format.m_nInternalFormat, (GLsizei)dataBytes, desc.m_pInitialData );
+		}
+		else if ( target == GL_TEXTURE_2D )
+			glTextureSubImage2D( texture.m_nTexture, 0, 0, 0, desc.m_nWidth, desc.m_nHeight,
+				format.m_nFormat, format.m_nType, desc.m_pInitialData );
+		else
+			glTextureSubImage3D( texture.m_nTexture, 0, 0, 0, 0, desc.m_nWidth, desc.m_nHeight, depth,
+				format.m_nFormat, format.m_nType, desc.m_pInitialData );
+		for ( int i = 0; i < 8; ++i ) glPixelStorei( unpackNames[i], unpackValues[i] );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, (GLuint)unpackBuffer );
 	}
 
 	if ( desc.m_bGenerateMips && nLevels > 1 )
@@ -766,6 +829,8 @@ RenderHandle_t CGLOpenGLDevice::CreateTextureInternal( const RenderTextureDesc_t
 		glGenerateTextureMipmap( texture.m_nTexture );
 	}
 
+	texture.m_nTarget			= target;
+	texture.m_nDepth				= target == GL_TEXTURE_CUBE_MAP ? 6 : (target == GL_TEXTURE_3D ? desc.m_nDepth : 1);
 	texture.m_nWidth			= desc.m_nWidth;
 	texture.m_nHeight			= desc.m_nHeight;
 	texture.m_nMipLevels		= (uint32)nLevels;
@@ -775,37 +840,33 @@ RenderHandle_t CGLOpenGLDevice::CreateTextureInternal( const RenderTextureDesc_t
 	texture.m_bCube				= desc.m_bCubeMap;
 	texture.m_bRenderTarget		= bFramebuffer || desc.m_bRenderTarget;
 
-	// Render targets get their own framebuffer object so a pass can bind one
-	// handle and be done.  Multi-target passes need a combined FBO, which the
-	// recorder builds by binding several targets explicitly (not in v1).
+	// DSA framebuffer creation leaves both draw and read bindings untouched.
 	if ( texture.m_bRenderTarget )
 	{
-		glGenFramebuffers( 1, &texture.m_nFBO );
-		glBindFramebuffer( GL_FRAMEBUFFER, texture.m_nFBO );
-
+		glCreateFramebuffers( 1, &texture.m_nFBO );
 		if ( texture.m_bDepth )
 		{
 			GLenum attachment = ( desc.m_Format == RENDER_FORMAT_D24S8 ) ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
-			glFramebufferTexture2D( GL_FRAMEBUFFER, attachment, target, texture.m_nTexture, 0 );
+			AttachFramebufferTexture( texture.m_nFBO, attachment, texture );
+			glNamedFramebufferDrawBuffer( texture.m_nFBO, GL_NONE );
+			glNamedFramebufferReadBuffer( texture.m_nFBO, GL_NONE );
 		}
 		else
 		{
-			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, texture.m_nTexture, 0 );
+			AttachFramebufferTexture( texture.m_nFBO, GL_COLOR_ATTACHMENT0, texture );
+			glNamedFramebufferDrawBuffer( texture.m_nFBO, GL_COLOR_ATTACHMENT0 );
+			glNamedFramebufferReadBuffer( texture.m_nFBO, GL_COLOR_ATTACHMENT0 );
 		}
 
-		GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
+		GLenum status = glCheckNamedFramebufferStatus( texture.m_nFBO, GL_FRAMEBUFFER );
 		if ( status != GL_FRAMEBUFFER_COMPLETE )
 		{
 			Warning( "[renderbackend] gl: framebuffer for '%s' incomplete (0x%04X)\n",
 				desc.m_pDebugName ? desc.m_pDebugName : "?", (unsigned)status );
-			glBindFramebuffer( GL_FRAMEBUFFER, 0 );
 			glDeleteFramebuffers( 1, &texture.m_nFBO );
 			glDeleteTextures( 1, &texture.m_nTexture );
 			return RenderHandle_Invalid();
 		}
-
-		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
-		m_State.m_nDrawFBO = 0;
 	}
 
 	RenderHandle_t handle = m_Textures.Insert( texture );
@@ -1093,6 +1154,9 @@ void CGLOpenGLDevice::ResetStateCache( void )
 	V_memset( &m_State, 0, sizeof( m_State ) );
 
 	m_State.m_bInitialised		= true;
+	m_State.m_bDepthWrite		= true;
+	m_State.m_bColorMask			= true;
+	m_State.m_bAlphaMask			= true;
 	m_State.m_DepthFunc			= RENDER_CMP_LEQUAL;
 	m_State.m_CullMode			= RENDER_CULL_BACK;
 	m_State.m_FillMode			= RENDER_FILL_SOLID;
@@ -1480,20 +1544,19 @@ GLuint CGLOpenGLDevice::GetOrCreatePassFBO( const RenderPassDesc_t &pass )
 		return 0;
 
 	GLuint nFBO = 0;
-	glGenFramebuffers( 1, &nFBO );
-	glBindFramebuffer( GL_FRAMEBUFFER, nFBO );
-	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pColor->m_nTexture, 0 );
+	glCreateFramebuffers( 1, &nFBO );
+	AttachFramebufferTexture( nFBO, GL_COLOR_ATTACHMENT0, *pColor );
+	glNamedFramebufferDrawBuffer( nFBO, GL_COLOR_ATTACHMENT0 );
+	glNamedFramebufferReadBuffer( nFBO, GL_COLOR_ATTACHMENT0 );
 
 	if ( pDepth )
 	{
 		GLenum attachment = ( pDepth->m_Format == RENDER_FORMAT_D24S8 )
 			? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
-		glFramebufferTexture2D( GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, pDepth->m_nTexture, 0 );
+		AttachFramebufferTexture( nFBO, attachment, *pDepth );
 	}
 
-	GLenum nStatus = glCheckFramebufferStatus( GL_FRAMEBUFFER );
-	glBindFramebuffer( GL_FRAMEBUFFER, 0 );
-	m_State.m_nDrawFBO = 0;
+	GLenum nStatus = glCheckNamedFramebufferStatus( nFBO, GL_FRAMEBUFFER );
 
 	if ( nStatus != GL_FRAMEBUFFER_COMPLETE )
 	{
@@ -1533,31 +1596,45 @@ void CGLOpenGLDevice::ApplyPass( const RenderPassDesc_t &pass )
 		m_State.m_nViewport[3] = nHeight;
 	}
 
+	GLbitfield nMask = 0;
+	if ( pass.m_bClearColor ) nMask |= GL_COLOR_BUFFER_BIT;
+	if ( pass.m_bClearDepth ) nMask |= GL_DEPTH_BUFFER_BIT;
+	if ( pass.m_bClearStencil ) nMask |= GL_STENCIL_BUFFER_BIT;
+	if ( !nMask ) return;
+
+	// A pass clear covers its attachment, regardless of the preceding draw's
+	// write masks or scissor. Temporary overrides never change cached values.
+	const bool restoreColorMask = pass.m_bClearColor && (!m_State.m_bColorMask || !m_State.m_bAlphaMask);
+	const bool restoreDepthMask = pass.m_bClearDepth && !m_State.m_bDepthWrite;
+	const bool restoreScissor = m_State.m_bScissor;
+	GLint stencilMaskFront = 0, stencilMaskBack = 0;
+	if ( restoreColorMask ) glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	if ( restoreDepthMask ) glDepthMask( GL_TRUE );
+	if ( restoreScissor ) glDisable( GL_SCISSOR_TEST );
+	if ( pass.m_bClearStencil )
+	{
+		glGetIntegerv( GL_STENCIL_WRITEMASK, &stencilMaskFront );
+		glGetIntegerv( GL_STENCIL_BACK_WRITEMASK, &stencilMaskBack );
+		glStencilMaskSeparate( GL_FRONT, ~0u );
+		glStencilMaskSeparate( GL_BACK, ~0u );
+		glClearStencil( (GLint)pass.m_nClearStencil );
+	}
 	if ( pass.m_bClearColor )
 		glClearColor( pass.m_ClearColor[0], pass.m_ClearColor[1], pass.m_ClearColor[2], pass.m_ClearColor[3] );
-
-	if ( pass.m_bClearDepth )
+	if ( pass.m_bClearDepth ) glClearDepth( (GLdouble)pass.m_flClearDepth );
+	glClear( nMask );
+	if ( restoreColorMask )
 	{
-		glClearDepth( (GLdouble)pass.m_flClearDepth );
-
-		// glClear is masked by the depth write state.
-		if ( !m_State.m_bDepthWrite )
-		{
-			glDepthMask( GL_TRUE );
-			m_State.m_bDepthWrite = true;
-		}
+		const GLboolean rgb = m_State.m_bColorMask ? GL_TRUE : GL_FALSE;
+		glColorMask( rgb, rgb, rgb, m_State.m_bAlphaMask ? GL_TRUE : GL_FALSE );
 	}
-
+	if ( restoreDepthMask ) glDepthMask( GL_FALSE );
+	if ( restoreScissor ) glEnable( GL_SCISSOR_TEST );
 	if ( pass.m_bClearStencil )
-		glClearStencil( (GLint)pass.m_nClearStencil );
-
-	GLbitfield nMask = 0;
-	if ( pass.m_bClearColor )	nMask |= GL_COLOR_BUFFER_BIT;
-	if ( pass.m_bClearDepth )	nMask |= GL_DEPTH_BUFFER_BIT;
-	if ( pass.m_bClearStencil )	nMask |= GL_STENCIL_BUFFER_BIT;
-
-	if ( nMask )
-		glClear( nMask );
+	{
+		glStencilMaskSeparate( GL_FRONT, (GLuint)stencilMaskFront );
+		glStencilMaskSeparate( GL_BACK, (GLuint)stencilMaskBack );
+	}
 }
 
 void CGLOpenGLDevice::ApplyPipeline( const RenderPipelineKey_t &key )
@@ -1581,12 +1658,13 @@ void CGLOpenGLDevice::ApplyPipeline( const RenderPipelineKey_t &key )
 	SetSRGBWrite( key.m_bSRGBWrite );
 	SetScissor( key.m_bScissorEnable );
 
-	const bool bColorMask = key.m_bColorWrite && key.m_bAlphaWrite;
-	if ( m_State.m_bColorMask != bColorMask )
+	if ( m_State.m_bColorMask != (bool)key.m_bColorWrite ||
+		m_State.m_bAlphaMask != (bool)key.m_bAlphaWrite )
 	{
-		const GLboolean nValue = bColorMask ? GL_TRUE : GL_FALSE;
-		glColorMask( nValue, nValue, nValue, nValue );
-		m_State.m_bColorMask = bColorMask;
+		const GLboolean rgb = key.m_bColorWrite ? GL_TRUE : GL_FALSE;
+		glColorMask( rgb, rgb, rgb, key.m_bAlphaWrite ? GL_TRUE : GL_FALSE );
+		m_State.m_bColorMask = key.m_bColorWrite;
+		m_State.m_bAlphaMask = key.m_bAlphaWrite;
 	}
 
 	if ( m_State.m_bPolyOffsetFill != key.m_bDepthBias )
@@ -1774,6 +1852,11 @@ void CGLOpenGLDevice::ExecuteDraw( const RenderFrame_t &frame, const RenderDrawI
 // Accessor used by the factory and by tests
 //-----------------------------------------------------------------------------
 static CGLOpenGLDevice s_GLOpenGLDevice;
+
+unsigned int RenderDeviceGL_GetNativeTexture( IRenderDevice *pDevice, RenderHandle_t handle )
+{
+	return pDevice == &s_GLOpenGLDevice ? s_GLOpenGLDevice.GetNativeTexture( handle ) : 0;
+}
 
 IRenderDevice *RenderDevice_CreateGL( const char *pDeviceName )
 {

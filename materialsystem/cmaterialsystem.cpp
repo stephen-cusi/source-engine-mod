@@ -623,7 +623,11 @@ void CMaterialSystem::SetShaderAPI( char const *pShaderAPIDLL )
 
 	if ( !pShaderAPIDLL )
 	{
+#if defined( RENDERBACKEND_OPENGL46 )
+		pShaderAPIDLL = "shaderapigl";
+#else
 		pShaderAPIDLL = "shaderapidx9";
+#endif
 	}
 
 	// m_pShaderDLL is needed to spew driver info

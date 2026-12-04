@@ -30,10 +30,10 @@ def build(bld):
 		'renderdevicenull.cpp',
 		'renderdevicegl.cpp',
 		'rendershadertranslator.cpp',
-		'rendershadertranslator_dx9asm.cpp',
-		'../togl/linuxwin/dx9asmtogl2.cpp',
 		'glad/glad.c',
 	]
+	if not bld.env.NATIVE_GL46:
+		source += ['rendershadertranslator_dx9asm.cpp', '../togl/linuxwin/dx9asmtogl2.cpp']
 
 	includes = [
 		'.',
@@ -67,7 +67,7 @@ def build(bld):
 	# no engine, no game data and no material system: `renderbackend_selftest`
 	# exercises the null device plus the full GL device path and returns a
 	# process exit code.
-	if bld.env.DEST_OS == 'win32':
+	if bld.env.DEST_OS == 'win32' and not bld.env.NATIVE_GL46:
 		bld.program(
 			source   = ['renderbackend_selftest.cpp'],
 			target   = 'renderbackend_selftest',

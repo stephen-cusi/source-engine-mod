@@ -41,7 +41,9 @@ def build(bld):
 
 	defines = []
 
-	libs = ['tier0','tier1','tier2','tier3','vstdlib','steam_api','appframework','SDL2','togl', 'UNWIND']
+	libs = ['tier0','tier1','tier2','tier3','vstdlib','steam_api','appframework','SDL2', 'UNWIND']
+	if bld.env.GL:
+		libs += ['togl']
 
 	if bld.env.DEST_OS == 'win32':
 		libs += ['USER32', 'OLE32', 'SHELL32']

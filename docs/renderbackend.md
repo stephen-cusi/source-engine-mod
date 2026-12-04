@@ -1,5 +1,10 @@
 # renderbackend — API 中立的渲染接口（OpenGL 4.6 实现）
 
+> **原生客户端入口**：Windows 使用 `waf-gl46.bat configure ...` / `waf-gl46.bat install`。
+> 它设置 `--native-gl46`，直接加载 `shaderapigl`，整个窗口由 OpenGL 4.6 Core 绘制并 `SwapBuffers`。
+> 不使用 ToGL，不创建 D3D9 设备，也不执行 GL→CPU→DX9 的合成。
+> 下文第 10–13 节描述的是早期离屏世界实验；原生客户端不启用该实验。新的接入见第 14 节。
+
 本模块提供**一个与图形 API 无关的帧包 + 一个后端契约**，用来挂接自研/可替换的渲染器。
 当前已实现 OpenGL 4.6 后端与一个"只校验不出图"的 null 后端；Vulkan 后端留待后续。
 
@@ -308,7 +313,60 @@ worldgl: composited 2280 frames at 1024x600
 早期版本看不到，因为 `gladLoadGL()` 内部用 `GetProcAddress("wglGetProcAddress")`
 拿到了**未被 hook 的**函数指针；现在改为导入符号 + 1.1 回退，这个问题已修。
 
+## 14. 原生 OpenGL 4.6 客户端（不使用 ToGL / D3D9）
 
+原生入口是 `materialsystem/shaderapigl`，直接实现 Source 的 `IShaderDeviceMgr`、
+`IShaderDevice`、`IShaderAPI`、`IShaderShadow` 和 `IMesh`。世界、位移面、studio 模型、
+粒子和 VGUI 的网格最终都经 `GL46_DrawMesh` 交给 `IRenderDevice`，使用原生 GLSL 4.60。
+`shaderapidx9` 不属于该配置的构建项目，ToGL 及其字节码翻译器也不参与链接。
+原有 stdshader 名称仍用于材质解析与顶点格式初始化；名称里的 `dx9` 不表示创建 D3D9 设备。
 
+### 构建和启动
 
+```bat
+cd /d I:\MyProgramDev\source-engine
+call waf-gl46.bat configure -T release --prefix=I:\MyGames\HL2_SandBox --disable-warns --build-games=hl2sb --enable-opus
+call waf-gl46.bat install -j32
+I:\MyGames\HL2_SandBox\hl2_launcher.exe -game hl2sb -window -w 1920 -h 1080 -mainmenusource -shaderapi shaderapigl +mat_renderbackend_gl 0 +mat_renderbackend_gl_composite 0
+```
 
+`waf-gl46.bat` 使用独立锁文件和 `build-native-gl46` 输出目录，隐含 `--native-gl46`。
+此选项要求 Windows 原生窗口客户端，拒绝 ToGL、ToGLES、SDL、WoA 和 dedicated 组合。
+初始化失败直接报告错误；不会切回 DX9。老的离屏 worldgl 在该配置中强制关闭，
+避免隐藏 GL context 抢占主渲染 context。
+
+### 实现
+
+| 文件 | 职责 |
+|---|---|
+| `shaderapigl.cpp` / `shaderapigl_backend.h` | 严格 WGL 4.6 Core context、窗口交换、独立 CPU 网格、Lock/Modify/Append、静态/动态 buffer、颜色/flex stream |
+| `shaderapigl_runtime.cpp` | 顶点转换、蒙皮与模型光照、原生 GLSL、纹理/光照贴图采样、完整 draw packet、clear pass |
+| `shaderapigl_state.{h,cpp}` | 矩阵栈、快照、深度/混合/颜色 mask、骨骼、灯光、scissor 和 stencil 状态 |
+| `shaderapigl_textures.{h,cpp}` | 管理纹理 handles、VTF/RGBA 上传、mip/cubemap/volume、RT 深度附件、拷贝与回读 |
+| `shaderapigl_selftest.cpp` | 不启动游戏的原生 API/GPU 回读测试 |
+
+窗口通过 `wglCreateContextAttribsARB` 请求 4.6 Core，glad 经导入表中的
+`wglGetProcAddress` 加载入口。深度统一使用 `glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE)`。
+呈现直接 `SwapBuffers`，没有 PBO→CPU→程序化 DX9 纹理的合成步骤。
+
+GPU 自检运行方式：
+
+```bat
+cd /d I:\MyGames\HL2_SandBox\bin
+shaderapigl_selftest.exe
+```
+
+已在 RTX 4070 / NVIDIA OpenGL 4.6 上验证 **37 项检查、0 失败**：真实三角形像素、清屏、纹理上传与更新的精确 RGBA
+回读、独立顶点/索引缓冲、非零 byte offset/first index/min vertex、灯光状态、快照 alpha 混合、
+scissor 内外像素、动态 stencil reference 切换，以及真实游戏
+窗口中的世界、武器模型和 HUD。运行进程模块检查只出现 `shaderapigl.dll` / `OPENGL32.dll`，
+未出现 `shaderapidx9.dll`、`d3d9.dll`、`d3dx9.dll` 或 `togl.dll`。
+
+### 当前画质范围
+
+这是原生全画面绘制链路的基础实现，尚未实现所有 stdshader 特效的视觉等价。
+当前原生材质程序支持 base texture、lightmap、顶点颜色/alpha、材质颜色、alpha test、
+透明/加色混合、UV transform 和动画帧；模型支持骨骼、flex position 增量、ambient cube 和局部灯。
+法线贴图、PBR/Phong、反射折射、水面特效、HDR 后处理、完整 fog/clip plane、硬件 morph、
+32 位索引及多 color attachment 的 MRT 仍需后续实现。MSAA 当前降为单采样，min/mag 的
+部分独立滤波组合仍受帧包单 filter 字段限制。不能据此宣称画面与旧渲染器逐像素一致。
