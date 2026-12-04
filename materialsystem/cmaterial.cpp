@@ -1070,7 +1070,7 @@ static IMaterialVar* CreateVectorMaterialVarFromKeyValue( IMaterial* pMaterial, 
 {
 	char const *pszName = GetVarName( pKeyValue );
 	float vecVal[4];
-	int nDim = ParseVectorFromKeyValueString( pKeyValue, pszName, vecVal );
+	int nDim = ParseVectorFromKeyValueString( pKeyValue, pMaterial->GetName(), vecVal );
 	if ( nDim == 0 )
 		return NULL;
 
@@ -3183,7 +3183,9 @@ IMaterial *CMaterial::CheckProxyReplacement( void *proxyData )
 bool CMaterial::HasProxy( )	const
 {
 	const_cast< CMaterial* >( this )->PrecacheVars();
-	return m_ProxyInfo.Count() > 0;
+	// Queued studio draws call CallBindProxy only for materials that report a proxy.
+	// Include unresolved entries so registration can be retried during that bind.
+	return m_ProxyInfo.Count() > 0 || m_UnresolvedProxyNames.Count() > 0;
 }
 
 
