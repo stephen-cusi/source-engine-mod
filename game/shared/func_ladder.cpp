@@ -357,6 +357,21 @@ void CFuncLadder::FindNearbyDismountPoints( const Vector& origin, float radius, 
 			}
 		}
 
+#if defined( HL2SB )
+		// A marker just inside the ground can still be reachable above its origin.
+		const Vector &dismountOrigin = landingspot->GetAbsOrigin();
+		CBaseEntity *pLadderParent = GetMoveParent();
+		trace_t trace;
+		UTIL_TraceLine( origin, dismountOrigin, MASK_PLAYERSOLID, pLadderParent, COLLISION_GROUP_NONE, &trace );
+		if ( trace.fraction != 1.0f )
+		{
+			UTIL_TraceLine( origin, dismountOrigin + Vector( 0, 0, 16 ), MASK_PLAYERSOLID,
+				pLadderParent, COLLISION_GROUP_NONE, &trace );
+			if ( trace.fraction != 1.0f )
+				continue;
+		}
+#endif
+
 		CInfoLadderDismountHandle handle;
 		handle = landingspot;
 		if ( list.Find( handle ) == list.InvalidIndex() )
