@@ -52,6 +52,8 @@ extern "C" __declspec( dllimport ) unsigned short __stdcall
 #include "../../client/lua/lgmodaudio.h"
 #endif
 #include "luamanager.h"
+
+#include "lua_prepare.h"
 #include "mountaddons.h"
 
 // HL2SB: defined in mountaddons.cpp but deliberately kept out of its header --
@@ -788,6 +790,8 @@ static void HL2SB_RegisterClipboardGlobal( lua_State *state )
 void luasrc_init_gameui (void) {
   LGameUI = luaL_newstate();
   lua_atpanic( LGameUI, HL2SB_LuaPanic );
+
+  LuaPrepare_Init();
 
   luaL_openlibs(LGameUI);
   base_open(LGameUI);
@@ -1643,6 +1647,10 @@ void luasrc_init (void) {
 	  return;
   g_bLuaInitialized = true;
 
+  // Start the script-preparation workers with the state: every loader below
+  // goes through HL2SB_LoadLuaFile, which consumes their buffers.
+  LuaPrepare_Init();
+
   // HL2SB: session marker for the Lua log collector - every state init starts
   // one of these (state init happens per level load and per realm).
   {
@@ -1733,6 +1741,10 @@ void luasrc_shutdown (void) {
 	  return;
 
   g_bLuaInitialized = false;
+
+  // The prepare workers only touch the engine filesystem, but they must not
+  // outlive the Lua state that asked for their buffers.
+  LuaPrepare_Shutdown();
 
 #if defined( CLIENT_DLL ) && !defined( NO_STEAM )
   s_LuaWorkshopRequests.Clear( L );
@@ -2250,7 +2262,8 @@ LUA_API void luasrc_report_error (lua_State *L, const char *pszError) {
 //
 // pIn must already be CRLF-normalised.  On success *ppOut is a malloc'd buffer
 // (caller frees) and *pnOut its length; on OOM it returns false with *ppOut NULL.
-static bool HL2SB_RewriteGLuaSource( const char *pIn, int nLen, char **ppOut, size_t *pnOut )
+// Non-static: the Lua prepare workers (lua_prepare.cpp) apply the same rewrite.
+bool HL2SB_RewriteGLuaSource( const char *pIn, int nLen, char **ppOut, size_t *pnOut )
 {
 	// 2x, not 1x: every rewrite below is length-preserving except
 	// DEFINE_BASECLASS, whose replacement (30 bytes) is nearly twice the token
@@ -2610,8 +2623,7 @@ static bool HL2SB_LuaSourceNeedsManifest( const char *source )
 		Q_stristr( path, "/cache/hl2sb_lua/" );
 }
 
-static bool HL2SB_LuaMatchesServerManifest( const char *filename, char *contents, int size )
-{
+static bool HL2SB_LuaMatchesServerManifest( const char *filename, char *contents, int size ){
 	if ( !networkstringtable || size <= 0 )
 		return false;
 
@@ -2642,6 +2654,30 @@ static bool HL2SB_LuaMatchesServerManifest( const char *filename, char *contents
 	return memcmp( digest, expected, sizeof( digest ) ) == 0;
 }
 #endif
+
+// HL2SB: where does Lua script loading spend its time?  The loaders are a
+// single thread, so the split between filesystem reads, GLua source rewriting,
+// compilation and execution decides what can actually be parallelised.
+static uint64 s_nLuaLoadFiles = 0, s_nLuaLoadBytes = 0, s_nLuaLoadPrepared = 0;
+static double s_flLuaLoadRead = 0, s_flLuaLoadRewrite = 0, s_flLuaLoadCompile = 0, s_flLuaLoadExec = 0;
+static void HL2SB_ReportLuaLoadStats( void )
+{
+#ifdef CLIENT_DLL
+	const char *realm = "client";
+#else
+	const char *realm = "server";
+#endif
+	Msg( "[Lua] load stats (%s): files=%llu prepared=%llu %.1f MiB | read=%.0fms rewrite=%.0fms compile=%.0fms exec=%.0fms\n",
+		 realm, (unsigned long long)s_nLuaLoadFiles, (unsigned long long)s_nLuaLoadPrepared,
+		 s_nLuaLoadBytes / (1024.0 * 1024.0), s_flLuaLoadRead * 1000.0, s_flLuaLoadRewrite * 1000.0,
+		 s_flLuaLoadCompile * 1000.0, s_flLuaLoadExec * 1000.0 );
+}
+static void HL2SB_CountLuaLoadFile( void )
+{
+	++s_nLuaLoadFiles;
+	if ( ( s_nLuaLoadFiles % 256 ) == 0 )
+		HL2SB_ReportLuaLoadStats();
+}
 
 static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) {
 
@@ -2676,13 +2712,33 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 		( HL2SB_LuaSourceNeedsManifest( fullPath ) || HL2SB_LuaSourceNeedsManifest( filename ) );
 #endif
 
+	// Worker-prepared source: the filesystem read and the GLua rewrite already
+	// happened on another thread, so only compilation and execution remain
+	// here.  Files a remote server's manifest has to hash keep the raw path.
+	LuaPreparedSource_t prepared = { NULL, 0 };
+	bool bPrepared = false;
+#ifdef CLIENT_DLL
+	if ( !( restricted && needsManifest ) )
+#endif
+	{
+		LuaPrepare_PrefetchDirectory( filename );
+		bPrepared = LuaPrepare_Take( filename, prepared );
+	}
+	char *pOut = NULL;
+	size_t o = 0;
+	if ( bPrepared )
+	{
+		pOut = prepared.m_pText;
+		o = (size_t)prepared.m_nLength;
+	}
+
 	// GLua syntax compat: stock GMod scripts (and many workshop SWEPs) use
 	// C-style `//` line comments and the `!=` operator, which standard Lua 5.1
 	// rejects. Rewrite them in memory before loading: `//` -> `--`,
 	// `!=` -> `~=`. String literals and comments are tracked so their
 	// contents are left untouched. Falls back to plain luaL_dofile when the
 	// file is not visible through the engine filesystem.
-	if ( !filesystem || !filesystem->FileExists( filename, "MOD" ) )
+	if ( !bPrepared && ( !filesystem || !filesystem->FileExists( filename, "MOD" ) ) )
 	{
 #ifdef CLIENT_DLL
 		// Don't fall back to the process filesystem while a remote server
@@ -2691,9 +2747,12 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 			return HL2SB_LUA_FILE_SKIPPED;
 #endif
 		LuaAutoRefreshTrack( filename );
+		const double flFallbackStart = Plat_FloatTime();
 		int iFallback = luaL_loadfile(L, filename);
 		if ( iFallback == 0 && execute )
 			iFallback = lua_pcall( L, 0, LUA_MULTRET, 0 );
+		s_flLuaLoadCompile += Plat_FloatTime() - flFallbackStart;
+		HL2SB_CountLuaLoadFile();
 		if (iFallback != 0) {
 			// HL2SB: greppable marker.  Bulk-importing GMod's derma/ or vgui/
 			// (100+ files) has to be triageable from the log alone, so every
@@ -2704,7 +2763,17 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 		return iFallback;
 	}
 
-	FileHandle_t fh = g_pFullFileSystem->Open( filename, "rb", "MOD" );
+	// Read + rewrite on the main thread only when a prepared buffer was not
+	// available.  `pOut`/`o` are hoisted above so both paths converge below.
+	if ( !bPrepared )
+	{
+	FileHandle_t fh;
+	{
+		const double flOpenStart = Plat_FloatTime();
+		fh = g_pFullFileSystem->Open( filename, "rb", "MOD" );
+		s_flLuaLoadRead += Plat_FloatTime() - flOpenStart;
+	}
+	const double flReadStart = Plat_FloatTime();
 	if ( !fh )
 	{
 		luasrc_LuaWarnMsgF( "luasrc_dofile: cannot open %s\n", filename );
@@ -2718,6 +2787,12 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 	if ( pBuf )
 		nRead = g_pFullFileSystem->ReadEx( pBuf, nSize, nSize, fh );
 	g_pFullFileSystem->Close( fh );
+	s_flLuaLoadRead += Plat_FloatTime() - flReadStart;
+	if ( pBuf )
+	{
+		s_nLuaLoadBytes += (uint64)nRead;
+		HL2SB_CountLuaLoadFile();
+	}
 	if ( !pBuf )
 	{
 		Warning( "luasrc_dofile: out of memory reading %s\n", filename );
@@ -2737,6 +2812,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 #endif
 	LuaAutoRefreshTrack( filename );
 
+	const double flRewriteStart = Plat_FloatTime();
 	// Normalise CRLF (Source files may be checked out either way).
 	int nClean = 0;
 	for ( int i = 0; i < nRead; i++ )
@@ -2746,8 +2822,6 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 	}
 
 	// HL2SB: 2x buffer, GLua dialect rewrite (see HL2SB_RewriteGLuaSource).
-	char *pOut = NULL;
-	size_t o = 0;
 	if ( !HL2SB_RewriteGLuaSource( pBuf, nClean, &pOut, &o ) )
 	{
 		free( pBuf );
@@ -2757,13 +2831,31 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 		return 2;
 	}
 	free( pBuf );
+	s_flLuaLoadRewrite += Plat_FloatTime() - flRewriteStart;
+	}
+	else
+	{
+		LuaAutoRefreshTrack( filename );
+	}
+	if ( bPrepared )
+	{
+		++s_nLuaLoadPrepared;
+		s_nLuaLoadBytes += (uint64)o;
+		HL2SB_CountLuaLoadFile();
+	}
 
 	char chunkname[ MAX_PATH + 16 ];
 	Q_snprintf( chunkname, sizeof( chunkname ), "@%s", filename );
 
+	const double flCompileStart = Plat_FloatTime();
 	int iError = luaL_loadbuffer( L, pOut, o, chunkname );
+	s_flLuaLoadCompile += Plat_FloatTime() - flCompileStart;
 	if ( iError == 0 && execute )
+	{
+		const double flExecStart = Plat_FloatTime();
 		iError = lua_pcall( L, 0, LUA_MULTRET, 0 );
+		s_flLuaLoadExec += Plat_FloatTime() - flExecStart;
+	}
 	if ( iError != 0 ) {
 		luasrc_LuaErrorMsgF( "[Lua] FAILED %s: %s", filename, lua_tostring(L, -1) );
 		lua_pop(L, 1);
