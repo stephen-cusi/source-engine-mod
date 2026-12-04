@@ -321,7 +321,7 @@ def options(opt):
 		help = 'build games [default: %default]')
 
 	grp.add_option('--cef-root', action = 'store', dest = 'CEF_ROOT', default = '',
-		help = 'path to the external Windows x64 CEF SDK (enables the CEF backend)')
+		help = 'path to the matching Windows CEF SDK (enables the CEF backend)')
 
 	grp.add_option('--enable-cefrium', action = 'store_true', dest = 'CEFRIUM', default = False,
 		help = 'build the experimental Android arm64 Cefrium frame bridge')
@@ -618,8 +618,8 @@ def configure(conf):
 
 	conf.env.CEF_ROOT = os.path.abspath(conf.options.CEF_ROOT) if conf.options.CEF_ROOT else ''
 	if conf.env.CEF_ROOT:
-		if conf.env.DEST_OS != 'win32' or conf.env.DEST_CPU not in ('amd64', 'x86_64') or conf.options.DEDICATED or conf.options.TESTS:
-			conf.fatal('--cef-root requires a Windows x64 client build')
+		if conf.env.DEST_OS != 'win32' or conf.env.COMPILER_CC != 'msvc' or conf.options.DEDICATED or conf.options.TESTS:
+			conf.fatal('--cef-root requires a Windows MSVC client build')
 		projects['game'] += ['html_cef']
 
 	conf.env.CEFRIUM = conf.options.CEFRIUM

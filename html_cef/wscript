@@ -3,8 +3,11 @@
 
 import os
 import re
+import struct
 
 CEF_VERSION = '156.0.26+g8ea0c73+chromium-156.0.8078.88'
+CEF_PE_MACHINES = {'x86': 0x014c, 'amd64': 0x8664, 'x86_64': 0x8664,
+                   'arm64': 0xaa64, 'aarch64': 0xaa64}
 
 
 def configure(conf):
@@ -12,13 +15,25 @@ def configure(conf):
     version_file = os.path.join(root, 'include', 'cef_version.h')
     wrapper_file = os.path.join(root, 'libcef_dll', 'CMakeLists.txt')
     library = os.path.join(root, 'Release', 'libcef.lib')
-    for path in (version_file, wrapper_file, library):
+    runtime = os.path.join(root, 'Release', 'libcef.dll')
+    for path in (version_file, wrapper_file, library, runtime):
         if not os.path.isfile(path):
             conf.fatal('CEF SDK file is missing: %s' % path)
     with open(version_file, 'r', encoding='utf-8') as f:
         version = re.search(r'^#define CEF_VERSION "([^"]+)"', f.read(), re.M)
     if not version or version.group(1) != CEF_VERSION:
         conf.fatal('CEF SDK must be version %s' % CEF_VERSION)
+    expected = CEF_PE_MACHINES.get(conf.env.DEST_CPU)
+    if expected is None:
+        conf.fatal('Unsupported Windows CEF target: %s' % conf.env.DEST_CPU)
+    with open(runtime, 'rb') as f:
+        dos_header = f.read(64)
+        if len(dos_header) != 64 or dos_header[:2] != b'MZ':
+            conf.fatal('CEF SDK runtime is not a Windows PE file: %s' % runtime)
+        f.seek(struct.unpack_from('<I', dos_header, 60)[0])
+        pe_header = f.read(6)
+    if pe_header != b'PE\0\0' + struct.pack('<H', expected):
+        conf.fatal('CEF SDK runtime does not match Windows target %s: %s' % (conf.env.DEST_CPU, runtime))
 
 
 def build(bld):
@@ -49,7 +64,7 @@ def build(bld):
                   libpath=[os.path.join(root, 'Release')],
                   lib=['libcef', 'comctl32', 'crypt32', 'delayimp', 'gdi32',
                        'rpcrt4', 'shlwapi', 'wintrust', 'ws2_32'])
-    install_path = bld.env.PREFIX + '/hl2sb/bin/cef'
+    install_path = bld.env.PREFIX + '/bin/chromium'
     bld.stlib(target='hl2sb_cef_wrapper', name='hl2sb_cef_wrapper',
               source=sources, env=env.derive(), includes=[root], defines=['WRAPPING_CEF_SHARED'])
     backend = bld.shlib(target='html_cef', name='html_cef', source=['cef_backend.cpp'],
@@ -67,6 +82,8 @@ def build(bld):
         install_from=release.ant_glob('*.dll *.bin *.json'))
     backend.add_install_files(install_to=install_path,
         install_from=resources.ant_glob('*.pak *.dat'))
+    backend.add_install_files(install_to=install_path,
+        install_from=bld.root.find_node(root).ant_glob('LICENSE.txt CREDITS.html'))
     locales = resources.find_node('locales')
     if not locales:
         bld.fatal('CEF SDK locales directory is missing')

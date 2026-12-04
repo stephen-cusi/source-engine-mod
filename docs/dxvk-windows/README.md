@@ -17,8 +17,9 @@ DXVK source revision.
 
 Run from the engine repo root in an ARM64 MSVC developer PowerShell with
 Python, Meson, Ninja and glslang on `PATH`. The engine profile requires a
-Windows ARM64 host for the LuaJIT build tools. CEF and Qt tools are excluded
-from this profile. The DXVK build uses the Windows SDK headers and produces an
+Windows ARM64 host for the LuaJIT build tools. To enable the optional browser,
+configure with the [native CEF SDK](../../html_cef/README.md). Qt tools are
+excluded from this profile. The DXVK build uses the Windows SDK headers and produces an
 ARM64 DLL and PDB. Engine installation copies the SDK's ARM64
 `Redist/D3D/arm64/d3dcompiler_47.dll` alongside `shaderapidx9.dll`.
 

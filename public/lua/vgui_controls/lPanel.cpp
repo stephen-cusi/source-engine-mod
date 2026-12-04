@@ -2464,8 +2464,10 @@ static void HL2SB_ReleaseCEFModules()
 static bool HL2SB_InitializeCEF()
 {
   if (s_htmlCefRuntime) return true;
-  if (!filesystem->FileExists("bin/cef/html_cef_helper.exe", "MOD")) {
-    Warning("CEF HTML: bin/cef/html_cef_helper.exe is missing.\n");
+  const char helperPath[] = "bin/chromium/html_cef_helper.exe";
+  const char runtimePath[] = "bin/chromium/libcef.dll";
+  if (!filesystem->FileExists(helperPath, "BASE_PATH")) {
+    Warning("CEF HTML: %s is missing.\n", helperPath);
     return false;
   }
   HMODULE loadedCEF = GetModuleHandleA("libcef.dll");
@@ -2473,7 +2475,7 @@ static bool HL2SB_InitializeCEF()
     char actual[MAX_PATH], expected[MAX_PATH], fullExpected[MAX_PATH];
     const DWORD actualLength = GetModuleFileNameA(loadedCEF, actual, sizeof(actual));
     if (!actualLength || actualLength >= sizeof(actual) ||
-        !filesystem->RelativePathToFullPath("bin/cef/libcef.dll", "MOD", expected, sizeof(expected))) {
+        !filesystem->RelativePathToFullPath(runtimePath, "BASE_PATH", expected, sizeof(expected))) {
       Warning("CEF HTML: cannot verify the loaded libcef.dll path.\n");
       return false;
     }
@@ -2491,7 +2493,7 @@ static bool HL2SB_InitializeCEF()
   }
   if (!s_htmlCefModule) {
     char library[MAX_PATH];
-    if (!filesystem->RelativePathToFullPath("bin/cef/html_cef.dll", "MOD", library, sizeof(library)))
+    if (!filesystem->RelativePathToFullPath("bin/chromium/html_cef.dll", "BASE_PATH", library, sizeof(library)))
       return false;
     s_htmlCefModule = LoadLibraryExA(library, NULL,
       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
@@ -2518,8 +2520,8 @@ static bool HL2SB_InitializeCEF()
   }
   if (!s_htmlCefLibrary) {
     char library[MAX_PATH];
-    if (!filesystem->RelativePathToFullPath("bin/cef/libcef.dll", "MOD", library, sizeof(library))) {
-      Warning("CEF HTML: cannot resolve bin/cef/libcef.dll.\n");
+    if (!filesystem->RelativePathToFullPath(runtimePath, "BASE_PATH", library, sizeof(library))) {
+      Warning("CEF HTML: cannot resolve %s.\n", runtimePath);
       HL2SB_ReleaseCEFModules();
       return false;
     }
@@ -2532,10 +2534,14 @@ static bool HL2SB_InitializeCEF()
     }
   }
   char cache[MAX_PATH], helper[MAX_PATH];
-  filesystem->CreateDirHierarchy("cef_config", "MOD");
-  const char *cacheArg = filesystem->RelativePathToFullPath("cef_config", "MOD", cache, sizeof(cache)) ? cache : NULL;
-  const char *helperArg = filesystem->RelativePathToFullPath("bin/cef/html_cef_helper.exe", "MOD", helper, sizeof(helper)) ? helper : NULL;
-  s_htmlCefRuntime = s_htmlCefAPI->create(cacheArg, helperArg);
+  filesystem->CreateDirHierarchy(".cef", "MOD");
+  if (!filesystem->RelativePathToFullPath(".cef", "MOD", cache, sizeof(cache))) {
+    Warning("CEF HTML: cannot resolve the .cef profile directory.\n");
+    HL2SB_ReleaseCEFModules();
+    return false;
+  }
+  const char *helperArg = filesystem->RelativePathToFullPath(helperPath, "BASE_PATH", helper, sizeof(helper)) ? helper : NULL;
+  s_htmlCefRuntime = s_htmlCefAPI->create(cache, helperArg);
   if (!s_htmlCefRuntime) {
     Warning("CEF HTML: backend initialization failed.\n");
     HL2SB_ReleaseCEFModules();

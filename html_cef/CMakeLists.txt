@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
 project(hl2sb_html_cef LANGUAGES CXX)
 
-if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-  message(FATAL_ERROR "This backend currently requires Windows x64")
+if(NOT WIN32 OR NOT MSVC)
+  message(FATAL_ERROR "This backend requires Windows MSVC")
 endif()
 if(NOT CEF_ROOT)
   message(FATAL_ERROR "Set CEF_ROOT to the CEF binary distribution")

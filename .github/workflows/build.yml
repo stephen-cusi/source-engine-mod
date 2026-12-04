@@ -189,6 +189,12 @@ jobs:
       - name: Build libcurl
         run: python scripts/prepare_lua_http_curl.py win32-x86
 
+      - name: Prepare prebuilt CEF SDK
+        run: |
+          $sdk = python scripts/prepare_cef.py windows32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CEF_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
+
       - name: Configure
         run: >-
           ./waf.bat configure
@@ -198,6 +204,7 @@ jobs:
           --build-games=hl2sb
           --32bits
           --enable-opus
+          "--cef-root=$env:CEF_SDK_ROOT"
 
       - name: Build and install
         run: >-
@@ -229,6 +236,12 @@ jobs:
       - name: Build libcurl
         run: python scripts/prepare_lua_http_curl.py win32-x64
 
+      - name: Prepare prebuilt CEF SDK
+        run: |
+          $sdk = python scripts/prepare_cef.py windows64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CEF_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
+
       - name: Configure
         shell: pwsh
         run: >-
@@ -238,6 +251,7 @@ jobs:
           --disable-warns
           --build-games=hl2sb
           --enable-opus
+          "--cef-root=$env:CEF_SDK_ROOT"
 
       - name: Build and install
         shell: pwsh
@@ -363,13 +377,19 @@ jobs:
 
           python scripts/prepare_lua_http_curl.py win32-arm64 --msvc-ninja
 
+      - name: Prepare prebuilt CEF SDK
+        run: |
+          $sdk = python scripts/prepare_cef.py windowsarm64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CEF_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
+
       - name: Configure, build and install
         shell: pwsh
         env:
           PYTHONUNBUFFERED: '1'
         run: |
           $opus = (Resolve-Path 'build-woa/ci/opus-build/opus.lib').Path
-          .\waf-woa.bat configure --enable-opus "--opus-lib=$opus"
+          .\waf-woa.bat configure --enable-opus "--opus-lib=$opus" "--cef-root=$env:CEF_SDK_ROOT"
           if ($LASTEXITCODE -ne 0) {
             throw "WoA Waf configuration failed with exit code $LASTEXITCODE."
           }
@@ -387,7 +407,8 @@ jobs:
           $required = @(
             'hl2_launcher.exe', 'bin/launcher.dll', 'bin/engine.dll', 'bin/SDL2.dll',
             'bin/shaderapidx9.dll', 'bin/dxvk_d3d9.dll', 'bin/d3dcompiler_47.dll',
-            'bin/lua_shared.dll', 'bin/vaudio_opus.dll', 'hl2sb/bin/client.dll', 'hl2sb/bin/server.dll'
+            'bin/lua_shared.dll', 'bin/vaudio_opus.dll', 'hl2sb/bin/client.dll', 'hl2sb/bin/server.dll',
+            'bin/chromium/html_cef.dll', 'bin/chromium/html_cef_helper.exe'
           )
           $symbols = $required | Where-Object { $_ -notin 'bin/SDL2.dll', 'bin/d3dcompiler_47.dll' } |
             ForEach-Object { [IO.Path]::ChangeExtension($_, '.pdb') }
@@ -395,6 +416,9 @@ jobs:
             if (!(Test-Path -LiteralPath (Join-Path $install $path) -PathType Leaf)) {
               throw "Missing WoA artifact $path"
             }
+          }
+          if (!(Test-Path -LiteralPath (Join-Path $install 'bin/chromium/libcef.dll') -PathType Leaf)) {
+            throw 'Missing native CEF runtime.'
           }
           $binaries = Get-ChildItem -LiteralPath $install -Recurse -File | Where-Object Extension -in '.dll', '.exe'
           foreach ($binary in $binaries) {
