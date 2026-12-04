@@ -57,10 +57,17 @@ void CFrameSnapshotManager::LevelChanged()
 	// Clear all lists...
 	Assert( m_FrameSnapshots.Count() == 0 );
 
-	// Release the most recent snapshot...
 	m_PackedEntityCache.RemoveAll();
-	COMPILE_TIME_ASSERT( INVALID_PACKED_ENTITY_HANDLE == 0 );
-	Q_memset( m_pPackedData, 0x00, MAX_EDICTS * sizeof(PackedEntityHandle_t) );
+
+	// The latest packet table owns a reference independently of the snapshots.
+	for ( int i = 0; i < MAX_EDICTS; ++i )
+	{
+		if ( m_pPackedData[i] != INVALID_PACKED_ENTITY_HANDLE )
+		{
+			RemoveEntityReference( m_pPackedData[i] );
+			m_pPackedData[i] = INVALID_PACKED_ENTITY_HANDLE;
+		}
+	}
 }
 
 CFrameSnapshot*	CFrameSnapshotManager::NextSnapshot( const CFrameSnapshot *pSnapshot )
