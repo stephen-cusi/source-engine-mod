@@ -657,7 +657,7 @@ public:
 
 		SetComboItemAsRecommended( m_pMulticore, nMulticore != 0 );
 
-		SetComboItemAsRecommended( m_pHDR, nDXLevel >= 90 ? 2 : 0 );
+		SetComboItemAsRecommended( m_pHDR, nDXLevel >= 90 && materials->SupportsHDRMode( HDR_TYPE_INTEGER ) ? 2 : 0 );
 
 		SetComboItemAsRecommended( m_pColorCorrection, nColorCorrection );
 
@@ -899,7 +899,11 @@ public:
 
 		// get current hardware dx support level
 		char dxVer[64];
+#if defined( RENDERBACKEND_OPENGL46 )
+		Q_snprintf( dxVer, sizeof( dxVer ), "OpenGL 4.6 (Source %d)", mat_dxlevel.GetInt() );
+#else
 		GetNameForDXLevel( mat_dxlevel.GetInt(), dxVer, sizeof( dxVer ) );
+#endif
 		SetControlString("dxlabel", dxVer);
 
 		// get installed version

@@ -18,6 +18,10 @@ ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, Im
 											const char *name);
 void GL46_DeleteTexture(ShaderAPITextureHandle_t texture);
 bool GL46_IsTexture(ShaderAPITextureHandle_t texture);
+bool GL46_TextureIsSRGB(ShaderAPITextureHandle_t texture);
+bool GL46_BoundTextureIsSRGB(int slot);
+float GL46_LightmapScale(ShaderAPITextureHandle_t texture);
+float GL46_LightmapScaleForSlot(int slot);
 void GL46_BindTexture(int slot, ShaderAPITextureHandle_t texture);
 void GL46_ModifyTexture(ShaderAPITextureHandle_t texture);
 void GL46_TexImage(int level, int face, int x, int y, int z, int width, int height, ImageFormat format, int stride,

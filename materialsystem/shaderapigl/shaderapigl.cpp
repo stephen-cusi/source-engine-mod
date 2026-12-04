@@ -38,6 +38,17 @@ extern IShaderUtil* g_pShaderUtil;
 #include "../../renderbackend/glad/glad.h"
 #include "shaderapigl_runtime.h"
 #include "shaderapigl_textures.h"
+#include "tier1/KeyValues.h"
+
+// This is Source's material-family compatibility level. Rendering remains GL.
+static const int GL46_MAX_MATERIAL_LEVEL = 90;
+static int s_nMaterialLevel = GL46_MAX_MATERIAL_LEVEL;
+static int GL46_MaterialLevel( int requested )
+{
+	if ( requested == 0 ) return GL46_MAX_MATERIAL_LEVEL;
+	if ( requested < 81 ) return 80;
+	return requested < 90 ? 81 : GL46_MAX_MATERIAL_LEVEL;
+}
 
 static HWND		s_hGLWindow = NULL;
 static HDC		s_hGLDC = NULL;
@@ -359,6 +370,7 @@ public:
 	virtual bool IsAAEnabled() const { return false; }
 	virtual void Present( )
 	{
+		GL46_PresentFrame();
 		if ( s_hGLDC )
 			SwapBuffers( s_hGLDC );
 	}
@@ -502,7 +514,10 @@ public:
 	}
 
 	// Called when the dx support level has changed
-	virtual void DXSupportLevelChanged() {}
+	virtual void DXSupportLevelChanged()
+	{
+		if ( g_pShaderUtil ) s_nMaterialLevel = GL46_MaterialLevel( g_pShaderUtil->GetConfig().dxSupportLevel );
+	}
 
 	virtual void EnableUserClipTransformOverride( bool bEnable ) {}
 	virtual void UserClipTransform( const VMatrix &worldToView ) {}
@@ -851,7 +866,7 @@ public:
 	int  GetDXSupportLevel() const;
 	const char *GetShaderDLLName() const
 	{
-		return "UNKNOWN";
+		return "shaderapigl";
 	}
 	int	 TextureMemorySize() const;
 	bool SupportsOverbright() const;
@@ -984,7 +999,7 @@ public:
 	}
 
 	virtual void AcquireThreadOwnership() { if(s_hGLRC && !wglMakeCurrent(s_hGLDC,s_hGLRC))Error("[shaderapigl] GL context ownership failed\n"); }
-	virtual void ReleaseThreadOwnership() { if(wglGetCurrentContext()==s_hGLRC)wglMakeCurrent(NULL,NULL); }
+	virtual void ReleaseThreadOwnership() { GL46_FlushDraws(); if(wglGetCurrentContext()==s_hGLRC)wglMakeCurrent(NULL,NULL); }
 
 	virtual bool SupportsBorderColor() const { return false; }
 	virtual bool SupportsFetch4() const { return false; }
@@ -1233,7 +1248,7 @@ public:
 
 	virtual void GetDXLevelDefaults(uint &max_dxlevel,uint &recommended_dxlevel)
 	{
-		max_dxlevel=recommended_dxlevel=90;
+		max_dxlevel = recommended_dxlevel = GL46_MAX_MATERIAL_LEVEL;
 	}
 
 	virtual void GetMaxToRender( IMesh *pMesh, bool bMaxUntilFlush, int *pMaxVerts, int *pMaxIndices )
@@ -1336,7 +1351,7 @@ public:
 	virtual void ExecuteCommandBuffer( uint8 *pData )
 	{
 	}
-	virtual bool GetHDREnabled( void ) const { return true; }
+	virtual bool GetHDREnabled( void ) const { return false; }
 	virtual void SetHDREnabled( bool bEnable ) {}
 
 	virtual void CopyRenderTargetToScratchTexture( ShaderAPITextureHandle_t srcRt, ShaderAPITextureHandle_t dstTex, Rect_t *pSrcRect = NULL, Rect_t *pDstRect = NULL ) 
@@ -1511,6 +1526,7 @@ CreateInterfaceFn CShaderDeviceMgrGL::SetMode( void *hWnd, int nAdapter, const S
  {
   if(!wglMakeCurrent(s_hGLDC,s_hGLRC)){cleanup();return NULL;}
   GL46_SetBackBufferSize(w,h);
+  s_nMaterialLevel=GL46_MaterialLevel(mode.m_nDXLevel);
   return ShaderInterfaceFactory;
  }
  cleanup();
@@ -1549,6 +1565,7 @@ CreateInterfaceFn CShaderDeviceMgrGL::SetMode( void *hWnd, int nAdapter, const S
   cleanup();return NULL;
  }
  rendererReady=true;
+ s_nMaterialLevel=GL46_MaterialLevel(mode.m_nDXLevel);
  Msg("[shaderapigl] Native OpenGL 4.6: %s | %s | %dx%d; no D3D9/ToGL\n",glGetString(GL_RENDERER),glGetString(GL_VERSION),w,h);
  return ShaderInterfaceFactory;
 }
@@ -1561,13 +1578,45 @@ int	 CShaderDeviceMgrGL::GetAdapterCount() const
 
 bool CShaderDeviceMgrGL::GetRecommendedConfigurationInfo( int nAdapter, int nDXLevel, KeyValues *pKeyValues ) 
 {
+
+	if ( nAdapter != 0 || !pKeyValues ) return false;
+	// The only material families implemented by this backend are 80/81/90.
+	// In particular do not advertise SM3/95, HDR, MSAA or shadow-depth effects.
+	if ( nDXLevel != 0 && nDXLevel != 80 && nDXLevel != 81 && nDXLevel != 90 ) return false;
+	pKeyValues->SetInt( "ConVar.mat_dxlevel", GL46_MaterialLevel( nDXLevel ) );
+	pKeyValues->SetInt( "DefaultRes", 1280 );
+	pKeyValues->SetInt( "ConVar.mat_picmip", 0 );
+	pKeyValues->SetInt( "ConVar.r_rootlod", 0 );
+	pKeyValues->SetInt( "ConVar.mat_reducefillrate", 0 );
+	pKeyValues->SetInt( "ConVar.mat_trilinear", 1 );
+	pKeyValues->SetInt( "ConVar.mat_forceaniso", 1 );
+	pKeyValues->SetInt( "ConVar.mat_softwarelighting", 0 );
+	pKeyValues->SetInt( "ConVar.mat_forcehardwaresync", 0 );
+	pKeyValues->SetInt( "ConVar.mat_antialias", 0 );
+	pKeyValues->SetInt( "ConVar.mat_aaquality", 0 );
+	pKeyValues->SetInt( "ConVar.mat_hdr_level", 0 );
+	pKeyValues->SetInt( "ConVar.mat_bumpmap", 0 );
+	pKeyValues->SetInt( "ConVar.mat_specular", 0 );
+	pKeyValues->SetInt( "ConVar.mat_phong", 0 );
+	pKeyValues->SetInt( "ConVar.mat_parallaxmap", 0 );
+	pKeyValues->SetInt( "ConVar.mat_colorcorrection", 0 );
+	pKeyValues->SetInt( "ConVar.mat_motion_blur_enabled", 0 );
+	pKeyValues->SetInt( "ConVar.r_flashlightdepthtexture", 0 );
+	pKeyValues->SetInt( "ConVar.mat_disablehwmorph", 1 );
+	pKeyValues->SetInt( "ConVar.r_waterforceexpensive", 0 );
+	pKeyValues->SetInt( "ConVar.r_waterforcereflectentities", 0 );
 	return true;
 }
 
 // Returns info about each adapter
 void CShaderDeviceMgrGL::GetAdapterInfo( int adapter, MaterialAdapterInfo_t& info ) const
 {
- memset(&info,0,sizeof(info));info.m_nDXSupportLevel=90;Q_strncpy(info.m_pDriverName,"Native OpenGL 4.6",sizeof(info.m_pDriverName));
+
+	memset( &info, 0, sizeof(info) );
+	if ( adapter != 0 ) return;
+	info.m_nDXSupportLevel = GL46_MAX_MATERIAL_LEVEL;
+	info.m_nMaxDXSupportLevel = GL46_MAX_MATERIAL_LEVEL;
+	Q_strncpy( info.m_pDriverName, "Native OpenGL 4.6 (Source material compatibility 90)", sizeof(info.m_pDriverName) );
 }
 
 // Returns the number of modes
@@ -2553,38 +2602,22 @@ VertexCompressionType_t CShaderAPIGL::SupportsCompressedVertices() const
 
 bool CShaderAPIGL::SupportsVertexAndPixelShaders() const
 {
-	if ((ShaderUtil()->GetConfig().dxSupportLevel > 0) &&
-	    (ShaderUtil()->GetConfig().dxSupportLevel < 80))
-		return false;
-
-	return true;
+	return GetDXSupportLevel() >= 80;
 }
 
 bool CShaderAPIGL::SupportsPixelShaders_1_4() const
 {
-	if ((ShaderUtil()->GetConfig().dxSupportLevel > 0) &&
-	    (ShaderUtil()->GetConfig().dxSupportLevel < 81))
-		return false;
-
-	return true;
+	return GetDXSupportLevel() >= 81;
 }
 
 bool CShaderAPIGL::SupportsPixelShaders_2_0() const
 {
-	if ((ShaderUtil()->GetConfig().dxSupportLevel > 0) &&
-	    (ShaderUtil()->GetConfig().dxSupportLevel < 90))
-		return false;
-
-	return true;
+	return GetDXSupportLevel() >= 90;
 }
 
 bool CShaderAPIGL::SupportsPixelShaders_2_b() const
 {
-	if ((ShaderUtil()->GetConfig().dxSupportLevel > 0) &&
-	    (ShaderUtil()->GetConfig().dxSupportLevel < 90))
-		return false;
-
-	return true;
+	return GetDXSupportLevel() >= 90;
 }
 
 bool CShaderAPIGL::ActuallySupportsPixelShaders_2_b() const
@@ -2594,11 +2627,7 @@ bool CShaderAPIGL::ActuallySupportsPixelShaders_2_b() const
 
 bool CShaderAPIGL::SupportsShaderModel_3_0() const
 {
-	if ((ShaderUtil()->GetConfig().dxSupportLevel > 0) &&
-		(ShaderUtil()->GetConfig().dxSupportLevel < 95))
-		return false;
-
-	return true;
+	return false; // Native material compatibility stops at 90, not SM3/95.
 }
 
 bool CShaderAPIGL::SupportsStaticControlFlow() const
@@ -2611,11 +2640,7 @@ bool CShaderAPIGL::SupportsStaticControlFlow() const
 
 bool CShaderAPIGL::SupportsVertexShaders_2_0() const
 {
-	if ((ShaderUtil()->GetConfig().dxSupportLevel > 0) &&
-	    (ShaderUtil()->GetConfig().dxSupportLevel < 90))
-		return false;
-
-	return true;
+	return GetDXSupportLevel() >= 90;
 }
 
 int  CShaderAPIGL::MaximumAnisotropicLevel() const
@@ -2653,13 +2678,13 @@ int	 CShaderAPIGL::TextureMemorySize() const
 }
 
 int  CShaderAPIGL::GetDXSupportLevel() const 
-{ 
-	return 90; 
+{
+	return s_nMaterialLevel;
 }
 
 bool CShaderAPIGL::SupportsOverbright() const
 {
-	return false;
+	return true; // Native lightmap/static vertex-light decoding restores Source overbright.
 }
 
 bool CShaderAPIGL::SupportsCubeMaps() const
@@ -2724,7 +2749,7 @@ bool CShaderAPIGL::SupportsSpheremapping() const
 // This is the max dx support level supported by the card
 int	CShaderAPIGL::GetMaxDXSupportLevel() const
 {
-	return 90;
+	return GL46_MAX_MATERIAL_LEVEL;
 }
 
 bool CShaderAPIGL::SupportsHardwareLighting() const
@@ -2763,7 +2788,7 @@ bool CShaderAPIGL::SpecifiesFogColorInLinearSpace() const
 
 bool CShaderAPIGL::SupportsSRGB() const
 {
-	return false;
+	return true; // sRGB textures plus one explicit native output encoding.
 }
 
 bool CShaderAPIGL::FakeSRGBWrite() const
@@ -3347,15 +3372,6 @@ void CShaderAPIGL::SetViewports( int nCount, const ShaderViewport_t* pViewports 
 	GL46State &s = GL46_GetState();
 	s.viewport = pViewports[0];
 	s.viewportValid = true;
-	int width, height;
-	GetBackBufferDimensions(width, height);
-	const int y = height - s.viewport.m_nTopLeftY - s.viewport.m_nHeight;
-	if ( s_hGLRC )
-	{
-		glViewport(s.viewport.m_nTopLeftX, y, s.viewport.m_nWidth, s.viewport.m_nHeight);
-		glScissor(s.viewport.m_nTopLeftX, y, s.viewport.m_nWidth, s.viewport.m_nHeight);
-		glDepthRange(s.viewport.m_flMinZ, s.viewport.m_flMaxZ);
-	}
 }
 
 int CShaderAPIGL::GetViewports( ShaderViewport_t* pViewports, int nMax ) const
@@ -3586,12 +3602,6 @@ void CShaderAPIGL::SetScissorRect( const int nLeft, const int nTop, const int nR
 	state.scissorRect[1] = nTop;
 	state.scissorRect[2] = nRight;
 	state.scissorRect[3] = nBottom;
-	if ( GL46_GetDevice() )
-	{
-		int width, height;
-		GL46_GetRenderTargetSize( width, height );
-		glScissor( nLeft, height - nBottom, MAX(0, nRight - nLeft), MAX(0, nBottom - nTop) );
-	}
 }
 
 void CShaderAPIGL::ReadPixels( int x, int y, int width, int height, unsigned char *data, ImageFormat dstFormat )
@@ -3607,6 +3617,7 @@ void CShaderAPIGL::ReadPixels( Rect_t *pSrcRect, Rect_t *pDstRect, unsigned char
 
 void CShaderAPIGL::FlushHardware()
 {
+ GL46_FlushDraws();
  if(glFlush)glFlush();
 }
 
@@ -3671,6 +3682,7 @@ void CShaderAPIGL::BeginFrame()
 
 void CShaderAPIGL::EndFrame()
 {
+ GL46_FlushDraws();
  if(glFlush)glFlush();
 }
 
@@ -3691,6 +3703,7 @@ void CShaderAPIGL::GetWorldSpaceCameraPosition( float * pPos ) const
 
 void CShaderAPIGL::ForceHardwareSync( void )
 {
+ GL46_FlushDraws();
  if(GL46_GetDevice())GL46_GetDevice()->WaitIdle();
 }
 

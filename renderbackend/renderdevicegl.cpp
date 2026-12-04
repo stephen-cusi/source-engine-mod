@@ -1380,6 +1380,8 @@ void CGLOpenGLDevice::ApplyUploads( const RenderFrame_t &frame )
 				continue;
 			}
 
+			if (pBuffer->m_Usage == RENDER_BUFFER_USAGE_STREAM && upload.m_nOffset == 0)
+				glNamedBufferData(pBuffer->m_nBuffer, (GLsizeiptr)pBuffer->m_nSize, NULL, GL_STREAM_DRAW);
 			glNamedBufferSubData( pBuffer->m_nBuffer, (GLintptr)upload.m_nOffset,
 				(GLsizeiptr)upload.m_nDataSize, upload.m_pData );
 
@@ -1437,6 +1439,7 @@ void CGLOpenGLDevice::BeginFrame( RenderFrame_t &frame )
 
 		if ( nBytes > 0 )
 		{
+			glNamedBufferData(m_nStreamUBO, (GLsizeiptr)m_nStreamUBOSize, NULL, GL_STREAM_DRAW);
 			glNamedBufferSubData( m_nStreamUBO, 0, (GLsizeiptr)nBytes, frame.m_pPushConstants );
 			m_Stats.m_nUploadBytes += nBytes;
 		}

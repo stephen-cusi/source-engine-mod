@@ -3,6 +3,8 @@
 #if !defined(_WIN32)
 #error shaderapigl_selftest requires Win32
 #endif
+#include "tier1/KeyValues.h"
+#include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/imesh.h"
 #include "mathlib/mathlib.h"
 #include "shaderapi/IShaderDevice.h"
@@ -151,6 +153,120 @@ static void TestTextureUpload(IShaderAPI *api)
 	Check(!api->IsTexture(texture), "deleting a texture invalidates its API handle");
 }
 
+static void TestHighPrecisionTextures(IShaderAPI *api, IShaderDevice *device)
+{
+	const ImageFormat formats[] = {IMAGE_FORMAT_RGBA32323232F, IMAGE_FORMAT_RGBA16161616F, IMAGE_FORMAT_RGBA16161616};
+	const char *names[] = {"float32 HDR texture", "float16 HDR texture", "UNORM16 integer HDR lightmap"};
+	const float values[] = {2.0f, 0.25f, 6.0f, 1.0f};
+	const unsigned short half[] = {0x4000, 0x3400, 0x4600, 0x3c00};
+	const unsigned short unorm[] = {8192, 16384, 32768, 65535};
+	for (int index = 0; index < 3; ++index)
+	{
+		ShaderAPITextureHandle_t texture = api->CreateTexture(
+			1, 1, 1, formats[index], 1, 1, TEXTURE_CREATE_RENDERTARGET, names[index], "NativeGL46SelfTest");
+		if (!Check(api->IsTexture(texture), names[index]))
+			continue;
+		api->ModifyTexture(texture);
+		void *source = index == 0 ? (void *)values : index == 1 ? (void *)half : (void *)unorm;
+		api->TexImage2D(0, 0, formats[index], 0, 1, 1, formats[index], false, source);
+		api->SetRenderTarget(texture, SHADER_RENDERTARGET_NONE);
+		float readback[4] = {};
+		api->ReadPixels(0, 0, 1, 1, (unsigned char *)readback, IMAGE_FORMAT_RGBA32323232F);
+		bool matches = true;
+		for (int channel = 0; channel < 4; ++channel)
+		{
+			float expected = index < 2 ? values[channel] : unorm[channel] / 65535.0f;
+			matches = matches && fabsf(readback[channel] - expected) < 0.00001f;
+		}
+		printf("HDR format %d pixel = (%g,%g,%g,%g)\n", (int)formats[index], readback[0], readback[1], readback[2],
+			   readback[3]);
+		Check(matches, index < 2 ? "HDR upload and floating readback preserve values above one"
+								 : "integer HDR lightmap keeps 16-bit normalized precision and its linear scale");
+		api->SetRenderTarget(SHADER_RENDERTARGET_BACKBUFFER, SHADER_RENDERTARGET_DEPTHBUFFER);
+		api->DeleteTexture(texture);
+	}
+	ShaderAPITextureHandle_t srgb =
+		api->CreateTexture(1, 1, 1, IMAGE_FORMAT_RGBA8888, 1, 1, TEXTURE_CREATE_RENDERTARGET | TEXTURE_CREATE_SRGB,
+						   "sRGB encoded storage", "NativeGL46SelfTest");
+	if (Check(api->IsTexture(srgb), "create encoded sRGB render target texture"))
+	{
+		unsigned char encoded[4] = {128, 128, 128, 255}, readback[4] = {};
+		api->ModifyTexture(srgb);
+		api->TexImage2D(0, 0, IMAGE_FORMAT_RGBA8888, 0, 1, 1, IMAGE_FORMAT_RGBA8888, false, encoded);
+		api->SetRenderTarget(srgb, SHADER_RENDERTARGET_NONE);
+		api->ReadPixels(0, 0, 1, 1, readback, IMAGE_FORMAT_RGBA8888);
+		Check(memcmp(encoded, readback, 4) == 0,
+			  "sRGB storage preserves encoded bytes without double gamma conversion");
+		api->SetRenderTarget(SHADER_RENDERTARGET_BACKBUFFER, SHADER_RENDERTARGET_DEPTHBUFFER);
+		SetIdentityView(api);
+		api->BindTexture((Sampler_t)0, srgb);
+		IMesh *quad =
+			device->CreateStaticMesh(VERTEX_POSITION | VERTEX_TEXCOORD_SIZE(0, 2), "NativeGL46SRGBRoundTrip", NULL);
+		if (Check(quad != NULL, "create sRGB roundtrip quad"))
+		{
+			CMeshBuilder builder;
+			builder.Begin(quad, MATERIAL_QUADS, 1);
+			const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+			for (int i = 0; i < 4; ++i)
+			{
+				builder.Position3f(corners[i][0], corners[i][1], 0.5f);
+				builder.TexCoord2f(0, (corners[i][0] + 1) * 0.5f, (corners[i][1] + 1) * 0.5f);
+				builder.AdvanceVertex();
+			}
+			builder.End(false, false);
+			quad->Draw();
+			memset(readback, 0, sizeof(readback));
+			api->ReadPixels(32, 32, 1, 1, readback, IMAGE_FORMAT_RGBA8888);
+			printf("sRGB roundtrip RGB = (%u,%u,%u)\n", readback[0], readback[1], readback[2]);
+			Check(abs((int)readback[0] - 128) <= 1 && abs((int)readback[1] - 128) <= 1 &&
+					  abs((int)readback[2] - 128) <= 1,
+				  "native GLSL sRGB decode and encode roundtrip preserves 128 gray");
+			device->DestroyStaticMesh(quad);
+		}
+		api->BindTexture((Sampler_t)0, INVALID_SHADERAPI_TEXTURE_HANDLE);
+		api->DeleteTexture(srgb);
+	}
+}
+
+static void BenchmarkDrawing(IShaderAPI *api, IShaderDevice *device)
+{
+	SetIdentityView(api);
+	IMesh *mesh = device->CreateStaticMesh(VERTEX_POSITION | VERTEX_COLOR | VERTEX_TEXCOORD_SIZE(0, 2),
+										   "NativeGL46Benchmark", NULL);
+	if (!mesh)
+	{
+		printf("BENCHMARK failed=create_mesh\n");
+		return;
+	}
+	CMeshBuilder builder;
+	builder.Begin(mesh, MATERIAL_TRIANGLES, 1);
+	const float positions[3][2] = {{-0.75f, -0.75f}, {0.75f, -0.75f}, {0.0f, 0.75f}};
+	for (int i = 0; i < 3; ++i)
+	{
+		builder.Position3f(positions[i][0], positions[i][1], 0.5f);
+		builder.Color4ub(240, 80, 40, 255);
+		builder.TexCoord2f(0, 0, 0);
+		builder.AdvanceVertex();
+	}
+	builder.End(false, false);
+	for (int run = 0; run < 2; ++run)
+	{
+		api->ForceHardwareSync();
+		double start = Plat_FloatTime();
+		for (int draw = 0; draw < 2000; ++draw)
+			mesh->Draw();
+		api->FlushHardware();
+		api->ForceHardwareSync();
+		double elapsed = (Plat_FloatTime() - start) * 1000.0;
+		if (run == 1)
+			printf("BENCHMARK draws=2000 elapsed_ms=%.3f\n", elapsed);
+	}
+	unsigned char pixel[4] = {};
+	api->ReadPixels(32, 32, 1, 1, pixel, IMAGE_FORMAT_RGBA8888);
+	printf("BENCHMARK center_rgba=(%u,%u,%u,%u)\n", pixel[0], pixel[1], pixel[2], pixel[3]);
+	device->DestroyStaticMesh(mesh);
+}
+
 static void TestBufferDrawing(IShaderAPI *api, IShaderDevice *device)
 {
 	SetIdentityView(api);
@@ -292,7 +408,8 @@ static void TestPipelineStates(IShaderAPI *api, IShaderDevice *device, IShaderSh
 	int expectedG = (int)(solid[1] * 0.5f + 11 * 0.5f + 0.5f);
 	int expectedB = (int)(solid[2] * 0.5f + 13 * 0.5f + 0.5f);
 	printf("expected alpha-blended RGB = (%d,%d,%d)\n", expectedR, expectedG, expectedB);
-	Check(PixelNear(pixel, expectedR, expectedG, expectedB), "snapshot SRC_ALPHA blending combines half-alpha triangle with background");
+	Check(PixelNear(pixel, expectedR, expectedG, expectedB),
+		  "snapshot SRC_ALPHA blending combines half-alpha triangle with background");
 
 	ClearStateTest(api, opaque);
 	api->SetScissorRect(0, 0, 32, 64, true);
@@ -340,6 +457,159 @@ static void TestPipelineStates(IShaderAPI *api, IShaderDevice *device, IShaderSh
 	api->BeginPass(opaque);
 	shadow->SetDefaultState();
 	device->DestroyStaticMesh(mesh);
+}
+
+static void SetGlyphProjection(IShaderAPI *api, float pixelOffset)
+{
+	// Match CMatSystemSurface::StartDrawing: integer quad edges and Source's
+	// y-flipped orthographic projection, without changing the 3D camera path.
+	api->MatrixMode(MATERIAL_PROJECTION);
+	api->LoadIdentity();
+	api->Scale(1, -1, 1);
+	api->Ortho(pixelOffset, pixelOffset, 64 + pixelOffset, 64 + pixelOffset, -1, 1);
+}
+
+static void TestGlyphPixelAlignment(IShaderAPI *api, IShaderDevice *device, IShaderShadow *shadow)
+{
+	SetIdentityView(api);
+	shadow->SetDefaultState();
+	shadow->EnableDepthTest(false);
+	shadow->EnableDepthWrites(false);
+	shadow->EnableCulling(false);
+	shadow->EnableBlending(false);
+	shadow->EnableSRGBWrite(false);
+	StateSnapshot_t opaque = api->TakeSnapshot();
+	api->BeginPass(opaque);
+	api->SetStencilEnable(false);
+	api->SetScissorRect(0, 0, 64, 64, false);
+	api->Color4f(1, 1, 1, 1);
+
+	const int glyphSize = 8;
+	unsigned char glyph[glyphSize * glyphSize * 4];
+	for (int y = 0; y < glyphSize; ++y)
+		for (int x = 0; x < glyphSize; ++x)
+		{
+			unsigned char *pixel = glyph + (y * glyphSize + x) * 4;
+			pixel[0] = (x & 1) ? 255 : 0;
+			pixel[1] = (y & 1) ? 255 : 0;
+			pixel[2] = ((x + y) & 1) ? 255 : 0;
+			pixel[3] = 255;
+		}
+	ShaderAPITextureHandle_t texture = api->CreateTexture(glyphSize, glyphSize, 1, IMAGE_FORMAT_RGBA8888, 1, 1, 0,
+														  "NativeGL46GlyphAlignment", "NativeGL46SelfTest");
+	if (!Check(api->IsTexture(texture), "create high-frequency glyph alignment texture"))
+		return;
+	api->ModifyTexture(texture);
+	api->TexImage2D(0, 0, IMAGE_FORMAT_RGBA8888, 0, glyphSize, glyphSize, IMAGE_FORMAT_RGBA8888, false, glyph);
+	// VGUI font pages request LINEAR for both filters. Correct pixel alignment
+	// must preserve 1:1 texels without relying on a nearest-filter workaround.
+	api->TexMinFilter(SHADER_TEXFILTERMODE_LINEAR);
+	api->TexMagFilter(SHADER_TEXFILTERMODE_LINEAR);
+	api->TexWrap(SHADER_TEXCOORD_U, SHADER_TEXWRAPMODE_CLAMP);
+	api->TexWrap(SHADER_TEXCOORD_T, SHADER_TEXWRAPMODE_CLAMP);
+	api->BindTexture((Sampler_t)0, texture);
+
+	const VertexFormat_t format = VERTEX_POSITION | VERTEX_TEXCOORD_SIZE(0, 2);
+	IMesh *mesh = device->CreateStaticMesh(format, "NativeGL46SelfTest", NULL);
+	if (!Check(mesh != NULL, "create integer-edge glyph alignment quad"))
+	{
+		api->DeleteTexture(texture);
+		return;
+	}
+	CMeshBuilder builder;
+	builder.Begin(mesh, MATERIAL_QUADS, 1);
+	const float positions[4][2] = {{16, 16}, {24, 16}, {24, 24}, {16, 24}};
+	const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+	for (int vertex = 0; vertex < 4; ++vertex)
+	{
+		builder.Position3f(positions[vertex][0], positions[vertex][1], 0);
+		builder.TexCoord2f(0, uv[vertex][0], uv[vertex][1]);
+		builder.AdvanceVertex();
+	}
+	builder.End(false, false);
+
+	SetGlyphProjection(api, 0);
+	api->ClearBuffers(true, true, true, 64, 64);
+	mesh->Draw();
+	unsigned char aligned[sizeof(glyph)] = {};
+	api->ReadPixels(16, 16, glyphSize, glyphSize, aligned, IMAGE_FORMAT_RGBA8888);
+	int mismatches = 0, graySamples = 0;
+	for (unsigned int byte = 0; byte < sizeof(glyph); ++byte)
+	{
+		if (abs((int)aligned[byte] - (int)glyph[byte]) > 1)
+			++mismatches;
+		if ((byte % 4) != 3 && aligned[byte] > 1 && aligned[byte] < 254)
+			++graySamples;
+	}
+	printf("aligned glyph: mismatched bytes=%d, gray color samples=%d\n", mismatches, graySamples);
+	Check(mismatches == 0 && graySamples == 0,
+		  "native zero-offset ortho preserves every 1:1 glyph texel with LINEAR sampling");
+
+	// Retain the old half-pixel path as a negative control: its interior pixels
+	// sample between adjacent atlas texels and must expose the blur regression.
+	SetGlyphProjection(api, 0.5f);
+	api->ClearBuffers(true, true, true, 64, 64);
+	mesh->Draw();
+	unsigned char shifted[6 * 6 * 4] = {};
+	api->ReadPixels(17, 17, 6, 6, shifted, IMAGE_FORMAT_RGBA8888);
+	int blendedSamples = 0;
+	for (unsigned int byte = 0; byte < sizeof(shifted); ++byte)
+		if ((byte % 4) != 3 && shifted[byte] > 20 && shifted[byte] < 235)
+			++blendedSamples;
+	printf("legacy half-pixel glyph: blended interior color samples=%d\n", blendedSamples);
+	Check(blendedSamples > 0, "legacy half-pixel ortho reproduces blurred linear glyph samples");
+
+	api->BindTexture((Sampler_t)0, INVALID_SHADERAPI_TEXTURE_HANDLE);
+	device->DestroyStaticMesh(mesh);
+	api->DeleteTexture(texture);
+	SetIdentityView(api);
+	shadow->SetDefaultState();
+}
+
+static void TestMaterialCompatibility(IShaderDeviceMgr *manager, IShaderAPI *api,
+	IMaterialSystemHardwareConfig *hardware, HWND window, ShaderDeviceInfo_t mode)
+{
+	MaterialAdapterInfo_t adapter = {};
+	manager->GetAdapterInfo(0, adapter);
+	Check(adapter.m_nDXSupportLevel == 90 && adapter.m_nMaxDXSupportLevel == 90,
+		"native adapter reports both preferred and maximum material compatibility 90");
+	KeyValues *recommended = new KeyValues("native-config-test");
+	Check(manager->GetRecommendedConfigurationInfo(0, 0, recommended) &&
+		recommended->GetInt("ConVar.mat_dxlevel", -1) == 90,
+		"default native recommendations write material compatibility 90");
+	Check(recommended->GetInt("ConVar.mat_hdr_level", -1) == 0 &&
+		recommended->GetInt("ConVar.mat_antialias", -1) == 0 &&
+		recommended->GetInt("ConVar.r_flashlightdepthtexture", -1) == 0 &&
+		recommended->GetInt("ConVar.mat_motion_blur_enabled", -1) == 0,
+		"native recommendations do not enable unsupported HDR, MSAA, depth shadows or motion blur");
+	for (int level = 80; level <= 81; ++level)
+	{
+		Check(manager->GetRecommendedConfigurationInfo(0, level, recommended) &&
+			recommended->GetInt("ConVar.mat_dxlevel", -1) == level,
+			"legacy material compatibility recommendation remains selectable");
+		mode.m_nDXLevel = level;
+		Check(manager->SetMode(window, 0, mode) != NULL && hardware->GetDXSupportLevel() == level &&
+			!hardware->SupportsPixelShaders_2_0(),
+			"switching an existing native window updates legacy material compatibility");
+	}
+	Check(!manager->GetRecommendedConfigurationInfo(0, 95, recommended) &&
+		!manager->GetRecommendedConfigurationInfo(0, 100, recommended) &&
+		!manager->GetRecommendedConfigurationInfo(1, 90, recommended) &&
+		!manager->GetRecommendedConfigurationInfo(0, 90, NULL),
+		"native recommendation rejects unsupported levels, adapters and null output");
+	mode.m_nDXLevel = 90;
+	Check(manager->SetMode(window, 0, mode) != NULL && hardware->GetDXSupportLevel() == 90 &&
+		hardware->GetMaxDXSupportLevel() == 90 && hardware->SupportsPixelShaders_2_0() &&
+		!hardware->SupportsShaderModel_3_0(),
+		"native material compatibility restores to 90 without advertising SM3");
+	uint maximum = 0, preferred = 0;
+	api->GetDXLevelDefaults(maximum, preferred);
+	Check(maximum == 90 && preferred == 90 && !hardware->GetHDREnabled() &&
+		!hardware->SupportsHDR() && hardware->GetHDRType() == HDR_TYPE_NONE &&
+		!hardware->SupportsHDRMode(HDR_TYPE_INTEGER) && !api->SupportsMSAAMode(4) &&
+		!api->SupportsShadowDepthTextures(),
+		"native defaults and optional effect capability queries remain consistent");
+	recommended->deleteThis();
 }
 
 int main(int argc, char **argv)
@@ -394,11 +664,22 @@ int main(int argc, char **argv)
 	int width = 0, height = 0;
 	device->GetBackBufferDimensions(width, height);
 	Check(width == 64 && height == 64, "backbuffer reports the selected window dimensions");
+	if (argc > 2 && strcmp(argv[2], "--benchmark") == 0)
+	{
+		BenchmarkDrawing(api, device);
+		return s_failures ? 1 : 0;
+	}
+	IMaterialSystemHardwareConfig *hardware = (IMaterialSystemHardwareConfig *)factory(
+		MATERIALSYSTEM_HARDWARECONFIG_INTERFACE_VERSION, NULL);
+	if (!Check(hardware != NULL, "resolve native hardware configuration")) return 1;
+	TestMaterialCompatibility(environment.manager, api, hardware, environment.window, mode);
 	TestMeshDrawing(api, device);
 	TestTextureUpload(api);
+	TestHighPrecisionTextures(api, device);
 	TestBufferDrawing(api, device);
 	TestLightingState(api);
 	TestPipelineStates(api, device, shadow);
+	TestGlyphPixelAlignment(api, device, shadow);
 	printf("RESULT: %s (%d checks, %d failures)\n", s_failures ? "FAIL" : "PASS", s_checks, s_failures);
 	return s_failures ? 1 : 0;
 }

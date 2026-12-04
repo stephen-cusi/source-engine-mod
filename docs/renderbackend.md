@@ -356,7 +356,7 @@ cd /d I:\MyGames\HL2_SandBox\bin
 shaderapigl_selftest.exe
 ```
 
-已在 RTX 4070 / NVIDIA OpenGL 4.6 上验证 **37 项检查、0 失败**：真实三角形像素、清屏、纹理上传与更新的精确 RGBA
+已在 RTX 4070 / NVIDIA OpenGL 4.6 上验证 **62 项检查、0 失败**：真实三角形像素、清屏、纹理上传与更新的精确 RGBA
 回读、独立顶点/索引缓冲、非零 byte offset/first index/min vertex、灯光状态、快照 alpha 混合、
 scissor 内外像素、动态 stencil reference 切换，以及真实游戏
 窗口中的世界、武器模型和 HUD。运行进程模块检查只出现 `shaderapigl.dll` / `OPENGL32.dll`，
@@ -368,5 +368,45 @@ scissor 内外像素、动态 stencil reference 切换，以及真实游戏
 当前原生材质程序支持 base texture、lightmap、顶点颜色/alpha、材质颜色、alpha test、
 透明/加色混合、UV transform 和动画帧；模型支持骨骼、flex position 增量、ambient cube 和局部灯。
 法线贴图、PBR/Phong、反射折射、水面特效、HDR 后处理、完整 fog/clip plane、硬件 morph、
-32 位索引及多 color attachment 的 MRT 仍需后续实现。MSAA 当前降为单采样，min/mag 的
-部分独立滤波组合仍受帧包单 filter 字段限制。不能据此宣称画面与旧渲染器逐像素一致。
+32 位索引及多 color attachment 的 MRT 仍需后续实现。MSAA 当前降为单采样。
+纹理 min/mag 过滤分别通过原生 texture 参数设置。不能据此宣称画面与旧渲染器逐像素一致。
+
+### 14.1 场景亮度、批量提交和字体对齐
+
+- LDR lightmap 是预缩放的 gamma 编码数据，上传为 sRGB 纹理。硬件采样解码后须乘
+  `pow(2, 2.2)`（约 4.594793），与 Source 原材质链一致。整数 HDR 采样乘 16，浮点 HDR 乘 1。
+- 静态模型颜色流由 `LinearToVertexLight` 编码，CPU 光照阶段用 `pow(color * 2, 2.2)` 恢复。
+  ambient cube 和局部灯已经在线性空间中。场景结果在原生片元程序末尾执行一次 sRGB 编码；
+  关闭额外的 framebuffer sRGB 编码，GUI 非 sRGB 字体图集保持字节颜色不变。
+- half/float/UNORM16 纹理不再先转 RGBA8，浮点上传、锁定与回读保留大于 1 的值和高精度。
+- 连续 draw 的顶点、索引、绑定和按 UBO 对齐的常量暂存在批次中，统一上传并执行。只转换 draw
+  实际引用的 min/max 顶点范围，避免每个材质 draw 重复上传整个大静态网格。流式 VBO/IB/UBO
+  使用 orphan 取得新存储，避免覆盖前一批仍被 GPU 使用的数据。
+- scissor、stencil 和 depth range 变化时先提交旧批；clear、纹理修改/销毁、copy/readback、
+  上下文释放和窗口 present 都维持原有执行顺序。`SetViewports` / `SetScissorRect` 记录状态，
+  不提前改动待绘制批次的 GL 状态。
+- 原生 GL 配置下 VGUI 的默认 pixel offset 为 0，保留旧后端的 0.5 和命令行覆盖能力。
+  字体继续 LINEAR 过滤。高频 8×8 glyph 的 1:1 GPU 回读逐字节一致、灰色样本为 0；
+  旧 0.5 offset 负控制产生 108 个混合灰色样本。
+
+提交微基准运行方式（第一个参数为选定 DLL 的绝对路径）：
+
+```bat
+shaderapigl_selftest.exe I:\MyGames\HL2_SandBox\bin\shaderapigl.dll --benchmark
+```
+
+同一 RTX 4070、2000 次 draw、一次预热后测量并在末尾同步：修复前 36.264 ms，修复后 1.875 ms，
+中心像素均为 `(240,80,40,255)`。这是提交微基准，不代表完整游戏帧率等比例提升。
+实际 `sb_field` / 1280×720 截图显示 161 FPS；不同视角和游戏状态不能直接作严格 FPS 对照。
+
+### 14.2 贴花批次和 Source 材质兼容等级
+
+贴花按材质/光照贴图分桶，单个动态网格最多保留 128 个批次。批次、顶点或索引
+容量用完时先提交已有网格，再在新网格继续当前贴花，不丢掉后面的桶。三角扇真实
+索引数是 `3 * (顶点数 - 2)`；退化或大于空网格容量的多边形直接跳过。
+`tests/decal_batch_test.exe` 覆盖 129 桶、索引边界和空网格的前进条件。
+
+原生 GL 将 Source 的材质兼容等级默认为 90；这只是引擎材质/选项兼容标识，
+不表示创建了 D3D 设备，也不意味着所有原 DX9 特效都已实现。首次启动会将旧
+原生 GL 配置中误存的 80/81 一次性迁移为 90，显式 `-dxlevel` 或 `+mat_dxlevel`
+仍有优先权。HDR、MSAA、深度阴影、硬件 morph 等尚未实现的特性继续报告不支持。

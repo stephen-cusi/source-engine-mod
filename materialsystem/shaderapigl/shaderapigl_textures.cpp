@@ -1,5 +1,6 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 #include "shaderapigl_textures.h"
+#include "shaderapigl_runtime.h"
 #include "../../renderbackend/glad/glad.h"
 #include "pixelwriter.h"
 #include "shaderapi/ishaderutil.h"
@@ -154,6 +155,52 @@ Rect_t RectOrFull(Rect_t *rect, int width, int height)
 	r.height = height;
 	return rect ? *rect : r;
 }
+// These formats already contain linear numeric data. Never quantize them via
+// RGBA8888: half-float lightmaps may exceed 1, and integer HDR lightmaps encode
+// L/16 in UNORM16 (the shader supplies the matching factor of 16).
+bool WidePixelFormat(ImageFormat format, GLenum &components, GLenum &type, int &bytes)
+{
+	components = GL_RGBA;
+	switch (format)
+	{
+	case IMAGE_FORMAT_RGBA16161616F:
+		type = GL_HALF_FLOAT;
+		bytes = 8;
+		return true;
+	case IMAGE_FORMAT_RGBA16161616:
+		type = GL_UNSIGNED_SHORT;
+		bytes = 8;
+		return true;
+	case IMAGE_FORMAT_RGBA32323232F:
+		type = GL_FLOAT;
+		bytes = 16;
+		return true;
+	case IMAGE_FORMAT_RGB323232F:
+		components = GL_RGB;
+		type = GL_FLOAT;
+		bytes = 12;
+		return true;
+	case IMAGE_FORMAT_R32F:
+		components = GL_RED;
+		type = GL_FLOAT;
+		bytes = 4;
+		return true;
+	default:
+		return false;
+	}
+}
+RenderFormat_t StorageFormat(ImageFormat format, int flags)
+{
+	if (flags & TEXTURE_CREATE_DEPTHBUFFER)
+		return RENDER_FORMAT_D24S8;
+	GLenum components, type;
+	int bytes;
+	if (WidePixelFormat(format, components, type, bytes))
+		return format == IMAGE_FORMAT_R32F		   ? RENDER_FORMAT_R32_FLOAT
+			   : format == IMAGE_FORMAT_RGB323232F ? RENDER_FORMAT_RGB32_FLOAT
+												   : RENDER_FORMAT_RGBA32_FLOAT;
+	return (flags & TEXTURE_CREATE_SRGB) ? RENDER_FORMAT_RGBA8_SRGB : RENDER_FORMAT_RGBA8_UNORM;
+}
 uint8 Wrap(ShaderTexWrapMode_t value)
 {
 	return value == SHADER_TEXWRAPMODE_CLAMP	? RENDER_TEXWRAP_CLAMP
@@ -186,9 +233,7 @@ ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, Im
 	RenderTextureDesc_t desc;
 	memset(&desc, 0, sizeof(desc));
 	desc.m_pDebugName = name;
-	desc.m_Format = (flags & TEXTURE_CREATE_DEPTHBUFFER)
-						? RENDER_FORMAT_D24S8
-						: ((flags & TEXTURE_CREATE_SRGB) ? RENDER_FORMAT_RGBA8_SRGB : RENDER_FORMAT_RGBA8_UNORM);
+	desc.m_Format = StorageFormat(format, flags);
 	desc.m_nWidth = width;
 	desc.m_nHeight = height;
 	desc.m_nDepth = depth;
@@ -200,7 +245,7 @@ ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, Im
 			? RENDER_TEXTURE_USAGE_RENDERTARGET
 			: ((flags & TEXTURE_CREATE_DYNAMIC) ? RENDER_TEXTURE_USAGE_DYNAMIC : RENDER_TEXTURE_USAGE_STATIC);
 	desc.m_bCubeMap = (flags & TEXTURE_CREATE_CUBEMAP) != 0;
-	desc.m_bSRGB = (flags & TEXTURE_CREATE_SRGB) != 0;
+	desc.m_bSRGB = desc.m_Format == RENDER_FORMAT_RGBA8_SRGB;
 	desc.m_bDepthStencil = (flags & TEXTURE_CREATE_DEPTHBUFFER) != 0;
 	desc.m_bRenderTarget = (flags & TEXTURE_CREATE_RENDERTARGET) != 0;
 	// Generate only after level zero has actually been uploaded.
@@ -215,6 +260,7 @@ ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, Im
 }
 void GL46_DeleteTexture(ShaderAPITextureHandle_t id)
 {
+	GL46_FlushDraws();
 	Texture *texture = Find(id);
 	if (!texture)
 		return;
@@ -242,6 +288,32 @@ void GL46_DeleteTexture(ShaderAPITextureHandle_t id)
 	s_textures[(size_t)id - 1] = NULL;
 }
 bool GL46_IsTexture(ShaderAPITextureHandle_t id) { return Find(id) != NULL; }
+bool GL46_TextureIsSRGB(ShaderAPITextureHandle_t id)
+{
+	Texture *texture = Find(id);
+	return texture && StorageFormat(texture->sourceFormat, texture->flags) == RENDER_FORMAT_RGBA8_SRGB;
+}
+bool GL46_BoundTextureIsSRGB(int slot)
+{
+	return slot >= 0 && slot < RD_MAX_TEXTURE_BINDINGS && GL46_TextureIsSRGB(s_bound[slot]);
+}
+float GL46_LightmapScale(ShaderAPITextureHandle_t id)
+{
+	Texture *texture = Find(id);
+	if (!texture)
+		return 1.0f;
+	if (texture->sourceFormat == IMAGE_FORMAT_RGBA16161616)
+		return 16.0f;
+	GLenum components, type;
+	int bytes;
+	if (WidePixelFormat(texture->sourceFormat, components, type, bytes))
+		return 1.0f;
+	return GammaToLinearFullRange(2.0f);
+}
+float GL46_LightmapScaleForSlot(int slot)
+{
+	return slot >= 0 && slot < RD_MAX_TEXTURE_BINDINGS ? GL46_LightmapScale(s_bound[slot]) : 1.0f;
+}
 void GL46_ShutdownTextures()
 {
 	for (size_t i = 0; i < s_textures.size(); ++i)
@@ -319,22 +391,36 @@ void GL46_TexImage(int level, int face, int x, int y, int z, int width, int heig
 		Warning("[shaderapigl] CPU upload to depth texture is unsupported\n");
 		return;
 	}
+	GLenum uploadFormat = GL_RGBA, uploadType = GL_UNSIGNED_BYTE;
+	int pixelBytes = 4;
+	bool wide = WidePixelFormat(format, uploadFormat, uploadType, pixelBytes);
 	size_t size;
-	if (!PixelBytes(width, height, 4, size))
+	if (!PixelBytes(width, height, pixelBytes, size))
 		return;
-	std::vector<unsigned char> rgba(size);
-	if (!ImageLoader::ConvertImageFormat((unsigned char *)data, format, &rgba[0], IMAGE_FORMAT_RGBA8888, width, height,
-										 stride, width * 4))
+	std::vector<unsigned char> pixels(size);
+	if (wide)
+	{
+		int rowBytes = width * pixelBytes;
+		if (stride <= 0)
+			stride = rowBytes;
+		if (stride < rowBytes)
+			return;
+		for (int row = 0; row < height; ++row)
+			memcpy(&pixels[(size_t)row * rowBytes], (const unsigned char *)data + (size_t)row * stride, rowBytes);
+	}
+	else if (!ImageLoader::ConvertImageFormat((const unsigned char *)data, format, &pixels[0], IMAGE_FORMAT_RGBA8888,
+											  width, height, stride, width * 4))
 	{
 		Warning("[shaderapigl] texture format conversion failed (%d)\n", (int)format);
 		return;
 	}
+	GL46_FlushDraws();
 	PixelStore unpack(false);
 	if ((texture->flags & TEXTURE_CREATE_CUBEMAP) || texture->depth > 1)
 		glTextureSubImage3D(name, level, x, y, (texture->flags & TEXTURE_CREATE_CUBEMAP) ? face : z, width, height, 1,
-							GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
+							uploadFormat, uploadType, &pixels[0]);
 	else
-		glTextureSubImage2D(name, level, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
+		glTextureSubImage2D(name, level, x, y, width, height, uploadFormat, uploadType, &pixels[0]);
 	if (level == 0 && (texture->flags & TEXTURE_CREATE_AUTOMIPMAP) && texture->levels > 1)
 		glGenerateTextureMipmap(name);
 }
@@ -385,15 +471,27 @@ void GL46_LockRect(void **bits, int *pitch, ShaderAPITextureHandle_t id, int lev
 	s_lock.bytes.assign(size, 0);
 	if (read)
 	{
-		size_t rgbaSize;
-		if (PixelBytes(width, height, 4, rgbaSize))
+		GL46_FlushDraws();
+		GLenum components, type;
+		int wideBytes;
+		if (WidePixelFormat(s_lock.format, components, type, wideBytes))
 		{
-			std::vector<unsigned char> rgba(rgbaSize);
 			PixelStore pack(true);
-			glGetTextureSubImage(Name(texture), level, x, y, 0, width, height, 1, GL_RGBA, GL_UNSIGNED_BYTE,
-								 (GLsizei)rgbaSize, &rgba[0]);
-			ImageLoader::ConvertImageFormat(&rgba[0], IMAGE_FORMAT_RGBA8888, &s_lock.bytes[0], s_lock.format, width,
-											height, width * 4, s_lock.stride);
+			glGetTextureSubImage(Name(texture), level, x, y, 0, width, height, 1, components, type, (GLsizei)size,
+								 &s_lock.bytes[0]);
+		}
+		else
+		{
+			size_t rgbaSize;
+			if (PixelBytes(width, height, 4, rgbaSize))
+			{
+				std::vector<unsigned char> rgba(rgbaSize);
+				PixelStore pack(true);
+				glGetTextureSubImage(Name(texture), level, x, y, 0, width, height, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+									 (GLsizei)rgbaSize, &rgba[0]);
+				ImageLoader::ConvertImageFormat(&rgba[0], IMAGE_FORMAT_RGBA8888, &s_lock.bytes[0], s_lock.format, width,
+												height, width * 4, s_lock.stride);
+			}
 		}
 	}
 	*bits = &s_lock.bytes[0];
@@ -428,6 +526,7 @@ void GL46_TexUnlock()
 }
 void GL46_SetFilter(ShaderTexFilterMode_t filter, bool minification)
 {
+	GL46_FlushDraws();
 	Texture *texture = Find(s_modified);
 	if (!texture)
 		return;
@@ -451,6 +550,7 @@ void GL46_SetFilter(ShaderTexFilterMode_t filter, bool minification)
 }
 void GL46_SetWrap(ShaderTexCoordComponent_t coord, ShaderTexWrapMode_t wrap)
 {
+	GL46_FlushDraws();
 	Texture *texture = Find(s_modified);
 	if (!texture || (int)coord < 0 || (int)coord > 2)
 		return;
@@ -463,6 +563,7 @@ void GL46_SetWrap(ShaderTexCoordComponent_t coord, ShaderTexWrapMode_t wrap)
 }
 void GL46_SetLod(int finest, float bias, bool setBias)
 {
+	GL46_FlushDraws();
 	Texture *texture = Find(s_modified);
 	if (!texture)
 		return;
@@ -561,14 +662,18 @@ void GL46_FillRenderTargets(RenderPassDesc_t &pass)
 }
 void GL46_ReadPixels(Rect_t *source, Rect_t *dest, unsigned char *data, ImageFormat format, int stride)
 {
+	GL46_FlushDraws();
 	if (!data || !GL46_GetDevice())
 		return;
 	int width, height;
 	GL46_GetRenderTargetSize(width, height);
 	Rect_t src = RectOrFull(source, width, height), dst = RectOrFull(dest, src.width, src.height);
+	GLenum components = GL_RGBA, type = GL_UNSIGNED_BYTE;
+	int pixelBytes = 4;
+	bool wide = WidePixelFormat(format, components, type, pixelBytes);
 	size_t size;
-	if (!PixelBytes(src.width, src.height, 4, size) || dst.width <= 0 || dst.height <= 0 || dst.x < 0 || dst.y < 0 ||
-		src.x < 0 || src.y < 0 || src.width > width - src.x || src.height > height - src.y)
+	if (!PixelBytes(src.width, src.height, pixelBytes, size) || dst.width <= 0 || dst.height <= 0 || dst.x < 0 ||
+		dst.y < 0 || src.x < 0 || src.y < 0 || src.width > width - src.x || src.height > height - src.y)
 		return;
 	SavedFBO saved;
 	GLuint fbo = 0;
@@ -580,37 +685,44 @@ void GL46_ReadPixels(Rect_t *source, Rect_t *dest, unsigned char *data, ImageFor
 			return;
 	}
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
-	std::vector<unsigned char> rgba(size);
+	std::vector<unsigned char> pixels(size);
 	{
 		PixelStore pack(true);
-		glReadPixels(src.x, height - src.y - src.height, src.width, src.height, GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
+		glReadPixels(src.x, height - src.y - src.height, src.width, src.height, components, type, &pixels[0]);
 	}
 	if (fbo)
 		glDeleteFramebuffers(1, &fbo);
 	size_t outputSize;
-	if (!PixelBytes(dst.width, dst.height, 4, outputSize))
+	if (!PixelBytes(dst.width, dst.height, pixelBytes, outputSize))
 		return;
 	std::vector<unsigned char> scaled(outputSize);
 	for (int y = 0; y < dst.height; ++y)
 		for (int x = 0; x < dst.width; ++x)
-			memcpy(&scaled[((size_t)y * dst.width + x) * 4],
-				   &rgba[((size_t)(src.height - 1 - (int)((int64)y * src.height / dst.height)) * src.width +
-						  (int)((int64)x * src.width / dst.width)) *
-						 4],
-				   4);
-	int bpp = ImageLoader::ImageFormatInfo(format).m_NumBytes;
-	if (bpp <= 0)
+			memcpy(&scaled[((size_t)y * dst.width + x) * pixelBytes],
+				   &pixels[((size_t)(src.height - 1 - (int)((int64)y * src.height / dst.height)) * src.width +
+							(int)((int64)x * src.width / dst.width)) *
+						   pixelBytes],
+				   pixelBytes);
+	int bpp = wide ? pixelBytes : ImageLoader::ImageFormatInfo(format).m_NumBytes;
+	if (bpp <= 0 || dst.x > INT_MAX / bpp - dst.width)
 		return;
 	if (stride <= 0)
 		stride = (dst.x + dst.width) * bpp;
 	if (stride < (dst.x + dst.width) * bpp)
 		return;
-	ImageLoader::ConvertImageFormat(&scaled[0], IMAGE_FORMAT_RGBA8888,
-									data + (size_t)dst.y * stride + (size_t)dst.x * bpp, format, dst.width, dst.height,
-									dst.width * 4, stride);
+	unsigned char *output = data + (size_t)dst.y * stride + (size_t)dst.x * bpp;
+	if (wide)
+	{
+		for (int y = 0; y < dst.height; ++y)
+			memcpy(output + (size_t)y * stride, &scaled[(size_t)y * dst.width * bpp], (size_t)dst.width * bpp);
+	}
+	else
+		ImageLoader::ConvertImageFormat(&scaled[0], IMAGE_FORMAT_RGBA8888, output, format, dst.width, dst.height,
+										dst.width * 4, stride);
 }
 void GL46_CopyTexture(ShaderAPITextureHandle_t srcID, ShaderAPITextureHandle_t dstID, Rect_t *source, Rect_t *dest)
 {
+	GL46_FlushDraws();
 	Texture *src = Find(srcID), *dst = Find(dstID);
 	if (!src || !dst || srcID == dstID)
 		return;
@@ -637,6 +749,7 @@ void GL46_CopyTexture(ShaderAPITextureHandle_t srcID, ShaderAPITextureHandle_t d
 }
 void GL46_ClearStencilRectangle(int left, int top, int right, int bottom, int value)
 {
+	GL46_FlushDraws();
 	if (!GL46_GetDevice())
 		return;
 	int width, height;
@@ -693,6 +806,7 @@ void GL46_ClearStencilRectangle(int left, int top, int right, int bottom, int va
 
 void GL46_CopyRenderTarget(int index, ShaderAPITextureHandle_t textureID, Rect_t *source, Rect_t *dest, bool toTexture)
 {
+	GL46_FlushDraws();
 	if (index < 0 || index >= RD_MAX_COLOR_TARGETS)
 		return;
 	Texture *texture = Find(textureID);

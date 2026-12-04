@@ -823,6 +823,25 @@ void InitMaterialSystemConfig( bool bInEditMode )
 	}
 #endif
 
+#if defined( RENDERBACKEND_OPENGL46 ) && !defined( SWDS )
+	// Older native GL builds accidentally persisted the engine's DX8 minimum.
+	// Migrate once, while preserving an explicit legacy-level request and all
+	// unrelated video settings. Later user choices are left alone.
+	if ( ReadVideoConfigInt( "NativeGL46ConfigVersion", 0 ) < 1 )
+	{
+		const int nSavedLevel = ReadVideoConfigInt( "DXLevel_V1", -1 );
+		if ( !CommandLine()->FindParm( "-dxlevel" ) && !CommandLine()->FindParm( "+mat_dxlevel" ) &&
+			nSavedLevel > 0 && nSavedLevel < 90 )
+		{
+			config.dxSupportLevel = 90;
+			ConVarRef matDXLevel( "mat_dxlevel" );
+			if ( matDXLevel.IsValid() ) matDXLevel.SetValue( 90 );
+			bUnsupportedSavedDXLevel = false;
+			Msg( "Native OpenGL: migrated legacy material compatibility level %d to 90.\n", nSavedLevel );
+		}
+		WriteVideoConfigInt( "NativeGL46ConfigVersion", 1 );
+	}
+#endif
 	OverrideMaterialSystemConfigFromCommandLine( config );
 	OverrideMaterialSystemConfig( config );
 
@@ -836,6 +855,11 @@ void InitMaterialSystemConfig( bool bInEditMode )
 	}
 
 	UpdateMaterialSystemConfig();
+
+#if defined( RENDERBACKEND_OPENGL46 ) && !defined( SWDS )
+	Msg( "Native OpenGL: Source material compatibility level %d (OpenGL 4.6).\n",
+		g_pMaterialSystemConfig->dxSupportLevel );
+#endif
 
 #if !defined(SWDS)
 	// write out the current vendor has been seen & registered

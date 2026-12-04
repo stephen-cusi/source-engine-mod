@@ -9,6 +9,7 @@
 #include "shaderapigl_textures.h"
 #include "tier1/convar.h"
 #include "tier1/strtools.h"
+#include <stddef.h>
 #include <math.h>
 #include <vector>
 
@@ -24,8 +25,76 @@ struct NativeVertex
 };
 struct DrawConstants
 {
-	float mvp[16], color[4], parameters[4], uvS[4], uvT[4];
+	float mvp[16], color[4], parameters[4], uvS[4], uvT[4], lighting[4];
 };
+// Draws retain their own vertex/index/constant slices until an ordering boundary.
+static std::vector<NativeVertex> s_batchVertices;
+static std::vector<unsigned short> s_batchIndices;
+static std::vector<RenderDrawItem_t> s_batchDraws;
+static std::vector<RenderPassDesc_t> s_batchPasses;
+static std::vector<RenderBinding_t> s_batchBindings;
+static std::vector<uint8> s_batchConstants;
+static uint32 s_batchState[16] = {};
+static bool s_batchStateValid = false;
+static unsigned s_constantAlignment = 256;
+static uint64 s_frameDraws = 0, s_frameSubmissions = 0, s_frameUploadBytes = 0;
+static uint64 s_totalFrames = 0;
+static double s_lastReport = 0;
+
+void GL46_InvalidateBatchState() { s_batchStateValid = false; }
+void GL46_FlushDraws()
+{
+	if (!s_device || s_batchDraws.empty())
+		return;
+	RenderFrame_t frame = {};
+	RenderVertexStream_t stream = {};
+	stream.m_Handle = s_vb;
+	stream.m_nStride = sizeof(NativeVertex);
+	RenderUpload_t uploads[2] = {};
+	uploads[0].m_Target = s_vb;
+	uploads[0].m_pData = s_batchVertices.data();
+	uploads[0].m_nDataSize = s_batchVertices.size() * sizeof(NativeVertex);
+	uploads[1].m_Target = s_ib;
+	uploads[1].m_pData = s_batchIndices.data();
+	uploads[1].m_nDataSize = s_batchIndices.size() * sizeof(unsigned short);
+	frame.m_pPasses = s_batchPasses.data();
+	frame.m_nPassCount = frame.m_nPassCapacity = s_batchPasses.size();
+	frame.m_pDraws = s_batchDraws.data();
+	frame.m_nDrawCount = frame.m_nDrawCapacity = s_batchDraws.size();
+	frame.m_pBindings = s_batchBindings.data();
+	frame.m_nBindingCount = frame.m_nBindingCapacity = s_batchBindings.size();
+	frame.m_pVertexStreams = &stream;
+	frame.m_nVertexStreamCount = frame.m_nVertexStreamCapacity = 1;
+	frame.m_pUploads = uploads;
+	frame.m_nUploadCount = frame.m_nUploadCapacity = 2;
+	frame.m_pPushConstants = s_batchConstants.data();
+	frame.m_nPushConstantBytes = frame.m_nPushConstantCapacity = s_batchConstants.size();
+	s_device->BeginFrame(frame);
+	s_device->RenderFrame(frame);
+	s_device->EndFrame(frame);
+	++s_frameSubmissions;
+	s_frameUploadBytes += uploads[0].m_nDataSize + uploads[1].m_nDataSize + frame.m_nPushConstantBytes;
+	s_batchVertices.clear();
+	s_batchIndices.clear();
+	s_batchDraws.clear();
+	s_batchPasses.clear();
+	s_batchBindings.clear();
+	s_batchConstants.clear();
+}
+void GL46_PresentFrame()
+{
+	GL46_FlushDraws();
+	++s_totalFrames;
+	const double now = Plat_FloatTime();
+	if (now - s_lastReport > 5.0)
+	{
+		Msg("[shaderapigl] frame: draws=%llu submissions=%llu upload=%.2f MiB\n", (unsigned long long)s_frameDraws,
+			(unsigned long long)s_frameSubmissions, s_frameUploadBytes / (1024.0 * 1024.0));
+		s_lastReport = now;
+	}
+	s_frameDraws = s_frameSubmissions = s_frameUploadBytes = 0;
+}
+
 IRenderDevice *GL46_GetDevice() { return s_device; }
 void GL46_GetBackBufferSize(int &w, int &h)
 {
@@ -71,19 +140,30 @@ bool GL46_InitRenderer(int w, int h)
 	init.m_nMSAASamples = 1;
 	if (!s_device || !s_device->Init(init))
 		return false;
+	GL46_InvalidateBatchState();
 	GL46_SetBackBufferSize(w, h);
+	GLint alignment = 256;
+	glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+	s_constantAlignment = MAX(1, alignment);
+	s_batchVertices.reserve(s_maxVertices);
+	s_batchIndices.reserve(s_maxIndices);
+	s_batchDraws.reserve(2048);
+	s_batchPasses.reserve(2048);
+	s_batchBindings.reserve(4096);
+	s_batchConstants.reserve(1024 * 1024);
 	const char *vs = R"GLSL(#version 460 core
 layout(location=0) in vec3 position; layout(location=1) in vec3 normal;
 layout(location=2) in vec2 uv; layout(location=3) in vec2 lightUV; layout(location=4) in vec4 color;
-layout(std140,binding=15) uniform DrawData { mat4 mvp; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; };
+layout(std140,binding=15) uniform DrawData { mat4 mvp; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; };
 out vec2 texUV; out vec2 lmUV; out vec4 vertexColor;
 void main(){ gl_Position=mvp*vec4(position,1); texUV=vec2(dot(vec4(uv,0,1),uvS),dot(vec4(uv,0,1),uvT)); lmUV=lightUV; vertexColor=color; }
 )GLSL";
 	const char *ps = R"GLSL(#version 460 core
 layout(binding=0) uniform sampler2D baseTexture; layout(binding=1) uniform sampler2D lightmapTexture;
-layout(std140,binding=15) uniform DrawData { mat4 mvp; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; };
+layout(std140,binding=15) uniform DrawData { mat4 mvp; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; };
 in vec2 texUV; in vec2 lmUV; in vec4 vertexColor; layout(location=0) out vec4 fragment;
-void main(){ vec4 c=texture(baseTexture,texUV)*modulation; c.rgb*=mix(vec3(1),vertexColor.rgb,parameters.y); c.a*=mix(1.0,vertexColor.a,parameters.w); if(parameters.z>0.5)c.rgb*=texture(lightmapTexture,lmUV).rgb; if(parameters.x>=0 && c.a<parameters.x)discard; fragment=c; }
+vec3 encodeSRGB(vec3 linearColor){ vec3 x=max(linearColor,vec3(0)); return mix(12.92*x,1.055*pow(x,vec3(1.0/2.4))-0.055,step(vec3(0.0031308),x)); }
+void main(){ vec4 c=texture(baseTexture,texUV)*modulation; c.rgb*=mix(vec3(1),vertexColor.rgb,parameters.y); c.a*=mix(1.0,vertexColor.a,parameters.w); if(parameters.z>0.5)c.rgb*=texture(lightmapTexture,lmUV).rgb*lighting.x; if(parameters.x>=0 && c.a<parameters.x)discard; if(lighting.y>0.5)c.rgb=encodeSRGB(c.rgb); fragment=c; }
 )GLSL";
 	s_vs = MakeShader(vs, RENDER_SHADER_STAGE_VERTEX);
 	s_ps = MakeShader(ps, RENDER_SHADER_STAGE_PIXEL);
@@ -123,9 +203,11 @@ void GL46_ShutdownRenderer()
 {
 	if (s_device)
 	{
+		GL46_FlushDraws();
 		GL46_ShutdownTextures();
 		s_device->Shutdown();
 		s_device = NULL;
+		GL46_InvalidateBatchState();
 	}
 }
 static void SetPassViewport(RenderPassDesc_t &pass)
@@ -143,6 +225,7 @@ static void SetPassViewport(RenderPassDesc_t &pass)
 }
 void GL46_Clear(bool color, bool depth, bool stencil)
 {
+	GL46_FlushDraws();
 	if (!s_device)
 		return;
 	RenderFrame_t f = {};
@@ -174,8 +257,10 @@ static RenderBinding_t WhiteBinding(int slot)
 	b.m_nFilter = RENDER_TEXFILTER_LINEAR;
 	return b;
 }
-static RenderBinding_t MaterialTexture(IMaterial *material, const char *name, int slot)
+static RenderBinding_t MaterialTexture(IMaterial *material, const char *name, int slot, bool *srgb = NULL)
 {
+	if (srgb)
+		*srgb = false;
 	if (material)
 	{
 		bool found = false;
@@ -185,21 +270,26 @@ static RenderBinding_t MaterialTexture(IMaterial *material, const char *name, in
 			ITexture *tex = var->GetTextureValue();
 			if (tex)
 			{
-				RenderBinding_t b = GL46_TextureBinding(static_cast<ITextureInternal *>(tex)->GetTextureHandle(
-															[&]()
-															{
-																bool hasFrame = false;
-																IMaterialVar *frame =
-																	material->FindVar("$frame", &hasFrame, false);
-																int count = MAX(1, tex->GetNumAnimationFrames());
-																int value = hasFrame ? frame->GetIntValue() : 0;
-																return ((value % count) + count) % count;
-															}()),
-														slot);
+				bool hasFrame = false;
+				IMaterialVar *frame = material->FindVar("$frame", &hasFrame, false);
+				int count = MAX(1, tex->GetNumAnimationFrames()), value = hasFrame ? frame->GetIntValue() : 0;
+				ShaderAPITextureHandle_t handle =
+					static_cast<ITextureInternal *>(tex)->GetTextureHandle(((value % count) + count) % count);
+				if (srgb)
+					*srgb = GL46_TextureIsSRGB(handle);
+				RenderBinding_t b = GL46_TextureBinding(handle, slot);
 				if (RenderHandle_IsValid(b.m_Handle))
 					return b;
 			}
 		}
+	}
+	if (!material)
+	{
+		RenderBinding_t bound = GL46_GetTextureBinding(slot);
+		if (srgb)
+			*srgb = GL46_BoundTextureIsSRGB(slot);
+		if (RenderHandle_IsValid(bound.m_Handle))
+			return bound;
 	}
 	return WhiteBinding(slot);
 }
@@ -237,7 +327,7 @@ static void LightVertex(NativeVertex &v, const GL46State &state, bool worldSpace
 	}
 	if (staticColor)
 		for (int c = 0; c < 3; ++c)
-			lighting[c] = v.color[c];
+			lighting[c] = powf(MAX(0.0f, v.color[c] * 2.0f), 2.2f);
 	for (int i = 0; i < state.lightCount; ++i)
 	{
 		const LightDesc_t &light = state.lights[i];
@@ -339,14 +429,29 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	IMaterial *mat = s.boundMaterial ? s.boundMaterial : mesh.m_pMaterial;
 	if (mat && mat->GetMaterialVarFlag(MATERIAL_VAR_NO_DRAW))
 		return;
-	std::vector<NativeVertex> vertices(mesh.m_nVertexCount);
+	int firstVertex = mesh.m_nVertexCount, lastVertex = -1;
+	for (int index = 0; index < mesh.m_nDrawIndexCount; ++index)
+	{
+		int vertex = mesh.m_pIndices[mesh.m_nFirstIndex + index];
+		firstVertex = MIN(firstVertex, vertex);
+		lastVertex = MAX(lastVertex, vertex);
+	}
+	const int vertexCount = lastVertex - firstVertex + 1;
+	if (firstVertex < 0 || lastVertex >= mesh.m_nVertexCount || vertexCount <= 0)
+		return;
+	if (s_batchVertices.size() + vertexCount > s_maxVertices ||
+		s_batchIndices.size() + mesh.m_nDrawIndexCount > s_maxIndices ||
+		s_batchConstants.size() + s_constantAlignment + sizeof(DrawConstants) > 4 * 1024 * 1024)
+		GL46_FlushDraws();
+	static std::vector<NativeVertex> vertices;
+	vertices.resize(vertexCount);
 	const VertexDesc_t &d = mesh.m_VertexDesc;
 	bool hasColor = (mesh.m_VertexFormat & VERTEX_COLOR) != 0;
 	bool vertexLit = mat && mat->GetShaderName() &&
 					 (V_stristr(mat->GetShaderName(), "VertexLit") || V_stristr(mat->GetShaderName(), "Skin"));
-	for (int i = 0; i < mesh.m_nVertexCount; ++i)
+	for (int i = firstVertex; i <= lastVertex; ++i)
 	{
-		NativeVertex &v = vertices[i];
+		NativeVertex &v = vertices[i - firstVertex];
 		memcpy(v.position, Attribute(d.m_pPosition, d.m_VertexSize_Position, i), 12);
 		v.normal[0] = v.normal[1] = 0;
 		v.normal[2] = 1;
@@ -445,7 +550,10 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	constants.parameters[0] = -1;
 	constants.parameters[1] = hasColor ? 1.f : 0.f;
 	constants.uvS[0] = constants.uvT[1] = 1;
-	RenderBinding_t bindings[2] = {MaterialTexture(mat, "$basetexture", 0), WhiteBinding(1)};
+	bool baseSRGB = false;
+	RenderBinding_t bindings[2] = {MaterialTexture(mat, "$basetexture", 0, &baseSRGB), WhiteBinding(1)};
+	constants.lighting[0] = 1.0f;
+	constants.lighting[1] = (baseSRGB || vertexLit) ? 1.0f : 0.0f;
 	bool lightmapped = mat && mat->GetShaderName() && V_stristr(mat->GetShaderName(), "Lightmapped") &&
 					   TexCoordSize(1, mesh.m_VertexFormat) >= 2;
 	if (lightmapped && g_pShaderUtil)
@@ -456,35 +564,66 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 		{
 			bindings[1] = lm;
 			constants.parameters[2] = 1;
+			constants.lighting[0] = GL46_LightmapScaleForSlot(1);
+			constants.lighting[1] = 1.0f;
 		}
 	}
-	if (s.scissorEnabled)
+	// Scissor and stencil parameters are outside the v1 packet; preserve ordering
+	// by submitting pending draws before changing either native state.
+	int targetW, targetH;
+	GL46_GetRenderTargetSize(targetW, targetH);
+	uint32 stateKey[16] = {(uint32)s.scissorEnabled,
+						   (uint32)s.scissorRect[0],
+						   (uint32)(targetH - s.scissorRect[3]),
+						   (uint32)(s.scissorRect[2] - s.scissorRect[0]),
+						   (uint32)(s.scissorRect[3] - s.scissorRect[1]),
+						   (uint32)s.pipeline.stencil,
+						   (uint32)s.pipeline.stencilFunc,
+						   (uint32)s.pipeline.stencilReference,
+						   s.pipeline.stencilMask,
+						   s.pipeline.stencilWriteMask,
+						   (uint32)s.pipeline.stencilFail,
+						   (uint32)s.pipeline.stencilDepthFail,
+						   (uint32)s.pipeline.stencilPass};
+	float minZ = s.viewportValid ? s.viewport.m_flMinZ : 0.0f, maxZ = s.viewportValid ? s.viewport.m_flMaxZ : 1.0f;
+	memcpy(&stateKey[13], &minZ, sizeof(float));
+	memcpy(&stateKey[14], &maxZ, sizeof(float));
+	const bool stateChanged = !s_batchStateValid || memcmp(stateKey, s_batchState, sizeof(stateKey));
+	if (stateChanged)
 	{
-		int targetW, targetH;
-		GL46_GetRenderTargetSize(targetW, targetH);
-		glScissor(s.scissorRect[0], targetH - s.scissorRect[3], MAX(0, s.scissorRect[2] - s.scissorRect[0]),
-				  MAX(0, s.scissorRect[3] - s.scissorRect[1]));
+		GL46_FlushDraws();
+		memcpy(s_batchState, stateKey, sizeof(stateKey));
+		s_batchStateValid = true;
 	}
-	if (s.pipeline.stencil)
+	if (stateChanged)
 	{
-		static const GLenum funcs[] = {GL_NEVER,   GL_LESS,		GL_EQUAL,  GL_LEQUAL,
-									   GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
-		static const GLenum ops[] = {GL_KEEP, GL_ZERO,	 GL_REPLACE,   GL_INCR,
-									 GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP};
-		glEnable(GL_STENCIL_TEST);
-		glStencilFunc(funcs[clamp((int)s.pipeline.stencilFunc, 0, 7)], s.pipeline.stencilReference,
-					  s.pipeline.stencilMask);
-		glStencilOp(ops[clamp((int)s.pipeline.stencilFail, 0, 7)], ops[clamp((int)s.pipeline.stencilDepthFail, 0, 7)],
-					ops[clamp((int)s.pipeline.stencilPass, 0, 7)]);
-		glStencilMask(s.pipeline.stencilWriteMask);
+		glDepthRange(minZ, maxZ);
+		if (s.scissorEnabled)
+		{
+			int targetW, targetH;
+			GL46_GetRenderTargetSize(targetW, targetH);
+			glScissor(s.scissorRect[0], targetH - s.scissorRect[3], MAX(0, s.scissorRect[2] - s.scissorRect[0]),
+					  MAX(0, s.scissorRect[3] - s.scissorRect[1]));
+		}
+		if (s.pipeline.stencil)
+		{
+			static const GLenum funcs[] = {GL_NEVER,   GL_LESS,		GL_EQUAL,  GL_LEQUAL,
+										   GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
+			static const GLenum ops[] = {GL_KEEP, GL_ZERO,	 GL_REPLACE,   GL_INCR,
+										 GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP};
+			glEnable(GL_STENCIL_TEST);
+			glStencilFunc(funcs[clamp((int)s.pipeline.stencilFunc, 0, 7)], s.pipeline.stencilReference,
+						  s.pipeline.stencilMask);
+			glStencilOp(ops[clamp((int)s.pipeline.stencilFail, 0, 7)],
+						ops[clamp((int)s.pipeline.stencilDepthFail, 0, 7)],
+						ops[clamp((int)s.pipeline.stencilPass, 0, 7)]);
+			glStencilMask(s.pipeline.stencilWriteMask);
+		}
+		else
+			glDisable(GL_STENCIL_TEST);
 	}
-	else
-		glDisable(GL_STENCIL_TEST);
-	RenderFrame_t f = {};
 	RenderPassDesc_t pass = {};
 	RenderDrawItem_t draw = {};
-	RenderVertexStream_t stream = {};
-	RenderUpload_t uploads[2] = {};
 	SetPassViewport(pass);
 	pass.m_nDrawCount = 1;
 	draw.m_Pipeline.m_VertexShader = s_vs;
@@ -561,6 +700,8 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 		p.m_bSRGBWrite = s.pipeline.srgbWrite;
 		p.m_bAlphaToCoverage = s.pipeline.alphaToCoverage;
 	}
+	// Scene output is encoded by the native shader; UI atlas bytes pass through.
+	p.m_bSRGBWrite = false;
 	p.m_CullMode = s.cullMode == MATERIAL_CULLMODE_CW ? RENDER_CULL_FRONT : RENDER_CULL_BACK;
 	if (mat && mat->GetMaterialVarFlag(MATERIAL_VAR_NOCULL))
 		p.m_bCullEnable = false;
@@ -585,30 +726,24 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 																		   : RENDER_PRIM_TRIANGLES;
 	draw.m_IndexBuffer = s_ib;
 	draw.m_nIndexCount = mesh.m_nDrawIndexCount;
+	draw.m_nFirstIndex = s_batchIndices.size();
+	draw.m_nBaseVertex = s_batchVertices.size();
 	draw.m_nVertexStreamCount = 1;
+	draw.m_nFirstBinding = s_batchBindings.size();
 	draw.m_nBindingCount = 2;
+	const size_t constantOffset =
+		(s_batchConstants.size() + s_constantAlignment - 1) / s_constantAlignment * s_constantAlignment;
+	s_batchConstants.resize(constantOffset + sizeof(constants));
+	memcpy(s_batchConstants.data() + constantOffset, &constants, sizeof(constants));
+	draw.m_nFirstPushConstant = constantOffset;
 	draw.m_nPushConstantBytes = sizeof(constants);
-	stream.m_Handle = s_vb;
-	stream.m_nStride = sizeof(NativeVertex);
-	uploads[0].m_Target = s_vb;
-	uploads[0].m_pData = &vertices[0];
-	uploads[0].m_nDataSize = vertices.size() * sizeof(NativeVertex);
-	uploads[1].m_Target = s_ib;
-	uploads[1].m_pData = mesh.m_pIndices + mesh.m_nFirstIndex;
-	uploads[1].m_nDataSize = mesh.m_nDrawIndexCount * sizeof(unsigned short);
-	f.m_pPasses = &pass;
-	f.m_nPassCount = f.m_nPassCapacity = 1;
-	f.m_pDraws = &draw;
-	f.m_nDrawCount = f.m_nDrawCapacity = 1;
-	f.m_pVertexStreams = &stream;
-	f.m_nVertexStreamCount = f.m_nVertexStreamCapacity = 1;
-	f.m_pBindings = bindings;
-	f.m_nBindingCount = f.m_nBindingCapacity = 2;
-	f.m_pUploads = uploads;
-	f.m_nUploadCount = f.m_nUploadCapacity = 2;
-	f.m_pPushConstants = (uint8 *)&constants;
-	f.m_nPushConstantBytes = f.m_nPushConstantCapacity = sizeof(constants);
-	s_device->BeginFrame(f);
-	s_device->RenderFrame(f);
-	s_device->EndFrame(f);
+	pass.m_nFirstDraw = s_batchDraws.size();
+	pass.m_nDrawCount = 1;
+	s_batchVertices.insert(s_batchVertices.end(), vertices.begin(), vertices.end());
+	for (int index = 0; index < mesh.m_nDrawIndexCount; ++index)
+		s_batchIndices.push_back(mesh.m_pIndices[mesh.m_nFirstIndex + index] - firstVertex);
+	s_batchBindings.insert(s_batchBindings.end(), bindings, bindings + 2);
+	s_batchPasses.push_back(pass);
+	s_batchDraws.push_back(draw);
+	++s_frameDraws;
 }
