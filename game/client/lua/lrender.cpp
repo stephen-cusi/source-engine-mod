@@ -1635,7 +1635,7 @@ LUA_BINDING_END()
 static int s_nCam2DDepth = 0;   // open cam.Start2D without a matching cam.End
 static int s_nCamViewDepth = 0; // 3D views pushed through cam.Start
 static int s_nCam3D2DDepth = 0; // independent 3D2D model scopes
-enum LuaCameraScope { LUA_CAMERA_2D, LUA_CAMERA_3D, LUA_CAMERA_3D2D };
+enum LuaCameraScope { LUA_CAMERA_2D, LUA_CAMERA_3D, LUA_CAMERA_3D2D, LUA_CAMERA_MODEL_MATRIX };
 static CUtlVector<LuaCameraScope> s_LuaCameraScopes;
 
 static void HL2SB_ForgetLuaCameraScope( LuaCameraScope scope )
@@ -1879,6 +1879,8 @@ int HL2SB_LuaCameraScopeDepth()
   return s_LuaCameraScopes.Count();
 }
 
+static int Renders_PopModelMatrix( lua_State *L );
+
 void HL2SB_UnwindLuaCameraScopes( lua_State *L, int depth )
 {
   while ( s_LuaCameraScopes.Count() > depth )
@@ -1889,11 +1891,15 @@ void HL2SB_UnwindLuaCameraScopes( lua_State *L, int depth )
     case LUA_CAMERA_2D: cam_End2D( L ); break;
     case LUA_CAMERA_3D: cam_End3D( L ); break;
     case LUA_CAMERA_3D2D: cam_End3D2D( L ); break;
+    case LUA_CAMERA_MODEL_MATRIX: Renders_PopModelMatrix( L ); break;
     }
     if ( s_LuaCameraScopes.Count() == before )
       break;
   }
 }
+
+static int Renders_PushModelMatrix( lua_State *L );
+static int Renders_GetModelMatrix( lua_State *L );
 
 static const luaL_Reg cam_funcs[] = {
   { "Start", cam_Start },
@@ -1903,6 +1909,9 @@ static const luaL_Reg cam_funcs[] = {
   { "IgnoreZ", cam_IgnoreZ },
   { "Start3D2D", cam_Start3D2D },
   { "End3D2D", cam_End3D2D },
+  { "PushModelMatrix", Renders_PushModelMatrix },
+  { "PopModelMatrix", Renders_PopModelMatrix },
+  { "GetModelMatrix", Renders_GetModelMatrix },
   { NULL, NULL }
 };
 
@@ -1948,20 +1957,16 @@ LUA_BINDING_BEGIN( Renders, PushModelMatrix, "library", "Push a model matrix.", 
     VMatrix matrix = LUA_BINDING_ARGUMENT( luaL_checkvmatrix, 1, "matrix" );
     bool shouldMultiply = LUA_BINDING_ARGUMENT_WITH_DEFAULT( luaL_optboolean, 2, false, "shouldMultiply" );
 
+    vgui::surface()->DrawFlushText();
     CMatRenderContextPtr pRenderContext( materials );
     pRenderContext->MatrixMode( MATERIAL_MODEL );
     pRenderContext->PushMatrix();
 
-    // TODO: Is this the correct implementation, the same as how GMod does it?
     if ( shouldMultiply )
-    {
-        pRenderContext->LoadMatrix( matrix );
-    }
+        pRenderContext->MultMatrixLocal( matrix );
     else
-    {
-        pRenderContext->LoadIdentity();
         pRenderContext->LoadMatrix( matrix );
-    }
+    s_LuaCameraScopes.AddToTail( LUA_CAMERA_MODEL_MATRIX );
 
     return 0;
 }
@@ -1969,9 +1974,14 @@ LUA_BINDING_END()
 
 LUA_BINDING_BEGIN( Renders, PopModelMatrix, "library", "Pop a model matrix.", "client" )
 {
+    if ( s_LuaCameraScopes.Count() == 0 || s_LuaCameraScopes.Tail() != LUA_CAMERA_MODEL_MATRIX )
+        return 0;
+
+    vgui::surface()->DrawFlushText();
     CMatRenderContextPtr pRenderContext( materials );
     pRenderContext->MatrixMode( MATERIAL_MODEL );
     pRenderContext->PopMatrix();
+    s_LuaCameraScopes.RemoveMultipleFromTail( 1 );
 
     return 0;
 }
@@ -2896,25 +2906,18 @@ LUA_BINDING_BEGIN( Renders, DrawQuadEasy, "library", "Draws a quad with the curr
     lua_Color color = LUA_BINDING_ARGUMENT_WITH_DEFAULT( luaL_optcolor, 5, lua_Color( 255, 255, 255, 255 ), "color" );
     float rotation = LUA_BINDING_ARGUMENT_WITH_DEFAULT( luaL_optnumber, 6, 0.0f, "rotation" );
 
-    // HL2SB diagnostic: the nyan bomb only draws via DrawQuadEasy -- if this
-    // never runs, ENT:Draw is silent and the entity looks like it has "no model".
-    // PERF (2026-09-23): WarnOnce already dedupes the output, but the key
-    // format + GetName ran per call on the render path; log once, ever.
+    // An opt-in probe for effects that draw through this binding.
+    static bool s_bLoggedDrawQuad = false;
+    const ConVar *pDevMessages = s_bLoggedDrawQuad ? NULL : cvar->FindVar( "hl2sb_dev_msgs" );
+    if ( pDevMessages && pDevMessages->GetBool() )
     {
-        static bool s_bLoggedDrawQuad = false;
-        if ( !s_bLoggedDrawQuad )
-        {
-            s_bLoggedDrawQuad = true;
-            char szKey[ 192 ];
-            Q_snprintf( szKey, sizeof( szKey ), "drawquad:%s",
-                ( g_pHL2SBLastBoundMaterial != NULL ) ? g_pHL2SBLastBoundMaterial->GetName() : "<none>" );
-            HL2SB_WarnOnce( szKey,
-                "DrawQuadEasy mat='%s' pos=(%.0f %.0f %.0f) n=(%.1f %.1f %.1f) %.0fx%.0f a=%d\n",
-                ( g_pHL2SBLastBoundMaterial != NULL ) ? g_pHL2SBLastBoundMaterial->GetName() : "<none>",
-                position.x, position.y, position.z,
-                normal.x, normal.y, normal.z,
-                width, height, color.a() );
-        }
+        s_bLoggedDrawQuad = true;
+        HL2SB_WarnOnce( "DrawQuadEasy",
+            "DrawQuadEasy mat='%s' pos=(%.0f %.0f %.0f) n=(%.1f %.1f %.1f) %.0fx%.0f a=%d\n",
+            ( g_pHL2SBLastBoundMaterial != NULL ) ? g_pHL2SBLastBoundMaterial->GetName() : "<none>",
+            position.x, position.y, position.z,
+            normal.x, normal.y, normal.z,
+            width, height, color.a() );
     }
 
     VectorNormalize( normal );
@@ -3699,8 +3702,9 @@ static int LuaCreateStaticMesh(lua_State *state)
         return luaL_argerror(state, 2, "bone weight count must be 0 or 2");
     if (material)
         material->GetNumPasses(); // Precache the material before reading its vertex format.
+    // A material-less GMod Mesh() still reserves four floats for shader data.
     VertexFormat_t format = material ? material->GetVertexFormat() :
-        (VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR | VERTEX_TEXCOORD_SIZE(0, 2));
+        (VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR | VERTEX_TEXCOORD_SIZE(0, 2) | VERTEX_USERDATA_SIZE(4));
     if (!(format & VERTEX_POSITION))
         return luaL_argerror(state, 1, "material has no vertex position data");
     format &= ~(VERTEX_FORMAT_COMPRESSED | VERTEX_BONE_WEIGHT_MASK | VERTEX_BONE_INDEX);
@@ -3742,7 +3746,7 @@ static void LuaWriteMeshVertices(IMesh *mesh, MaterialPrimitiveType_t primitive,
     const VertexFormat_t format = mesh->GetVertexFormat();
     const bool tangent = tableAttributes && (format & VERTEX_TANGENT_T);
     const bool binormal = tableAttributes && (format & VERTEX_TANGENT_S);
-    const bool userData = tableAttributes && UserDataSize(format) >= 4;
+    const bool userData = UserDataSize(format) >= 4;
     const bool boneData = skinned && NumBoneWeights(format) == 2;
     for (int i = 0; i < vertexCount; ++i)
     {
@@ -3755,7 +3759,22 @@ static void LuaWriteMeshVertices(IMesh *mesh, MaterialPrimitiveType_t primitive,
         if (binormal)
             builder.TangentS3fv(vertex.binormal.Base());
         if (userData)
-            builder.UserData(vertex.userData);
+        {
+            if (tableAttributes)
+                builder.UserData(vertex.userData);
+            else
+            {
+                // VertexLitGeneric's flashlight pass can read a tangent even
+                // when the Lua mesh only supplied position, normal and UV.
+                const Vector axis = fabsf(vertex.normal.z) < 0.9f ? Vector(0, 0, 1) : Vector(0, 1, 0);
+                Vector tangent;
+                CrossProduct(axis, vertex.normal, tangent);
+                if (VectorNormalize(tangent) == 0.0f)
+                    tangent.Init(1, 0, 0);
+                const float defaultUserData[4] = {tangent.x, tangent.y, tangent.z, 1.0f};
+                builder.UserData(defaultUserData);
+            }
+        }
         if (boneData)
         {
             builder.BoneWeight(0, vertex.boneWeights[0]);

@@ -309,6 +309,8 @@ def options(opt):
 		help='build the Windows ARM64 client with DXVK (use waf-woa.bat)')
 	grp.add_option('--dxvk-d3d9', dest='DXVK_D3D9', default='',
 		help='path to the ARM64 DXVK D3D9 DLL for the WoA install')
+	grp.add_option('--curl-root', dest='CURL_ROOT', default='',
+		help='root of the target libcurl package for Windows or Android HL2SB')
 
 	grp.add_option('-d', '--dedicated', action = 'store_true', dest = 'DEDICATED', default = False,
 		help = 'build dedicated server [default: %default]')
@@ -362,6 +364,59 @@ def options(opt):
 		opt.load('msvc msdev msvs')
 	opt.load('reconfigure')
 	opt.recurse('hammer2/app')
+
+def configure_lua_http_curl(conf):
+	platform, cpu = conf.env.DEST_OS, conf.env.DEST_CPU
+	if platform == 'win32':
+		cpu = {'aarch64': 'arm64', 'amd64': 'x64', 'x86_64': 'x64'}.get(cpu, cpu)
+	root = conf.options.CURL_ROOT or os.path.join('thirdparty', 'lua-http-curl', platform + '-' + cpu)
+	root = os.path.abspath(root)
+	include_dir, lib_dir = os.path.join(root, 'include'), os.path.join(root, 'lib')
+	if not os.path.isfile(os.path.join(include_dir, 'curl', 'curl.h')):
+		conf.fatal('A TLS-enabled libcurl for %s/%s is required. Use --curl-root=PATH (looked in %s).' % (platform, cpu, root))
+
+	uselib = 'LUA_HTTP_CURL' if platform == 'win32' else 'CURL'
+	conf.env['INCLUDES_' + uselib] = [include_dir]
+	conf.env.LUA_HTTP_CURL_LICENSES = [os.path.join(root, name) for name in ('curl-license.txt', 'openssl-license.txt')
+		if os.path.isfile(os.path.join(root, name))]
+	if platform == 'win32':
+		bin_dir = os.path.join(root, 'bin')
+		if os.path.isdir(bin_dir):
+			conf.env.LUA_HTTP_CURL_DLLS = [os.path.join(bin_dir, name) for name in sorted(os.listdir(bin_dir))
+				if name.lower().endswith('.dll') and os.path.isfile(os.path.join(bin_dir, name))]
+		libraries = ('libcurl', 'curl')
+		if not conf.env.LUA_HTTP_CURL_DLLS and conf.options.BUILD_TYPE == 'debug':
+			libraries = ('libcurl-d', 'curl-d', 'libcurld', 'curld')
+		library = next((name for name in libraries if os.path.isfile(os.path.join(lib_dir, name + '.lib'))), None)
+		if library is None:
+			conf.fatal('Expected %s in %s/lib.' % (' or '.join(name + '.lib' for name in libraries), root))
+		conf.env.LIB_LUA_HTTP_CURL = [library]
+		conf.env.LIBPATH_LUA_HTTP_CURL = [lib_dir]
+		if not conf.env.LUA_HTTP_CURL_DLLS:
+			conf.env.DEFINES_LUA_HTTP_CURL = ['CURL_STATICLIB']
+			conf.env.LIB_LUA_HTTP_CURL += ['ws2_32', 'crypt32', 'bcrypt', 'secur32', 'advapi32', 'normaliz', 'iphlpapi', 'wldap32']
+	else:
+		for name in ('curl', 'ssl', 'crypto'):
+			if not os.path.isfile(os.path.join(lib_dir, 'lib' + name + '.a')):
+				conf.fatal('Expected lib/lib%s.a in %s.' % (name, root))
+		conf.env.STLIB_CURL = ['curl', 'ssl', 'crypto']
+		conf.env.STLIBPATH_CURL = [lib_dir]
+		conf.env.LIB_CURL = ['z', 'dl']
+		conf.env.LINKFLAGS_CURL = ['-Wl,--exclude-libs,libcurl.a:libssl.a:libcrypto.a']
+		conf.define('HAVE_CURL', 1)
+
+	conf.check_cc(use=uselib, msg='Checking Lua HTTP libcurl for ' + platform + '/' + cpu,
+		fragment='''#include <curl/curl.h>
+#ifdef __ANDROID__
+#if LIBCURL_VERSION_NUM < 0x074d00
+#error Android Lua HTTP requires libcurl 7.77 or newer for CAINFO_BLOB
+#endif
+#endif
+int main(void) {
+	CURLU *url = curl_url();
+	curl_url_cleanup(url);
+	return curl_version_info(CURLVERSION_NOW) == 0;
+}''')
 
 def check_deps(conf):
 	if conf.env.DEST_OS != 'win32':
@@ -432,6 +487,7 @@ def check_deps(conf):
 					conf.check_cfg(package='openal', uselib_store='OPENAL', args=['--cflags', '--libs'])
 				conf.check_cfg(package='libjpeg', uselib_store='JPEG', args=['--cflags', '--libs'])
 				conf.check_cfg(package='libpng', uselib_store='PNG', args=['--cflags', '--libs'])
+			if not conf.options.DEDICATED or conf.options.GAMES == 'hl2sb':
 				conf.check_cfg(package='libcurl', uselib_store='CURL', args=['--cflags', '--libs'])
 			conf.check_cfg(package='zlib', uselib_store='ZLIB', args=['--cflags', '--libs'])
 
@@ -442,16 +498,23 @@ def check_deps(conf):
 		conf.check(lib='freetype2', uselib_store='FT2')
 		conf.check(lib='jpeg', uselib_store='JPEG', define_name='HAVE_JPEG')
 		conf.check(lib='png', uselib_store='PNG', define_name='HAVE_PNG')
-		conf.check(lib='curl', uselib_store='CURL', define_name='HAVE_CURL')
+		if conf.options.GAMES == 'hl2sb':
+			configure_lua_http_curl(conf)
+		else:
+			conf.check(lib='curl', uselib_store='CURL', define_name='HAVE_CURL')
+			conf.env.INCLUDES_CURL = [conf.srcnode.find_dir('thirdparty/curl/include').abspath()]
 		conf.check(lib='z', uselib_store='ZLIB', define_name='HAVE_ZLIB')
 		if conf.env.DEST_CPU != 'aarch64':
 			conf.check(lib='unwind', uselib_store='UNWIND')
-			conf.check(lib='crypto', uselib_store='CRYPTO')
-			conf.check(lib='ssl', uselib_store='SSL')
+			if conf.options.GAMES != 'hl2sb':
+				conf.check(lib='crypto', uselib_store='CRYPTO')
+				conf.check(lib='ssl', uselib_store='SSL')
 		conf.check(lib='android_support', uselib_store='ANDROID_SUPPORT')
 		conf.check(lib='opus', uselib_store='OPUS')
 
 	if conf.env.DEST_OS == 'win32':
+		if conf.options.GAMES == 'hl2sb':
+			configure_lua_http_curl(conf)
 		# conf.check(lib='nvtc', uselib_store='NVTC')
 		# conf.check(lib='ati_compress_mt_vc10', uselib_store='ATI_COMPRESS_MT_VC10')
 		conf.check(lib='SDL2', uselib_store='SDL2')
@@ -630,7 +693,6 @@ def configure(conf):
 
 	if conf.env.DEST_OS == 'android':
 		flags += [
-			'-I'+os.path.abspath('.')+'/thirdparty/curl/include',
 			'-I'+os.path.abspath('.')+'/thirdparty/SDL',
 			'-I'+os.path.abspath('.')+'/thirdparty/openal-soft/include/',
 			'-I'+os.path.abspath('.')+'/thirdparty/fontconfig',
@@ -798,6 +860,10 @@ def build(bld):
 
 	if bld.env.WOA and bld.cmd in ('install', 'uninstall'):
 		install_woa_dependencies(bld)
+	if bld.env.LUA_HTTP_CURL_DLLS:
+		bld.install_files(bld.env.LIBDIR, [bld.root.make_node(path) for path in bld.env.LUA_HTTP_CURL_DLLS])
+	if bld.env.LUA_HTTP_CURL_LICENSES:
+		bld.install_files(bld.env.LIBDIR, [bld.root.make_node(path) for path in bld.env.LUA_HTTP_CURL_LICENSES])
 
 	if bld.env.DEST_OS == 'win32':
 		projects['game'] += ['utils/bzip2']

@@ -6,12 +6,20 @@
 #include "hl2sb_gma.h"
 #include "tier1/keyvaluesjson.h"
 #include "tier1/utlbuffer.h"
+#ifndef NO_STEAM
+#include "cdll_client_int.h"
+#include "steam/steam_api.h"
+#include "tier1/lzmaDecoder.h"
+#include "../../../utils/lzma/C/LzmaDec.h"
+#endif
 #include "../thirdparty/stb/stb_image.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <ctime>
 #include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -175,6 +183,167 @@ const char *PreviewExtension( const std::string &bytes )
 	return NULL;
 }
 
+uint64 ParseWorkshopPreviewHandle( const char *text, size_t length )
+{
+	uint64 handle = 0;
+	for ( size_t i = 0; i < length; ++i )
+	{
+		const unsigned int digit = static_cast<unsigned char>( text[i] ) - '0';
+		if ( digit > 9 || handle > ( ~uint64( 0 ) - digit ) / 10 )
+			return 0;
+		handle = handle * 10 + digit;
+	}
+	return handle == ~uint64( 0 ) ? 0 : handle;
+}
+
+void CallWorkshopPreviewCallback( lua_State *state, const char *path )
+{
+	lua_pushstring( state, path );
+	luasrc_pcall( state, 1, 0, 0 );
+}
+
+#ifndef NO_STEAM
+uint64 ReadPreviewSize( const char *bytes )
+{
+	uint64 size = 0;
+	for ( int i = 7; i >= 0; --i )
+		size = ( size << 8 ) | static_cast<unsigned char>( bytes[i] );
+	return size;
+}
+
+bool DecodeWorkshopPreview( std::string &bytes )
+{
+	if ( bytes.size() < 13 )
+		return false;
+
+	uint64 size;
+	size_t dataOffset, compressedSize, propertiesOffset;
+	if ( memcmp( bytes.data(), "LZMA", 4 ) == 0 )
+	{
+		if ( bytes.size() < sizeof( lzma_header_t ) )
+			return false;
+		lzma_header_t header;
+		memcpy( &header, bytes.data(), sizeof( header ) );
+		size = LittleLong( header.actualSize );
+		compressedSize = LittleLong( header.lzmaSize );
+		propertiesOffset = offsetof( lzma_header_t, properties );
+		dataOffset = sizeof( header );
+	}
+	else
+	{
+		// LZMA-alone has five property bytes then an eight-byte decoded size.
+		// GMod util.Compress prefixes that envelope with a second decoded size.
+		const size_t prefix = bytes.size() >= 21 && ReadPreviewSize( bytes.data() ) ==
+			ReadPreviewSize( bytes.data() + 13 ) ? 8 : 0;
+		size = ReadPreviewSize( bytes.data() + prefix + 5 );
+		propertiesOffset = prefix;
+		dataOffset = prefix + 13;
+		compressedSize = bytes.size() - dataOffset;
+	}
+
+	if ( size == 0 || size > kPreviewLimit || compressedSize > bytes.size() - dataOffset )
+		return false;
+	const Byte *input = reinterpret_cast<const Byte *>( bytes.data() );
+	const unsigned int property = input[propertiesOffset];
+	if ( property >= 9 * 5 * 5 || property % 9 + property / 9 % 5 > 4 )
+		return false;
+	// LzmaDecode uses the supplied output buffer as its dictionary. The CLZMA
+	// wrapper also allocates a separate dictionary sized by the file's header.
+	ISzAlloc allocator = {
+		[]( void *, size_t count ) -> void * { return malloc( count ); },
+		[]( void *, void *memory ) { free( memory ); }
+	};
+	std::string image( static_cast<size_t>( size ), '\0' );
+	SizeT outputSize = image.size();
+	SizeT inputSize = compressedSize;
+	ELzmaStatus status;
+	if ( LzmaDecode( reinterpret_cast<Byte *>( &image[0] ), &outputSize,
+		input + dataOffset, &inputSize, input + propertiesOffset, LZMA_PROPS_SIZE,
+		LZMA_FINISH_END, &status, &allocator ) != SZ_OK || outputSize != image.size() ||
+		!PreviewExtension( image ) )
+		return false;
+	bytes.swap( image );
+	return true;
+}
+
+class WorkshopPreviewDownload
+{
+public:
+	WorkshopPreviewDownload( lua_State *caller, lua_State *mainState, uint64 handle, const char *path )
+		: m_State( mainState ), m_Handle( handle ), m_Path( path ),
+		  m_Uncompress( lua_toboolean( caller, 2 ) != 0 ),
+		  m_Deadline( Plat_FloatTime() + 60.0 )
+	{
+		lua_pushvalue( caller, 3 );
+		m_Callback = luaL_ref( caller, LUA_REGISTRYINDEX );
+	}
+
+	~WorkshopPreviewDownload()
+	{
+		m_Result.Cancel();
+		luaL_unref( m_State, LUA_REGISTRYINDEX, m_Callback );
+	}
+
+	void Complete( RemoteStorageDownloadUGCResult_t *result, bool ioFailure )
+	{
+		m_Done = true;
+		ISteamRemoteStorage *storage = steamapicontext ? steamapicontext->SteamRemoteStorage() : NULL;
+		if ( ioFailure || !result || !storage || result->m_eResult != k_EResultOK ||
+			result->m_hFile != m_Handle )
+			return;
+		const int size = result->m_nSizeInBytes;
+		if ( size <= 0 || size > kPreviewLimit )
+		{
+			storage->UGCRead( m_Handle, NULL, 0, 0, k_EUGCRead_Close );
+			return;
+		}
+		std::string bytes( size, '\0' );
+		if ( storage->UGCRead( m_Handle, &bytes[0], size, 0, k_EUGCRead_Close ) != size )
+			return;
+		if ( !PreviewExtension( bytes ) && !( m_Uncompress && DecodeWorkshopPreview( bytes ) ) )
+			return;
+		filesystem->CreateDirHierarchy( "cache/workshop", kWorkshopCachePathID );
+		m_Success = WriteCache( m_Path, bytes );
+	}
+
+	lua_State *m_State;
+	uint64 m_Handle;
+	std::string m_Path;
+	bool m_Uncompress;
+	double m_Deadline;
+	int m_Callback;
+	bool m_Done = false;
+	bool m_Success = false;
+	CCallResult<WorkshopPreviewDownload, RemoteStorageDownloadUGCResult_t> m_Result;
+};
+
+class WorkshopPreviewDownloads : public CAutoGameSystemPerFrame
+{
+public:
+	void Update( float ) OVERRIDE
+	{
+		while ( true )
+		{
+			const double now = Plat_FloatTime();
+			auto it = std::find_if( m_Pending.begin(), m_Pending.end(), [now]( const std::unique_ptr<WorkshopPreviewDownload> &request ) {
+				return request->m_Done || now >= request->m_Deadline;
+			} );
+			if ( it == m_Pending.end() )
+				return;
+			lua_State *state = (*it)->m_State;
+			const std::string path = (*it)->m_Success ? (*it)->m_Path : std::string();
+			lua_rawgeti( state, LUA_REGISTRYINDEX, (*it)->m_Callback );
+			m_Pending.erase( it );
+			CallWorkshopPreviewCallback( state, path.empty() ? NULL : path.c_str() );
+		}
+	}
+
+	std::vector<std::unique_ptr<WorkshopPreviewDownload>> m_Pending;
+};
+
+WorkshopPreviewDownloads s_WorkshopPreviewDownloads;
+#endif
+
 std::string CachedPreview( const std::string &directory )
 {
 	std::string data;
@@ -330,6 +499,54 @@ void FinishWorkshopRequest( lua_State *state, const WorkshopInfo *info )
 		luasrc_pcall( state, 1, 0, 0 );
 	}
 }
+}
+
+int HL2SB_WorkshopDownloadPreview( lua_State *state )
+{
+	size_t length;
+	const char *text = luaL_checklstring( state, 1, &length );
+	luaL_checktype( state, 3, LUA_TFUNCTION );
+	const uint64 handle = length <= 20 ? ParseWorkshopPreviewHandle( text, length ) : 0;
+	if ( !handle ) return 0;
+
+	char path[64];
+	V_snprintf( path, sizeof( path ), "cache/workshop/%llu.cache", static_cast<unsigned long long>( handle ) );
+	std::string data;
+	if ( ReadCache( path, kPreviewLimit, data ) && PreviewExtension( data ) )
+	{
+		lua_pushvalue( state, 3 );
+		CallWorkshopPreviewCallback( state, path );
+		return 0;
+	}
+
+#ifndef NO_STEAM
+	ISteamRemoteStorage *storage = steamapicontext ? steamapicontext->SteamRemoteStorage() : NULL;
+	if ( L && storage && s_WorkshopPreviewDownloads.m_Pending.size() < kMaxPending )
+	{
+		const SteamAPICall_t call = storage->UGCDownload( handle, 1 );
+		if ( call != k_uAPICallInvalid )
+		{
+			std::unique_ptr<WorkshopPreviewDownload> request( new WorkshopPreviewDownload(
+				state, L, handle, path ) );
+			request->m_Result.Set( call, request.get(), &WorkshopPreviewDownload::Complete );
+			s_WorkshopPreviewDownloads.m_Pending.push_back( std::move( request ) );
+			return 0;
+		}
+	}
+#endif
+	lua_pushvalue( state, 3 );
+	CallWorkshopPreviewCallback( state, NULL );
+	return 0;
+}
+
+void HL2SB_WorkshopCancelPreviewDownloads( lua_State *state )
+{
+#ifndef NO_STEAM
+	auto &pending = s_WorkshopPreviewDownloads.m_Pending;
+	pending.erase( std::remove_if( pending.begin(), pending.end(), [state]( const std::unique_ptr<WorkshopPreviewDownload> &request ) {
+		return request->m_State == state;
+	} ), pending.end() );
+#endif
 }
 
 int HL2SBWorkshopInfo( lua_State *state )

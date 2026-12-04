@@ -146,6 +146,7 @@ public:
 	virtual void	GetSkeleton( CStudioHdr *pStudioHdr, Vector pos[], Quaternion q[], int boneMask );
 
 	int		AddGestureSequence( int sequence, bool autokill = true );
+	int		AddGestureSequenceAtLayer( int sequence, bool autokill, int iLayer );
 	int		AddGestureSequence( int sequence, float flDuration, bool autokill = true );
 	int		AddGesture( Activity activity, bool autokill = true );
 	int		AddGesture( Activity activity, float flDuration, bool autokill = true );
@@ -193,7 +194,8 @@ public:
 	bool	HasActiveLayer( void );
 
 private:
-	int		AllocateLayer( int iPriority = 0 ); // lower priorities are processed first
+	int		AddLayeredSequence( int sequence, int iPriority, int iRequestedLayer );
+	int		AllocateLayer( int iPriority, int iRequestedLayer ); // lower priorities are processed first
 
 	DECLARE_SERVERCLASS();
 	DECLARE_DATADESC();

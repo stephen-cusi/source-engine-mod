@@ -937,11 +937,6 @@ void CHL2MPScriptedWeapon::OnDataChanged( DataUpdateType_t updateType )
 		{
 			m_pLuaWeaponInfo->bParsedScript = true;
 
-#ifdef LUA_SDK
-			BEGIN_LUA_CALL_WEAPON_METHOD( "Precache" );
-			END_LUA_CALL_WEAPON_METHOD( 0, 0 );
-#endif
-
 			if ( hl2sb_dev_msgs.GetBool() ) luasrc_LuaInfoMsgF( "[HL2SB wp] CLIENT weapon bound ent=%d refAfter=%d vmidx=%d\n",
 				entindex(), (int)m_nTableReference, (int)m_iViewModelIndex );
 		}
@@ -1043,9 +1038,8 @@ void CHL2MPScriptedWeapon::Precache( void )
 	}
 
 #if defined ( LUA_SDK ) && !defined( CLIENT_DLL )
-	BEGIN_LUA_CALL_WEAPON_METHOD( "Precache" );
-	END_LUA_CALL_WEAPON_METHOD( 0, 0 );
-
+	// GMod precaches weapon assets natively. Spawning the scripted weapon
+	// dispatches Initialize, without calling a Lua Precache method on it.
 	// HL2SB (2026-10-01) probe: server-side bind outcome (this is the ONLY
 	// server bind site). Remove after the fists diagnosis.
 	if ( hl2sb_dev_msgs.GetBool() ) luasrc_LuaInfoMsgF( "[HL2SB wp] SERVER weapon precache ent=%d class='%s' ref=%d vm='%s' wm='%s'\n",
@@ -2342,7 +2336,9 @@ void CHL2MPScriptedWeapon::ItemPostFrame( void )
 		// firing (weapon_flechettegun: ClipSize -1, Primary.Ammo "none").
 
 		// HL2SB probe: did the GMod fire block run with attack held?
-		if ( ( nButtons & ( IN_ATTACK | IN_ATTACK2 ) ) != 0 )
+		const ConVar *pDevMessages = ( nButtons & ( IN_ATTACK | IN_ATTACK2 ) ) != 0 ?
+			cvar->FindVar( "hl2sb_dev_msgs" ) : NULL;
+		if ( pDevMessages && pDevMessages->GetBool() )
 		{
 			char szKey[ 192 ];
 			Q_snprintf( szKey, sizeof( szKey ), "fireblk:%s", GetClassname() );

@@ -148,6 +148,7 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="${{ github.workspace }}/android-ndk-r27b"
           export PATH="${{ github.workspace }}/android-ndk-r27b/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          python3 scripts/prepare_lua_http_curl.py android-aarch64
           python3 ./waf configure \
             -T release \
             --prefix=../android_build \
@@ -185,6 +186,9 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Build libcurl
+        run: python scripts/prepare_lua_http_curl.py win32-x86
+
       - name: Configure
         run: >-
           ./waf.bat configure
@@ -221,6 +225,9 @@ jobs:
         uses: actions/checkout@v5
         with:
           submodules: recursive
+
+      - name: Build libcurl
+        run: python scripts/prepare_lua_http_curl.py win32-x64
 
       - name: Configure
         shell: pwsh
@@ -353,6 +360,9 @@ jobs:
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
             -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DOPUS_CUSTOM_MODES=ON
           cmake --build $opusOutput --target opus
+
+      - name: Build libcurl
+        run: python scripts/prepare_lua_http_curl.py win32-arm64
 
       - name: Configure, build and install
         shell: pwsh

@@ -658,6 +658,11 @@ static int CBaseEntity_SetCustomCollisionCheck( lua_State *L ) {
   return 0;
 }
 
+static int CBaseEntity_GetCustomCollisionCheck( lua_State *L ) {
+  lua_pushboolean( L, HL2SB_HasCustomCollisionCheck( luaL_checkentity( L, 1 ) ) );
+  return 1;
+}
+
 static int CBaseEntity_CollisionRulesChanged (lua_State *L) {
   luaL_checkentity(L, 1)->CollisionRulesChanged();
   return 0;
@@ -1176,7 +1181,9 @@ void HL2SB_InvokeLuaBulletCallback(
     else
       lua_pushentity( L, pAttacker );
 
-    lua_pushtrace( L, tr );
+    // GMod callbacks receive a regular TraceResult table, including for each pellet.
+    lua_newtable( L );
+    lua_writetraceresult( L, lua_gettop( L ), tr );
     lua_pushvalue( L, nDamageIndex );
 
     const int iError = luasrc_pcall_named( L, 3, 1, 0, "FireBullets", "Callback" );
@@ -7823,6 +7830,7 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"ClearFlags", CBaseEntity_ClearFlags},
   {"CollisionRulesChanged", CBaseEntity_CollisionRulesChanged},
   {"SetCustomCollisionCheck", CBaseEntity_SetCustomCollisionCheck},
+  {"GetCustomCollisionCheck", CBaseEntity_GetCustomCollisionCheck},
   {"ComputeAbsDirection", CBaseEntity_ComputeAbsDirection},
   {"ComputeAbsPosition", CBaseEntity_ComputeAbsPosition},
   {"ComputeWorldSpaceSurroundingBox", CBaseEntity_ComputeWorldSpaceSurroundingBox},

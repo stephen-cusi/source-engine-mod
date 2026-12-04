@@ -6950,6 +6950,10 @@ void Panel::InternalApplySettings( PanelAnimationMap *map, KeyValues *inResource
 //-----------------------------------------------------------------------------
 void  Panel::InternalInitDefaultValues( PanelAnimationMap *map )
 {
+	// Init() already gives this panel its default opacity. Preserve any early
+	// SetAlpha() call through the first layout. ApplySettings() can still
+	// override it through an explicit resource value after this pass.
+	const float flAlpha = m_flAlpha;
 	_flags.ClearFlag( NEEDS_DEFAULT_SETTINGS_APPLIED );
 
 	// Look through mapping for entry
@@ -6969,6 +6973,8 @@ void  Panel::InternalInitDefaultValues( PanelAnimationMap *map )
 	{	
 		InternalInitDefaultValues( map->baseMap );
 	}
+
+	m_flAlpha = flAlpha;
 }
 
 //-----------------------------------------------------------------------------

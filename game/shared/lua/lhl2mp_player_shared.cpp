@@ -189,7 +189,7 @@ static int CHL2MP_Player_AddVCDSequenceToGestureSlot (lua_State *L) {
     return 0;
 #ifndef CLIENT_DLL
   pPlayer->HL2SB_AnimResetGestureSlot( iSlot );
-  int iLayer = pPlayer->AddGestureSequence( iSequence, bAutoKill );
+  int iLayer = pPlayer->AddGestureSequenceAtLayer( iSequence, bAutoKill, iSlot );
   if ( iLayer >= 0 )
   {
     pPlayer->SetLayerCycle( iLayer, flCycle, flCycle );

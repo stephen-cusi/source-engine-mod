@@ -26,9 +26,12 @@
 #include "luasrclib.h"
 #include "mathlib/lvector.h"
 #include "lbaseentity_shared.h"
+#include "animation.h"
 #ifdef CLIENT_DLL
+#include "c_baseanimatingoverlay.h"
 #include "lc_baseanimating.h"
 #else
+#include "BaseAnimatingOverlay.h"
 #include "lbaseanimating.h"
 #endif
 #include <istudiorender.h>
@@ -117,6 +120,203 @@ static lua_CBaseAnimating *HL2SB_AnimatingArg (lua_State *L, int narg) {
     lua_CBaseEntity *pEntity = lua_toentity(L, narg);
     return (pEntity != NULL) ? pEntity->GetBaseAnimating() : NULL;
 }
+
+LUA_BINDING_BEGIN( CBaseAnimating, GetSequenceInfo, "class", "Gets a model sequence descriptor." )
+{
+    lua_CBaseAnimating *animating = HL2SB_AnimatingArg( L, 1 );
+    const double index = luaL_checknumber( L, 2 );
+    CStudioHdr *header = animating ? animating->GetModelPtr() : NULL;
+    if ( !header || !header->SequencesAvailable() || !( index >= 0 && index < header->GetNumSeq() ) )
+        return 0;
+
+    const int sequence = (int)index;
+    const int activity = ::GetSequenceActivity( header, sequence );
+    const mstudioseqdesc_t &desc = header->pSeqdesc( sequence );
+    lua_createtable( L, 0, 19 );
+    lua_pushstring( L, desc.pszLabel() ); lua_setfield( L, -2, "label" );
+    lua_pushstring( L, desc.pszActivityName() ); lua_setfield( L, -2, "activityname" );
+    lua_pushinteger( L, desc.flags ); lua_setfield( L, -2, "flags" );
+    lua_pushinteger( L, activity ); lua_setfield( L, -2, "activity" );
+    lua_pushinteger( L, desc.actweight ); lua_setfield( L, -2, "actweight" );
+    lua_pushinteger( L, desc.numevents ); lua_setfield( L, -2, "numevents" );
+    lua_pushvector( L, desc.bbmin ); lua_setfield( L, -2, "bbmin" );
+    lua_pushvector( L, desc.bbmax ); lua_setfield( L, -2, "bbmax" );
+    lua_pushinteger( L, desc.numblends ); lua_setfield( L, -2, "numblends" );
+    lua_pushnumber( L, desc.fadeintime ); lua_setfield( L, -2, "fadeintime" );
+    lua_pushnumber( L, desc.fadeouttime ); lua_setfield( L, -2, "fadeouttime" );
+    lua_pushinteger( L, desc.localentrynode ); lua_setfield( L, -2, "localentrynode" );
+    lua_pushinteger( L, desc.localexitnode ); lua_setfield( L, -2, "localexitnode" );
+    lua_pushinteger( L, desc.nodeflags ); lua_setfield( L, -2, "nodeflags" );
+    lua_pushnumber( L, desc.lastframe ); lua_setfield( L, -2, "lastframe" );
+    lua_pushinteger( L, desc.nextseq ); lua_setfield( L, -2, "nextseq" );
+    lua_pushinteger( L, desc.pose ); lua_setfield( L, -2, "pose" );
+    lua_pushinteger( L, desc.cycleposeindex ); lua_setfield( L, -2, "cycleposeindex" );
+
+    lua_newtable( L );
+    const studiohdr_t *source = header->pSeqStudioHdr( sequence );
+    const int width = desc.groupsize[0];
+    const int height = desc.groupsize[1];
+    const int64 blendOffset = reinterpret_cast<const byte *>( &desc ) - reinterpret_cast<const byte *>( source )
+        + (int64)desc.animindexindex;
+    if ( width > 0 && height > 0 && blendOffset >= 0 &&
+         (int64)width * height <= ( source->length - blendOffset ) / (int)sizeof(short) )
+    {
+        int entry = 1;
+        for ( int x = 0; x < width; ++x )
+        {
+            for ( int y = 0; y < height; ++y, ++entry )
+            {
+                const int localAnim = desc.anim( x, y );
+                if ( localAnim >= 0 && localAnim < source->numlocalanim )
+                {
+                    lua_pushinteger( L, header->iRelativeAnim( sequence, localAnim ) );
+                    lua_rawseti( L, -2, entry );
+                }
+            }
+        }
+    }
+    lua_setfield( L, -2, "anims" );
+    return 1;
+}
+LUA_BINDING_END( "table", "Sequence descriptor" )
+
+LUA_BINDING_BEGIN( CBaseAnimating, GetAnimInfo, "class", "Gets a model animation descriptor." )
+{
+    lua_CBaseAnimating *animating = HL2SB_AnimatingArg( L, 1 );
+    const double index = luaL_checknumber( L, 2 );
+    CStudioHdr *header = animating ? animating->GetModelPtr() : NULL;
+    if ( !header || !header->SequencesAvailable() ) return 0;
+    const virtualmodel_t *model = header->GetVirtualModel();
+    const int count = model ? model->m_anim.Count() : header->GetRenderHdr()->numlocalanim;
+    if ( !( index >= 0 && index < count ) ) return 0;
+
+    const mstudioanimdesc_t &desc = header->pAnimdesc( (int)index );
+    lua_createtable( L, 0, 4 );
+    lua_pushstring( L, desc.pszName() ); lua_setfield( L, -2, "label" );
+    lua_pushnumber( L, desc.fps ); lua_setfield( L, -2, "fps" );
+    lua_pushinteger( L, desc.flags ); lua_setfield( L, -2, "flags" );
+    lua_pushinteger( L, desc.numframes ); lua_setfield( L, -2, "numframes" );
+    return 1;
+}
+LUA_BINDING_END( "table", "Animation descriptor" )
+
+#ifdef CLIENT_DLL
+typedef C_AnimationLayer LuaAnimationLayer;
+#else
+typedef CAnimationLayer LuaAnimationLayer;
+#endif
+
+static LuaAnimationLayer *GetLuaAnimationLayer( CBaseAnimatingOverlay *overlay, double index )
+{
+    if ( !overlay || !( index >= 0 && index < CBaseAnimatingOverlay::MAX_OVERLAYS ) )
+        return NULL;
+    const int layer = (int)index;
+#ifdef CLIENT_DLL
+    if ( layer >= overlay->GetNumAnimOverlays() )
+        return NULL;
+    LuaAnimationLayer *result = overlay->GetAnimOverlay( layer );
+    return result->m_nOrder >= 0 && result->m_nOrder < CBaseAnimatingOverlay::MAX_OVERLAYS ? result : NULL;
+#else
+    return overlay->IsValidLayer( layer ) ? overlay->GetAnimOverlay( layer ) : NULL;
+#endif
+}
+
+static CBaseAnimatingOverlay *GetLuaAnimationOverlay( lua_State *L )
+{
+    return dynamic_cast<CBaseAnimatingOverlay *>( HL2SB_AnimatingArg( L, 1 ) );
+}
+
+LUA_BINDING_BEGIN( CBaseAnimating, GetLayerSequence, "class", "Gets the sequence of an animation layer." )
+{
+    CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );
+    if ( !overlay ) return 0;
+    LuaAnimationLayer *layer = GetLuaAnimationLayer( overlay, luaL_checknumber( L, 2 ) );
+    lua_pushinteger( L, layer ? (int)layer->m_nSequence : 0 );
+    return 1;
+}
+LUA_BINDING_END( "number", "Sequence index" )
+
+LUA_BINDING_BEGIN( CBaseAnimating, GetLayerCycle, "class", "Gets the current animation layer cycle." )
+{
+    CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );
+    if ( !overlay ) return 0;
+    LuaAnimationLayer *layer = GetLuaAnimationLayer( overlay, luaL_checknumber( L, 2 ) );
+    lua_pushnumber( L, layer ? (float)layer->m_flCycle : 0.0f );
+    return 1;
+}
+LUA_BINDING_END( "number", "Layer cycle" )
+
+LUA_BINDING_BEGIN( CBaseAnimating, GetLayerWeight, "class", "Gets the animation layer weight." )
+{
+    CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );
+    LuaAnimationLayer *layer = overlay ? GetLuaAnimationLayer( overlay, luaL_checknumber( L, 2 ) ) : NULL;
+    lua_pushnumber( L, layer ? (float)layer->m_flWeight : 0.0f );
+    return 1;
+}
+LUA_BINDING_END( "number", "Layer weight" )
+
+LUA_BINDING_BEGIN( CBaseAnimating, GetLayerPlaybackRate, "class", "Gets the animation layer playback rate." )
+{
+    CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );
+    LuaAnimationLayer *layer = overlay ? GetLuaAnimationLayer( overlay, luaL_checknumber( L, 2 ) ) : NULL;
+    lua_pushnumber( L, layer ? layer->m_flPlaybackRate : 1.0f );
+    return 1;
+}
+LUA_BINDING_END( "number", "Layer playback rate" )
+
+LUA_BINDING_BEGIN( CBaseAnimating, SetLayerSequence, "class", "Sets the sequence of an animation layer." )
+{
+    CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );
+    LuaAnimationLayer *layer = GetLuaAnimationLayer( overlay, luaL_checknumber( L, 2 ) );
+    const double index = luaL_checknumber( L, 3 );
+    CStudioHdr *header = layer ? overlay->GetModelPtr() : NULL;
+    if ( header && index >= 0 && index < header->GetNumSeq() )
+        layer->m_nSequence = (int)index;
+    return 0;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( CBaseAnimating, SetLayerCycle, "class", "Sets the current animation layer cycle." )
+{
+    CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );
+    const double index = luaL_checknumber( L, 2 );
+    LuaAnimationLayer *layer = GetLuaAnimationLayer( overlay, index );
+    const float cycle = luaL_checknumber( L, 3 );
+    if ( layer && IsFinite( cycle ) )
+#ifdef CLIENT_DLL
+        layer->m_flCycle = cycle;
+#else
+        overlay->SetLayerCycle( (int)index, cycle );
+#endif
+    return 0;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( CBaseAnimating, SetLayerWeight, "class", "Sets the animation layer weight." )
+{
+    CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );
+    const double index = luaL_checknumber( L, 2 );
+    LuaAnimationLayer *layer = GetLuaAnimationLayer( overlay, index );
+    const float weight = luaL_checknumber( L, 3 );
+    if ( layer && IsFinite( weight ) )
+#ifdef CLIENT_DLL
+        layer->m_flWeight = weight;
+#else
+        overlay->SetLayerWeight( (int)index, weight );
+#endif
+    return 0;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( CBaseAnimating, SetLayerPlaybackRate, "class", "Sets the animation layer playback rate." )
+{
+    LuaAnimationLayer *layer = GetLuaAnimationLayer( GetLuaAnimationOverlay( L ), luaL_checknumber( L, 2 ) );
+    const float rate = luaL_checknumber( L, 3 );
+    if ( layer && IsFinite( rate ) )
+        layer->m_flPlaybackRate = rate;
+    return 0;
+}
+LUA_BINDING_END()
 
 LUA_BINDING_BEGIN( CBaseAnimating, GetBoneCount, "class", "Get the amount of bones this entity has in its model." )
 {
@@ -611,11 +811,13 @@ LUA_BINDING_END( "integer", "The number of flex controllers" )
 
 LUA_BINDING_BEGIN( CBaseAnimating, GetFlexName, "class", "Get the flex controller name by the flex controller index" )
 {
-    lua_CBaseAnimating *pAnimating = LUA_BINDING_ARGUMENT( luaL_checkanimating, 1, "entity" );
-    int flexControllerIndex = ( int )LUA_BINDING_ARGUMENT( luaL_checknumber, 2, "flexControllerIndex" );
-    LocalFlexController_t iFlexController = ( LocalFlexController_t )flexControllerIndex;
+    lua_CBaseAnimating *pAnimating = HL2SB_AnimatingArg( L, 1 );
+    const double index = LUA_BINDING_ARGUMENT( luaL_checknumber, 2, "flexControllerIndex" );
+    CStudioHdr *header = pAnimating ? pAnimating->GetModelPtr() : NULL;
+    if ( !header || !( index >= 0 && index < header->numflexcontrollers() ) )
+        return 0;
 
-    lua_pushstring( L, pAnimating->GetFlexControllerName( iFlexController ) );
+    lua_pushstring( L, pAnimating->GetFlexControllerName( ( LocalFlexController_t )( int )index ) );
 
     return 1;
 }

@@ -747,6 +747,93 @@ BEGIN_PARTICLE_OPERATOR_UNPACK( C_INIT_PositionOffset )
 	DMXELEMENT_UNPACK_FIELD( "offset proportional to radius 0/1", "0", bool, m_bProportional )
 END_PARTICLE_OPERATOR_UNPACK( C_INIT_PositionOffset )
 
+// Project newly emitted particles downwards without changing their initial velocity.
+class C_INIT_PositionPlaceOnGround : public CParticleOperatorInstance
+{
+	DECLARE_PARTICLE_OPERATOR( C_INIT_PositionPlaceOnGround );
+
+	uint32 GetWrittenAttributes() const override
+	{
+		const uint32 attributes = PARTICLE_ATTRIBUTE_XYZ_MASK |
+			PARTICLE_ATTRIBUTE_PREV_XYZ_MASK | PARTICLE_ATTRIBUTE_LIFE_DURATION_MASK;
+		return m_bSetNormal ? attributes | PARTICLE_ATTRIBUTE_NORMAL_MASK : attributes;
+	}
+
+	uint32 GetReadAttributes() const override
+	{
+		return PARTICLE_ATTRIBUTE_XYZ_MASK | PARTICLE_ATTRIBUTE_PREV_XYZ_MASK;
+	}
+
+	bool InitMultipleOverride() override { return true; }
+
+	void InitParams( CParticleSystemDefinition *, CDmxElement * ) override
+	{
+		m_nCollisionGroup = g_pParticleSystemMgr->Query()->GetCollisionGroupFromName( m_szCollisionGroup );
+	}
+
+	void InitNewParticlesScalar( CParticleCollection *pParticles, int nFirstParticle, int nParticles,
+		int nAttributeWriteMask, void * ) const override
+	{
+		IParticleSystemQuery *pQuery = g_pParticleSystemMgr->Query();
+		unsigned int nTraceMask = MASK_SOLID | CONTENTS_DEBRIS;
+		if ( m_bIncludeWater )
+			nTraceMask |= CONTENTS_SLIME | CONTENTS_WATER;
+
+		for ( int nParticle = nFirstParticle; nParticle < nFirstParticle + nParticles; ++nParticle )
+		{
+			float *pPosition = pParticles->GetFloatAttributePtrForWrite( PARTICLE_ATTRIBUTE_XYZ, nParticle );
+			float *pPrevPosition = pParticles->GetFloatAttributePtrForWrite( PARTICLE_ATTRIBUTE_PREV_XYZ, nParticle );
+			// The collection fills defaults after this pass, but this modifier uses them now.
+			if ( nAttributeWriteMask & PARTICLE_ATTRIBUTE_XYZ_MASK )
+				SetVectorAttribute( pPosition, vec3_origin );
+			if ( nAttributeWriteMask & PARTICLE_ATTRIBUTE_PREV_XYZ_MASK )
+				SetVectorAttribute( pPrevPosition, vec3_origin );
+			Vector start;
+			SetVectorFromAttribute( start, pPosition );
+			Vector end = start - Vector( 0.0f, 0.0f, m_flMaxTraceLength );
+			CBaseTrace trace;
+			trace.fraction = 1.0f;
+			trace.plane.normal = vec3_origin;
+			pQuery->TraceLine( start, end, nTraceMask, NULL, m_nCollisionGroup, &trace );
+
+			if ( trace.fraction == 1.0f && m_bKillOnNoCollision )
+			{
+				*pParticles->GetFloatAttributePtrForWrite( PARTICLE_ATTRIBUTE_LIFE_DURATION, nParticle ) = -1.0f;
+			}
+			else
+			{
+				const float flDeltaZ = m_flOffset - m_flMaxTraceLength * trace.fraction;
+				pPosition[8] += flDeltaZ;
+				pPrevPosition[8] += flDeltaZ;
+				if ( nAttributeWriteMask & PARTICLE_ATTRIBUTE_LIFE_DURATION_MASK )
+					*pParticles->GetFloatAttributePtrForWrite( PARTICLE_ATTRIBUTE_LIFE_DURATION, nParticle ) = 1.0f;
+			}
+
+			if ( m_bSetNormal )
+				SetVectorAttribute( pParticles->GetFloatAttributePtrForWrite( PARTICLE_ATTRIBUTE_NORMAL, nParticle ), trace.plane.normal );
+		}
+	}
+
+	float m_flOffset;
+	float m_flMaxTraceLength;
+	char m_szCollisionGroup[128];
+	int m_nCollisionGroup;
+	bool m_bKillOnNoCollision;
+	bool m_bIncludeWater;
+	bool m_bSetNormal;
+};
+
+DEFINE_PARTICLE_OPERATOR( C_INIT_PositionPlaceOnGround, "Position Modify Place On Ground", OPERATOR_GENERIC );
+
+BEGIN_PARTICLE_OPERATOR_UNPACK( C_INIT_PositionPlaceOnGround )
+	DMXELEMENT_UNPACK_FIELD( "offset", "0", float, m_flOffset )
+	DMXELEMENT_UNPACK_FIELD( "kill on no collision", "0", bool, m_bKillOnNoCollision )
+	DMXELEMENT_UNPACK_FIELD( "include water", "0", bool, m_bIncludeWater )
+	DMXELEMENT_UNPACK_FIELD( "set normal", "0", bool, m_bSetNormal )
+	DMXELEMENT_UNPACK_FIELD( "max trace length", "128", float, m_flMaxTraceLength )
+	DMXELEMENT_UNPACK_FIELD_STRING( "collision group", "NONE", m_szCollisionGroup )
+END_PARTICLE_OPERATOR_UNPACK( C_INIT_PositionPlaceOnGround )
+
 
 void C_INIT_PositionOffset::InitNewParticlesScalar( 
 	CParticleCollection *pParticles, int start_p,
@@ -1866,6 +1953,92 @@ BEGIN_PARTICLE_OPERATOR_UNPACK( C_INIT_RandomColor )
 	DMXELEMENT_UNPACK_FIELD( "tint clamp max", "255 255 255 255", Color, m_TintMax )
 	DMXELEMENT_UNPACK_FIELD( "tint update movement threshold", "32", float, m_flUpdateThreshold )
 END_PARTICLE_OPERATOR_UNPACK( C_INIT_RandomColor )
+
+// Sample lighting at each particle's spawn position instead of at a control point.
+class C_INIT_ColorLitPerParticle : public CParticleOperatorInstance
+{
+	DECLARE_PARTICLE_OPERATOR( C_INIT_ColorLitPerParticle );
+
+	uint32 GetWrittenAttributes() const override { return PARTICLE_ATTRIBUTE_TINT_RGB_MASK; }
+	uint32 GetReadAttributes() const override { return PARTICLE_ATTRIBUTE_XYZ_MASK; }
+
+	void InitParams( CParticleSystemDefinition *, CDmxElement * ) override
+	{
+		m_vecColorMin.Init( m_ColorMin.r() / 255.0f, m_ColorMin.g() / 255.0f, m_ColorMin.b() / 255.0f );
+		m_vecColorMax.Init( m_ColorMax.r() / 255.0f, m_ColorMax.g() / 255.0f, m_ColorMax.b() / 255.0f );
+	}
+
+	void InitNewParticlesScalar( CParticleCollection *pParticles, int nFirstParticle, int nParticles,
+		int nAttributeWriteMask, void * ) const override
+	{
+		IParticleSystemQuery *pQuery = g_pParticleSystemMgr->Query();
+		const float flLightScale = m_flLightAmplification / 255.0f;
+		for ( int nParticle = nFirstParticle; nParticle < nFirstParticle + nParticles; ++nParticle )
+		{
+			Vector position = vec3_origin;
+			if ( !( nAttributeWriteMask & PARTICLE_ATTRIBUTE_XYZ_MASK ) )
+				SetVectorFromAttribute( position, pParticles->GetFloatAttributePtr( PARTICLE_ATTRIBUTE_XYZ, nParticle ) );
+			Color lighting( 255, 255, 255, 255 );
+			pQuery->GetLightingAtPoint( position, lighting );
+
+			const float flRandom = pParticles->RandomFloat( 0.0f, 1.0f );
+			Vector color;
+			for ( int nChannel = 0; nChannel < 3; ++nChannel )
+			{
+				const float flBase = Lerp( flRandom, m_vecColorMin[nChannel], m_vecColorMax[nChannel] );
+				const float flLight = max( m_TintMin[nChannel], min( lighting[nChannel], m_TintMax[nChannel] ) ) * flLightScale;
+				color[nChannel] = min( Lerp( m_flLightBias, flBase, BlendChannel( flBase, flLight ) ), 1.0f );
+			}
+			SetVectorAttribute( pParticles->GetFloatAttributePtrForWrite( PARTICLE_ATTRIBUTE_TINT_RGB, nParticle ), color );
+		}
+	}
+
+	enum TintBlendMode
+	{
+		TINT_REPLACE,
+		TINT_OVERLAY,
+		TINT_DARKEN,
+		TINT_LIGHTEN,
+		TINT_MULTIPLY,
+	};
+
+	float BlendChannel( float flBase, float flLight ) const
+	{
+		switch ( m_nTintBlendMode )
+		{
+		case TINT_REPLACE: return flLight;
+		case TINT_OVERLAY:
+			return flLight < 0.5f ? 2.0f * flBase * flLight :
+				1.0f - 2.0f * ( 1.0f - flBase ) * ( 1.0f - flLight );
+		case TINT_DARKEN: return min( flBase, flLight );
+		case TINT_LIGHTEN: return max( flBase, flLight );
+		case TINT_MULTIPLY: return flBase * flLight;
+		default: return 0.0f;
+		}
+	}
+
+	Vector m_vecColorMin;
+	Vector m_vecColorMax;
+	Color m_ColorMin;
+	Color m_ColorMax;
+	Color m_TintMin;
+	Color m_TintMax;
+	float m_flLightBias;
+	int m_nTintBlendMode;
+	float m_flLightAmplification;
+};
+
+DEFINE_PARTICLE_OPERATOR( C_INIT_ColorLitPerParticle, "Color Lit Per Particle", OPERATOR_PI_TINT_RGB );
+
+BEGIN_PARTICLE_OPERATOR_UNPACK( C_INIT_ColorLitPerParticle )
+	DMXELEMENT_UNPACK_FIELD( "color1", "255 255 255 255", Color, m_ColorMin )
+	DMXELEMENT_UNPACK_FIELD( "color2", "255 255 255 255", Color, m_ColorMax )
+	DMXELEMENT_UNPACK_FIELD( "light bias", "0.0", float, m_flLightBias )
+	DMXELEMENT_UNPACK_FIELD( "tint clamp min", "0 0 0 0", Color, m_TintMin )
+	DMXELEMENT_UNPACK_FIELD( "tint clamp max", "255 255 255 255", Color, m_TintMax )
+	DMXELEMENT_UNPACK_FIELD( "tint blend mode", "0", int, m_nTintBlendMode )
+	DMXELEMENT_UNPACK_FIELD( "light amplification amount", "1", float, m_flLightAmplification )
+END_PARTICLE_OPERATOR_UNPACK( C_INIT_ColorLitPerParticle )
 
 
 //-----------------------------------------------------------------------------
@@ -4727,9 +4900,11 @@ void AddBuiltInParticleInitializers( void )
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomRotation );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomYaw );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomColor );
+	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_ColorLitPerParticle );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomTrailLength );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomSequence );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_PositionOffset );
+	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_PositionPlaceOnGround );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_PositionWarp );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_CreationNoise );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_InitialVelocityNoise );
