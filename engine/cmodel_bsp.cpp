@@ -658,6 +658,7 @@ void CollisionBSPData_LoadBrushes( CCollisionBSPData *pBSPData )
 	count = lh.LumpSize() / sizeof(*in);
 	if (count > MAX_MAP_BRUSHES)
 	{
+		Log_Error( LOG_ITEMTEST, "Map has too many brushes: %s", count );
 		Sys_Error( "Map has too many brushes");
 	}
 
