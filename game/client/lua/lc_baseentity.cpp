@@ -128,6 +128,11 @@ static int CBaseEntity_UsesFullFrameBufferTexture (lua_State *L) {
 int HL2SB_LuaDrawEntityModel (lua_State *L) {
   C_BaseEntity *pEntity = luaL_checkentity(L, 1);
   const int nFlags = luaL_optint(L, 2, STUDIO_RENDER);
+  if (pEntity->entindex() == 0) {
+    luasrc_LuaErrorMsg("Trying to call DrawModel on the world entity, this will not work.\n");
+    return 0;
+  }
+
   // The renderable decides how to draw, including model-less scripted entities.
   IClientRenderable *pRenderable = pEntity->GetClientRenderable();
   lua_pushinteger(L, pRenderable ? pRenderable->DrawModel(nFlags) : 0);

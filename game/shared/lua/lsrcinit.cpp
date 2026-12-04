@@ -3536,6 +3536,7 @@ int lua_IsConCommandBlocked (lua_State *L) {
     "logaddress_add",
     "log",
     "askconnect_accept",
+    "envmap",
     "lightprobe",
     "buildcubemaps",
     "gameui_show_dialog",

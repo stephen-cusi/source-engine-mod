@@ -54,6 +54,8 @@ extern ConVar hl2sb_dev_msgs;
 #endif
 #include "lrecipientfilter.h"
 #include "ai_basenpc.h"				// HL2SB: NPC:AddEntityRelationship (CAI_BaseNPC::AddEntityRelationship)
+#include "ai_speechfilter.h"
+#include "filters.h"
 #include "eventqueue.h"				// HL2SB: Entity:Fire's delay argument (g_EventQueue.AddEvent)
 #include "particle_parse.h"			// HL2SB: Entity:StopParticles (StopParticleEffects)
 #endif
@@ -6516,6 +6518,63 @@ static int CBaseEntity_GetSaveTable (lua_State *L) {
 }
 
 #if defined( GAME_DLL )
+static bool HL2SB_SetSaveEntityHandle( lua_State *L, CBaseEntity *pEntity,
+                                     const typedescription_t *pField, int nValueArg ) {
+  const char *name = pField->fieldName;
+  const bool isFilter = !Q_stricmp( name, "m_hFilter" ) ||
+                        !Q_stricmp( name, "m_hDamageFilter" ) ||
+                        !Q_stricmp( name, "m_hEnemyFilter" );
+  const bool isSpeechFilter = !Q_stricmp( name, "m_hSpeechFilter" );
+  const bool isZoomOwner = !Q_stricmp( name, "m_hZoomOwner" );
+  if ( !isFilter && !isSpeechFilter && !isZoomOwner &&
+       Q_stricmp( name, "m_hInflictor" ) && Q_stricmp( name, "m_hKiller" ) &&
+       Q_stricmp( name, "m_hHackTarget" ) && Q_stricmp( name, "m_hPhysicsEnt" ) &&
+       Q_stricmp( name, "m_hGoalEnt" ) && Q_stricmp( name, "m_hStoredPathTarget" ) )
+    return false;
+
+  char *member = (char *)pEntity + pField->fieldOffset[ TD_OFFSET_NORMAL ];
+  if ( pField->fieldSize > 1 ) {
+    // Only filter_multi declares an array among the supported fields.
+    if ( Q_stricmp( name, "m_hFilter" ) || !lua_istable( L, nValueArg ) )
+      return false;
+
+    EHANDLE *filters = reinterpret_cast<EHANDLE *>( member );
+    bool changed = false;
+    for ( int i = 0; i < pField->fieldSize; ++i ) {
+      lua_rawgeti( L, nValueArg, i + 1 );
+      if ( HL2SB_IsEntityUserdata( L, -1 ) ) {
+        CBaseEntity *filter = lua_toentity( L, -1 );
+        if ( !filter || dynamic_cast<CBaseFilter *>( filter ) ) {
+          filters[i] = filter;
+          changed = true;
+        }
+      }
+      lua_pop( L, 1 );
+    }
+    return changed;
+  }
+
+  if ( !lua_isnil( L, nValueArg ) && !HL2SB_IsEntityUserdata( L, nValueArg ) )
+    return false;
+
+  CBaseEntity *target = lua_toentity( L, nValueArg );
+  if ( target && ( ( isFilter && !dynamic_cast<CBaseFilter *>( target ) ) ||
+                   ( isSpeechFilter && !dynamic_cast<CAI_SpeechFilter *>( target ) ) ) )
+    return false;
+
+  if ( isZoomOwner ) {
+    CBasePlayer *player = dynamic_cast<CBasePlayer *>( pEntity );
+    if ( !player )
+      return false;
+    player->SetFOVOwnerFromSaveValue( target );
+    return true;
+  }
+
+  // EHANDLE and the typed CHandle<T> both store a CBaseHandle at offset zero.
+  *reinterpret_cast<CBaseHandle *>( member ) = target;
+  return true;
+}
+
 //-----------------------------------------------------------------------------
 // Write one data-description field from the Lua value at nValueArg.
 //
@@ -6529,10 +6588,16 @@ static int CBaseEntity_GetSaveTable (lua_State *L) {
 // a save-value write).
 //-----------------------------------------------------------------------------
 static bool HL2SB_SetDataDescField (lua_State *L, CBaseEntity *pEntity, typedescription_t *pField, int nValueArg) {
-  if ( pField->fieldName == NULL || pField->fieldSize != 1 )
+  if ( pField->fieldName == NULL || pField->fieldSize < 1 )
     return false;
 
   if ( pField->flags & FTYPEDESC_PTR )
+    return false;
+
+  if ( pField->fieldType == FIELD_EHANDLE )
+    return HL2SB_SetSaveEntityHandle( L, pEntity, pField, nValueArg );
+
+  if ( pField->fieldSize != 1 )
     return false;
 
   char *pMember = (char *)pEntity + pField->fieldOffset[ TD_OFFSET_NORMAL ];
