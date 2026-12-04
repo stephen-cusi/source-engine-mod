@@ -13,6 +13,7 @@ RenderBinding_t GL46_TextureBinding(ShaderAPITextureHandle_t texture, int slot);
 void GL46_FillRenderTargets(RenderPassDesc_t &pass);
 void GL46_GetRenderTargetSize(int &width, int &height);
 void GL46_ShutdownTextures();
+void GL46_GetTextureLoadStats(uint64 &created, uint64 &bytes, double &decodeMs, double &uploadMs);
 void GL46_ClearStencilRectangle(int left, int top, int right, int bottom, int value);
 
 ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, ImageFormat format, int levels, int flags,

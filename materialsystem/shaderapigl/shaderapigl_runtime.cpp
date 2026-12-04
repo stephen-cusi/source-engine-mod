@@ -135,6 +135,18 @@ void GL46_PresentFrame()
 				s_convertCpu * 1000.0 / s_reportFrames, s_bindCpu * 1000.0 / s_reportFrames,
 				s_flushCpu * 1000.0 / s_reportFrames,
 				s_windowVerts ? 100.0 * s_windowFastVerts / s_windowVerts : 0.0);
+			uint64 created = 0, textureBytes = 0;
+			double decodeMs = 0, uploadMs = 0;
+			GL46_GetTextureLoadStats(created, textureBytes, decodeMs, uploadMs);
+			static uint64 s_lastReportCreated = 0;
+			// Only while textures are actually being streamed in: this is the
+			// load-time measurement, and silence during play is deliberate.
+			if (created != s_lastReportCreated)
+			{
+				s_lastReportCreated = created;
+				Msg("[shaderapigl] textures total: created=%llu %.1f MiB decode=%.0fms upload=%.0fms\n",
+					(unsigned long long)created, textureBytes / (1024.0 * 1024.0), decodeMs, uploadMs);
+			}
 		}
 		s_lastReport = now;
 		s_drawCpu = s_flushCpu = s_convertCpu = s_bindCpu = 0;

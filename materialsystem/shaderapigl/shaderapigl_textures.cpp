@@ -35,6 +35,11 @@ std::vector<ShaderAPITextureHandle_t> s_defaultDepths;
 ShaderAPITextureHandle_t s_bound[RD_MAX_TEXTURE_BINDINGS] = {};
 ShaderAPITextureHandle_t s_standard[TEXTURE_MAX_STD_TEXTURES] = {};
 ShaderAPITextureHandle_t s_modified = 0;
+// Load-time texture accounting: the engine creates textures synchronously while
+// precaching a map, so this is where a large map can spend its time.
+static uint64 s_nTextureCreated = 0;
+static uint64 s_nTextureBytes = 0;
+static double s_flTextureDecode = 0, s_flTextureUpload = 0;
 ShaderAPITextureHandle_t s_colors[RD_MAX_COLOR_TARGETS] = {SHADER_RENDERTARGET_BACKBUFFER, SHADER_RENDERTARGET_NONE,
 														   SHADER_RENDERTARGET_NONE, SHADER_RENDERTARGET_NONE};
 ShaderAPITextureHandle_t s_depth = SHADER_RENDERTARGET_DEPTHBUFFER;
@@ -208,6 +213,13 @@ uint8 Wrap(ShaderTexWrapMode_t value)
 												: RENDER_TEXWRAP_REPEAT;
 }
 } // namespace
+void GL46_GetTextureLoadStats(uint64 &created, uint64 &bytes, double &decodeMs, double &uploadMs)
+{
+	created = s_nTextureCreated;
+	bytes = s_nTextureBytes;
+	decodeMs = s_flTextureDecode * 1000.0;
+	uploadMs = s_flTextureUpload * 1000.0;
+}
 
 ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, ImageFormat format, int levels, int flags,
 											const char *name)
@@ -255,6 +267,7 @@ ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, Im
 		delete texture;
 		return INVALID_SHADERAPI_TEXTURE_HANDLE;
 	}
+	++s_nTextureCreated;
 	s_textures.push_back(texture);
 	return (ShaderAPITextureHandle_t)s_textures.size();
 }
@@ -411,6 +424,7 @@ void GL46_TexImage(int level, int face, int x, int y, int z, int width, int heig
 	if (!PixelBytes(width, height, pixelBytes, size))
 		return;
 	std::vector<unsigned char> pixels(size);
+	const double flDecodeStart = Plat_FloatTime();
 	if (wide)
 	{
 		int rowBytes = width * pixelBytes;
@@ -427,6 +441,9 @@ void GL46_TexImage(int level, int face, int x, int y, int z, int width, int heig
 		Warning("[shaderapigl] texture format conversion failed (%d)\n", (int)format);
 		return;
 	}
+	s_flTextureDecode += Plat_FloatTime() - flDecodeStart;
+	s_nTextureBytes += (uint64)size;
+	const double flUploadStart = Plat_FloatTime();
 	GL46_FlushDraws();
 	PixelStore unpack(false);
 	if ((texture->flags & TEXTURE_CREATE_CUBEMAP) || texture->depth > 1)
@@ -436,6 +453,7 @@ void GL46_TexImage(int level, int face, int x, int y, int z, int width, int heig
 		glTextureSubImage2D(name, level, x, y, width, height, uploadFormat, uploadType, &pixels[0]);
 	if (level == 0 && (texture->flags & TEXTURE_CREATE_AUTOMIPMAP) && texture->levels > 1)
 		glGenerateTextureMipmap(name);
+	s_flTextureUpload += Plat_FloatTime() - flUploadStart;
 }
 void GL46_TexImageFromVTF(IVTFTexture *vtf, int frame)
 {

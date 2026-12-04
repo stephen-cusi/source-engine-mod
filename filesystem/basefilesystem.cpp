@@ -1316,7 +1316,10 @@ void CBaseFileSystem::AddMapPackFile( const char *pPath, const char *pPathID, Se
 
 			const unsigned int expected = Size( source );
 			unsigned int copied = 0;
-			char buffer[4096];
+			// 64 KB per call: this copy runs on every load of a map that lives
+			// inside an archive, and 4 KB chunks made it a lot of VFS trips.
+			char buffer[65536];
+			const double flCopyStart = Plat_FloatTime();
 			while ( copied < expected )
 			{
 				int count = Read( buffer, MIN( (unsigned int)sizeof( buffer ), expected - copied ), source );
@@ -1326,6 +1329,8 @@ void CBaseFileSystem::AddMapPackFile( const char *pPath, const char *pPathID, Se
 			}
 			Close( target );
 			Close( source );
+			Msg( "[HL2SB] map pack: copied %u of %u bytes from '%s' in %.0f ms\n", copied, expected, newPath,
+				 ( Plat_FloatTime() - flCopyStart ) * 1000.0 );
 			if ( copied != expected )
 			{
 				RemoveFile( cachePath, "MOD" );
