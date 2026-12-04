@@ -1705,10 +1705,16 @@ void CHL2MPScriptedWeapon::OnRestore( void )
 bool CHL2MPScriptedWeapon::Reload( void )
 {
 #if defined ( LUA_SDK )
-	BEGIN_LUA_CALL_WEAPON_METHOD( "Reload" );
-	END_LUA_CALL_WEAPON_METHOD( 0, 1 );
+	if ( L != NULL && m_nTableReference >= 0 )
+	{
+		BEGIN_LUA_CALL_WEAPON_METHOD( "Reload" );
+		END_LUA_CALL_WEAPON_METHOD( 0, 1 );
 
-	RETURN_LUA_BOOLEAN();
+		RETURN_LUA_BOOLEAN();
+
+		// Lua weapons opt into native reload by calling DefaultReload explicitly.
+		return false;
+	}
 #endif
 	return BaseClass::Reload();
 }
