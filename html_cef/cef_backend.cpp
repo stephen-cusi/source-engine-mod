@@ -349,6 +349,7 @@ static HtmlBackend *Create(const char *cache, const char *helper) {
   if (cache && *cache) {
     CefString(&settings.root_cache_path) = cache;
     CefString(&settings.cache_path) = cache;
+    CefString(&settings.log_file) = std::string(cache) + "\\chromium.log";
   }
   HtmlBackend *backend = new HtmlBackend;
   backend->app = new BrowserApp;
