@@ -376,7 +376,52 @@ static void LuaMakeRelative (char *pszPath, int nSize) {
 }
 
 static const int HL2SB_LUA_FILE_SKIPPED = -1;
-static int HL2SB_LoadLuaFile( lua_State *L, const char *filename, bool execute );
+enum LuaFileLoadMode
+{
+  LUA_FILE_EXECUTE,
+  LUA_FILE_COMPILE,
+  LUA_FILE_REQUIRE,
+};
+static int HL2SB_LoadLuaFile( lua_State *L, const char *filename, LuaFileLoadMode mode );
+
+static int HL2SB_MountedLuaModuleSearcher( lua_State *L )
+{
+  size_t length;
+  const char *name = luaL_checklstring( L, 1, &length );
+  char filename[MAX_PATH] = LUA_PATH_MODULES "/";
+  const size_t prefix = sizeof( LUA_PATH_MODULES "/" ) - 1;
+  if ( length == 0 || length > sizeof( filename ) - prefix - sizeof( "/init.lua" ) )
+    return 0;
+
+  // Match Lua's dotted module names without allowing traversal or absolute paths.
+  bool previousSeparator = true;
+  for ( size_t i = 0; i < length; ++i )
+  {
+    const char ch = name[i];
+    const bool separator = ch == '.' || ch == '/' || ch == '\\';
+    if ( ch == '\0' || ch == ':' || ( separator && previousSeparator ) )
+      return 0;
+    filename[prefix + i] = separator ? '/' : ch;
+    previousSeparator = separator;
+  }
+  if ( previousSeparator )
+    return 0;
+
+  const size_t baseLength = prefix + length;
+  static const char *const suffixes[] = { ".lua", "/init.lua" };
+  for ( int i = 0; i < ARRAYSIZE( suffixes ); ++i )
+  {
+    Q_strncpy( filename + baseLength, suffixes[i], sizeof( filename ) - baseLength );
+    const int status = HL2SB_LoadLuaFile( L, filename, LUA_FILE_REQUIRE );
+    if ( status == 0 )
+      return 1; // Let require execute and cache the loader.
+    if ( status != HL2SB_LUA_FILE_SKIPPED )
+      return lua_error( L );
+  }
+
+  lua_pushfstring( L, "\n\tno accessible mounted Lua module '%s' in %s", name, LUA_PATH_MODULES );
+  return 1;
+}
 
 static int HL2SB_IncludeFile (lua_State *L, bool execute) {
   const int nTop = lua_gettop( L );
@@ -423,7 +468,7 @@ static int HL2SB_IncludeFile (lua_State *L, bool execute) {
     }
   }
   if (!found) Q_strncpy(filename, name, sizeof(filename));
-  if ( HL2SB_LoadLuaFile( L, filename, execute ) != 0 ) {
+  if ( HL2SB_LoadLuaFile( L, filename, execute ? LUA_FILE_EXECUTE : LUA_FILE_COMPILE ) != 0 ) {
     lua_settop( L, nTop );
     return 0;
   }
@@ -752,6 +797,23 @@ void luasrc_setmodulepaths(lua_State *L) {
   // gmod13_open 入口）。绝对路径来自这里的 gamePath -- 安卓上 cwd 是 "/"，
   // 相对路径的 loadlib 必然失败，所以模块路径从第一天起就用绝对路径。
   HL2SB_InstallBinaryModuleSearcher( L, gamePath );
+
+  // The stock Lua searcher uses stdio, so it cannot see mounted addon paths.
+  // Keep the existing preload, disk Lua and GMod binary searchers in order.
+  lua_getglobal( L, "table" );
+  lua_getfield( L, -1, "insert" );
+  lua_getglobal( L, LUA_LOADLIBNAME );
+  lua_getfield( L, -1, "searchers" );
+  if ( lua_isnil( L, -1 ) )
+  {
+    lua_pop( L, 1 );
+    lua_getfield( L, -1, "loaders" );
+  }
+  lua_remove( L, -2 );
+  lua_pushinteger( L, 4 ); // After the GMod binary searcher at index 3.
+  lua_pushcfunction( L, HL2SB_MountedLuaModuleSearcher );
+  lua_call( L, 3, 0 );
+  lua_pop( L, 1 );
 
   // HL2SB (sbrust): GMod 的 lua_shared 把 g_pFullFileSystem / cvar 两个引擎
   // 接口指针作为数据导出给第三方模块；本分叉的槽位在 lua_shared.dll 里，
@@ -2701,6 +2763,8 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 	{
 		if ( hl2sb_dev_msgs.GetBool() )
 		luasrc_LuaInfoMsgF( "[Lua] %s: addon is DISABLED - skipped\n", filename );
+		if ( mode == LUA_FILE_REQUIRE )
+			return HL2SB_LUA_FILE_SKIPPED;
 		if ( !execute )
 			luaL_loadstring( L, "" );
 		return 0;
@@ -2740,6 +2804,8 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 	// file is not visible through the engine filesystem.
 	if ( !bPrepared && ( !filesystem || !filesystem->FileExists( filename, "MOD" ) ) )
 	{
+		if ( mode == LUA_FILE_REQUIRE )
+			return HL2SB_LUA_FILE_SKIPPED;
 #ifdef CLIENT_DLL
 		// Don't fall back to the process filesystem while a remote server
 		// restricts client Lua. Normal game files come from the MOD mounts.
@@ -2854,8 +2920,6 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 	{
 		const double flExecStart = Plat_FloatTime();
 		iError = lua_pcall( L, 0, LUA_MULTRET, 0 );
-		s_flLuaLoadExec += Plat_FloatTime() - flExecStart;
-	}
 	if ( iError != 0 ) {
 		luasrc_LuaErrorMsgF( "[Lua] FAILED %s: %s", filename, lua_tostring(L, -1) );
 		lua_pop(L, 1);
@@ -2865,7 +2929,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 }
 
 LUA_API int luasrc_dofile (lua_State *L, const char *filename) {
-	return HL2SB_LoadLuaFile( L, filename, true );
+	return HL2SB_LoadLuaFile( L, filename, LUA_FILE_EXECUTE );
 }
 
 #ifndef CLIENT_DLL
