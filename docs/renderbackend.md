@@ -356,8 +356,9 @@ cd /d I:\MyGames\HL2_SandBox\bin
 shaderapigl_selftest.exe
 ```
 
-已在 RTX 4070 / NVIDIA OpenGL 4.6 上验证 **62 项检查、0 失败**：真实三角形像素、清屏、纹理上传与更新的精确 RGBA
+已在 RTX 4070 / NVIDIA OpenGL 4.6 上验证 **73 项检查、0 失败**：真实三角形像素、清屏、纹理上传与更新的精确 RGBA
 回读、独立顶点/索引缓冲、非零 byte offset/first index/min vertex、灯光状态、快照 alpha 混合、
+渲染目标上下方向采样、纹理 alpha 往返（0/85/170/255）、
 scissor 内外像素、动态 stencil reference 切换，以及真实游戏
 窗口中的世界、武器模型和 HUD。运行进程模块检查只出现 `shaderapigl.dll` / `OPENGL32.dll`，
 未出现 `shaderapidx9.dll`、`d3d9.dll`、`d3dx9.dll` 或 `togl.dll`。
@@ -375,15 +376,19 @@ scissor 内外像素、动态 stencil reference 切换，以及真实游戏
 
 - LDR lightmap 是预缩放的 gamma 编码数据，上传为 sRGB 纹理。硬件采样解码后须乘
   `pow(2, 2.2)`（约 4.594793），与 Source 原材质链一致。整数 HDR 采样乘 16，浮点 HDR 乘 1。
-- 静态模型颜色流由 `LinearToVertexLight` 编码，CPU 光照阶段用 `pow(color * 2, 2.2)` 恢复。
-  ambient cube 和局部灯已经在线性空间中。场景结果在原生片元程序末尾执行一次 sRGB 编码；
-  关闭额外的 framebuffer sRGB 编码，GUI 非 sRGB 字体图集保持字节颜色不变。
+- 静态模型颜色流由 `LinearToVertexLight` 编码；顶点光照在原生顶点程序里恢复：静态色用
+  `pow(color * 2, 2.2)`，ambient cube 和局部灯已经在线性空间中。场景结果在原生片元程序末尾执行
+  一次 sRGB 编码；关闭额外的 framebuffer sRGB 编码，GUI 非 sRGB 字体图集保持字节颜色不变。
 - half/float/UNORM16 纹理不再先转 RGBA8，浮点上传、锁定与回读保留大于 1 的值和高精度。
 - 连续 draw 的顶点、索引、绑定和按 UBO 对齐的常量暂存在批次中，统一上传并执行。只转换 draw
-  实际引用的 min/max 顶点范围，避免每个材质 draw 重复上传整个大静态网格。流式 VBO/IB/UBO
-  使用 orphan 取得新存储，避免覆盖前一批仍被 GPU 使用的数据。
+  实际引用的 min/max 顶点范围，避免每个材质 draw 重复上传整个大静态网格；转换直接写入批次池，
+  不经过临时 vector，也不再让 `resize` 对每个顶点清零。目标相同（RT + viewport + depth）的相邻
+  draw 合并进同一个 pass，不再一 draw 一 pass。
+- 流式 VBO/IB/常量 UBO 使用 3 槽持久映射环形缓冲（fence 保护）直接 memcpy，代替每批
+  orphan + subdata；提交不再逐个 `glFlush`，present 时统一 flush。
 - scissor、stencil 和 depth range 变化时先提交旧批；clear、纹理修改/销毁、copy/readback、
-  上下文释放和窗口 present 都维持原有执行顺序。`SetViewports` / `SetScissorRect` 记录状态，
+  上下文释放和窗口 present 都维持原有执行顺序。状态刷新只发生在 draw 写入批次之前，
+  不会在中途冲掉已经写入的顶点/索引。`SetViewports` / `SetScissorRect` 记录状态，
   不提前改动待绘制批次的 GL 状态。
 - 原生 GL 配置下 VGUI 的默认 pixel offset 为 0，保留旧后端的 0.5 和命令行覆盖能力。
   字体继续 LINEAR 过滤。高频 8×8 glyph 的 1:1 GPU 回读逐字节一致、灰色样本为 0；
@@ -410,3 +415,23 @@ shaderapigl_selftest.exe I:\MyGames\HL2_SandBox\bin\shaderapigl.dll --benchmark
 不表示创建了 D3D 设备，也不意味着所有原 DX9 特效都已实现。首次启动会将旧
 原生 GL 配置中误存的 80/81 一次性迁移为 90，显式 `-dxlevel` 或 `+mat_dxlevel`
 仍有优先权。HDR、MSAA、深度阴影、硬件 morph 等尚未实现的特性继续报告不支持。
+
+### 14.3 渲染目标方向、透明状态和逐帧开销
+
+- **子视图方向**：GL 渲染到纹理时把第 0 行写在底部，而引擎/D3D9 约定第 0 行在顶部。
+  采样带 `TEXTURE_CREATE_RENDERTARGET` 的 2D 颜色目标时在片元程序里翻转 V，因此 RT 相机、
+  传送门、镜面和 Lua `render.SetRenderTarget` 子视图不再上下颠倒；RT↔普通纹理的
+  `CopyRenderTargetToTexture` / `CopyTexture` 在方向不一致时翻转 Y 拷贝；
+  `ReadPixels` 的回读翻转保持不变。深度目标与 cubemap 不参与该翻转。
+- **透明状态**：`$alpha` 和 `render.SetBlend` 会在 draw 时降低材质 alpha，但不会重算快照，
+  因此材质自身的 `IsTranslucent()` 现在优先于快照的 blend 位；混合面一律关闭深度写入。
+  alpha test 的阈值优先取快照（由 shader DLL 决定），材质 `$alphatestreference` 作为回退；
+  `EnableVertexAlpha` 同样并入顶点 alpha 调制。未开启 separate alpha blend 时按 D3D9 语义
+  用颜色因子作用到 alpha 通道（原来会落到 ONE/ZERO）。
+- **重对象场景**：顶点光照（ambient cube + 4 个局部灯、静态色 gamma 恢复）移到顶点程序，
+  CPU 只做属性搬运；法线只在顶点光照/骨骼路径读取。流式缓冲改为持久映射后，同一
+  `gm_1993` 视角从 CPU `draw≈19 ms + flush≈9 ms`、约 15–24 FPS，降到
+  `draw≈5–9 ms + flush≈2–5 ms`、约 38–85 FPS（RTX 4070 / 1280×720，视视角而定）。
+  剩余开销主要随 draw 数和上传字节线性增长，尚不是逐像素等价 DX9 的完整性能模型。
+- 自检新增 64×64 颜色目标的上/下方向采样和 1×1 alpha 往返（alpha 0/85/170/255 逐字节），
+  当前 73 项检查全部通过。

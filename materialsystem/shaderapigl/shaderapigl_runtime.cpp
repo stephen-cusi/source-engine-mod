@@ -18,18 +18,26 @@ static IRenderDevice *s_device;
 static int s_width = 1024, s_height = 768;
 static RenderHandle_t s_vs, s_ps, s_layout, s_vb, s_ib, s_white;
 static float s_clear[4] = {0, 0, 0, 1};
-static const unsigned s_maxVertices = 65536, s_maxIndices = 262144;
+static const unsigned s_maxVertices = 131072, s_maxIndices = 524288;
 struct NativeVertex
 {
 	float position[3], normal[3], uv[2], lightUV[2], color[4];
 };
 struct DrawConstants
 {
-	float mvp[16], color[4], parameters[4], uvS[4], uvT[4], lighting[4];
+	float mvp[16], model[16], color[4], parameters[4], uvS[4], uvT[4], lighting[4], extra[4];
+	// Vertex lighting state for the vertex shader: six ambient-cube faces and
+	// four local lights, five vec4 per light.
+	float ambient[6][4];
+	float lights[20][4];
 };
 // Draws retain their own vertex/index/constant slices until an ordering boundary.
 static std::vector<NativeVertex> s_batchVertices;
 static std::vector<unsigned short> s_batchIndices;
+// The pools are allocated once and filled by index: resizing per draw would
+// zero-fill every vertex again (tens of megabytes per frame here).
+static size_t s_batchVertexCount = 0;
+static size_t s_batchIndexCount = 0;
 static std::vector<RenderDrawItem_t> s_batchDraws;
 static std::vector<RenderPassDesc_t> s_batchPasses;
 static std::vector<RenderBinding_t> s_batchBindings;
@@ -37,15 +45,38 @@ static std::vector<uint8> s_batchConstants;
 static uint32 s_batchState[16] = {};
 static bool s_batchStateValid = false;
 static unsigned s_constantAlignment = 256;
-static uint64 s_frameDraws = 0, s_frameSubmissions = 0, s_frameUploadBytes = 0;
-static uint64 s_totalFrames = 0;
 static double s_lastReport = 0;
+// Per-frame cost accounting. The counters are reset in Present, so the report
+// below always describes one frame, not a window.
+static double s_drawCpu = 0, s_flushCpu = 0, s_convertCpu = 0, s_bindCpu = 0;
+static uint64 s_reportFrames = 0;
+// Window totals for the one-line average report.
+static uint64 s_windowDraws = 0, s_windowVerts = 0, s_windowSubmits = 0, s_windowBytes = 0;
+static uint64 s_windowFastVerts = 0, s_windowGenericVerts = 0;
 
 void GL46_InvalidateBatchState() { s_batchStateValid = false; }
 void GL46_FlushDraws()
 {
 	if (!s_device || s_batchDraws.empty())
 		return;
+	if (s_batchVertexCount == 0 || s_batchIndexCount == 0)
+	{
+		// A batch is only ever published complete.  Never hand the device an
+		// upload-less frame: it would reject the whole submission.
+		static double s_lastIncomplete = 0;
+		const double now = Plat_FloatTime();
+		if (now - s_lastIncomplete > 2.0)
+		{
+			Warning("[shaderapigl] incomplete batch dropped (draws=%u verts=%u indices=%u)\n",
+					(unsigned)s_batchDraws.size(), (unsigned)s_batchVertexCount, (unsigned)s_batchIndexCount);
+			s_lastIncomplete = now;
+		}
+		s_batchDraws.clear();
+		s_batchPasses.clear();
+		s_batchBindings.clear();
+		s_batchConstants.clear();
+		return;
+	}
 	RenderFrame_t frame = {};
 	RenderVertexStream_t stream = {};
 	stream.m_Handle = s_vb;
@@ -53,10 +84,10 @@ void GL46_FlushDraws()
 	RenderUpload_t uploads[2] = {};
 	uploads[0].m_Target = s_vb;
 	uploads[0].m_pData = s_batchVertices.data();
-	uploads[0].m_nDataSize = s_batchVertices.size() * sizeof(NativeVertex);
+	uploads[0].m_nDataSize = (uint32)(s_batchVertexCount * sizeof(NativeVertex));
 	uploads[1].m_Target = s_ib;
 	uploads[1].m_pData = s_batchIndices.data();
-	uploads[1].m_nDataSize = s_batchIndices.size() * sizeof(unsigned short);
+	uploads[1].m_nDataSize = (uint32)(s_batchIndexCount * sizeof(unsigned short));
 	frame.m_pPasses = s_batchPasses.data();
 	frame.m_nPassCount = frame.m_nPassCapacity = s_batchPasses.size();
 	frame.m_pDraws = s_batchDraws.data();
@@ -69,13 +100,14 @@ void GL46_FlushDraws()
 	frame.m_nUploadCount = frame.m_nUploadCapacity = 2;
 	frame.m_pPushConstants = s_batchConstants.data();
 	frame.m_nPushConstantBytes = frame.m_nPushConstantCapacity = s_batchConstants.size();
+	const double flFlushStart = Plat_FloatTime();
 	s_device->BeginFrame(frame);
 	s_device->RenderFrame(frame);
 	s_device->EndFrame(frame);
-	++s_frameSubmissions;
-	s_frameUploadBytes += uploads[0].m_nDataSize + uploads[1].m_nDataSize + frame.m_nPushConstantBytes;
-	s_batchVertices.clear();
-	s_batchIndices.clear();
+	s_flushCpu += Plat_FloatTime() - flFlushStart;
+	++s_windowSubmits;
+	s_windowBytes += uploads[0].m_nDataSize + uploads[1].m_nDataSize + frame.m_nPushConstantBytes;
+	s_batchVertexCount = s_batchIndexCount = 0;
 	s_batchDraws.clear();
 	s_batchPasses.clear();
 	s_batchBindings.clear();
@@ -83,16 +115,33 @@ void GL46_FlushDraws()
 }
 void GL46_PresentFrame()
 {
+	const double flPresent = Plat_FloatTime();
 	GL46_FlushDraws();
-	++s_totalFrames;
-	const double now = Plat_FloatTime();
+	if (glFlush)
+		glFlush();
+	++s_reportFrames;
+	const double now = flPresent;
 	if (now - s_lastReport > 5.0)
 	{
-		Msg("[shaderapigl] frame: draws=%llu submissions=%llu upload=%.2f MiB\n", (unsigned long long)s_frameDraws,
-			(unsigned long long)s_frameSubmissions, s_frameUploadBytes / (1024.0 * 1024.0));
+		const double flElapsed = now - s_lastReport;
+		const double fps = s_reportFrames > 0 ? s_reportFrames / flElapsed : 0.0;
+		if (s_reportFrames > 0)
+		{
+			Msg("[shaderapigl] fps=%.1f perframe: draws=%.0f verts=%.0f subs=%.1f upload=%.2fMiB | "
+				"cpu draw=%.2fms conv=%.2fms bind=%.2fms flush=%.2fms | fast verts=%.0f%%\n",
+				fps, (double)s_windowDraws / s_reportFrames, (double)s_windowVerts / s_reportFrames,
+				(double)s_windowSubmits / s_reportFrames,
+				(double)s_windowBytes / s_reportFrames / (1024.0 * 1024.0), s_drawCpu * 1000.0 / s_reportFrames,
+				s_convertCpu * 1000.0 / s_reportFrames, s_bindCpu * 1000.0 / s_reportFrames,
+				s_flushCpu * 1000.0 / s_reportFrames,
+				s_windowVerts ? 100.0 * s_windowFastVerts / s_windowVerts : 0.0);
+		}
 		s_lastReport = now;
+		s_drawCpu = s_flushCpu = s_convertCpu = s_bindCpu = 0;
+		s_reportFrames = 0;
+		s_windowDraws = s_windowVerts = s_windowSubmits = s_windowBytes = 0;
+		s_windowFastVerts = s_windowGenericVerts = 0;
 	}
-	s_frameDraws = s_frameSubmissions = s_frameUploadBytes = 0;
 }
 
 IRenderDevice *GL46_GetDevice() { return s_device; }
@@ -145,8 +194,8 @@ bool GL46_InitRenderer(int w, int h)
 	GLint alignment = 256;
 	glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
 	s_constantAlignment = MAX(1, alignment);
-	s_batchVertices.reserve(s_maxVertices);
-	s_batchIndices.reserve(s_maxIndices);
+	s_batchVertices.resize(s_maxVertices);
+	s_batchIndices.resize(s_maxIndices);
 	s_batchDraws.reserve(2048);
 	s_batchPasses.reserve(2048);
 	s_batchBindings.reserve(4096);
@@ -154,16 +203,61 @@ bool GL46_InitRenderer(int w, int h)
 	const char *vs = R"GLSL(#version 460 core
 layout(location=0) in vec3 position; layout(location=1) in vec3 normal;
 layout(location=2) in vec2 uv; layout(location=3) in vec2 lightUV; layout(location=4) in vec4 color;
-layout(std140,binding=15) uniform DrawData { mat4 mvp; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; };
+layout(std140,binding=15) uniform DrawData { mat4 mvp; mat4 model; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; vec4 extra; vec4 ambient[6]; vec4 lights[20]; };
 out vec2 texUV; out vec2 lmUV; out vec4 vertexColor;
-void main(){ gl_Position=mvp*vec4(position,1); texUV=vec2(dot(vec4(uv,0,1),uvS),dot(vec4(uv,0,1),uvT)); lmUV=lightUV; vertexColor=color; }
+vec3 ComputeLighting(vec3 normalIn, vec3 vertexRGB)
+{
+	vec3 n = mat3(model) * normalIn;
+	float len = length(n);
+	if (len > 0.0) n /= len;
+	vec3 result = vec3(0.0);
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		int face = axis * 2 + (n[axis] < 0.0 ? 1 : 0);
+		result += ambient[face].rgb * n[axis] * n[axis];
+	}
+	if (extra.y > 0.5)
+		result = pow(max(vertexRGB * 2.0, vec3(0.0)), vec3(2.2));
+	vec3 worldPos = (model * vec4(position, 1.0)).xyz;
+	for (int i = 0; i < 4; ++i)
+	{
+		vec4 a = lights[i * 5 + 0];
+		if (a.x < 0.5) continue;
+		vec4 b = lights[i * 5 + 1];
+		vec4 c = lights[i * 5 + 2];
+		vec4 d = lights[i * 5 + 3];
+		vec4 e = lights[i * 5 + 4];
+		bool directional = (a.x > 1.5 && a.x < 2.5);
+		vec3 direction = directional ? -c.xyz : (b.xyz - worldPos);
+		float dist = length(direction);
+		if (dist > 0.0) direction /= dist;
+		float atten = 1.0;
+		if (!directional)
+		{
+			if (a.y > 0.0 && dist > a.y) continue;
+			float divisor = c.w + d.w * dist + e.w * dist * dist;
+			atten = divisor > 0.0 ? 1.0 / divisor : 1.0;
+		}
+		if (a.x > 2.5)
+		{
+			float cone = -dot(direction, c.xyz);
+			if (cone <= a.w) continue;
+			float scale = max(0.0001, a.z - a.w);
+			atten *= pow(clamp((cone - a.w) / scale, 0.0, 1.0), max(0.0, b.w));
+		}
+		float diffuse = max(0.0, dot(direction, n));
+		result += d.rgb * diffuse * atten;
+	}
+	return result;
+}
+void main(){ gl_Position=mvp*vec4(position,1); texUV=vec2(dot(vec4(uv,0,1),uvS),dot(vec4(uv,0,1),uvT)); lmUV=lightUV; vec4 c=color; if(extra.x>0.5)c.rgb=ComputeLighting(normal,color.rgb); vertexColor=c; }
 )GLSL";
 	const char *ps = R"GLSL(#version 460 core
 layout(binding=0) uniform sampler2D baseTexture; layout(binding=1) uniform sampler2D lightmapTexture;
-layout(std140,binding=15) uniform DrawData { mat4 mvp; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; };
+layout(std140,binding=15) uniform DrawData { mat4 mvp; mat4 model; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; vec4 extra; vec4 ambient[6]; vec4 lights[20]; };
 in vec2 texUV; in vec2 lmUV; in vec4 vertexColor; layout(location=0) out vec4 fragment;
 vec3 encodeSRGB(vec3 linearColor){ vec3 x=max(linearColor,vec3(0)); return mix(12.92*x,1.055*pow(x,vec3(1.0/2.4))-0.055,step(vec3(0.0031308),x)); }
-void main(){ vec4 c=texture(baseTexture,texUV)*modulation; c.rgb*=mix(vec3(1),vertexColor.rgb,parameters.y); c.a*=mix(1.0,vertexColor.a,parameters.w); if(parameters.z>0.5)c.rgb*=texture(lightmapTexture,lmUV).rgb*lighting.x; if(parameters.x>=0 && c.a<parameters.x)discard; if(lighting.y>0.5)c.rgb=encodeSRGB(c.rgb); fragment=c; }
+void main(){ vec2 baseUV=texUV; if(lighting.z>0.5)baseUV.y=1.0-baseUV.y; vec4 c=texture(baseTexture,baseUV)*modulation; c.rgb*=mix(vec3(1),vertexColor.rgb,parameters.y); c.a*=mix(1.0,vertexColor.a,parameters.w); if(parameters.z>0.5)c.rgb*=texture(lightmapTexture,lmUV).rgb*lighting.x; if(parameters.x>=0 && c.a<parameters.x)discard; if(lighting.y>0.5)c.rgb=encodeSRGB(c.rgb); fragment=c; }
 )GLSL";
 	s_vs = MakeShader(vs, RENDER_SHADER_STAGE_VERTEX);
 	s_ps = MakeShader(ps, RENDER_SHADER_STAGE_PIXEL);
@@ -257,10 +351,13 @@ static RenderBinding_t WhiteBinding(int slot)
 	b.m_nFilter = RENDER_TEXFILTER_LINEAR;
 	return b;
 }
-static RenderBinding_t MaterialTexture(IMaterial *material, const char *name, int slot, bool *srgb = NULL)
+static RenderBinding_t MaterialTexture(IMaterial *material, const char *name, int slot, bool *srgb = NULL,
+									   ShaderAPITextureHandle_t *handleOut = NULL)
 {
 	if (srgb)
 		*srgb = false;
+	if (handleOut)
+		*handleOut = 0;
 	if (material)
 	{
 		bool found = false;
@@ -275,6 +372,8 @@ static RenderBinding_t MaterialTexture(IMaterial *material, const char *name, in
 				int count = MAX(1, tex->GetNumAnimationFrames()), value = hasFrame ? frame->GetIntValue() : 0;
 				ShaderAPITextureHandle_t handle =
 					static_cast<ITextureInternal *>(tex)->GetTextureHandle(((value % count) + count) % count);
+				if (handleOut)
+					*handleOut = handle;
 				if (srgb)
 					*srgb = GL46_TextureIsSRGB(handle);
 				RenderBinding_t b = GL46_TextureBinding(handle, slot);
@@ -285,86 +384,20 @@ static RenderBinding_t MaterialTexture(IMaterial *material, const char *name, in
 	}
 	if (!material)
 	{
-		RenderBinding_t bound = GL46_GetTextureBinding(slot);
+		ShaderAPITextureHandle_t bound = GL46_GetBoundTexture(slot);
+		RenderBinding_t b = GL46_GetTextureBinding(slot);
 		if (srgb)
 			*srgb = GL46_BoundTextureIsSRGB(slot);
-		if (RenderHandle_IsValid(bound.m_Handle))
-			return bound;
+		if (handleOut)
+			*handleOut = bound;
+		if (RenderHandle_IsValid(b.m_Handle))
+			return b;
 	}
 	return WhiteBinding(slot);
 }
 static const float *Attribute(const void *data, int stride, int vertex)
 {
 	return (const float *)((const unsigned char *)data + stride * vertex);
-}
-static void LightVertex(NativeVertex &v, const GL46State &state, bool worldSpace, bool staticColor)
-{
-	float position[3], normal[3];
-	if (worldSpace)
-	{
-		memcpy(position, v.position, sizeof(position));
-		memcpy(normal, v.normal, sizeof(normal));
-	}
-	else
-	{
-		const VMatrix &m = state.matrices[MATERIAL_MODEL].Tail();
-		for (int r = 0; r < 3; ++r)
-		{
-			position[r] = m[r][0] * v.position[0] + m[r][1] * v.position[1] + m[r][2] * v.position[2] + m[r][3];
-			normal[r] = m[r][0] * v.normal[0] + m[r][1] * v.normal[1] + m[r][2] * v.normal[2];
-		}
-	}
-	float length = sqrtf(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
-	if (length > 0)
-		for (int c = 0; c < 3; ++c)
-			normal[c] /= length;
-	float lighting[3] = {};
-	for (int axis = 0; axis < 3; ++axis)
-	{
-		int face = axis * 2 + (normal[axis] < 0 ? 1 : 0);
-		for (int c = 0; c < 3; ++c)
-			lighting[c] += state.ambientCube[face][c] * normal[axis] * normal[axis];
-	}
-	if (staticColor)
-		for (int c = 0; c < 3; ++c)
-			lighting[c] = powf(MAX(0.0f, v.color[c] * 2.0f), 2.2f);
-	for (int i = 0; i < state.lightCount; ++i)
-	{
-		const LightDesc_t &light = state.lights[i];
-		if (light.m_Type == MATERIAL_LIGHT_DISABLE)
-			continue;
-		float direction[3], distance = 0, attenuation = 1;
-		for (int c = 0; c < 3; ++c)
-			direction[c] =
-				light.m_Type == MATERIAL_LIGHT_DIRECTIONAL ? -light.m_Direction[c] : light.m_Position[c] - position[c];
-		distance = sqrtf(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
-		if (distance > 0)
-			for (int c = 0; c < 3; ++c)
-				direction[c] /= distance;
-		if (light.m_Type != MATERIAL_LIGHT_DIRECTIONAL)
-		{
-			if (light.m_Range > 0 && distance > light.m_Range)
-				continue;
-			float divisor =
-				light.m_Attenuation0 + light.m_Attenuation1 * distance + light.m_Attenuation2 * distance * distance;
-			attenuation = divisor > 0 ? 1 / divisor : 1;
-		}
-		if (light.m_Type == MATERIAL_LIGHT_SPOT)
-		{
-			float cone = 0;
-			for (int c = 0; c < 3; ++c)
-				cone -= direction[c] * light.m_Direction[c];
-			if (cone <= light.m_PhiDot)
-				continue;
-			float scale = MAX(0.0001f, light.m_ThetaDot - light.m_PhiDot);
-			attenuation *= powf(clamp((cone - light.m_PhiDot) / scale, 0.f, 1.f), MAX(0.f, light.m_Falloff));
-		}
-		float diffuse = MAX(0.f, direction[0] * normal[0] + direction[1] * normal[1] + direction[2] * normal[2]);
-		for (int c = 0; c < 3; ++c)
-			lighting[c] += light.m_Color[c] * diffuse * attenuation;
-	}
-	for (int c = 0; c < 3; ++c)
-		v.color[c] = MAX(0.f, lighting[c]);
 }
 static RenderCompareFunc_t DepthFunction(ShaderDepthFunc_t value)
 {
@@ -416,10 +449,74 @@ static RenderBlendFactor_t BlendFactor(ShaderBlendFactor_t value)
 		return RENDER_BLEND_SRC_ALPHA_SATURATE;
 	}
 }
+// Scissor, stencil and depth range live outside the v1 packet, so a change must
+// be preceded by a submission: the draws already batched were recorded with the
+// old values.  This must only run before a draw is appended; a mid-record flush
+// would clear the batch and leave the draw's offsets dangling.
+static void ApplyPendingStateChanges()
+{
+	GL46State &s = GL46_GetState();
+	int targetW, targetH;
+	GL46_GetRenderTargetSize(targetW, targetH);
+	uint32 stateKey[16] = {(uint32)s.scissorEnabled,
+						   (uint32)s.scissorRect[0],
+						   (uint32)(targetH - s.scissorRect[3]),
+						   (uint32)(s.scissorRect[2] - s.scissorRect[0]),
+						   (uint32)(s.scissorRect[3] - s.scissorRect[1]),
+						   (uint32)s.pipeline.stencil,
+						   (uint32)s.pipeline.stencilFunc,
+						   (uint32)s.pipeline.stencilReference,
+						   s.pipeline.stencilMask,
+						   s.pipeline.stencilWriteMask,
+						   (uint32)s.pipeline.stencilFail,
+						   (uint32)s.pipeline.stencilDepthFail,
+						   (uint32)s.pipeline.stencilPass};
+	float minZ = s.viewportValid ? s.viewport.m_flMinZ : 0.0f, maxZ = s.viewportValid ? s.viewport.m_flMaxZ : 1.0f;
+	memcpy(&stateKey[13], &minZ, sizeof(float));
+	memcpy(&stateKey[14], &maxZ, sizeof(float));
+	if (s_batchStateValid && !memcmp(stateKey, s_batchState, sizeof(stateKey)))
+		return;
+	GL46_FlushDraws();
+	memcpy(s_batchState, stateKey, sizeof(stateKey));
+	s_batchStateValid = true;
+	glDepthRange(minZ, maxZ);
+	if (s.scissorEnabled)
+		glScissor(s.scissorRect[0], targetH - s.scissorRect[3], MAX(0, s.scissorRect[2] - s.scissorRect[0]),
+				  MAX(0, s.scissorRect[3] - s.scissorRect[1]));
+	if (s.pipeline.stencil)
+	{
+		static const GLenum funcs[] = {GL_NEVER,   GL_LESS,		GL_EQUAL,  GL_LEQUAL,
+									   GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
+		static const GLenum ops[] = {GL_KEEP, GL_ZERO,	 GL_REPLACE,   GL_INCR,
+									 GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP};
+		glEnable(GL_STENCIL_TEST);
+		glStencilFunc(funcs[clamp((int)s.pipeline.stencilFunc, 0, 7)], s.pipeline.stencilReference,
+					  s.pipeline.stencilMask);
+		glStencilOp(ops[clamp((int)s.pipeline.stencilFail, 0, 7)],
+					ops[clamp((int)s.pipeline.stencilDepthFail, 0, 7)],
+					ops[clamp((int)s.pipeline.stencilPass, 0, 7)]);
+		glStencilMask(s.pipeline.stencilWriteMask);
+	}
+	else
+		glDisable(GL_STENCIL_TEST);
+}
+static bool SamePassTarget(const RenderPassDesc_t &a, const RenderPassDesc_t &b)
+{
+	if (a.m_nColorTargetCount != b.m_nColorTargetCount || a.m_nPassFlags != b.m_nPassFlags ||
+		a.m_nX != b.m_nX || a.m_nY != b.m_nY || a.m_nWidth != b.m_nWidth || a.m_nHeight != b.m_nHeight ||
+		!RenderHandle_Equals(a.m_DepthTarget, b.m_DepthTarget))
+		return false;
+	for (int i = 0; i < RD_MAX_COLOR_TARGETS; ++i)
+		if (!RenderHandle_Equals(a.m_ColorTargets[i], b.m_ColorTargets[i]))
+			return false;
+	return true;
+}
 void GL46_DrawMesh(const GL46MeshData &mesh)
 {
 	if (!s_device || mesh.m_nVertexCount <= 0 || mesh.m_nDrawIndexCount <= 0)
 		return;
+	const double flDrawStart = Plat_FloatTime();
+	const double flFlushBefore = s_flushCpu;
 	if ((unsigned)mesh.m_nVertexCount > s_maxVertices || (unsigned)mesh.m_nDrawIndexCount > s_maxIndices)
 	{
 		Warning("[shaderapigl] mesh exceeds streaming capacity\n");
@@ -439,104 +536,177 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	const int vertexCount = lastVertex - firstVertex + 1;
 	if (firstVertex < 0 || lastVertex >= mesh.m_nVertexCount || vertexCount <= 0)
 		return;
-	if (s_batchVertices.size() + vertexCount > s_maxVertices ||
-		s_batchIndices.size() + mesh.m_nDrawIndexCount > s_maxIndices ||
+	// Native state belongs to the submission boundary, so settle it before this
+	// draw publishes any vertices or indices into the batch.
+	ApplyPendingStateChanges();
+	if (s_batchVertexCount + (size_t)vertexCount > s_maxVertices ||
+		s_batchIndexCount + (size_t)mesh.m_nDrawIndexCount > s_maxIndices ||
 		s_batchConstants.size() + s_constantAlignment + sizeof(DrawConstants) > 4 * 1024 * 1024)
 		GL46_FlushDraws();
-	static std::vector<NativeVertex> vertices;
-	vertices.resize(vertexCount);
 	const VertexDesc_t &d = mesh.m_VertexDesc;
-	bool hasColor = (mesh.m_VertexFormat & VERTEX_COLOR) != 0;
+	const bool hasNormal = (mesh.m_VertexFormat & VERTEX_NORMAL) != 0;
+	const bool hasColor = (mesh.m_VertexFormat & VERTEX_COLOR) != 0;
+	const bool compressed = CompressionType(mesh.m_VertexFormat) != VERTEX_COMPRESSION_NONE;
+	const bool hasUV = TexCoordSize(0, mesh.m_VertexFormat) >= 2;
+	const bool hasLightUV = TexCoordSize(1, mesh.m_VertexFormat) >= 2;
+	const bool hasBones = s.numBoneWeights > 0 && (mesh.m_VertexFormat & VERTEX_BONE_INDEX) && s.numBones > 0;
+	const bool hasFlex = mesh.m_pFlexVertices != NULL && mesh.m_FlexDesc.m_VertexSize_Position > 0;
+	const bool hasColorMesh = mesh.m_pColorVertices != NULL;
 	bool vertexLit = mat && mat->GetShaderName() &&
 					 (V_stristr(mat->GetShaderName(), "VertexLit") || V_stristr(mat->GetShaderName(), "Skin"));
-	for (int i = firstVertex; i <= lastVertex; ++i)
+	// Convert straight into the batch: a temporary copy would touch the same
+	// vertex bytes twice for no benefit.  The pools never shrink, so only the
+	// used range is published.
+	const size_t vertexBase = s_batchVertexCount;
+	const size_t indexBase = s_batchIndexCount;
+	s_batchVertexCount += (size_t)vertexCount;
+	// The fragment shader never reads the normal; only CPU vertex lighting and
+	// skinning need it, so ordinary world surfaces skip reading (and unpacking)
+	// it entirely.
+	const bool needNormal = hasNormal && (vertexLit || hasBones);
+	const double flConvertStart = Plat_FloatTime();
+	// Nothing in this path needs the normal (no CPU lighting, no skinning), so
+	// compressed normals cost nothing here either.
+	if (!hasBones && !hasFlex && !hasColor && !hasColorMesh && !vertexLit)
 	{
-		NativeVertex &v = vertices[i - firstVertex];
-		memcpy(v.position, Attribute(d.m_pPosition, d.m_VertexSize_Position, i), 12);
-		v.normal[0] = v.normal[1] = 0;
-		v.normal[2] = 1;
-		if (mesh.m_VertexFormat & VERTEX_NORMAL)
+		s_windowFastVerts += (uint64)vertexCount;
+		// The common world-surface case: a plain attribute copy with no
+		// per-vertex branching.
+		NativeVertex *dst = &s_batchVertices[vertexBase];
+		const unsigned char *position =
+			(const unsigned char *)d.m_pPosition + (size_t)firstVertex * d.m_VertexSize_Position;
+		const unsigned char *normal =
+			needNormal ? (const unsigned char *)d.m_pNormal + (size_t)firstVertex * d.m_VertexSize_Normal : NULL;
+		const unsigned char *uv = hasUV ? (const unsigned char *)d.m_pTexCoord[0] +
+											  (size_t)firstVertex * d.m_VertexSize_TexCoord[0]
+										: NULL;
+		const unsigned char *lightUV = hasLightUV ? (const unsigned char *)d.m_pTexCoord[1] +
+														(size_t)firstVertex * d.m_VertexSize_TexCoord[1]
+												  : NULL;
+		for (int i = 0; i < vertexCount; ++i, ++dst)
 		{
-			const float *normal = Attribute(d.m_pNormal, d.m_VertexSize_Normal, i);
-			if (CompressionType(mesh.m_VertexFormat) == VERTEX_COMPRESSION_NONE)
-				memcpy(v.normal, normal, 12);
+			memcpy(dst->position, position, 12);
+			position += d.m_VertexSize_Position;
+			if (normal)
+			{
+				memcpy(dst->normal, normal, 12);
+				normal += d.m_VertexSize_Normal;
+			}
 			else
 			{
-#if COMPRESSED_NORMALS_TYPE == COMPRESSED_NORMALS_SEPARATETANGENTS_SHORT2
-				UnpackNormal_SHORT2((const unsigned int *)normal, v.normal);
-#else
-				UnpackNormal_UBYTE4((const unsigned int *)normal, v.normal);
-#endif
+				dst->normal[0] = dst->normal[1] = 0;
+				dst->normal[2] = 1;
 			}
-		}
-		if (mesh.m_pFlexVertices && mesh.m_FlexDesc.m_VertexSize_Position > 0 &&
-			i + mesh.m_nFlexOffsetInBytes / mesh.m_FlexDesc.m_VertexSize_Position < mesh.m_nFlexVertexCount)
-		{
-			const float *delta =
-				Attribute((const unsigned char *)mesh.m_FlexDesc.m_pPosition + mesh.m_nFlexOffsetInBytes,
-						  mesh.m_FlexDesc.m_VertexSize_Position, i);
-			for (int c = 0; c < 3; ++c)
-				v.position[c] += delta[c];
-		}
-		if (s.numBoneWeights > 0 && (mesh.m_VertexFormat & VERTEX_BONE_INDEX) && s.numBones > 0)
-		{
-			const unsigned char *indices = d.m_pBoneMatrixIndex + i * d.m_VertexSize_BoneMatrixIndex;
-			float weights[4] = {1, 0, 0, 0};
-			int stored = MIN(3, d.m_NumBoneWeights);
-			float sum = 0;
-			if (stored > 0)
+			if (uv)
 			{
-				const float *source = Attribute(d.m_pBoneWeight, d.m_VertexSize_BoneWeight, i);
-				for (int j = 0; j < stored; ++j)
-				{
-					weights[j] = CompressionType(mesh.m_VertexFormat) == VERTEX_COMPRESSION_ON
-									 ? (((const short *)source)[j] + 1) / 32768.f
-									 : source[j];
-					sum += weights[j];
-				}
-				weights[stored] = MAX(0.f, 1.f - sum);
+				memcpy(dst->uv, uv, 8);
+				uv += d.m_VertexSize_TexCoord[0];
 			}
-			float skinned[3] = {}, skinnedNormal[3] = {};
-			for (int j = 0; j <= stored; ++j)
+			else
+				dst->uv[0] = dst->uv[1] = 0;
+			if (lightUV)
 			{
-				int bone = indices[j];
-				if (bone >= s.numBones || bone >= 128)
-					continue;
-				const matrix3x4_t &m = s.boneMatrices[bone];
-				for (int c = 0; c < 3; ++c)
-				{
-					skinned[c] += weights[j] * (m[c][0] * v.position[0] + m[c][1] * v.position[1] +
-												m[c][2] * v.position[2] + m[c][3]);
-					skinnedNormal[c] +=
-						weights[j] * (m[c][0] * v.normal[0] + m[c][1] * v.normal[1] + m[c][2] * v.normal[2]);
-				}
+				memcpy(dst->lightUV, lightUV, 8);
+				lightUV += d.m_VertexSize_TexCoord[1];
 			}
-			memcpy(v.position, skinned, sizeof(skinned));
-			memcpy(v.normal, skinnedNormal, sizeof(skinnedNormal));
+			else
+				dst->lightUV[0] = dst->lightUV[1] = 0;
+			dst->color[0] = dst->color[1] = dst->color[2] = dst->color[3] = 1;
 		}
-		v.uv[0] = v.uv[1] = v.lightUV[0] = v.lightUV[1] = 0;
-		if (TexCoordSize(0, mesh.m_VertexFormat) >= 2)
-			memcpy(v.uv, Attribute(d.m_pTexCoord[0], d.m_VertexSize_TexCoord[0], i), 8);
-		if (TexCoordSize(1, mesh.m_VertexFormat) >= 2)
-			memcpy(v.lightUV, Attribute(d.m_pTexCoord[1], d.m_VertexSize_TexCoord[1], i), 8);
-		for (int c = 0; c < 4; ++c)
-			v.color[c] = 1;
-		const unsigned char *col = NULL;
-		if (hasColor)
-			col = d.m_pColor + i * d.m_VertexSize_Color;
-		if (mesh.m_pColorVertices && i + mesh.m_nColorVertexOffset < mesh.m_nColorVertexCount)
-			col = mesh.m_ColorDesc.m_pColor + (i + mesh.m_nColorVertexOffset) * mesh.m_ColorDesc.m_VertexSize_Color;
-		if (col)
-		{
-			v.color[0] = col[2] / 255.f;
-			v.color[1] = col[1] / 255.f;
-			v.color[2] = col[0] / 255.f;
-			v.color[3] = col[3] / 255.f;
-		}
-		if (vertexLit)
-			LightVertex(v, s, s.numBoneWeights > 0 && (mesh.m_VertexFormat & VERTEX_BONE_INDEX) && s.numBones > 0,
-						mesh.m_pColorVertices != NULL);
 	}
+	else
+	{
+		s_windowGenericVerts += (uint64)vertexCount;
+		const int flexStride = mesh.m_FlexDesc.m_VertexSize_Position;
+		const int flexOffset = flexStride > 0 ? mesh.m_nFlexOffsetInBytes / flexStride : 0;
+		const int storedWeights = MIN(3, d.m_NumBoneWeights);
+		for (int i = firstVertex; i <= lastVertex; ++i)
+		{
+			NativeVertex &v = s_batchVertices[vertexBase + (size_t)(i - firstVertex)];
+			memcpy(v.position, Attribute(d.m_pPosition, d.m_VertexSize_Position, i), 12);
+			v.normal[0] = v.normal[1] = 0;
+			v.normal[2] = 1;
+			if (needNormal)
+			{
+				const float *normal = Attribute(d.m_pNormal, d.m_VertexSize_Normal, i);
+				if (!compressed)
+					memcpy(v.normal, normal, 12);
+				else
+				{
+#if COMPRESSED_NORMALS_TYPE == COMPRESSED_NORMALS_SEPARATETANGENTS_SHORT2
+					UnpackNormal_SHORT2((const unsigned int *)normal, v.normal);
+#else
+					UnpackNormal_UBYTE4((const unsigned int *)normal, v.normal);
+#endif
+				}
+			}
+			if (hasFlex && i + flexOffset < mesh.m_nFlexVertexCount)
+			{
+				const float *delta = Attribute((const unsigned char *)mesh.m_FlexDesc.m_pPosition + mesh.m_nFlexOffsetInBytes,
+											   flexStride, i);
+				for (int c = 0; c < 3; ++c)
+					v.position[c] += delta[c];
+			}
+			if (hasBones)
+			{
+				const unsigned char *indices = d.m_pBoneMatrixIndex + (size_t)i * d.m_VertexSize_BoneMatrixIndex;
+				float weights[4] = {1, 0, 0, 0};
+				float sum = 0;
+				if (storedWeights > 0)
+				{
+					const float *source = Attribute(d.m_pBoneWeight, d.m_VertexSize_BoneWeight, i);
+					for (int j = 0; j < storedWeights; ++j)
+					{
+						weights[j] = compressed ? (((const short *)source)[j] + 1) / 32768.f : source[j];
+						sum += weights[j];
+					}
+					weights[storedWeights] = MAX(0.f, 1.f - sum);
+				}
+				float skinned[3] = {}, skinnedNormal[3] = {};
+				for (int j = 0; j <= storedWeights; ++j)
+				{
+					int bone = indices[j];
+					if (bone >= s.numBones || bone >= 128)
+						continue;
+					const matrix3x4_t &m = s.boneMatrices[bone];
+					for (int c = 0; c < 3; ++c)
+					{
+						skinned[c] += weights[j] * (m[c][0] * v.position[0] + m[c][1] * v.position[1] +
+													m[c][2] * v.position[2] + m[c][3]);
+						skinnedNormal[c] +=
+							weights[j] * (m[c][0] * v.normal[0] + m[c][1] * v.normal[1] + m[c][2] * v.normal[2]);
+					}
+				}
+				memcpy(v.position, skinned, sizeof(skinned));
+				memcpy(v.normal, skinnedNormal, sizeof(skinnedNormal));
+			}
+			if (hasUV)
+				memcpy(v.uv, Attribute(d.m_pTexCoord[0], d.m_VertexSize_TexCoord[0], i), 8);
+			else
+				v.uv[0] = v.uv[1] = 0;
+			if (hasLightUV)
+				memcpy(v.lightUV, Attribute(d.m_pTexCoord[1], d.m_VertexSize_TexCoord[1], i), 8);
+			else
+				v.lightUV[0] = v.lightUV[1] = 0;
+			const unsigned char *col = NULL;
+			if (hasColor)
+				col = d.m_pColor + (size_t)i * d.m_VertexSize_Color;
+			if (hasColorMesh && i + mesh.m_nColorVertexOffset < mesh.m_nColorVertexCount)
+				col = mesh.m_ColorDesc.m_pColor +
+					  (size_t)(i + mesh.m_nColorVertexOffset) * mesh.m_ColorDesc.m_VertexSize_Color;
+			if (col)
+			{
+				v.color[0] = col[2] / 255.f;
+				v.color[1] = col[1] / 255.f;
+				v.color[2] = col[0] / 255.f;
+				v.color[3] = col[3] / 255.f;
+			}
+			else
+				v.color[0] = v.color[1] = v.color[2] = v.color[3] = 1;
+		}
+	}
+	s_convertCpu += Plat_FloatTime() - flConvertStart;
+	const double flBindStart = Plat_FloatTime();
 	DrawConstants constants = {};
 	s.UpdateMVP();
 	VMatrix drawMatrix = s.mvp;
@@ -545,13 +715,61 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	for (int r = 0; r < 4; ++r)
 		for (int c = 0; c < 4; ++c)
 			constants.mvp[c * 4 + r] = drawMatrix[r][c];
+	// Skinned vertices are already in world space, so the lighting model matrix
+	// is identity for them and the model matrix for everything else.
+	VMatrix lightingMatrix;
+	lightingMatrix.Identity();
+	if (!hasBones)
+		lightingMatrix = s.matrices[MATERIAL_MODEL].Tail();
+	for (int r = 0; r < 4; ++r)
+		for (int c = 0; c < 4; ++c)
+			constants.model[c * 4 + r] = lightingMatrix[r][c];
+	if (vertexLit)
+	{
+		// Vertex lighting runs in the vertex shader; the CPU only forwards the
+		// ambient cube and the four local light slots.
+		constants.extra[0] = 1.0f;
+		constants.extra[1] = hasColorMesh ? 1.0f : 0.0f;
+		for (int face = 0; face < 6; ++face)
+			for (int c = 0; c < 3; ++c)
+				constants.ambient[face][c] = s.ambientCube[face][c];
+		for (int i = 0; i < 4; ++i)
+		{
+			const LightDesc_t &light = s.lights[i];
+			float *a = constants.lights[i * 5 + 0];
+			a[0] = (float)light.m_Type;
+			a[1] = light.m_Range;
+			a[2] = light.m_ThetaDot;
+			a[3] = light.m_PhiDot;
+			float *b = constants.lights[i * 5 + 1];
+			b[0] = light.m_Position[0];
+			b[1] = light.m_Position[1];
+			b[2] = light.m_Position[2];
+			b[3] = light.m_Falloff;
+			float *d = constants.lights[i * 5 + 2];
+			d[0] = light.m_Direction[0];
+			d[1] = light.m_Direction[1];
+			d[2] = light.m_Direction[2];
+			d[3] = light.m_Attenuation0;
+			float *e = constants.lights[i * 5 + 3];
+			e[0] = light.m_Color[0];
+			e[1] = light.m_Color[1];
+			e[2] = light.m_Color[2];
+			e[3] = light.m_Attenuation1;
+			constants.lights[i * 5 + 4][3] = light.m_Attenuation2;
+		}
+	}
 	for (int c = 0; c < 4; ++c)
 		constants.color[c] = s.color[c];
 	constants.parameters[0] = -1;
 	constants.parameters[1] = hasColor ? 1.f : 0.f;
 	constants.uvS[0] = constants.uvT[1] = 1;
 	bool baseSRGB = false;
-	RenderBinding_t bindings[2] = {MaterialTexture(mat, "$basetexture", 0, &baseSRGB), WhiteBinding(1)};
+	ShaderAPITextureHandle_t baseTexture = 0;
+	RenderBinding_t bindings[2] = {MaterialTexture(mat, "$basetexture", 0, &baseSRGB, &baseTexture), WhiteBinding(1)};
+	// GL renders targets bottom-up; flip V when sampling one so the engine's
+	// top-left texture convention still holds for sub-views and mirror cameras.
+	constants.lighting[2] = GL46_TextureIsRenderTarget(baseTexture) ? 1.0f : 0.0f;
 	constants.lighting[0] = 1.0f;
 	constants.lighting[1] = (baseSRGB || vertexLit) ? 1.0f : 0.0f;
 	bool lightmapped = mat && mat->GetShaderName() && V_stristr(mat->GetShaderName(), "Lightmapped") &&
@@ -568,60 +786,7 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 			constants.lighting[1] = 1.0f;
 		}
 	}
-	// Scissor and stencil parameters are outside the v1 packet; preserve ordering
-	// by submitting pending draws before changing either native state.
-	int targetW, targetH;
-	GL46_GetRenderTargetSize(targetW, targetH);
-	uint32 stateKey[16] = {(uint32)s.scissorEnabled,
-						   (uint32)s.scissorRect[0],
-						   (uint32)(targetH - s.scissorRect[3]),
-						   (uint32)(s.scissorRect[2] - s.scissorRect[0]),
-						   (uint32)(s.scissorRect[3] - s.scissorRect[1]),
-						   (uint32)s.pipeline.stencil,
-						   (uint32)s.pipeline.stencilFunc,
-						   (uint32)s.pipeline.stencilReference,
-						   s.pipeline.stencilMask,
-						   s.pipeline.stencilWriteMask,
-						   (uint32)s.pipeline.stencilFail,
-						   (uint32)s.pipeline.stencilDepthFail,
-						   (uint32)s.pipeline.stencilPass};
-	float minZ = s.viewportValid ? s.viewport.m_flMinZ : 0.0f, maxZ = s.viewportValid ? s.viewport.m_flMaxZ : 1.0f;
-	memcpy(&stateKey[13], &minZ, sizeof(float));
-	memcpy(&stateKey[14], &maxZ, sizeof(float));
-	const bool stateChanged = !s_batchStateValid || memcmp(stateKey, s_batchState, sizeof(stateKey));
-	if (stateChanged)
-	{
-		GL46_FlushDraws();
-		memcpy(s_batchState, stateKey, sizeof(stateKey));
-		s_batchStateValid = true;
-	}
-	if (stateChanged)
-	{
-		glDepthRange(minZ, maxZ);
-		if (s.scissorEnabled)
-		{
-			int targetW, targetH;
-			GL46_GetRenderTargetSize(targetW, targetH);
-			glScissor(s.scissorRect[0], targetH - s.scissorRect[3], MAX(0, s.scissorRect[2] - s.scissorRect[0]),
-					  MAX(0, s.scissorRect[3] - s.scissorRect[1]));
-		}
-		if (s.pipeline.stencil)
-		{
-			static const GLenum funcs[] = {GL_NEVER,   GL_LESS,		GL_EQUAL,  GL_LEQUAL,
-										   GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
-			static const GLenum ops[] = {GL_KEEP, GL_ZERO,	 GL_REPLACE,   GL_INCR,
-										 GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP};
-			glEnable(GL_STENCIL_TEST);
-			glStencilFunc(funcs[clamp((int)s.pipeline.stencilFunc, 0, 7)], s.pipeline.stencilReference,
-						  s.pipeline.stencilMask);
-			glStencilOp(ops[clamp((int)s.pipeline.stencilFail, 0, 7)],
-						ops[clamp((int)s.pipeline.stencilDepthFail, 0, 7)],
-						ops[clamp((int)s.pipeline.stencilPass, 0, 7)]);
-			glStencilMask(s.pipeline.stencilWriteMask);
-		}
-		else
-			glDisable(GL_STENCIL_TEST);
-	}
+	s_bindCpu += Plat_FloatTime() - flBindStart;
 	RenderPassDesc_t pass = {};
 	RenderDrawItem_t draw = {};
 	SetPassViewport(pass);
@@ -644,9 +809,11 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	p.m_DstBlend = RENDER_BLEND_ONE_MINUS_SRC_ALPHA;
 	p.m_SrcBlendAlpha = RENDER_BLEND_ONE;
 	p.m_DstBlendAlpha = RENDER_BLEND_ONE_MINUS_SRC_ALPHA;
+	bool materialTranslucent = false;
 	if (mat)
 	{
-		p.m_bBlendEnable = mat->IsTranslucent();
+		materialTranslucent = mat->IsTranslucent();
+		p.m_bBlendEnable = materialTranslucent;
 		p.m_bDepthWrite = !p.m_bBlendEnable && !mat->GetMaterialVarFlag(MATERIAL_VAR_IGNOREZ);
 		p.m_bDepthTest = !mat->GetMaterialVarFlag(MATERIAL_VAR_IGNOREZ);
 		if (mat->GetMaterialVarFlag(MATERIAL_VAR_ADDITIVE))
@@ -699,9 +866,32 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 		p.m_bDepthBias = s.pipeline.polygonOffset != SHADER_POLYOFFSET_DISABLE;
 		p.m_bSRGBWrite = s.pipeline.srgbWrite;
 		p.m_bAlphaToCoverage = s.pipeline.alphaToCoverage;
+		// The shader DLL owns the authoritative pass state; the material flags
+		// above are only a fallback for draws without a snapshot.
+		if (s.pipeline.alphaTest)
+			constants.parameters[0] = s.pipeline.alphaRef;
+		if (s.pipeline.vertexAlpha)
+			constants.parameters[3] = 1.0f;
+		p.m_bAlphaTest = s.pipeline.alphaTest;
+		if (!s.pipeline.separateAlphaBlend)
+		{
+			// D3D9 without separate alpha blending applies the colour factors to
+			// alpha as well; the packet defaults would otherwise be ONE/ZERO.
+			p.m_SrcBlendAlpha = p.m_SrcBlend;
+			p.m_DstBlendAlpha = p.m_DstBlend;
+			p.m_BlendOpAlpha = p.m_BlendOp;
+		}
 	}
 	// Scene output is encoded by the native shader; UI atlas bytes pass through.
 	p.m_bSRGBWrite = false;
+	// $alpha and render.SetBlend lower the material alpha at draw time without
+	// recomputing its state snapshot, so the material's own translucency has to
+	// win over the snapshot's blend bit.  Blended surfaces read depth but never
+	// write it in Source.
+	if (materialTranslucent)
+		p.m_bBlendEnable = true;
+	if (p.m_bBlendEnable)
+		p.m_bDepthWrite = false;
 	p.m_CullMode = s.cullMode == MATERIAL_CULLMODE_CW ? RENDER_CULL_FRONT : RENDER_CULL_BACK;
 	if (mat && mat->GetMaterialVarFlag(MATERIAL_VAR_NOCULL))
 		p.m_bCullEnable = false;
@@ -726,8 +916,8 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 																		   : RENDER_PRIM_TRIANGLES;
 	draw.m_IndexBuffer = s_ib;
 	draw.m_nIndexCount = mesh.m_nDrawIndexCount;
-	draw.m_nFirstIndex = s_batchIndices.size();
-	draw.m_nBaseVertex = s_batchVertices.size();
+	draw.m_nFirstIndex = (uint32)indexBase;
+	draw.m_nBaseVertex = (uint32)vertexBase;
 	draw.m_nVertexStreamCount = 1;
 	draw.m_nFirstBinding = s_batchBindings.size();
 	draw.m_nBindingCount = 2;
@@ -739,11 +929,24 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	draw.m_nPushConstantBytes = sizeof(constants);
 	pass.m_nFirstDraw = s_batchDraws.size();
 	pass.m_nDrawCount = 1;
-	s_batchVertices.insert(s_batchVertices.end(), vertices.begin(), vertices.end());
-	for (int index = 0; index < mesh.m_nDrawIndexCount; ++index)
-		s_batchIndices.push_back(mesh.m_pIndices[mesh.m_nFirstIndex + index] - firstVertex);
+	// One pass covers every neighbouring draw that targets the same surface and
+	// viewport.  The packet contract only requires that passes do not interleave
+	// their draws, which appending preserves.
+	if (!s_batchPasses.empty() && SamePassTarget(s_batchPasses.back(), pass))
+		++s_batchPasses.back().m_nDrawCount;
+	else
+		s_batchPasses.push_back(pass);
+	s_batchIndexCount += (size_t)mesh.m_nDrawIndexCount;
+	{
+		const unsigned short *source = mesh.m_pIndices + mesh.m_nFirstIndex;
+		unsigned short *target = &s_batchIndices[indexBase];
+		for (int index = 0; index < mesh.m_nDrawIndexCount; ++index)
+			target[index] = (unsigned short)(source[index] - firstVertex);
+	}
 	s_batchBindings.insert(s_batchBindings.end(), bindings, bindings + 2);
-	s_batchPasses.push_back(pass);
 	s_batchDraws.push_back(draw);
-	++s_frameDraws;
+	++s_windowDraws;
+	s_windowVerts += (uint64)vertexCount;
+	s_drawCpu += (Plat_FloatTime() - flDrawStart) - (s_flushCpu - flFlushBefore);
 }
+

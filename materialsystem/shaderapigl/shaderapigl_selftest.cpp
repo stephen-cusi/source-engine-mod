@@ -228,6 +228,142 @@ static void TestHighPrecisionTextures(IShaderAPI *api, IShaderDevice *device)
 	}
 }
 
+// A clip-space solid-colour quad; VERTEX_COLOR makes the runtime modulate by it
+// without needing a material.
+static IMesh *CreateColorQuad(IShaderDevice *device, const char *name, float y0, float y1, unsigned char r,
+							  unsigned char g, unsigned char b)
+{
+	IMesh *mesh = device->CreateStaticMesh(VERTEX_POSITION | VERTEX_COLOR, name, NULL);
+	if (!mesh)
+		return NULL;
+	CMeshBuilder builder;
+	builder.Begin(mesh, MATERIAL_QUADS, 1);
+	const float corners[4][2] = {{-1.0f, y0}, {1.0f, y0}, {1.0f, y1}, {-1.0f, y1}};
+	for (int i = 0; i < 4; ++i)
+	{
+		builder.Position3f(corners[i][0], corners[i][1], 0.5f);
+		builder.Color4ub(r, g, b, 255);
+		builder.AdvanceVertex();
+	}
+	builder.End(false, false);
+	return mesh;
+}
+
+// Renders a known top/bottom pattern into a target, then samples it with the
+// engine's top-left texture convention.  GL stores targets bottom-up, so the
+// sampler has to flip V or sub-views come out upside down.
+static void TestRenderTargetOrientation(IShaderAPI *api, IShaderDevice *device)
+{
+	SetIdentityView(api);
+	ShaderAPITextureHandle_t target =
+		api->CreateTexture(64, 64, 1, IMAGE_FORMAT_RGBA8888, 1, 1, TEXTURE_CREATE_RENDERTARGET,
+						   "NativeGL46OrientationTarget", "NativeGL46SelfTest");
+	if (!Check(target != 0, "create 64x64 orientation render target"))
+		return;
+	api->SetRenderTarget(target, SHADER_RENDERTARGET_NONE);
+	api->ClearColor4ub(20, 200, 20, 255);
+	api->ClearBuffers(true, true, true, 64, 64);
+	IMesh *top = CreateColorQuad(device, "NativeGL46OrientationTop", 0.0f, 1.0f, 220, 30, 30);
+	IMesh *bottom = CreateColorQuad(device, "NativeGL46OrientationBottom", -1.0f, 0.0f, 30, 30, 220);
+	if (Check(top != NULL && bottom != NULL, "create orientation quads"))
+	{
+		top->Draw();
+		bottom->Draw();
+	}
+	api->SetRenderTarget(SHADER_RENDERTARGET_BACKBUFFER, SHADER_RENDERTARGET_DEPTHBUFFER);
+	SetIdentityView(api);
+	api->BindTexture((Sampler_t)0, target);
+	IMesh *screen =
+		device->CreateStaticMesh(VERTEX_POSITION | VERTEX_TEXCOORD_SIZE(0, 2), "NativeGL46OrientationSample", NULL);
+	if (Check(screen != NULL, "create orientation sample quad"))
+	{
+		CMeshBuilder builder;
+		builder.Begin(screen, MATERIAL_QUADS, 1);
+		// Engine convention: v=0 is the top of the texture, so the top screen
+		// edges carry v=0 and the bottom edges v=1.
+		const float corners[4][3] = {{-1, -1, 1}, {1, -1, 1}, {1, 1, 0}, {-1, 1, 0}};
+		for (int i = 0; i < 4; ++i)
+		{
+			builder.Position3f(corners[i][0], corners[i][1], 0.5f);
+			builder.TexCoord2f(0, (corners[i][0] + 1) * 0.5f, corners[i][2]);
+			builder.AdvanceVertex();
+		}
+		builder.End(false, false);
+		screen->Draw();
+		unsigned char upper[4] = {}, lower[4] = {};
+		api->ReadPixels(32, 8, 1, 1, upper, IMAGE_FORMAT_RGBA8888);
+		api->ReadPixels(32, 56, 1, 1, lower, IMAGE_FORMAT_RGBA8888);
+		printf("orientation upper RGBA=(%u,%u,%u,%u) lower RGBA=(%u,%u,%u,%u)\n", upper[0], upper[1], upper[2],
+			   upper[3], lower[0], lower[1], lower[2], lower[3]);
+		Check(upper[0] > 150 && upper[2] < 100 && lower[2] > 150 && lower[0] < 100,
+			  "render target sampling honors the engine's top-left texture origin");
+		device->DestroyStaticMesh(screen);
+	}
+	if (top)
+		device->DestroyStaticMesh(top);
+	if (bottom)
+		device->DestroyStaticMesh(bottom);
+	api->BindTexture((Sampler_t)0, INVALID_SHADERAPI_TEXTURE_HANDLE);
+	api->DeleteTexture(target);
+}
+
+// Texture alpha must survive upload, sampling and the fragment stage.  A target
+// keeps the result readable instead of relying on the window's alpha channel.
+// Each alpha is a 1x1 texture so bilinear filtering cannot blend neighbours.
+static void TestTextureAlpha(IShaderAPI *api, IShaderDevice *device)
+{
+	SetIdentityView(api);
+	ShaderAPITextureHandle_t target =
+		api->CreateTexture(64, 64, 1, IMAGE_FORMAT_RGBA8888, 1, 1, TEXTURE_CREATE_RENDERTARGET, "NativeGL46AlphaTarget",
+						   "NativeGL46SelfTest");
+	if (!Check(target != 0, "create alpha roundtrip target"))
+		return;
+	IMesh *screen = device->CreateStaticMesh(VERTEX_POSITION | VERTEX_TEXCOORD_SIZE(0, 2), "NativeGL46AlphaScreen", NULL);
+	if (!Check(screen != NULL, "create alpha screen quad"))
+	{
+		api->DeleteTexture(target);
+		return;
+	}
+	CMeshBuilder builder;
+	builder.Begin(screen, MATERIAL_QUADS, 1);
+	const float corners[4][3] = {{-1, -1, 1}, {1, -1, 1}, {1, 1, 0}, {-1, 1, 0}};
+	for (int i = 0; i < 4; ++i)
+	{
+		builder.Position3f(corners[i][0], corners[i][1], 0.5f);
+		builder.TexCoord2f(0, corners[i][0] * 0.5f + 0.5f, corners[i][2]);
+		builder.AdvanceVertex();
+	}
+	builder.End(false, false);
+	const unsigned char alphas[4] = {0, 85, 170, 255};
+	int matched = 0;
+	for (int index = 0; index < 4; ++index)
+	{
+		ShaderAPITextureHandle_t source = api->CreateTexture(1, 1, 1, IMAGE_FORMAT_RGBA8888, 1, 1, 0,
+															 "NativeGL46AlphaSource", "NativeGL46SelfTest");
+		if (!Check(source != 0, "create 1x1 alpha source texture"))
+			break;
+		unsigned char image[4] = {255, 255, 255, alphas[index]};
+		api->ModifyTexture(source);
+		api->TexImage2D(0, 0, IMAGE_FORMAT_RGBA8888, 0, 1, 1, IMAGE_FORMAT_RGBA8888, false, image);
+		api->SetRenderTarget(target, SHADER_RENDERTARGET_NONE);
+		api->ClearColor4ub(0, 0, 0, 255);
+		api->ClearBuffers(true, false, false, 64, 64);
+		api->BindTexture((Sampler_t)0, source);
+		screen->Draw();
+		unsigned char pixel[4] = {};
+		api->ReadPixels(32, 32, 1, 1, pixel, IMAGE_FORMAT_RGBA8888);
+		printf("alpha %d rendered RGBA=(%u,%u,%u,%u)\n", alphas[index], pixel[0], pixel[1], pixel[2], pixel[3]);
+		if (pixel[0] == 255 && pixel[3] == alphas[index])
+			++matched;
+		api->BindTexture((Sampler_t)0, INVALID_SHADERAPI_TEXTURE_HANDLE);
+		api->DeleteTexture(source);
+	}
+	Check(matched == 4, "texture alpha reaches the render target unchanged");
+	device->DestroyStaticMesh(screen);
+	api->SetRenderTarget(SHADER_RENDERTARGET_BACKBUFFER, SHADER_RENDERTARGET_DEPTHBUFFER);
+	api->DeleteTexture(target);
+}
+
 static void BenchmarkDrawing(IShaderAPI *api, IShaderDevice *device)
 {
 	SetIdentityView(api);
@@ -676,6 +812,8 @@ int main(int argc, char **argv)
 	TestMeshDrawing(api, device);
 	TestTextureUpload(api);
 	TestHighPrecisionTextures(api, device);
+	TestRenderTargetOrientation(api, device);
+	TestTextureAlpha(api, device);
 	TestBufferDrawing(api, device);
 	TestLightingState(api);
 	TestPipelineStates(api, device, shadow);

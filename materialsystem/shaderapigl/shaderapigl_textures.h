@@ -8,6 +8,7 @@
 IRenderDevice *GL46_GetDevice();
 void GL46_GetBackBufferSize(int &width, int &height);
 RenderBinding_t GL46_GetTextureBinding(int slot);
+ShaderAPITextureHandle_t GL46_GetBoundTexture(int slot);
 RenderBinding_t GL46_TextureBinding(ShaderAPITextureHandle_t texture, int slot);
 void GL46_FillRenderTargets(RenderPassDesc_t &pass);
 void GL46_GetRenderTargetSize(int &width, int &height);
@@ -19,6 +20,9 @@ ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, Im
 void GL46_DeleteTexture(ShaderAPITextureHandle_t texture);
 bool GL46_IsTexture(ShaderAPITextureHandle_t texture);
 bool GL46_TextureIsSRGB(ShaderAPITextureHandle_t texture);
+// True for a 2D colour render target.  GL renders into such a texture bottom-up,
+// so its sampler needs the engine's top-left convention flipped back.
+bool GL46_TextureIsRenderTarget(ShaderAPITextureHandle_t texture);
 bool GL46_BoundTextureIsSRGB(int slot);
 float GL46_LightmapScale(ShaderAPITextureHandle_t texture);
 float GL46_LightmapScaleForSlot(int slot);

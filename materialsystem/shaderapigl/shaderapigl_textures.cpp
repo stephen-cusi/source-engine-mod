@@ -288,6 +288,15 @@ void GL46_DeleteTexture(ShaderAPITextureHandle_t id)
 	s_textures[(size_t)id - 1] = NULL;
 }
 bool GL46_IsTexture(ShaderAPITextureHandle_t id) { return Find(id) != NULL; }
+// A colour target rendered by GL holds row 0 at the bottom, while every engine
+// texture (and D3D9) treats row 0 as the top.  Copies between the two
+// orientations have to flip, and sampling a target flips V.
+static bool IsRenderTargetTexture(Texture *texture)
+{
+	return texture && (texture->flags & TEXTURE_CREATE_RENDERTARGET) && texture->depth == 1 &&
+		   !(texture->flags & TEXTURE_CREATE_CUBEMAP) && !(texture->flags & TEXTURE_CREATE_DEPTHBUFFER);
+}
+bool GL46_TextureIsRenderTarget(ShaderAPITextureHandle_t id) { return IsRenderTargetTexture(Find(id)); }
 bool GL46_TextureIsSRGB(ShaderAPITextureHandle_t id)
 {
 	Texture *texture = Find(id);
@@ -375,6 +384,10 @@ RenderBinding_t GL46_TextureBinding(ShaderAPITextureHandle_t id, int slot)
 RenderBinding_t GL46_GetTextureBinding(int slot)
 {
 	return GL46_TextureBinding(slot >= 0 && slot < RD_MAX_TEXTURE_BINDINGS ? s_bound[slot] : 0, slot);
+}
+ShaderAPITextureHandle_t GL46_GetBoundTexture(int slot)
+{
+	return slot >= 0 && slot < RD_MAX_TEXTURE_BINDINGS ? s_bound[slot] : 0;
 }
 void GL46_TexImage(int level, int face, int x, int y, int z, int width, int height, ImageFormat format, int stride,
 				   const void *data)
@@ -741,9 +754,22 @@ void GL46_CopyTexture(ShaderAPITextureHandle_t srcID, ShaderAPITextureHandle_t d
 	SavedBlitState blitState;
 	bool depth = (src->flags & TEXTURE_CREATE_DEPTHBUFFER) != 0;
 	if (depth == ((dst->flags & TEXTURE_CREATE_DEPTHBUFFER) != 0))
-		glBlitNamedFramebuffer(read, draw, s.x, src->height - s.y - s.height, s.x + s.width, src->height - s.y, d.x,
-							   dst->height - d.y - d.height, d.x + d.width, dst->height - d.y,
-							   depth ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	{
+		// Only one side being a colour target means the two sides disagree about
+		// where row 0 is; swap the destination Y range to flip.
+		const bool flip = IsRenderTargetTexture(src) != IsRenderTargetTexture(dst);
+		int sy0 = src->height - s.y - s.height, sy1 = src->height - s.y;
+		int dy0 = dst->height - d.y - d.height, dy1 = dst->height - d.y;
+		if (flip)
+		{
+			const int temp = dy0;
+			dy0 = dy1;
+			dy1 = temp;
+		}
+		glBlitNamedFramebuffer(read, draw, s.x, sy0, s.x + s.width, sy1, d.x, dy0, d.x + d.width, dy1,
+							   depth ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : GL_COLOR_BUFFER_BIT,
+							   GL_NEAREST);
+	}
 	glDeleteFramebuffers(1, &read);
 	glDeleteFramebuffers(1, &draw);
 }
@@ -834,9 +860,19 @@ void GL46_CopyRenderTarget(int index, ShaderAPITextureHandle_t textureID, Rect_t
 	// drivers; bind temporarily and put the exact original bindings back.
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, toTexture ? 0 : fbo);
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, toTexture ? fbo : 0);
-	glBlitFramebuffer(s.x, (toTexture ? height : texture->height) - s.y - s.height, s.x + s.width,
-					  (toTexture ? height : texture->height) - s.y, d.x,
-					  (toTexture ? texture->height : height) - d.y - d.height, d.x + d.width,
-					  (toTexture ? texture->height : height) - d.y, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	// The default framebuffer is bottom-up like any other GL draw surface; a
+	// plain (non-render-target) engine texture is top-down.
+	const bool flip = !IsRenderTargetTexture(texture);
+	const int readHeight = toTexture ? height : texture->height;
+	const int drawHeight = toTexture ? texture->height : height;
+	int sy0 = readHeight - s.y - s.height, sy1 = readHeight - s.y;
+	int dy0 = drawHeight - d.y - d.height, dy1 = drawHeight - d.y;
+	if (flip)
+	{
+		const int temp = dy0;
+		dy0 = dy1;
+		dy1 = temp;
+	}
+	glBlitFramebuffer(s.x, sy0, s.x + s.width, sy1, d.x, dy0, d.x + d.width, dy1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 	glDeleteFramebuffers(1, &fbo);
 }
