@@ -3567,7 +3567,12 @@ void SolveBone(
 	Quaternion q[]
 	)
 {
-	int iParent = pStudioHdr->boneParent( iBone );
+	if ( iBone < 0 || iBone >= pStudioHdr->numbones() )
+		return;
+
+	const int iParent = pStudioHdr->boneParent( iBone );
+	if ( iParent < 0 || iParent >= pStudioHdr->numbones() )
+		return;
 
 	// HL2SB (2026-12-04): callers feed this from IK chain links (model data, and
 	// possibly from an $includemodel), so never index pos[]/q[]/pBoneToWorld[] with
@@ -4121,7 +4126,9 @@ void CIKContext::SolveDependencies( Vector pos[], Quaternion q[], matrix3x4_t bo
 	matrix3x4_t worldTarget;
 	int i, j;
 
-	ikchainresult_t chainResult[32]; // allocate!!!
+	ikchainresult_t chainResult[32];
+	mstudioikchain_t *chains[ARRAYSIZE( chainResult )] = {};
+	const int nUsableChains = MIN( m_pStudioHdr->numikchains(), (int)ARRAYSIZE( chainResult ) );
 
 	// init chain rules
 	for (i = 0; i < m_pStudioHdr->numikchains() && i < (int)( sizeof(chainResult) / sizeof(chainResult[0]) ); i++)
@@ -4143,6 +4150,7 @@ void CIKContext::SolveDependencies( Vector pos[], Quaternion q[], matrix3x4_t bo
 		BuildBoneChain( pos, q, bone, boneToWorld, boneComputed );
 
 		MatrixAngles( boneToWorld[bone], pChainResult->q, pChainResult->pos );
+		chains[i] = pchain;
 	}
 
 	for (j = 0; j < m_ikChainRule.Count(); j++)
@@ -4238,12 +4246,15 @@ void CIKContext::SolveDependencies( Vector pos[], Quaternion q[], matrix3x4_t bo
 	{
 		CIKTarget *pTarget = &m_target[i];
 
-		if (m_target[i].est.flWeight > 0.0)
+		const int iChain = pTarget->chain;
+		if ( iChain < 0 || iChain >= nUsableChains || !chains[iChain] )
+			continue;
+
+		if ( pTarget->est.flWeight > 0.0 )
 		{
 			matrix3x4_t worldFootpad;
 			matrix3x4_t local;
-			//mstudioikchain_t *pchain = m_pStudioHdr->pIKChain( m_target[i].chain );
-			ikchainresult_t *pChainResult = &chainResult[ pTarget->chain ];
+			ikchainresult_t *pChainResult = &chainResult[iChain];
 
 			AngleMatrix(pTarget->offset.q, pTarget->offset.pos, local );
 
