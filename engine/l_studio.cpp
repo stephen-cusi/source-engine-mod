@@ -56,6 +56,8 @@
 #include "ipooledvballocator.h"
 #include "shaderapi/ishaderapi.h"
 
+#include "renderbackend_bridge.h"
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -2090,6 +2092,11 @@ void CModelRender::DebugDrawLightingOrigin( const DrawModelState_t& state, const
 //-----------------------------------------------------------------------------
 void CModelRender::DrawModelExecute( const DrawModelState_t &state, const ModelRenderInfo_t &pInfo, matrix3x4_t *pBoneToWorld )
 {
+	if ( RB_Bridge_IsActive() )
+	{
+		RB_Bridge_RecordModelDraw( pInfo.pModel ? pInfo.pModel->strName.String() : NULL, 1 );
+	}
+
 #ifndef SWDS
 	bool bShadowDepth = (pInfo.flags & STUDIO_SHADOWDEPTHTEXTURE) != 0;
 	bool bSSAODepth = ( pInfo.flags & STUDIO_SSAODEPTHTEXTURE ) != 0;

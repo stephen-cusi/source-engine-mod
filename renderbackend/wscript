@@ -1,0 +1,83 @@
+#! /usr/bin/env python
+# encoding: utf-8
+
+from waflib import Utils
+import os
+
+top = '.'
+PROJECT_NAME = 'renderbackend'
+
+def options(opt):
+	# stub
+	return
+
+def configure(conf):
+	conf.env.append_unique('DEFINES', [
+		'strncpy=use_Q_strncpy_instead',
+		'_snprintf=use_Q_snprintf_instead',
+		# togl's D3DToGL reads these sampler-dimension tags.  They live in
+		# dxabstract_types.h, which drags in the whole D3D9 abstraction layer,
+		# so the four values are supplied directly instead.
+		'SAMPLER_TYPE_2D=0',
+		'SAMPLER_TYPE_CUBE=1',
+		'SAMPLER_TYPE_3D=2',
+		'SAMPLER_TYPE_UNUSED=3',
+	])
+
+def build(bld):
+	source = [
+		'rendercore.cpp',
+		'renderdevicenull.cpp',
+		'renderdevicegl.cpp',
+		'rendershadertranslator.cpp',
+		'rendershadertranslator_dx9asm.cpp',
+		'../togl/linuxwin/dx9asmtogl2.cpp',
+		'glad/glad.c',
+	]
+
+	includes = [
+		'.',
+		'..',
+		'../public',
+		'../public/tier0',
+		'../public/tier1',
+		'../public/mathlib',
+		'../common',
+	]
+
+	# The GL device resolves OpenGL entry points at runtime through glad, so no
+	# opengl32.lib / GL link dependency is needed on any platform.
+	libs = ['tier0', 'tier1', 'tier2', 'vstdlib', 'mathlib']
+
+	install_path = bld.env.LIBDIR
+
+	bld.stlib(
+		source   = source,
+		target   = PROJECT_NAME,
+		name     = PROJECT_NAME,
+		features = 'c cxx',
+		includes = includes,
+		use      = libs,
+		install_path = install_path,
+		subsystem = bld.env.MSVC_SUBSYSTEM,
+		idx      = bld.get_taskgen_count()
+	)
+
+	# Standalone validator.  It creates its own GL 4.6 context (WGL), so it needs
+	# no engine, no game data and no material system: `renderbackend_selftest`
+	# exercises the null device plus the full GL device path and returns a
+	# process exit code.
+	if bld.env.DEST_OS == 'win32':
+		bld.program(
+			source   = ['renderbackend_selftest.cpp'],
+			target   = 'renderbackend_selftest',
+			name     = 'renderbackend_selftest',
+			features = 'c cxx',
+			includes = includes + ['../dx9sdk/include'],
+			use      = [PROJECT_NAME] + libs,
+			lib      = ['opengl32', 'gdi32', 'user32', '../dx9sdk/lib/amd64/d3dx9'],
+			install_path = install_path,
+			subsystem = 'CONSOLE',
+			idx      = bld.get_taskgen_count()
+		)
+

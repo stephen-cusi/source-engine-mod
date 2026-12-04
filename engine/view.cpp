@@ -49,6 +49,9 @@
 #include "replay_internal.h"
 #endif
 
+#include "renderbackend_bridge.h"
+#include "renderbackend_worldgl.h"
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -240,6 +243,8 @@ void V_RenderView( void )
 	VPROF( "V_RenderView" );
 	MDLCACHE_COARSE_LOCK_(g_pMDLCache);
 
+	RB_Bridge_BeginFrame();
+
 	bool bCanRenderWorld = ( host_state.worldmodel != NULL ) && cl.IsActive();
 
 #if defined( REPLAY_ENABLED )
@@ -278,6 +283,12 @@ void V_RenderView( void )
 	}
 
 	FullViewColorAdjustment();
+
+	RB_Bridge_EndFrame();
+
+	// Independent of mat_renderbackend: mat_renderbackend_gl drives its own
+	// hidden GL context and offscreen target, and never touches the D3D9 path.
+	RB_WorldGL_RenderOnce();
 }
 
 void Linefile_Draw( void );

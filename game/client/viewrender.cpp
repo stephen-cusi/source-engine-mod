@@ -83,6 +83,13 @@
 // Projective textures
 #include "C_Env_Projected_Texture.h"
 
+#include "hl2sb_renderbackend_gl.h"
+#include "tier1/interface.h"
+
+// Set by CHLClient::Init in cdll_client_int.cpp: the factory the launcher
+// handed to the client.
+extern CreateInterfaceFn g_pClientAppSystemFactory;
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -1401,6 +1408,20 @@ void CViewRender::ViewDrawScene( bool bDrew3dSkybox, SkyboxVisibility_t nSkyboxV
 	ParticleMgr()->IncrementFrameCode();
 
 	DrawWorldAndEntities( drawSkybox, view, nClearFlags, pCustomVisibility );
+
+	// HL2SB: present the OpenGL world image here — after the 3D scene, before the
+	// HUD — so the UI keeps drawing on top of it.  Looked up per frame so a
+	// reloaded engine module is never called through a stale pointer.
+	{
+		IHL2SBRenderBackendGL *pRenderBackendGL = g_pClientAppSystemFactory
+			? (IHL2SBRenderBackendGL *)g_pClientAppSystemFactory( HL2SB_RENDERBACKEND_GL_VERSION, NULL )
+			: NULL;
+
+		if ( pRenderBackendGL && pRenderBackendGL->IsActive() )
+		{
+			pRenderBackendGL->CompositeWorld();
+		}
+	}
 
 	// Disable fog for the rest of the stuff
 	DisableFog();

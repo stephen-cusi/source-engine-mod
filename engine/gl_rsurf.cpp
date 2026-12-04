@@ -54,6 +54,8 @@
 #include "Overlay.h"
 #endif
 
+#include "renderbackend_bridge.h"
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -581,6 +583,11 @@ void Shader_DrawSurfaceDynamic( IMatRenderContext *pRenderContext, SurfaceHandle
 {
 	tmZoneFiltered( TELEMETRY_LEVEL0, 50, TMZF_NONE, "%s %d", __FUNCTION__, surfID );
 
+	if ( RB_Bridge_IsActive() )
+	{
+		RB_Bridge_RecordWorldDraw( MSurf_TexInfo( surfID )->material, MSurf_VertCount( surfID ) );
+	}
+
 	if( !SurfaceHasPrims( surfID ) )
 	{
 		IMesh *pMesh = pRenderContext->GetDynamicMesh( );
@@ -872,6 +879,14 @@ void Shader_DrawChainsStatic( const CMSurfaceSortList &sortList, int nSortGroup,
 
 			Assert( group.triangleCount > 0 );
 			int numIndex = group.triangleCount * 3;
+
+			// The static path batches equal-material groups into one mesh, so the
+			// recorder reports one draw per group: same material, same geometry
+			// volume, and it keeps the packet independent of the batch size.
+			if ( RB_Bridge_IsActive() )
+			{
+				RB_Bridge_RecordWorldDraw( MSurf_TexInfo( surfID )->material, numIndex );
+			}
 			if ( indexCount + numIndex > nMaxIndices )
 			{
 				if ( numIndex > nMaxIndices )

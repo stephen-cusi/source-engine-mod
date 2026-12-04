@@ -36,6 +36,14 @@
 
 #include "materialsystem/IShader.h"
 
+// renderbackend compiles this file without glmgr, which is where GLMDebugPrintf
+// is normally declared; the definition lives in
+// renderbackend/rendershadertranslator_dx9asm.cpp.
+#ifndef RENDERBACKEND_GLMDEBUGPRINTF_DECLARED
+#define RENDERBACKEND_GLMDEBUGPRINTF_DECLARED
+extern void GLMDebugPrintf( const char *pMsg, ... );
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 

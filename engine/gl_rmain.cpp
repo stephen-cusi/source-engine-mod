@@ -35,6 +35,8 @@
 #include "r_decal.h"
 #include "cl_main.h"
 
+#include "renderbackend_bridge.h"
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -613,6 +615,8 @@ void ComputeWorldToScreenMatrix( VMatrix *pWorldToScreen, const VMatrix &worldTo
 //-----------------------------------------------------------------------------
 void CRender::Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture )
 {
+	RB_Bridge_BeginPass( view.width, view.height );
+	RB_Bridge_StoreView( view );
 	Assert( !IsX360() || (pDepthTexture == NULL) ); //Don't render to a depth texture on the 360. Instead, render using a normal depth buffer and use IDirect3DDevice9::Resolve()
 
 	int i = m_ViewStack.Push( );
@@ -671,6 +675,7 @@ void CRender::Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderT
 
 void CRender::Push2DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes )
 {
+	RB_Bridge_BeginPass( view.width, view.height );
 	int i = m_ViewStack.Push( );
 	m_ViewStack[i].m_View = view;
 	m_ViewStack[i].m_bIs2DView = true;
@@ -719,6 +724,8 @@ void CRender::Push2DView( const CViewSetup &view, int nFlags, ITexture* pRenderT
 
 void CRender::PopView( Frustum frustumPlanes )
 {
+	RB_Bridge_EndPass();
+
 	if ( !m_ViewStack.Top().m_bNoDraw )
 	{
 		CMatRenderContextPtr pRenderContext( materials );
