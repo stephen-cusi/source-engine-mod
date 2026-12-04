@@ -498,6 +498,9 @@ static int luasrc_DeriveGamemode( lua_State *state ) {
   return 0;
 }
 
+void HL2SB_OpenLuaHTTP( lua_State *state );
+void HL2SB_CancelLuaHTTP( lua_State *state );
+
 static const luaL_Reg base_funcs[] = {
   {"print", luasrc_print},
   {"type", luasrc_type},
@@ -650,20 +653,55 @@ static CLuaWorkshopRequests s_LuaWorkshopRequests;
 #endif
 
 #ifdef CLIENT_DLL
-static int luasrc_WorkshopFileInfo( lua_State *L )
+int HL2SB_WorkshopDownloadPreview( lua_State *state );
+void HL2SB_WorkshopCancelPreviewDownloads( lua_State *state );
+
+static uint64 ParseWorkshopId( lua_State *L )
 {
   const char *text = luaL_checkstring( L, 1 );
-  luaL_checktype( L, 2, LUA_TFUNCTION );
   // Keep published IDs as decimal strings rather than losing uint64 precision.
   uint64 id = 0;
-  if ( !text[0] )
-    return 0;
   for ( const char *p = text; *p; ++p )
   {
     if ( *p < '0' || *p > '9' || id > ( ~(uint64)0 - (*p - '0') ) / 10 )
       return 0;
     id = id * 10 + (*p - '0');
   }
+  return id;
+}
+
+static int luasrc_WorkshopIsSubscribed( lua_State *L )
+{
+  const uint64 id = ParseWorkshopId( L );
+  bool subscribed = false;
+#ifndef NO_STEAM
+  ISteamUGC *ugc = steamapicontext ? steamapicontext->SteamUGC() : NULL;
+  subscribed = id && ugc && ( ugc->GetItemState( id ) & k_EItemStateSubscribed );
+#endif
+  lua_pushboolean( L, subscribed );
+  return 1;
+}
+
+static int luasrc_WorkshopViewFile( lua_State *L )
+{
+  const uint64 id = ParseWorkshopId( L );
+#ifndef NO_STEAM
+  ISteamFriends *friends = steamapicontext ? steamapicontext->SteamFriends() : NULL;
+  if ( id && friends )
+  {
+    char url[128];
+    V_snprintf( url, sizeof(url), "https://steamcommunity.com/sharedfiles/filedetails/?id=%llu",
+                static_cast<unsigned long long>( id ) );
+    friends->ActivateGameOverlayToWebPage( url );
+  }
+#endif
+  return 0;
+}
+
+static int luasrc_WorkshopFileInfo( lua_State *L )
+{
+  const uint64 id = ParseWorkshopId( L );
+  luaL_checktype( L, 2, LUA_TFUNCTION );
   if ( id == 0 )
     return 0;
 #ifndef NO_STEAM
@@ -707,11 +745,18 @@ static void HL2SB_OpenWorkshopLibrary( lua_State *L )
   }
   lua_pushcfunction( L, luasrc_WorkshopFileInfo );
   lua_setfield( L, -2, "FileInfo" );
+  lua_pushcfunction( L, luasrc_WorkshopIsSubscribed );
+  lua_setfield( L, -2, "IsSubscribed" );
+  lua_pushcfunction( L, luasrc_WorkshopViewFile );
+  lua_setfield( L, -2, "ViewFile" );
+  lua_pushcfunction( L, HL2SB_WorkshopDownloadPreview );
+  lua_setfield( L, -2, "Download" );
   lua_setglobal( L, "steamworks" );
 }
 #endif
 
 static void base_open (lua_State *L) {
+  HL2SB_OpenLuaHTTP( L );
   /* set global _R */
   lua_pushvalue(L, LUA_REGISTRYINDEX);
   lua_setglobal(L, "_R");
@@ -1158,6 +1203,7 @@ void luasrc_shutdown_gameui (void) {
   // Shutdown hooks can still schedule timers after the menu frame pump stops.
   extern void HL2SB_MenuShutdownTimers( lua_State *state );
   HL2SB_MenuShutdownTimers( LGameUI );
+  HL2SB_CancelLuaHTTP( LGameUI );
   lua_close(LGameUI);
 
   // HL2SB (2026-10-01): 置空全局指针，与 luasrc_shutdown() 对 L 的处理同款。
@@ -1872,7 +1918,9 @@ void luasrc_shutdown (void) {
   // LevelShutdown and ShutDown hooks may queue new async sound loads.
   // Drain their registry references while the old VM is still live.
   HL2SB_AudioLevelShutdown();
+  HL2SB_WorkshopCancelPreviewDownloads( L );
 #endif
+  HL2SB_CancelLuaHTTP( L );
   lua_close(L);
   ResetLuaAmmoTypes();
 
@@ -4831,6 +4879,23 @@ bool luasrc_LoadGamemode (const char *gamemode) {
   }
 }
 
+static char s_NativeGamemodeHookKey;
+
+bool HL2SB_PushNativeGamemodeHook( lua_State *state, const char *name )
+{
+  lua_checkstack( state, 16 );
+  lua_pushlightuserdata( state, &s_NativeGamemodeHookKey );
+  lua_rawget( state, LUA_REGISTRYINDEX );
+  if ( !lua_isfunction( state, -1 ) )
+  {
+    lua_pop( state, 1 );
+    return false;
+  }
+  lua_pushstring( state, name );
+  lua_getglobal( state, "_GAMEMODE" );
+  return true;
+}
+
 bool luasrc_SetGamemode (const char *gamemode) {
   lua_getglobal(L, "gamemode");
   if (lua_istable(L, -1)) {
@@ -4843,6 +4908,16 @@ bool luasrc_SetGamemode (const char *gamemode) {
 	  // HL2SB: GMod scripts refer to the gamemode table as GAMEMODE.
 	  lua_getglobal(L, "_GAMEMODE");
 	  lua_setglobal(L, "GAMEMODE");
+	  // The native gamemode keeps its dispatcher when the gamemode is selected.
+	  // hook.Add/Remove still update the table held by that Lua closure.
+	  lua_getglobal( L, "hook" );
+	  if ( lua_istable( L, -1 ) )
+	  {
+	    lua_pushlightuserdata( L, &s_NativeGamemodeHookKey );
+	    lua_getfield( L, -2, "Call" );
+	    lua_rawset( L, LUA_REGISTRYINDEX );
+	  }
+	  lua_pop( L, 1 );
 	  lua_pushstring(L, gamemode);
 	  lua_setglobal(L, "GAMEMODE_NAME");
 	  // HL2SB: the base gamemode's content directory is shared by every

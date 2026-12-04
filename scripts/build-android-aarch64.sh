@@ -11,6 +11,7 @@ case "$(uname -m)" in
 esac
 export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$NDK_PREBUILT/bin:$PATH"
 
+python3 scripts/prepare_lua_http_curl.py android-aarch64 &&
 ./waf configure -T release --build-games=hl2sb --android=aarch64,host,21 --target=../aarch64 --disable-warns &&
 ./waf build --target=client,server
 cp build/game/server/libserver.so srceng-androidwaf/android/lib/arm64-v8a

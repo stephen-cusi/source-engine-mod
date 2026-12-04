@@ -1303,6 +1303,21 @@ static int Panel_SetVerticalScrollbarEnabled (lua_State *L) {
   return 0;
 }
 
+static int Panel_AppendText (lua_State *L) {
+  RichText *panel = dynamic_cast<RichText *>(luaL_checkpanel(L, 1));
+  if (!panel) return 0;
+  panel->InsertString(luaL_checkstring(L, 2));
+  return 0;
+}
+
+static int Panel_InsertColorChange (lua_State *L) {
+  RichText *panel = dynamic_cast<RichText *>(luaL_checkpanel(L, 1));
+  if (!panel) return 0;
+  panel->InsertColorChange(Color(luaL_checkint(L, 2), luaL_checkint(L, 3),
+      luaL_checkint(L, 4), luaL_checkint(L, 5)));
+  return 0;
+}
+
 static int Panel_SetName (lua_State *L) {
   luaL_checkpanel(L, 1)->SetName(luaL_checkstring(L, 2));
   return 0;
@@ -1362,20 +1377,24 @@ static void Panel_SyncLuaGeometry (lua_State *L, Panel *pPanel) {
   lua_pop(L, 1);
 }
 
-static int Panel_CheckPixel(lua_State *L, int arg) {
+static int Panel_CheckPixel(lua_State *L, int arg, double value) {
   // VPanel stores positions as signed shorts. Keep fractional pixel input,
   // and reject coordinates that would wrap or fail Panel::SetPos's assertion.
-  const double value = luaL_checknumber(L, arg);
   if (!(value > -static_cast<double>(SHRT_MAX) - 1.0 &&
         value < static_cast<double>(SHRT_MAX) + 1.0))
     return luaL_argerror(L, arg, "panel coordinate out of range");
   return static_cast<int>(value);
 }
 
+static int Panel_CheckPixel(lua_State *L, int arg) {
+  return Panel_CheckPixel(L, arg, luaL_checknumber(L, arg));
+}
+
 static int Panel_SetPos (lua_State *L) {
   Panel *pPanel = luaL_checkpanel(L, 1);
-  const int x = Panel_CheckPixel(L, 2);
-  const int y = Panel_CheckPixel(L, 3);
+  // GMod reads both axes through lua_tonumber, which converts nil to zero.
+  const int x = Panel_CheckPixel(L, 2, lua_tonumber(L, 2));
+  const int y = Panel_CheckPixel(L, 3, lua_tonumber(L, 3));
   pPanel->SetPos(x, y);
   Panel_SyncLuaGeometry(L, pPanel);
   return 0;
@@ -1899,8 +1918,14 @@ static int Panel_SizeToChildren (lua_State *L) {
   }
   int left, top, right, bottom;
   panel->GetDockPadding(left, top, right, bottom);
+  int oldWide, oldTall;
+  panel->GetSize(oldWide, oldTall);
   if (lua_toboolean(L, 2)) panel->SetWide(wide + right);
   if (lua_toboolean(L, 3)) panel->SetTall(tall + bottom);
+  // A scroll canvas measures its contents in its own layout pass. Its list
+  // can grow after that pass (for example, when icons are added by timers).
+  if (panel->GetWide() != oldWide || panel->GetTall() != oldTall)
+    panel->InvalidateParentLayout(false);
   return 0;
 }
 
@@ -2143,6 +2168,8 @@ static int Panel_SetFontInternal (lua_State *L) {
     pLabel->SetFont(hFont);
   else if (TextEntry *pEntry = dynamic_cast<TextEntry *>(pPanel))
     pEntry->SetFont(hFont);
+  else if (RichText *pRichText = dynamic_cast<RichText *>(pPanel))
+    pRichText->SetFont(hFont);
   return 0;
 }
 
@@ -2170,6 +2197,8 @@ static int Panel_SetText (lua_State *L) {
   }
   else if (TextEntry *pEntry = dynamic_cast<TextEntry *>(pPanel))
     pEntry->SetText(pszText);
+  else if (RichText *pRichText = dynamic_cast<RichText *>(pPanel))
+    pRichText->SetText(pszText);
   return 0;
 }
 
@@ -4165,6 +4194,8 @@ static const luaL_Reg Panelmeta[] = {
   {"SetTriplePressAllowed", Panel_SetTriplePressAllowed},
   {"SetVisible", Panel_SetVisible},
   {"SetVerticalScrollbarEnabled", Panel_SetVerticalScrollbarEnabled},
+  {"AppendText", Panel_AppendText},
+  {"InsertColorChange", Panel_InsertColorChange},
   // HL2SB: GMod's Panel-level convar pair (see the comment at Panel_SetConVar).
   {"SetConVar", Panel_SetConVar},
   {"ConVarChanged", Panel_ConVarChanged},

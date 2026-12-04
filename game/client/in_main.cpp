@@ -1361,6 +1361,10 @@ void CInput::CreateMove ( int sequence_number, float input_sample_frametime, boo
 				cmd->buttons = (int)lua_tointeger( L, -1 );
 			lua_pop( L, 1 );
 
+			lua_getfield( L, -1, "mousedx" );
+			if ( lua_isnumber( L, -1 ) )
+				cmd->mousedx = (short)lua_tointeger( L, -1 );
+			lua_pop( L, 1 );
 			lua_getfield( L, -1, "mousedy" );
 			if ( lua_isnumber( L, -1 ) )
 				cmd->mousedy = (short)lua_tointeger( L, -1 );

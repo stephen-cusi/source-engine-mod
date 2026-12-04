@@ -102,9 +102,8 @@ static int CGameTrace_IsDispSurfaceWalkable (lua_State *L) {
   return 1;
 }
 
-static int CGameTrace___index (lua_State *L) {
-  trace_t tr = luaL_checktrace(L, 1);
-  const char *field = luaL_checkstring(L, 2);
+static bool PushGameTraceField( lua_State *L, const trace_t &tr, const char *field )
+{
   if (Q_strcmp(field, "allsolid") == 0)
     lua_pushboolean(L, tr.allsolid);
   else if (Q_strcmp(field, "contents") == 0)
@@ -271,7 +270,32 @@ static int CGameTrace___index (lua_State *L) {
     lua_pushboolean(L, (tr.surface.flags & SURF_NODRAW) != 0);
   else if (Q_strcmp(field, "HitNonWorld") == 0)
     lua_pushboolean(L, tr.DidHitNonWorldEntity());
-  else {
+  else
+    return false;
+  return true;
+}
+
+LUA_API void lua_writetraceresult( lua_State *L, int tableIndex, const trace_t &tr )
+{
+  static const char *const fields[] = {
+    "StartPos", "HitPos", "HitNormal", "Normal", "Fraction", "FractionLeftSolid",
+    "Hit", "HitWorld", "HitNonWorld", "Entity", "StartSolid", "AllSolid",
+    "HitBox", "HitBoxBone", "HitGroup", "PhysicsBone", "MatType", "SurfaceProps",
+    "HitSky", "HitTexture", "SurfaceFlags", "DispFlags", "Contents", "HitNoDraw"
+  };
+  for ( const char *field : fields )
+  {
+    lua_pushstring( L, field );
+    if ( !PushGameTraceField( L, tr, field ) )
+      lua_pushnil( L );
+    lua_rawset( L, tableIndex );
+  }
+}
+
+static int CGameTrace___index (lua_State *L) {
+  const trace_t &tr = luaL_checktrace(L, 1);
+  if ( !PushGameTraceField( L, tr, luaL_checkstring( L, 2 ) ) )
+  {
     lua_getmetatable(L, 1);
     lua_pushvalue(L, 2);
     lua_gettable(L, -2);

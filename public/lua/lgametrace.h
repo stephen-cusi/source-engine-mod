@@ -27,6 +27,8 @@ LUA_API lua_CGameTrace     &(lua_totrace) (lua_State *L, int idx);
 ** push functions (C -> stack)
 */
 LUA_API void  (lua_pushtrace) (lua_State *L, lua_CGameTrace &tr);
+// Write the GMod TraceResult fields into the table at a positive stack index.
+LUA_API void  (lua_writetraceresult) (lua_State *L, int tableIndex, const lua_CGameTrace &tr);
 
 
 

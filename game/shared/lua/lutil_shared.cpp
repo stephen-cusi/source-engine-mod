@@ -718,22 +718,7 @@ static void luasrc_PushTraceOutput( lua_State *L, CGameTrace &trace )
     lua_pushtrace( L, trace );
     return;
   }
-  const int output = lua_gettop( L );
-  lua_pushtrace( L, trace );
-  const int value = lua_gettop( L );
-  static const char *const fields[] = {
-    "StartPos", "HitPos", "HitNormal", "Normal", "Fraction", "FractionLeftSolid",
-    "Hit", "HitWorld", "HitNonWorld", "Entity", "StartSolid", "AllSolid",
-    "HitBox", "HitBoxBone", "HitGroup", "PhysicsBone", "MatType", "SurfaceProps",
-    "HitSky", "HitTexture", "SurfaceFlags", "DispFlags", "Contents", "HitNoDraw"
-  };
-  for ( unsigned i = 0; i < ARRAYSIZE( fields ); ++i )
-  {
-    lua_pushstring( L, fields[i] );
-    lua_getfield( L, value, fields[i] );
-    lua_rawset( L, output );
-  }
-  lua_pop( L, 1 );
+  lua_writetraceresult( L, lua_gettop( L ), trace );
 }
 
 static int luasrc_UTIL_TraceLine (lua_State *L) {
@@ -3330,13 +3315,35 @@ static int luasrc_SysTime (lua_State *L) {
 **                                ... a real ramp, i.e. the cross-fade
 **     Stop()/Shutdown         -> controller.SoundDestroy( patch )
 **
-** The channel stays an ordinary Lua table (the addon stores it on the SWEP and
-** only ever calls methods on it), with the CSoundPatch kept in a light-userdata
-** field.  Lifetime: the patch is created lazily on the first Play(), destroyed
+** The Lua channel is a CSoundPatch userdata with a per-object state table.
+** The patch is created lazily on the first Play(), destroyed
 ** by Stop()/Pause()/holster, and forgotten if the owning entity goes away --
 ** the engine's controller drops a patch whose entity is gone, so touching the
 ** pointer afterwards would be a use-after-free.
 */
+static const char *const kLuaSoundPatch = "CSoundPatch";
+
+static int HL2SB_ChannelIndex( lua_State *L ) {
+  lua_getfenv( L, 1 );
+  lua_pushvalue( L, 2 );
+  lua_rawget( L, -2 );
+  if ( lua_isnil( L, -1 ) ) {
+    lua_pop( L, 1 );
+    luaL_getmetatable( L, kLuaSoundPatch );
+    lua_pushvalue( L, 2 );
+    lua_rawget( L, -2 );
+  }
+  return 1;
+}
+
+static int HL2SB_ChannelNewIndex( lua_State *L ) {
+  lua_getfenv( L, 1 );
+  lua_pushvalue( L, 2 );
+  lua_pushvalue( L, 3 );
+  lua_rawset( L, -3 );
+  return 0;
+}
+
 #define HL2SB_CHANNEL_FIELD_ENT      "__hl2sb_ent"
 #define HL2SB_CHANNEL_FIELD_SOUND    "__hl2sb_sound"
 #define HL2SB_CHANNEL_FIELD_VOLUME   "__hl2sb_volume"
@@ -3500,7 +3507,7 @@ static void HL2SB_ChannelShutdown( lua_State *L, int nIndex ) {
 }
 
 static int luasrc_Channel_GetSoundLevel (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   CSoundPatch *patch = HL2SB_ChannelEnsurePatch( L, 1 );
   if ( !patch ) return 0;
   lua_pushnumber( L, HL2SB_SoundPatchGetSoundLevel( patch ) );
@@ -3508,13 +3515,13 @@ static int luasrc_Channel_GetSoundLevel (lua_State *L) {
 }
 
 static int luasrc_Channel_GetSoundName (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   lua_getfield( L, 1, HL2SB_CHANNEL_FIELD_SOUND );
   return lua_type( L, -1 ) == LUA_TSTRING ? 1 : 0;
 }
 
 static int luasrc_Channel_SetSoundLevel (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   const double flLevel = luaL_checknumber( L, 2 );
   // Match the reference's signed 32-bit truncation, including invalid inputs.
   const int nSoundLevel = ( flLevel > -2147483649.0 && flLevel < 2147483648.0 )
@@ -3531,7 +3538,7 @@ static int luasrc_Channel_SetSoundLevel (lua_State *L) {
 }
 
 static int luasrc_Channel_Play (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
 
   CSoundPatch *pPatch = HL2SB_ChannelEnsurePatch( L, 1 );
   if ( pPatch == NULL ) {
@@ -3563,7 +3570,7 @@ static int luasrc_Channel_Play (lua_State *L) {
 ** the first frame already sounds charged instead of snapping afterwards.
 */
 static int luasrc_Channel_PlayEx (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   const float flVolume = (float)luaL_optnumber( L, 2, 1.0f );
   const float flPitch = (float)luaL_optnumber( L, 3, (double)PITCH_NORM );
 
@@ -3583,21 +3590,21 @@ static int luasrc_Channel_PlayEx (lua_State *L) {
 }
 
 static int luasrc_Channel_Stop (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   HL2SB_ChannelShutdown( L, 1 );
   HL2SB_ChannelSetBool( L, 1, HL2SB_CHANNEL_FIELD_PAUSED, false );
   return 0;
 }
 
 static int luasrc_Channel_Pause (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   HL2SB_ChannelShutdown( L, 1 );
   HL2SB_ChannelSetBool( L, 1, HL2SB_CHANNEL_FIELD_PAUSED, true );
   return 0;
 }
 
 static int luasrc_Channel_SetVolume (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   const float flVolume = (float)luaL_checknumber( L, 2 );
   HL2SB_ChannelSetVolume( L, 1, flVolume );
 
@@ -3614,7 +3621,7 @@ static int luasrc_Channel_SetVolume (lua_State *L) {
 ** "loop up on fire, loop down on release" finally works.
 */
 static int luasrc_Channel_ChangeVolume (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   const float flVolume = (float)luaL_checknumber( L, 2 );
   const float flDeltaTime = (float)luaL_optnumber( L, 3, 0.0f );
   if ( !IsFinite( flVolume ) || !IsFinite( flDeltaTime ) )
@@ -3639,7 +3646,7 @@ static void HL2SB_ChannelChangePitch( lua_State *L, float flPitch, float flDelta
 }
 
 static int luasrc_Channel_SetPitch (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   const float flPitch = (float)luaL_checknumber( L, 2 );
   if ( IsFinite( flPitch ) )
     HL2SB_ChannelChangePitch( L, clamp( flPitch, 0.0f, 255.0f ), 0.0f );
@@ -3647,7 +3654,7 @@ static int luasrc_Channel_SetPitch (lua_State *L) {
 }
 
 static int luasrc_Channel_IsPlaying (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
 
   if ( HL2SB_ChannelEntity( L, 1 ) == NULL ) {
     lua_pushboolean( L, false );
@@ -3660,7 +3667,7 @@ static int luasrc_Channel_IsPlaying (lua_State *L) {
 
 // GMod CSoundPatch:ChangePitch( pitch, time )
 static int luasrc_Channel_ChangePitch (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   const float flPitch = (float)luaL_checknumber( L, 2 );
   const float flDeltaTime = (float)luaL_optnumber( L, 3, 0.0f );
 
@@ -3672,7 +3679,7 @@ static int luasrc_Channel_ChangePitch (lua_State *L) {
 
 // GMod CSoundPatch:FadeOut( seconds ) -- ramp to 0 then Stop.
 static int luasrc_Channel_FadeOut (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   const float flSeconds = (float)luaL_optnumber( L, 2, 0.5f );
 
   CSoundPatch *pPatch = HL2SB_ChannelPatch( L, 1 );
@@ -3688,7 +3695,7 @@ static int luasrc_Channel_FadeOut (lua_State *L) {
 
 // GMod CSoundPatch:IsFinished() -- not playing and not paused = finished.
 static int luasrc_Channel_IsFinished (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   bool bPlaying = HL2SB_ChannelBool( L, 1, HL2SB_CHANNEL_FIELD_PLAYING );
   bool bPaused  = HL2SB_ChannelBool( L, 1, HL2SB_CHANNEL_FIELD_PAUSED );
   bool bValid   = ( HL2SB_ChannelEntity( L, 1 ) != NULL );
@@ -3697,25 +3704,25 @@ static int luasrc_Channel_IsFinished (lua_State *L) {
 }
 
 static int luasrc_Channel_IsPaused (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   lua_pushboolean( L, HL2SB_ChannelBool( L, 1, HL2SB_CHANNEL_FIELD_PAUSED ) );
   return 1;
 }
 
 static int luasrc_Channel_IsValid (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   lua_pushboolean( L, HL2SB_ChannelEntity( L, 1 ) != NULL );
   return 1;
 }
 
 static int luasrc_Channel_GetVolume (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
   lua_pushnumber( L, HL2SB_ChannelVolume( L, 1 ) );
   return 1;
 }
 
 static int luasrc_Channel_GetPitch (lua_State *L) {
-  luaL_checktype( L, 1, LUA_TTABLE );
+  luaL_checkudata( L, 1, kLuaSoundPatch );
 
   CSoundPatch *pPatch = HL2SB_ChannelPatch( L, 1 );
   if ( pPatch != NULL && HL2SB_ChannelEntity( L, 1 ) != NULL ) {
@@ -3754,6 +3761,9 @@ static int luasrc_CreateSound (lua_State *L) {
   ** The entity/sound are stored anyway: the patch is still created lazily by
   ** Play/PlayEx once the owner answers, and until then every method takes the
   ** same no-patch soft-fail path. */
+  lua_newuserdata( L, 1 );
+  luaL_getmetatable( L, kLuaSoundPatch );
+  lua_setmetatable( L, -2 );
   lua_newtable( L );
 
   lua_pushvalue( L, 1 );
@@ -3777,7 +3787,18 @@ static int luasrc_CreateSound (lua_State *L) {
   lua_pushnil( L );
   lua_setfield( L, -2, HL2SB_CHANNEL_FIELD_PATCH );
 
-  struct { const char *pszName; lua_CFunction pfn; } methods[] = {
+  lua_setfenv( L, -2 );
+  return 1;
+}
+
+static void HL2SB_OpenSoundPatch( lua_State *L ) {
+  luaL_newmetatable( L, kLuaSoundPatch );
+  lua_pushstring( L, kLuaSoundPatch ); lua_setfield( L, -2, "MetaName" );
+  lua_pushinteger( L, 30 ); lua_setfield( L, -2, "MetaID" ); // TYPE_SOUND
+  static const luaL_Reg methods[] = {
+    { "__index",      HL2SB_ChannelIndex },
+    { "__newindex",   HL2SB_ChannelNewIndex },
+    { "__gc",         luasrc_Channel_Stop },
     { "Play",         luasrc_Channel_Play },
     { "PlayEx",       luasrc_Channel_PlayEx },  /* HL2SB: GMod's PlayEx( volume, pitch ) */
     { "Stop",         luasrc_Channel_Stop },
@@ -3808,14 +3829,10 @@ static int luasrc_CreateSound (lua_State *L) {
     { "EnableLooping", luasrc_Channel_NoOp },
     { "Set3DPosition", luasrc_Channel_NoOp },
     { "SetPos",       luasrc_Channel_NoOp },
+    { NULL, NULL },
   };
-
-  for ( int i = 0; i < (int)( sizeof( methods ) / sizeof( methods[0] ) ); ++i ) {
-    lua_pushcfunction( L, methods[i].pfn );
-    lua_setfield( L, -2, methods[i].pszName );
-  }
-
-  return 1;
+  luaL_register( L, NULL, methods );
+  lua_pop( L, 1 );
 }
 
 LUALIB_API int luaopen_UTIL_shared (lua_State *L) {
@@ -3825,6 +3842,7 @@ LUALIB_API int luaopen_UTIL_shared (lua_State *L) {
   lua_pushcfunction(L, luasrc_SysTime);
   lua_setglobal(L, "SysTime");
 
+  HL2SB_OpenSoundPatch( L );
   lua_pushcfunction(L, luasrc_CreateSound);
   lua_setglobal(L, "CreateSound");
 

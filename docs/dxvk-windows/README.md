@@ -45,6 +45,8 @@ if ($LASTEXITCODE) { throw 'Could not build DXVK.' }
 $d3d9 = Join-Path $output 'src/d3d9'
 Copy-Item -LiteralPath (Join-Path $d3d9 'd3d9.dll') -Destination (Join-Path $d3d9 'dxvk_d3d9.dll')
 Copy-Item -LiteralPath (Join-Path $d3d9 'd3d9.pdb') -Destination (Join-Path $d3d9 'dxvk_d3d9.pdb')
+python scripts/prepare_lua_http_curl.py win32-arm64
+if ($LASTEXITCODE) { throw 'Could not build libcurl.' }
 .\waf-woa.bat configure
 if ($LASTEXITCODE) { throw 'Could not configure the WoA engine.' }
 .\waf-woa.bat install -j 10

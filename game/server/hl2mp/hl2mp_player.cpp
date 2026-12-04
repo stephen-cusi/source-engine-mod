@@ -1216,7 +1216,7 @@ void CHL2MP_Player::HL2SB_AnimRestartGestureInternal( int iSlot, Activity activi
 	}
 
 	if ( m_iHL2SBSlotLayer[iSlot] >= 0 )
-		RemoveLayer( m_iHL2SBSlotLayer[iSlot], 0.0f, 0.0f );
+		FastRemoveLayer( m_iHL2SBSlotLayer[iSlot] );
 
 	if ( iSequence <= 0 )
 	{
@@ -1233,7 +1233,7 @@ void CHL2MP_Player::HL2SB_AnimRestartGestureInternal( int iSlot, Activity activi
 		return;
 	}
 
-	int iLayer = AddGestureSequence( iSequence, bRestart );
+	int iLayer = AddGestureSequenceAtLayer( iSequence, bRestart, iSlot );
 	if ( iLayer < 0 )
 	{
 		if ( hl2sb_anim_debug.GetBool() )
@@ -1268,7 +1268,7 @@ void CHL2MP_Player::HL2SB_AnimResetGestureSlot( int iSlot )
 		return;
 
 	if ( m_iHL2SBSlotLayer[iSlot] >= 0 && IsValidLayer( m_iHL2SBSlotLayer[iSlot] ) )
-		RemoveLayer( m_iHL2SBSlotLayer[iSlot], 0.0f, 0.0f );
+		FastRemoveLayer( m_iHL2SBSlotLayer[iSlot] );
 
 	m_iHL2SBSlotLayer[iSlot] = -1;
 	m_iHL2SBSlotActivity[iSlot] = ACT_INVALID;
@@ -1298,10 +1298,7 @@ void CHL2MP_Player::HL2SB_AnimSetGestureSequence( int iSlot, int iSequence )
 	if ( iSlot < 0 || iSlot >= GESTURE_SLOT_COUNT || iSequence <= 0 )
 		return;
 
-	if ( m_iHL2SBSlotLayer[iSlot] >= 0 && IsValidLayer( m_iHL2SBSlotLayer[iSlot] ) )
-		RemoveLayer( m_iHL2SBSlotLayer[iSlot], 0.0f, 0.0f );
-
-	int iLayer = AddGestureSequence( iSequence, true );
+	int iLayer = AddGestureSequenceAtLayer( iSequence, true, iSlot );
 	if ( iLayer >= 0 )
 	{
 		SetLayerWeight( iLayer, 1.0f );

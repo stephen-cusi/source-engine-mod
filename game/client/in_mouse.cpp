@@ -33,6 +33,11 @@
 // HL2SB GMod SWEP compat: SWEP:FreezeMovement / SWEP:AdjustMouseSensitivity
 // are consulted from CInput::MouseMove for the local player's active weapon.
 #include "weapon_hl2mpbase_scriptedweapon.h"
+#ifdef LUA_SDK
+#include "luamanager.h"
+#include "luasrclib.h"
+#include "mathlib/lvector.h"
+#endif
 
 #if defined( _X360 )
 #include "xbox/xbox_win32stubs.h"
@@ -476,6 +481,42 @@ void CInput::ScaleMouse( float *x, float *y )
 //-----------------------------------------------------------------------------
 void CInput::ApplyMouse( QAngle& viewangles, CUserCmd *cmd, float mouse_x, float mouse_y )
 {
+#ifdef LUA_SDK
+	if ( L && C_BasePlayer::GetLocalPlayer() )
+	{
+		extern void HL2SB_PushUserCmdTable( lua_State *, const CUserCmd * );
+		extern bool HL2SB_PushNativeGamemodeHook( lua_State *, const char * );
+		const int stackTop = lua_gettop( L );
+		lua_checkstack( L, 32 );
+		cmd->viewangles = viewangles;
+		HL2SB_PushUserCmdTable( L, cmd );
+		const int command = lua_gettop( L );
+		bool handled = false;
+		if ( HL2SB_PushNativeGamemodeHook( L, "InputMouseApply" ) )
+		{
+			lua_pushvalue( L, command );
+			lua_pushnumber( L, mouse_x );
+			lua_pushnumber( L, mouse_y );
+			lua_pushangle( L, viewangles );
+			if ( luasrc_pcall_named( L, 6, 1, 0, "GM", "InputMouseApply" ) == 0 )
+			{
+				handled = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
+				lua_pushliteral( L, "viewangles" );
+				lua_rawget( L, command );
+				const QAngle *updated = static_cast<const QAngle *>( luaL_testudata( L, -1, "Angle" ) );
+				if ( updated && updated->IsValid() )
+					viewangles = *updated;
+			}
+		}
+		lua_settop( L, stackTop );
+		if ( handled )
+		{
+			cmd->mousedx = (int)mouse_x;
+			cmd->mousedy = (int)mouse_y;
+			return;
+		}
+	}
+#endif
 	if ( !((in_strafe.state & 1) || lookstrafe.GetInt()) )
 	{
 #ifdef PORTAL

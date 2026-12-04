@@ -62,6 +62,7 @@ $Project "Server (HL2MP)"
 		$File "hl2/weapon_citizenpackage.cpp"
 		$File "episodic/weapon_oldmanharpoon.cpp"
 		$File "$SRCDIR/game/shared/lua/luamanager.cpp"
+		$File "$SRCDIR/game/shared/lua/lua_http.cpp"
 		$File "$SRCDIR/game/shared/lua/lhl2sb.cpp"
 
 		// HL2SB: Experiment-style binding framework + ported libraries

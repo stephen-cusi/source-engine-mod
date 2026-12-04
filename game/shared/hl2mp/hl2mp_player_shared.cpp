@@ -732,23 +732,9 @@ CPlayerAnimState::CPlayerAnimState( CHL2MP_Player *outer )
 
 static bool HL2SB_PushPlayerAnimationHook( const char *pszName, CHL2MP_Player *pPlayer )
 {
-    if ( L == NULL )
+    extern bool HL2SB_PushNativeGamemodeHook( lua_State *, const char * );
+    if ( !L || !HL2SB_PushNativeGamemodeHook( L, pszName ) )
         return false;
-    lua_checkstack( L, 16 );
-    lua_getglobal( L, "hook" );
-    if ( !lua_istable( L, -1 ) )
-    {
-        lua_pop( L, 1 );
-        return false;
-    }
-    lua_getfield( L, -1, "Run" );
-    lua_remove( L, -2 );
-    if ( !lua_isfunction( L, -1 ) )
-    {
-        lua_pop( L, 1 );
-        return false;
-    }
-    lua_pushstring( L, pszName );
     lua_pushplayer( L, pPlayer );
     return true;
 }
@@ -778,7 +764,7 @@ void CPlayerAnimState::Update()
         const int stackTop = L ? lua_gettop(L) : 0;
         if (HL2SB_PushPlayerAnimationHook("PlayerDriveAnimate", pPlayer))
         {
-            luasrc_pcall(L, 2, 0, 0);
+            luasrc_pcall(L, 3, 0, 0);
             lua_settop(L, stackTop);
         }
         return;
@@ -792,7 +778,7 @@ void CPlayerAnimState::Update()
     if ( HL2SB_PushPlayerAnimationHook( "CalcMainActivity", pPlayer ) )
     {
         lua_pushvector( L, velocity );
-        if ( luasrc_pcall( L, 3, 2, 0 ) == 0 )
+        if ( luasrc_pcall( L, 4, 2, 0 ) == 0 )
         {
             if ( lua_isnumber( L, -2 ) )
                 ideal = (Activity)lua_tointeger( L, -2 );
@@ -805,17 +791,17 @@ void CPlayerAnimState::Update()
     Activity translated = ideal;
     CBaseCombatWeapon *pWeapon = pPlayer->GetActiveWeapon();
     bool translatedByLua = false;
-    if ( HL2SB_PushPlayerAnimationHook( "TranslateActivity", pPlayer ) )
+    if ( sequenceOverride < 0 && HL2SB_PushPlayerAnimationHook( "TranslateActivity", pPlayer ) )
     {
         lua_pushinteger( L, ideal );
-        if ( luasrc_pcall( L, 3, 1, 0 ) == 0 && lua_isnumber( L, -1 ) )
+        if ( luasrc_pcall( L, 4, 1, 0 ) == 0 && lua_isnumber( L, -1 ) )
         {
             translated = (Activity)lua_tointeger( L, -1 );
             translatedByLua = true;
         }
         lua_settop( L, stackTop );
     }
-    if ( !translatedByLua && pWeapon )
+    if ( sequenceOverride < 0 && !translatedByLua && pWeapon )
         translated = pWeapon->ActivityOverride( ideal, NULL );
 
     int desiredSequence = sequenceOverride;
@@ -831,10 +817,7 @@ void CPlayerAnimState::Update()
     if ( desiredSequence < 0 || desiredSequence >= pHdr->GetNumSeq() )
         desiredSequence = 0;
     if ( desiredSequence != currentSequence )
-    {
         pPlayer->ResetSequence( desiredSequence );
-        pPlayer->SetCycle( 0.0f );
-    }
 
     ComputePoseParam_BodyYaw();
     ComputePoseParam_BodyPitch( pHdr );
@@ -845,7 +828,7 @@ void CPlayerAnimState::Update()
     {
         lua_pushvector( L, velocity );
         lua_pushnumber( L, pPlayer->GetSequenceGroundSpeed( pPlayer->GetSequence() ) );
-        luasrc_pcall( L, 4, 0, 0 );
+        luasrc_pcall( L, 5, 0, 0 );
         lua_settop( L, stackTop );
     }
 #ifdef CLIENT_DLL
@@ -1016,7 +999,7 @@ void CHL2MP_Player::HL2SB_ClientRestartGesture( int iSlot, Activity activity, bo
 	if ( HL2SB_PushPlayerAnimationHook( "TranslateActivity", this ) )
 	{
 		lua_pushinteger( L, activity );
-		if ( luasrc_pcall( L, 3, 1, 0 ) == 0 && lua_isnumber( L, -1 ) )
+		if ( luasrc_pcall( L, 4, 1, 0 ) == 0 && lua_isnumber( L, -1 ) )
 			translated = (Activity)lua_tointeger( L, -1 );
 		lua_settop( L, stackTop );
 	}
@@ -1080,7 +1063,7 @@ void CHL2MP_Player::HL2SB_ClientDoAnimationEvent( int event, int nData )
 	{
 		lua_pushinteger( L, event );
 		lua_pushinteger( L, nData );
-		const bool handled = luasrc_pcall( L, 4, 1, 0 ) == 0 && lua_isnumber( L, -1 );
+		const bool handled = luasrc_pcall( L, 5, 1, 0 ) == 0 && lua_isnumber( L, -1 );
 		lua_settop( L, stackTop );
 		if ( handled )
 			return;

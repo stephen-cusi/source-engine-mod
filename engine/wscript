@@ -359,8 +359,8 @@ def build(bld):
 
 	libs = ['tier0','vgui_controls','dmxloader','tier1','tier2','tier3','bitmap','vstdlib','appframework','datamodel','vtf','mathlib','steam_api','matsys_controls','BZ2','SDL2','JPEG','ZLIB','OPENAL','CURL' ]
 
-	if bld.env.DEST_OS == 'android':
-		libs += ['SSL', 'CRYPTO'] # android curl was built with openssl
+	if bld.env.DEST_OS == 'android' and bld.env.GAMES != 'hl2sb':
+		libs += ['SSL', 'CRYPTO'] # legacy 32-bit Android libcurl uses OpenSSL
 	elif bld.env.DEST_OS == 'win32':
 		libs += ['USER32', 'WINMM', 'WININET', 'DSOUND', 'DXGUID', 'GDI32', 'bzip2']
 	elif bld.env.DEST_OS == 'darwin' and not bld.env.DEDICATED:

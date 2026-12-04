@@ -1995,16 +1995,18 @@ void HL2SB_LuaCalcView( CBasePlayer *pPlayer, Vector &eyeOrigin, QAngle &eyeAngl
 
 	int iBase = lua_gettop( L );
 
-	BEGIN_LUA_CALL_HOOK( "CalcView" );
-		lua_pushplayer( L, pPlayer );
-		lua_pushvector( L, eyeOrigin );
-		lua_pushangle( L, eyeAngles );
-		lua_pushnumber( L, fov );
-		lua_pushnumber( L, flZNear );
-		lua_pushnumber( L, flZFar );
-	END_LUA_CALL_HOOK( 6, 1 );
+	extern bool HL2SB_PushNativeGamemodeHook( lua_State *, const char * );
+	if ( !HL2SB_PushNativeGamemodeHook( L, "CalcView" ) )
+		return;
+	lua_pushplayer( L, pPlayer );
+	lua_pushvector( L, eyeOrigin );
+	lua_pushangle( L, eyeAngles );
+	lua_pushnumber( L, fov );
+	lua_pushnumber( L, flZNear );
+	lua_pushnumber( L, flZFar );
+	luasrc_pcall_named( L, 8, 1, 0, "GM", "CalcView" );
 
-	// END's pcall consumed the function and all eight arguments (hook.call
+	// The protected call consumed the function and all eight arguments (hook.Call
 	// name/gamemode + the six view values), so exactly ONE value sits above
 	// iBase now: the hook's return -- nil when nothing was returned or the
 	// call raised (the 0080ddd6 pcall convention keeps the result shape as a

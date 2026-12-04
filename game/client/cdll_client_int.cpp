@@ -171,6 +171,7 @@ extern vgui::IInputInternal *g_InputInternal;
 
 
 #ifdef LUA_SDK
+#include "basescripted.h"
 #include "luamanager.h"
 #include "luacachefile.h"
 #include "mountaddons.h"
@@ -2554,6 +2555,50 @@ void ProcessOnDataChangedEvents()
 	g_DataChangedEvents.Purge();
 }
 
+#ifdef LUA_SDK
+static void ProcessScriptedEntityCreationEvents()
+{
+	if ( !L || !g_bLuaInitialized )
+		return;
+
+	// Lua net messages can arrive before the render frame drains this list.
+	// Finish creation of networked scripted entities once their snapshot is
+	// complete so a valid entity from net.ReadEntity already has its accessors.
+	struct PendingCreation
+	{
+		unsigned short index;
+		EHANDLE entity;
+	};
+	CUtlVector<PendingCreation> pending;
+	FOR_EACH_LL( g_DataChangedEvents, index )
+	{
+		const CDataChangedEvent &event = g_DataChangedEvents[index];
+		if ( event.m_UpdateType != DATA_UPDATE_CREATED )
+			continue;
+
+		CBaseScripted *scripted = dynamic_cast<CBaseScripted *>( event.m_pEntity );
+		if ( scripted && !scripted->IsClientCreated() && scripted->GetScriptedClassname()[0] )
+			pending.AddToTail( { index, EHANDLE( scripted ) } );
+	}
+
+	for ( const PendingCreation &creation : pending )
+	{
+		C_BaseEntity *entity = creation.entity.Get();
+		if ( !entity || !g_DataChangedEvents.IsValidIndex( creation.index ) )
+			continue;
+
+		const CDataChangedEvent event = g_DataChangedEvents[creation.index];
+		if ( event.m_pEntity != entity->GetClientNetworkable() || event.m_UpdateType != DATA_UPDATE_CREATED )
+			continue;
+
+		// Consume the queued event before Lua can remove this or another entity.
+		*event.m_pStoredEvent = -1;
+		g_DataChangedEvents.Remove( creation.index );
+		event.m_pEntity->OnDataChanged( event.m_UpdateType );
+	}
+}
+#endif
+
 
 void UpdateClientRenderableInPVSStatus()
 {
@@ -2815,6 +2860,9 @@ void CHLClient::FrameStageNotify( ClientFrameStage_t curStage )
 			partition->SuppressLists( PARTITION_ALL_CLIENT_EDICTS, false );
 
 			PREDICTION_ENDTRACKVALUE();
+#ifdef LUA_SDK
+			ProcessScriptedEntityCreationEvents();
+#endif
 		}
 		break;
 	case FRAME_NET_UPDATE_POSTDATAUPDATE_START:

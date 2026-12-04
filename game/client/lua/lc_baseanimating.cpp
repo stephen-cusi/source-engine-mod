@@ -987,13 +987,26 @@ static int CBaseAnimating_GetCycle (lua_State *L) {
   return 1;
 }
 
+static const mstudioflexcontroller_t *GetLuaFlexController(lua_State *L) {
+  C_BaseAnimating *entity = luaL_checkanimating(L, 1);
+  const double index = luaL_checknumber(L, 2);
+  CStudioHdr *header = entity->GetModelPtr();
+  if (!header || !(index >= 0 && index < header->numflexcontrollers()))
+    return NULL;
+  return header->pFlexcontroller((LocalFlexController_t)(int)index);
+}
+
 static int CBaseAnimating_GetFlexControllerName (lua_State *L) {
-  lua_pushstring(L, luaL_checkanimating(L, 1)->GetFlexControllerName((LocalFlexController_t)luaL_checkint(L, 2)));
+  const mstudioflexcontroller_t *controller = GetLuaFlexController(L);
+  if (!controller) return 0;
+  lua_pushstring(L, controller->pszName());
   return 1;
 }
 
 static int CBaseAnimating_GetFlexControllerType (lua_State *L) {
-  lua_pushstring(L, luaL_checkanimating(L, 1)->GetFlexControllerType((LocalFlexController_t)luaL_checkint(L, 2)));
+  const mstudioflexcontroller_t *controller = GetLuaFlexController(L);
+  if (!controller) return 0;
+  lua_pushstring(L, controller->pszType());
   return 1;
 }
 

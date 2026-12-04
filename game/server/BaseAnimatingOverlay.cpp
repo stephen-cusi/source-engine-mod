@@ -12,6 +12,9 @@
 #include "bone_setup.h"
 #include "ai_basenpc.h"
 #include "npcevent.h"
+#ifdef HL2SB
+#include "Multiplayer/multiplayer_animstate.h"
+#endif
 
 #include "saverestore_utlvector.h"
 #include "dt_utlvector_send.h"
@@ -532,7 +535,12 @@ void CBaseAnimatingOverlay::OnRestore( )
 //-----------------------------------------------------------------------------
 int CBaseAnimatingOverlay::AddGestureSequence( int sequence, bool autokill /*= true*/ )
 {
-	int i = AddLayeredSequence( sequence, 0 );
+	return AddGestureSequenceAtLayer( sequence, autokill, -1 );
+}
+
+int CBaseAnimatingOverlay::AddGestureSequenceAtLayer( int sequence, bool autokill, int iLayer )
+{
+	int i = AddLayeredSequence( sequence, 0, iLayer );
 	// No room?
 	if ( IsValidLayer( i ) )
 	{
@@ -638,7 +646,12 @@ float CBaseAnimatingOverlay::GetLayerDuration( int iLayer )
 //-----------------------------------------------------------------------------
 int	CBaseAnimatingOverlay::AddLayeredSequence( int sequence, int iPriority )
 {
-	int i = AllocateLayer( iPriority );
+	return AddLayeredSequence( sequence, iPriority, -1 );
+}
+
+int CBaseAnimatingOverlay::AddLayeredSequence( int sequence, int iPriority, int iRequestedLayer )
+{
+	int i = AllocateLayer( iPriority, iRequestedLayer );
 	// No room?
 	if ( IsValidLayer( i ) )
 	{
@@ -677,13 +690,29 @@ bool CBaseAnimatingOverlay::IsValidLayer( int iLayer )
 // Purpose: 
 // Output : int
 //-----------------------------------------------------------------------------
-int CBaseAnimatingOverlay::AllocateLayer( int iPriority )
+int CBaseAnimatingOverlay::AllocateLayer( int iPriority, int iRequestedLayer )
 {
+	int reserved = 0;
+#ifdef HL2SB
+	// Players expose GESTURE_SLOT_* as physical slots. NPCs and other
+	// overlay entities keep the original dynamic allocator.
+	reserved = IsPlayer() ? GESTURE_SLOT_COUNT : 0;
+#endif
+	if ( iRequestedLayer >= reserved )
+		return -1;
+	while ( m_AnimOverlay.Count() < reserved )
+		m_AnimOverlay[m_AnimOverlay.AddToTail()].Init( this );
+	if ( iRequestedLayer >= 0 )
+	{
+		FastRemoveLayer( iRequestedLayer );
+		m_AnimOverlay[iRequestedLayer].Init( this );
+	}
+
 	int i;
 
 	// look for an open slot and for existing layers that are lower priority
 	int iNewOrder = 0;
-	int iOpenLayer = -1;
+	int iOpenLayer = iRequestedLayer;
 	int iNumOpen = 0;
 	for (i = 0; i < m_AnimOverlay.Count(); i++)
 	{
@@ -694,7 +723,7 @@ int CBaseAnimatingOverlay::AllocateLayer( int iPriority )
 				iNewOrder = MAX( iNewOrder, m_AnimOverlay[i].m_nOrder + 1 );
 			}
 		}
-		else if (m_AnimOverlay[ i ].IsDying())
+		else if ( i < reserved || m_AnimOverlay[ i ].IsDying() )
 		{
 			// skip
 		}
@@ -720,7 +749,7 @@ int CBaseAnimatingOverlay::AllocateLayer( int iPriority )
 	}
 
 	// make sure there's always an empty unused layer so that history slots will be available on the client when it is used
-	if (iNumOpen == 0)
+	if (iRequestedLayer < 0 && iNumOpen == 0)
 	{
 		if (m_AnimOverlay.Count() < MAX_OVERLAYS)
 		{

@@ -15,6 +15,7 @@
 #include "vgui/IPanel.h"
 #include "vgui/ISurface.h"
 #include "vgui_controls/Panel.h"
+#include "vgui_controls/RichText.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -204,8 +205,17 @@ static int lua_vgui_GetHoveredPanel (lua_State *L) {
   return 1;
 }
 
+static int lua_vgui_CreateRichText (lua_State *L) {
+  Panel *root = L == LGameUI ? VGui_GetGameUIPanel() : VGui_GetClientLuaRootPanel();
+  Panel *parent = luaL_optpanel(L, 1, root);
+  const char *name = luaL_optstring(L, 2, "RichText");
+  lua_pushpanel(L, new vgui::RichText(parent, name));
+  return 1;
+}
+
 static const luaL_Reg vgui_funcs[] = {
   {"Create", lua_vgui_Create},
+  {"RichText", lua_vgui_CreateRichText},
   {"GetAll", lua_vgui_GetAll},
   {"FocusedHasParent", lua_vgui_FocusedHasParent},
   {"GetKeyboardFocus", lua_vgui_GetKeyboardFocus},

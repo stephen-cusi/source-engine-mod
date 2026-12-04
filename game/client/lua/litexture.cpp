@@ -846,6 +846,24 @@ IMaterial *HL2SB_FindImageMaterial( const char *pMaterialName, const char *pDigi
     return pMaterial;
 }
 
+static int HL2SB_AddonMaterial( lua_State *L )
+{
+    size_t length;
+    const char *name = luaL_checklstring( L, 1, &length );
+    char path[MAX_PATH];
+    if ( length != strlen( name ) || !HL2SB_NameEndsWith( name, ".cache" ) ||
+         !HL2SB_ImagePathValid( name ) || !HL2SB_DynamicImagePath( name, path, sizeof( path ) ) )
+        return 0;
+
+    IMaterial *material = HL2SB_FindImageMaterial( path, "0101010" );
+    ITexture *texture = material ? HL2SB_MaterialBaseTexture( material ) : NULL;
+    if ( !texture || IsErrorTexture( texture ) )
+        return 0;
+
+    lua_pushmaterial( L, material );
+    return 1;
+}
+
 // Material variables are looked up without creating missing parameters.
 static int HL2SB_IMaterial_SetInt( lua_State *L )
 {
@@ -1288,6 +1306,8 @@ LUALIB_API int luaopen_ITexture( lua_State *L )
     lua_setglobal( L, "C_Material" );
     lua_pushcfunction( L, HL2SB_Material );
     lua_setglobal( L, "Material" );
+    lua_pushcfunction( L, HL2SB_AddonMaterial );
+    lua_setglobal( L, "AddonMaterial" );
 
     if ( L == LGameUI ) {
         lua_pushcfunction( L, HL2SB_DynamicMaterial );
