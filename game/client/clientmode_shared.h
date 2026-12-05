@@ -109,6 +109,9 @@ public:
 	
 	virtual float	GetViewModelFOV( void );
 	virtual vgui::Panel* GetViewport() { return m_pViewport; }
+#ifdef LUA_SDK
+	vgui::Panel *GetScriptedHudViewport() const { return m_pScriptedViewport; }
+#endif
 	// Gets at the viewports vgui panel animation controller, if there is one...
 	virtual vgui::AnimationController *GetViewportAnimationController()
 		{ return m_pViewport->GetAnimationController(); }

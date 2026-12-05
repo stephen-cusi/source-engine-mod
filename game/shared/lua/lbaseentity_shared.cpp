@@ -800,9 +800,10 @@ static int CBaseEntity_EmitAmbientSound (lua_State *L) {
 
 static int CBaseEntity_EmitSound (lua_State *L) {
   if (lua_isuserdata(L, 1) && lua_toentity(L, 1)) {
-    float duration = 0;
 	CBaseEntity *pSoundEnt = luaL_checkentity(L, 1);
 	const char *pszSoundName = luaL_checkstring(L, 2);
+	if ( !pszSoundName[0] )
+		return 0;
 
 	// HL2SB GMod compat #0: Entity:EmitSound( name, soundLevel, pitch, volume, channel ).
 	//
@@ -890,7 +891,6 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		emit.m_nPitch          = params.pitch;
 		emit.m_nChannel        = ( params.channel != CHAN_AUTO ) ? params.channel : CHAN_WEAPON;
 		emit.m_flSoundTime     = flSoundTime;
-		emit.m_pflSoundDuration = &duration;
 
 		// HL2SB: GMod's explicit arguments win over the sound script's.
 		// HL2SB GMod parity (2026-09-29): levels 256-511 are GMod's
@@ -955,7 +955,6 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		EmitSound_t emit;
 		emit.m_pSoundName      = pszSoundName;
 		emit.m_flSoundTime     = flSoundTime;
-		emit.m_pflSoundDuration = &duration;
 		emit.m_bWarnOnDirectWaveReference = true;
 		emit.m_nChannel        = CHAN_WEAPON;
 
@@ -972,8 +971,8 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 #endif
 		pSoundEnt->EmitSound( soundFilter, pSoundEnt->entindex(), emit );
 	}
-	lua_pushnumber(L, duration);
-	return 1;
+	// GMod Entity:EmitSound does not return the duration. Avoid a redundant sound query.
+	return 0;
   } else if (lua_isuserdata(L, 1) && dynamic_cast<CRecipientFilter *>((CRecipientFilter *)lua_touserdata(L, 1))) {
     switch(lua_type(L, 3)) {
       case LUA_TSTRING:

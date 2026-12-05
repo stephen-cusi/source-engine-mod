@@ -11,7 +11,7 @@
 #include "icvar.h"
 #include <vgui_controls/Panel.h>
 #include "c_vguiscreen.h"
-#include "iclientmode.h"
+#include "clientmode_shared.h"
 #include "ienginevgui.h"
 #include <vgui/IVGui.h>
 #include <vgui/IInput.h>
@@ -1635,15 +1635,19 @@ static int Panel_MouseCapture (lua_State *L) {
   return 0;
 }
 
-// GMod's Panel:Remove().  Panel::DeletePanel() is an immediate "delete this",
-// which is not safe to run from a Lua callback, so defer it like the engine's
-// own panels do.
+static Panel *GetClientHudPanel() {
+  ClientModeShared *mode = dynamic_cast<ClientModeShared *>(g_pClientMode);
+  return mode ? mode->GetScriptedHudViewport() : NULL;
+}
+
+// Panel::DeletePanel() deletes immediately. Defer deletion from Lua callbacks.
 static int Panel_Remove (lua_State *L) {
   // Removing a handle whose panel has already been destroyed is harmless.
   // The handle remains a Lua userdata even after its native panel has gone.
   luaL_checktype(L, 1, LUA_TUSERDATA);
   Panel *pPanel = lua_topanel(L, 1);
-  if (!pPanel) return 0;
+  // The client mode owns the HUD root returned by GetHUDPanel().
+  if (!pPanel || pPanel == GetClientHudPanel()) return 0;
 
   if ( pPanel && vgui::ivgui() ) {
     vgui::ivgui()->MarkPanelForDeletion(pPanel->GetVPanel());
@@ -4356,6 +4360,14 @@ static const luaL_Reg Panelmeta[] = {
 };
 
 
+static int luasrc_GetHUDPanel (lua_State *L) {
+  if (Panel *pPanel = GetClientHudPanel())
+    lua_pushpanel(L, pPanel);
+  else
+    lua_pushnil(L);
+  return 1;
+}
+
 static int luasrc_VGui_GetGameUIPanel (lua_State *L) {
   lua_pushpanel(L, VGui_GetGameUIPanel());
   return 1;
@@ -4385,6 +4397,10 @@ LUALIB_API int luaopen_Panel (lua_State *L) {
   lua_setfield(L, -2, "__type");  /* metatable.__type = "panel" */
   luaL_register(L, "_G", Panel_funcs);
   lua_pop(L, 1);
+  if (L != LGameUI) {
+    lua_pushcfunction(L, luasrc_GetHUDPanel);
+    lua_setglobal(L, "GetHUDPanel");
+  }
   // Andrew; Don't be mislead, INVALID_PANEL is not NULL internally, but we
   // need a name other than NULL, because NULL has already been assigned as an
   // entity.

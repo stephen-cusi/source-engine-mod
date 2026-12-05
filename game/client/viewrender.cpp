@@ -2018,6 +2018,7 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 	else
 	{
 		g_flFreezeFlash = 0.0f;
+		const bool bDoPostProcess = ( whatToDraw & RENDERVIEW_SUPPRESSPOSTPROCESSING ) == 0;
 
 		g_pClientShadowMgr->AdvanceFrame();
 
@@ -2119,7 +2120,7 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 		RenderPlayerSprites();
 
 		// Image-space motion blur
-		if ( !building_cubemaps.GetBool() && view.m_bDoBloomAndToneMapping ) // We probably should use a different view. variable here
+		if ( bDoPostProcess && !building_cubemaps.GetBool() && view.m_bDoBloomAndToneMapping )
 		{
 			if ( ( mat_motion_blur_enabled.GetInt() ) && ( g_pMaterialSystemHardwareConfig->GetDXSupportLevel() >= 90 ) )
 			{
@@ -2132,7 +2133,8 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 			}
 		}
 
-		GetClientModeNormal()->DoPostScreenSpaceEffects( &view );
+		if ( bDoPostProcess )
+			GetClientModeNormal()->DoPostScreenSpaceEffects( &view );
 
 		// Now actually draw the viewmodel
 		DrawViewModels( view, whatToDraw & RENDERVIEW_DRAWVIEWMODEL );
@@ -2167,7 +2169,7 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 		// Prevent sound stutter if going slow
 		engine->Sound_ExtraUpdate();	
 	
-		if ( !building_cubemaps.GetBool() && view.m_bDoBloomAndToneMapping )
+		if ( bDoPostProcess && !building_cubemaps.GetBool() && view.m_bDoBloomAndToneMapping )
 		{
 			pRenderContext.GetFrom( materials );
 			{
@@ -2194,7 +2196,8 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 			engine->GrabPreColorCorrectedFrame( view.x, view.y, view.width, view.height );
 		}
 
-		PerformScreenSpaceEffects( 0, 0, view.width, view.height );
+		if ( bDoPostProcess )
+			PerformScreenSpaceEffects( 0, 0, view.width, view.height );
 
 		if ( g_pMaterialSystemHardwareConfig->GetHDRType() == HDR_TYPE_INTEGER )
 		{
@@ -2215,7 +2218,7 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 		// PostDrawEffects).  Same in-game guard as PostDrawEffects.
 		{
 			extern bool g_bRenderingReflection;
-			if ( L != NULL && !g_bRenderingReflection && engine->IsInGame() )
+			if ( bDoPostProcess && L != NULL && !g_bRenderingReflection && engine->IsInGame() )
 			{
 				// HL2SB: measured only while hl2sb_framestats is on - the off
 				// path pays nothing beyond the existing dispatch.
