@@ -216,11 +216,7 @@ def build(bld):
 	else:
 		# arm64: the same flag set the stock Makefile derives for LJARCH=arm64.
 		dasc = src_dir.make_node('vm_arm64.dasc')
-		dasm_flags = ['-LN', '-D', 'ENDIAN_LE', '-D', 'P64', '-D', 'FFI', '-D', 'FPU', '-D', 'DUALNUM', '-D', 'VER=80']
-		# This LuaJIT version disables its trace compiler on Apple ARM64.
-		# Match LJ_HASJIT when generating the assembly interpreter.
-		if not is_mac:
-			dasm_flags += ['-D', 'JIT']
+		dasm_flags = ['-LN', '-D', 'ENDIAN_LE', '-D', 'P64', '-D', 'JIT', '-D', 'FFI', '-D', 'FPU', '-D', 'DUALNUM', '-D', 'VER=80']
 		if is_win:
 			dasm_flags += ['-D', 'WIN']
 
