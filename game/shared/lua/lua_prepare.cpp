@@ -90,12 +90,22 @@ std::set<std::string> s_QueuedPaths;
 std::vector<CThread *> s_Workers;
 
 CThreadEvent s_WorkEvent( false );
-CThreadEvent s_ExitEvent( false );
+// Manual-reset on purpose: CThreadEvent::Check() is Wait( 0 ), and a successful
+// wait CONSUMES an auto-reset event.  With the default (auto-reset) event only
+// ONE worker ever observed the exit signal, the other seven kept looping forever
+// and LuaPrepare_Shutdown() blocked in Join() -- the hard freeze on map change
+// and on quit (luasrc_shutdown -> LuaPrepare_Shutdown).
+CThreadEvent s_ExitEvent( true );
 CThreadEvent s_IdleEvent( false );
 
 int s_nActiveWorkers = 0;
 int s_nThreads = 0;
 bool s_bInitialized = false;
+// Set while LuaPrepare_Shutdown() runs.  Loaders still execute during shutdown
+// (the GM:ShutDown hook, the tail of a directory walk), and spinning the pool
+// back up there would leave workers running while the search paths are torn
+// down.  Take()/Prefetch() fall back to the synchronous path instead.
+bool s_bShuttingDown = false;
 
 uint64 s_nQueued = 0, s_nDone = 0, s_nHits = 0, s_nMisses = 0, s_nBytes = 0;
 double s_flWorkerSeconds = 0;
@@ -229,9 +239,14 @@ static void CollectLuaFiles( const std::string &dir, std::vector<std::string> &f
 
 void LuaPrepare_Init()
 {
-	if ( s_bInitialized )
+	if ( s_bInitialized || s_bShuttingDown )
 		return;
 	s_bInitialized = true;
+
+	// A previous shutdown left the exit event signalled; clear it, or every new
+	// worker returns from Run() immediately and the pool silently does nothing
+	// for the rest of the process (all loads fall back to the synchronous path).
+	s_ExitEvent.Reset();
 
 	int nThreads = 4;
 	if ( CommandLine() && CommandLine()->FindParm( "-lua_prepare_threads" ) )
@@ -260,25 +275,57 @@ void LuaPrepare_Init()
 
 void LuaPrepare_Shutdown()
 {
-	if ( !s_bInitialized )
+	if ( s_bShuttingDown )
 		return;
+	s_bShuttingDown = true;
+
+	if ( !s_bInitialized )
+	{
+		s_bShuttingDown = false;
+		return;
+	}
 	s_bInitialized = false;
 
 	s_ExitEvent.Set();
+	// A worker only ever sits in a filesystem read, so this join is normally a
+	// few milliseconds.  If one ever does take longer, leaking it and logging is
+	// strictly better than freezing the game inside Host_Shutdown / a map
+	// change: the caller (luasrc_shutdown) runs on the main thread.
+	const unsigned nJoinTimeoutMs = 5000;
 	for ( size_t i = 0; i < s_Workers.size(); ++i )
 	{
 		s_WorkEvent.Set();
-		s_Workers[i]->Join();
+		if ( !s_Workers[i]->Join( nJoinTimeoutMs ) )
+		{
+			Warning( "[Lua] prepare: worker %d did not stop within %u ms; leaking it\n",
+				(int)i, nJoinTimeoutMs );
+			continue;	// deleting a still-running CThread would fault
+		}
 		delete s_Workers[i];
 	}
 	s_Workers.clear();
 	s_nThreads = 0;
+
+	// The queued work and the directory cache belong to the level that asked for
+	// them.  Keeping them across a map change would also suppress every future
+	// prefetch (PrefetchDirectory returns early for a directory it has seen).
+	{
+		AUTO_LOCK( s_JobMutex );
+		s_Jobs.clear();
+		s_QueuedPaths.clear();
+	}
+	{
+		AUTO_LOCK( s_ScannedMutex );
+		s_ScannedDirs.clear();
+	}
 
 	AUTO_LOCK( s_ResultMutex );
 	for ( std::map<std::string, LuaPrepareResult_t>::iterator it = s_Results.begin(); it != s_Results.end(); ++it )
 		free( it->second.m_pText );
 	s_Results.clear();
 	s_nStoredBytes = 0;
+
+	s_bShuttingDown = false;
 }
 
 void LuaPrepare_PrefetchDirectory( const char *path )
