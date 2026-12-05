@@ -2136,6 +2136,10 @@ void CBasePlayer::CalcPlayerView( Vector& eyeOrigin, QAngle& eyeAngles, float& f
 	// calc current FOV
 	fov = GetFOV();
 #if defined( LUA_SDK )
+	if ( !L )
+		return;
+
+	const int top = lua_gettop( L );
 	BEGIN_LUA_CALL_HOOK( "CalcPlayerView" );
 		lua_pushplayer( L, this );
 		lua_pushvector( L, eyeOrigin );
@@ -2143,14 +2147,19 @@ void CBasePlayer::CalcPlayerView( Vector& eyeOrigin, QAngle& eyeAngles, float& f
 		lua_pushnumber( L, fov );
 	END_LUA_CALL_HOOK( 4, 3 );
 
-	if ( lua_isuserdata( L, -3 ) && luaL_checkudata( L, -3, "Vector" ) )
-		VectorCopy( luaL_checkvector( L, -3 ), eyeOrigin );
-	if ( lua_isuserdata( L, -2 ) && luaL_checkudata( L, -2, "Angle" ) )
-		VectorCopy( luaL_checkangle( L, -2 ), eyeAngles );
-	if ( lua_isnumber( L, -1 ) )
-		fov = luaL_checknumber( L, -1 );
-
-	lua_pop( L, 3 );
+	// A failed hook leaves one nil, so read only a complete result set.
+	if ( lua_gettop( L ) == top + 3 )
+	{
+		const Vector *origin = static_cast<const Vector *>( luaL_testudata( L, top + 1, "Vector" ) );
+		const QAngle *angles = static_cast<const QAngle *>( luaL_testudata( L, top + 2, "Angle" ) );
+		if ( origin )
+			eyeOrigin = *origin;
+		if ( angles )
+			eyeAngles = *angles;
+		if ( lua_isnumber( L, top + 3 ) )
+			fov = static_cast<float>( lua_tonumber( L, top + 3 ) );
+	}
+	lua_settop( L, top );
 
 // HL2SB (2026-10-04): the GM:CalcView hook no longer fires from inside the
 // player's Calc functions -- GMod dispatches it from ClientMode::OverrideView

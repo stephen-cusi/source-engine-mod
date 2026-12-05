@@ -191,7 +191,7 @@ public:
 	// ILagCompensationManager stuff
 
 	// Called during player movement to set up/restore after lag compensation
-	void			StartLagCompensation( CBasePlayer *player, CUserCmd *cmd );
+	bool			StartLagCompensation( CBasePlayer *player, CUserCmd *cmd );
 	void			FinishLagCompensation( CBasePlayer *player );
 
 private:
@@ -320,18 +320,12 @@ void CLagCompensationManager::FrameUpdatePostEntityThink()
 }
 
 // Called during player movement to set up/restore after lag compensation
-void CLagCompensationManager::StartLagCompensation( CBasePlayer *player, CUserCmd *cmd )
+bool CLagCompensationManager::StartLagCompensation( CBasePlayer *player, CUserCmd *cmd )
 {
-	//DONT LAG COMP AGAIN THIS FRAME IF THERES ALREADY ONE IN PROGRESS
-	//IF YOU'RE HITTING THIS THEN IT MEANS THERES A CODE BUG
-	if ( m_pCurrentPlayer )
-	{
-		// A scripted weapon may request lag compensation around a FireBullets
-		// call, while the player weapon path already owns the active session.
-		// Keep the outer session intact; restarting it would discard its restore
-		// state and a matching Finish call could restore the wrong frame.
-		return;
-	}
+	// Scripted shots can run outside a user command or inside another shot's
+	// Lua callback. Only the outer shot may own and finish the rewind.
+	if ( !player || !cmd || m_pCurrentPlayer )
+		return false;
 
 	// Assume no players need to be restored
 	m_RestorePlayer.ClearAll();
@@ -345,7 +339,7 @@ void CLagCompensationManager::StartLagCompensation( CBasePlayer *player, CUserCm
 		 || player->IsBot() 				// not for bots
 		 || player->IsObserver()			// not for spectators
 		)
-		return;
+		return true;
 
 	// NOTE: Put this here so that it won't show up in single player mode.
 	VPROF_BUDGET( "StartLagCompensation", VPROF_BUDGETGROUP_OTHER_NETWORKING );
@@ -416,6 +410,7 @@ void CLagCompensationManager::StartLagCompensation( CBasePlayer *player, CUserCm
 		// Move other player back in time
 		BacktrackPlayer( pPlayer, TICKS_TO_TIME( targettick ) );
 	}
+	return true;
 }
 
 void CLagCompensationManager::BacktrackPlayer( CBasePlayer *pPlayer, float flTargetTime )
@@ -737,6 +732,9 @@ void CLagCompensationManager::BacktrackPlayer( CBasePlayer *pPlayer, float flTar
 void CLagCompensationManager::FinishLagCompensation( CBasePlayer *player )
 {
 	VPROF_BUDGET_FLAGS( "FinishLagCompensation", VPROF_BUDGETGROUP_OTHER_NETWORKING, BUDGETFLAG_CLIENT|BUDGETFLAG_SERVER );
+
+	if ( !player || m_pCurrentPlayer != player )
+		return;
 
 	m_pCurrentPlayer = NULL;
 

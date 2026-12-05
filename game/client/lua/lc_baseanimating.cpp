@@ -928,37 +928,21 @@ static int CBaseAnimating_GetBoneControllers (lua_State *L) {
 }
 
 static int CBaseAnimating_GetBonePosition (lua_State *L) {
-  // HL2SB GMod contract (2026-09-29): Entity:GetBonePosition( boneIndex )
-  // RETURNS position, angle (cod_c4's DrawWorldModel:
-  // `local pos, ang = owner:GetBonePosition( bone )` every frame - the old
-  // out-arguments-only binding raised "bad argument #3 to 'GetBonePosition'
-  // (QAngle expected, got no value)" hundreds of times per session).  The
-  // legacy (bone, vecOut, angOut) form is kept working: when the out args
-  // are present they are written as before.  An index outside the model's
-  // bones answers the entity's abs transform, GMod's documented fallback
-  // for a missing bone - and the only way to keep C_BaseAnimating::
-  // GetBonePosition (unchecked array math) from reading past the bone array.
-  // HL2SB (2026-10-16) GMod compat: a non-animating self (worldspawn reaching
-  // this through the Entity metatable chain) answers no values, the reference
-  // client.dll 0x180113AB0 tail - it used to raise "CBaseAnimating expected".
-  C_BaseAnimating *pAnimating = lua_toanimating(L, 1);
-  if (pAnimating == NULL)
+  C_BaseAnimating *pAnimating = lua_toanimating( L, 1 );
+  if ( !pAnimating || pAnimating->IsMarkedForDeletion() )
     return 0;
-  const int iBone = luaL_checkint(L, 2);
 
+  const double flBone = luaL_checknumber( L, 2 );
+  const CStudioHdr *pHdr = pAnimating->GetModelPtr();
+  // An unavailable model or invalid index returns no values. A valid bone
+  // still uses the native transform fallback when its matrix is uncached.
+  if ( !pHdr || !( flBone > -1.0 && flBone < pHdr->numbones() ) )
+    return 0;
+
+  const int iBone = static_cast<int>( flBone );
   Vector origin;
   QAngle angles;
-  studiohdr_t *pHdr = HL2SB_GetStudioHdrSafe( pAnimating );
-  const int nBones = pHdr ? pHdr->numbones : 0;
-  if ( iBone >= 0 && iBone < nBones )
-  {
-    pAnimating->GetBonePosition( iBone, origin, angles );
-  }
-  else
-  {
-    origin = pAnimating->GetAbsOrigin();
-    angles = pAnimating->GetAbsAngles();
-  }
+  pAnimating->GetBonePosition( iBone, origin, angles );
 
   const int nArgs = lua_gettop(L);
   if ( nArgs >= 3 && lua_isuserdata(L, 3) )

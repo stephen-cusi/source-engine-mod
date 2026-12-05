@@ -3443,14 +3443,13 @@ LUA_BINDING_END()
 // spot is allowed to exceed 1 instead of being capped.  Consumers that need a
 // bounded value clamp themselves (the NVG addon clamps its bloom input to
 // 0.45).
+// For lighting along a surface normal, use render.ComputeLighting.
 LUA_BINDING_BEGIN( Renders, GetLightColor, "library", "Returns the world lighting at the position as a color vector.", "client" )
 {
-    Vector position = LUA_BINDING_ARGUMENT( luaL_checkvector, 1, "position" );
-    Vector defaultNormal = vec3_origin;
-    Vector normal = LUA_BINDING_ARGUMENT_WITH_DEFAULT( luaL_optvector, 2, &defaultNormal, "normal" );
+    const Vector position = LUA_BINDING_ARGUMENT( luaL_checkvector, 1, "position" );
 
     Vector color( 1, 1, 1 );
-    engine->ComputeLighting( position, ( normal == vec3_origin ) ? NULL : &normal, false, color, NULL );
+    engine->ComputeLighting( position, NULL, false, color, NULL );
 
     lua_pushvector( L, color );
     return 1;

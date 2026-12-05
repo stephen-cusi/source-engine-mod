@@ -782,6 +782,10 @@ bool ClientModeShared::ShouldDrawFog( void )
 void ClientModeShared::AdjustEngineViewport( int& x, int& y, int& width, int& height )
 {
 #ifdef LUA_SDK
+	if ( !L )
+		return;
+
+	const int top = lua_gettop( L );
 	BEGIN_LUA_CALL_HOOK( "AdjustEngineViewport" );
 		lua_pushinteger( L, x );
 		lua_pushinteger( L, y );
@@ -789,16 +793,18 @@ void ClientModeShared::AdjustEngineViewport( int& x, int& y, int& width, int& he
 		lua_pushinteger( L, height );
 	END_LUA_CALL_HOOK( 4, 4 );
 
-	if ( lua_isnumber( L, -4 ) )
-		x = luaL_checkint( L, -4 );
-	if ( lua_isnumber( L, -3 ) )
-		y = luaL_checkint( L, -3 );
-	if ( lua_isnumber( L, -2 ) )
-		width = luaL_checkint( L, -2 );
-	if ( lua_isnumber( L, -1 ) )
-		height = luaL_checkint( L, -1 );
-
-	lua_pop( L, 4 );
+	if ( lua_gettop( L ) == top + 4 )
+	{
+		if ( lua_isnumber( L, top + 1 ) )
+			x = static_cast<int>( lua_tointeger( L, top + 1 ) );
+		if ( lua_isnumber( L, top + 2 ) )
+			y = static_cast<int>( lua_tointeger( L, top + 2 ) );
+		if ( lua_isnumber( L, top + 3 ) )
+			width = static_cast<int>( lua_tointeger( L, top + 3 ) );
+		if ( lua_isnumber( L, top + 4 ) )
+			height = static_cast<int>( lua_tointeger( L, top + 4 ) );
+	}
+	lua_settop( L, top );
 #endif
 }
 

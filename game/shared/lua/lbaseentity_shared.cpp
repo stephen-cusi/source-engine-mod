@@ -9,6 +9,7 @@
 #include "cbase.h"
 #ifdef CLIENT_DLL
 #include "c_recipientfilter.h"
+#include "prediction.h"
 #include "client_factorylist.h"
 #define CRecipientFilter C_RecipientFilter
 #else
@@ -798,12 +799,25 @@ static int CBaseEntity_EmitAmbientSound (lua_State *L) {
   return 0;
 }
 
+static CBaseEntity *GetLuaEntitySoundSource( CBaseEntity *pEntity, CBaseCombatWeapon *pWeapon )
+{
+    CBaseEntity *pOwner = pWeapon ? pWeapon->GetOwner() : NULL;
+    return pOwner ? pOwner : pEntity;
+}
+
 static int CBaseEntity_EmitSound (lua_State *L) {
   if (lua_isuserdata(L, 1) && lua_toentity(L, 1)) {
 	CBaseEntity *pSoundEnt = luaL_checkentity(L, 1);
 	const char *pszSoundName = luaL_checkstring(L, 2);
 	if ( !pszSoundName[0] )
 		return 0;
+
+	CBaseCombatWeapon *pWeapon = pSoundEnt->MyCombatWeaponPointer();
+	CBaseEntity *pSoundSource = GetLuaEntitySoundSource( pSoundEnt, pWeapon );
+	bool bUsePredictionRules = pWeapon && pWeapon->IsPredicted();
+#ifdef CLIENT_DLL
+	bUsePredictionRules = bUsePredictionRules && prediction->InPrediction();
+#endif
 
 	// HL2SB GMod compat #0: Entity:EmitSound( name, soundLevel, pitch, volume, channel ).
 	//
@@ -907,15 +921,9 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		if ( flVolumeArg >= 0.0f ) emit.m_flVolume = flVolumeArg;
 		if ( nChannelArg >= 0 )    emit.m_nChannel = nChannelArg;
 
-		CPASAttenuationFilter soundFilter( pSoundEnt, emit.m_SoundLevel );
-#ifdef CLIENT_DLL
-		// Predicted Lua weapon sounds: C_RecipientFilter::UsePredictionRules keeps
-		// the sound from being re-issued on every extra prediction pass of the
-		// same command (the copies cut each other off, which sounded like the
-		// weapon losing shots).  This mirrors what Valve's own weapons do in
-		// CBaseCombatWeapon::WeaponSound.
-		soundFilter.UsePredictionRules();
-#endif
+		CPASAttenuationFilter soundFilter( pSoundSource, emit.m_SoundLevel );
+		if ( bUsePredictionRules )
+			soundFilter.UsePredictionRules();
 		if ( hl2sb_dev_msgs.GetBool() && !Q_stricmp( pSoundEnt->GetClassname(), "gmod_tool" ) )
 		{
 			static int soundDiagnostics = 0;
@@ -924,7 +932,7 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 					pszSoundName, params.soundname, pSoundEnt->entindex(), soundFilter.GetRecipientCount(),
 					emit.m_flVolume, (int)emit.m_SoundLevel);
 		}
-		pSoundEnt->EmitSound( soundFilter, pSoundEnt->entindex(), emit );
+		pSoundSource->EmitSound( soundFilter, pSoundSource->entindex(), emit );
 	}
 	else
 	{
@@ -965,11 +973,10 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		if ( flVolumeArg >= 0.0f ) emit.m_flVolume = flVolumeArg;
 		if ( nChannelArg >= 0 )    emit.m_nChannel = nChannelArg;
 
-		CPASAttenuationFilter soundFilter( pSoundEnt, pszSoundName );
-#ifdef CLIENT_DLL
-		soundFilter.UsePredictionRules();
-#endif
-		pSoundEnt->EmitSound( soundFilter, pSoundEnt->entindex(), emit );
+		CPASAttenuationFilter soundFilter( pSoundSource, pszSoundName );
+		if ( bUsePredictionRules )
+			soundFilter.UsePredictionRules();
+		pSoundSource->EmitSound( soundFilter, pSoundSource->entindex(), emit );
 	}
 	// GMod Entity:EmitSound does not return the duration. Avoid a redundant sound query.
 	return 0;
@@ -2349,12 +2356,26 @@ static int CBaseEntity_OnGround (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat (2026-09-24): Entity:SetIK( bool ) - accepted as a safe
-// NO-OP.  GMod can suppress a client model's IK; this fork's C_BaseAnimating
-// has no toggle for it, and First Person Body only calls it defensively on
-// its freshly created body clone.
+// Entity:SetIK( useIK = false ).
 static int CBaseEntity_SetIK (lua_State *L) {
-  luaL_checkentity(L, 1);
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const bool bUseIK = lua_toboolean( L, 2 ) != 0;
+#ifdef CLIENT_DLL
+  // GMod changes the entity flag. Existing IK state is reset by a model change.
+  if ( bUseIK )
+    pEntity->m_EntClientFlags &= ~ENTCLIENTFLAG_DONTUSEIK;
+  else
+    pEntity->m_EntClientFlags |= ENTCLIENTFLAG_DONTUSEIK;
+#else
+  CBaseAnimating *pAnimating = pEntity->GetBaseAnimating();
+  if ( !pAnimating || pEntity->IsMarkedForDeletion() )
+    return 0;
+
+  if ( bUseIK )
+    pAnimating->EnableServerIK();
+  else
+    pAnimating->DisableServerIK();
+#endif
   return 0;
 }
 
@@ -2561,7 +2582,11 @@ static int CBaseEntity_StopSound (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszSound = luaL_checkstring(L, 2);
 
-  pEntity->StopSound(pszSound);
+  CBaseEntity *pSoundSource = GetLuaEntitySoundSource( pEntity, pEntity->MyCombatWeaponPointer() );
+  if ( pSoundSource != pEntity )
+    CBaseEntity::StopSound( pSoundSource->entindex(), CHAN_WEAPON, pszSound );
+  else
+    pEntity->StopSound( pszSound );
 
   return 0;
 }
@@ -2862,6 +2887,10 @@ static int CBaseEntity_IsNPC (lua_State *L) {
 ** belongs to the NextBot family (GMod wiki).  SNPCs are not NextBots and
 ** answer false, same as GMod. */
 static int CBaseEntity_IsNextBot (lua_State *L) {
+  if (CBaseEntity_IsExpiredHandle(L, 1)) {
+    lua_pushboolean(L, false);
+    return 1;
+  }
 #ifdef CLIENT_DLL
   /* Client realm answers through the IsNextBot() virtual: C_BaseEntity
   ** returns false, C_NextBotCombatCharacter overrides true (Lua nextbots

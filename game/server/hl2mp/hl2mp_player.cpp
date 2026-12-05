@@ -1019,7 +1019,7 @@ void CHL2MP_Player::PlayerDeathThink()
 void CHL2MP_Player::FireBullets ( const FireBulletsInfo_t &info )
 {
 	// Move other players back to history positions based on local player's lag
-	lagcompensation->StartLagCompensation( this, this->GetCurrentCommand() );
+	const bool bOwnsLagCompensation = lagcompensation->StartLagCompensation( this, GetCurrentCommand() );
 
 	FireBulletsInfo_t modinfo = info;
 
@@ -1035,12 +1035,12 @@ void CHL2MP_Player::FireBullets ( const FireBulletsInfo_t &info )
 	BaseClass::FireBullets( modinfo );
 
 	// Move other players back to history positions based on local player's lag
-	lagcompensation->FinishLagCompensation( this );
+	if ( bOwnsLagCompensation )
+		lagcompensation->FinishLagCompensation( this );
 }
 
 void CHL2MP_Player::NoteWeaponFired( void )
 {
-	Assert( m_pCurrentCommand );
 	if( m_pCurrentCommand )
 	{
 		m_iLastWeaponFireUsercmd = m_pCurrentCommand->command_number;
