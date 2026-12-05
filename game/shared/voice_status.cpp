@@ -105,8 +105,10 @@ CVoiceStatus::CVoiceStatus()
 	m_nControlSize = 0;
 	m_bBanMgrInitialized = false;
 	m_LastUpdateServerState = 0;
+	m_pParentPanel = NULL;
 
 	m_bTalking = m_bServerAcked = false;
+	m_bReportedLocalVoice = false;
 
 #ifdef VOICE_VOX_ENABLE
 	m_bAboveThresholdTimer.Invalidate();
@@ -118,13 +120,8 @@ CVoiceStatus::CVoiceStatus()
 
 	m_bHeadLabelsDisabled = false;
 
-	// HL2SB: loudness table starts empty (invalid) so voice HUD readers fall
-	// back to the speaking endpoints until the engine delivers samples.
 	for ( int i = 0; i < VOICE_MAX_PLAYERS; ++i )
-	{
-		m_flVoiceLoudness[i] = 0.0f;
-		m_bVoiceLoudnessValid[i] = false;
-	}
+		m_flVoiceLoudness[i].store( 0.0f, std::memory_order_relaxed );
 }
 
 
@@ -190,6 +187,8 @@ void CVoiceStatus::VidInit()
 
 void CVoiceStatus::Frame(double frametime)
 {
+	UpdateLuaSpeakerStatus();
+
 	// check server banned players once per second
 	if (gpGlobals->curtime - m_LastUpdateServerState > 1)
 	{
@@ -308,6 +307,41 @@ static void HL2SB_FireVoiceHook( bool bStarted, C_BasePlayer *pPlayer, int entin
 	END_LUA_CALL_HOOK( 2, 0 );
 }
 
+void CVoiceStatus::UpdateLuaSpeakerStatus()
+{
+	if ( !g_bLevelInitialized )
+	{
+		m_bReportedLocalVoice = false;
+		m_ReportedVoicePlayers.ClearAll();
+		return;
+	}
+	if ( !m_pParentPanel || L == NULL )
+		return;
+
+	// Sample the recorder and receive states once per HUD frame.
+	const bool bLocalSpeaking = IsLocalPlayerSpeaking();
+	if ( bLocalSpeaking != m_bReportedLocalVoice )
+	{
+		m_bReportedLocalVoice = bLocalSpeaking;
+		C_BasePlayer *pLocal = C_BasePlayer::GetLocalPlayer();
+		if ( pLocal )
+			HL2SB_FireVoiceHook( bLocalSpeaking, pLocal, pLocal->entindex() );
+	}
+
+	const int nClients = MIN( gpGlobals->maxClients, VOICE_MAX_PLAYERS );
+	for ( int i = 0; i < nClients; ++i )
+	{
+		const bool bSpeaking = m_VoicePlayers[i] != 0;
+		if ( bSpeaking == ( m_ReportedVoicePlayers[i] != 0 ) )
+			continue;
+
+		m_ReportedVoicePlayers[i] = bSpeaking;
+		const int entindex = i + 1;
+		C_BasePlayer *pPlayer = dynamic_cast<C_BasePlayer *>( cl_entitylist->GetClientEntity( entindex ) );
+		HL2SB_FireVoiceHook( bSpeaking, pPlayer, entindex );
+	}
+}
+
 void CVoiceStatus::UpdateSpeakerStatus(int entindex, bool bTalking)
 {
 	if(!m_pParentPanel)
@@ -329,21 +363,11 @@ void CVoiceStatus::UpdateSpeakerStatus(int entindex, bool bTalking)
 			engine->ClientCmd( "voice_modenable 1" );
 		}
 
-		// HL2SB: reference behavior: the client voice status update fires the
-		// PlayerStartVoice / PlayerEndVoice gamemode hooks exactly once on
-		// every speaking-state flip, local player included, with
-		// ( player, playerIndex ).  The engine's voice code only calls this
-		// function when the local recorder starts or stops, so pairing the
-		// hook with the state compare keeps that once-per-flip contract.
 		if( bWasTalking != m_bTalking )
 		{
 			C_BasePlayer *pLocal = C_BasePlayer::GetLocalPlayer();
 			if( pLocal )
-			{
-				if ( m_bTalking )
-					ClearLoudnessValid( pLocal->entindex() );
-				HL2SB_FireVoiceHook( m_bTalking, pLocal, pLocal->entindex() );
-			}
+				SetPlayerLoudness( pLocal->entindex(), 0.0f );
 		}
 	}
 	else if( entindex == -2 )
@@ -362,33 +386,13 @@ void CVoiceStatus::UpdateSpeakerStatus(int entindex, bool bTalking)
 #endif // VOICE_VOX_ENABLE
 	else if(entindex > 0 && entindex <= VOICE_MAX_PLAYERS)
 	{
-		int iClient = entindex - 1;
-		if(iClient < 0)
-			return;
-
-		bool bWasTalking = m_VoicePlayers[iClient] != 0;
-		if(bTalking)
-		{
-			m_VoicePlayers[iClient] = true;
+		const int iClient = entindex - 1;
+		const bool bWasTalking = m_VoicePlayers[iClient] != 0;
+		m_VoicePlayers[iClient] = bTalking;
+		if ( bTalking )
 			m_VoiceEnabledPlayers[iClient] = true;
-		}
-		else
-		{
-			m_VoicePlayers[iClient] = false;
-		}
-
-		// HL2SB: same once-per-flip hook for remote speakers; the state bit
-		// is updated first so the hook body reads the new answer, matching
-		// the reference (its manager bit is already current when the hook
-		// fires).  A speaker the client entity list does not know pushes the
-		// NULL sentinel, which the base voice HUD handles as "unknown player".
-		if( bWasTalking != ( bTalking != 0 ) )
-		{
-			if ( bTalking )
-				ClearLoudnessValid( entindex );
-			C_BasePlayer *pPlayer = dynamic_cast<C_BasePlayer*>( cl_entitylist->GetClientEntity( entindex ) );
-			HL2SB_FireVoiceHook( bTalking != 0, pPlayer, entindex );
-		}
+		if ( bWasTalking != bTalking )
+			SetPlayerLoudness( entindex, 0.0f );
 	}
 }
 
@@ -581,7 +585,7 @@ bool CVoiceStatus::IsPlayerAudible(int iPlayer)
 //-----------------------------------------------------------------------------
 bool CVoiceStatus::IsPlayerSpeaking(int iPlayerIndex)
 {
-	return m_VoicePlayers[iPlayerIndex-1] != 0;
+	return iPlayerIndex >= 1 && iPlayerIndex <= VOICE_MAX_PLAYERS && m_VoicePlayers[iPlayerIndex-1] != 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -603,8 +607,7 @@ bool CVoiceStatus::IsLocalPlayerSpeaking( void )
 }
 
 //-----------------------------------------------------------------------------
-// HL2SB: per-player loudness storage for the voice HUD.  See the header for
-// the threading contract (aligned float stores, no lock).
+// Per-player loudness storage for the voice HUD.
 //-----------------------------------------------------------------------------
 void CVoiceStatus::SetPlayerLoudness(int entindex, float flLoudness)
 {
@@ -616,32 +619,15 @@ void CVoiceStatus::SetPlayerLoudness(int entindex, float flLoudness)
 	else if ( flLoudness > 1.0f )
 		flLoudness = 1.0f;
 
-	m_flVoiceLoudness[entindex - 1] = flLoudness;
-	m_bVoiceLoudnessValid[entindex - 1] = true;
+	m_flVoiceLoudness[entindex - 1].store( flLoudness, std::memory_order_relaxed );
 }
 
-float CVoiceStatus::GetPlayerLoudness(int iPlayerIndex, bool *pValid) const
+float CVoiceStatus::GetPlayerLoudness(int iPlayerIndex) const
 {
-	if ( pValid )
-		*pValid = false;
-
 	if ( iPlayerIndex < 1 || iPlayerIndex > VOICE_MAX_PLAYERS )
 		return 0.0f;
-
-	if ( pValid )
-		*pValid = m_bVoiceLoudnessValid[iPlayerIndex - 1];
-
-	return m_flVoiceLoudness[iPlayerIndex - 1];
+	return m_flVoiceLoudness[iPlayerIndex - 1].load( std::memory_order_relaxed );
 }
-
-void CVoiceStatus::ClearLoudnessValid(int iPlayerIndex)
-{
-	if ( iPlayerIndex < 1 || iPlayerIndex > VOICE_MAX_PLAYERS )
-		return;
-
-	m_bVoiceLoudnessValid[iPlayerIndex - 1] = false;
-}
-
 
 //-----------------------------------------------------------------------------
 // Purpose: blocks/unblocks the target client from being heard

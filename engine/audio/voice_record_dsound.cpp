@@ -153,11 +153,8 @@ bool VoiceRecord_DSound::RecordStart()
 
 void VoiceRecord_DSound::RecordStop()
 {
-	// Stop capturing. The capture buffer stays initialized so RecordStart
-	// can resume without reopening the device. Without this the mic keeps
-	// feeding Voice_GetCompressedData after key release and the client
-	// keeps sending CLC_VoiceData forever (reference behavior: stock stops
-	// the capture buffer on push-to-talk release).
+	// Pause the capture buffer between pushes and retain the initialized device
+	// so RecordStart can resume capture without reopening it.
 	if ( m_pCaptureBuffer )
 	{
 		m_pCaptureBuffer->Stop();

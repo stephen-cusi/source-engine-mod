@@ -426,20 +426,6 @@ static bool HL2SB_PlayerSpeaking( CHL2MP_Player *pPlayer )
   return pVoiceMgr->IsPlayerSpeaking( entindex );
 }
 
-// Reference behavior: Player:VoiceVolume reads the per-player loudness table
-// fed by the engine voice path.  While no engine sample has arrived yet for
-// a speaking player (no mixer, Steam voice path, before the first pull) the
-// answer keeps the documented while-speaking / silent endpoints (1 / 0).
-static float HL2SB_PlayerVoiceVolume( CHL2MP_Player *pPlayer )
-{
-  if ( !HL2SB_PlayerSpeaking( pPlayer ) )
-    return 0.0f;
-
-  bool bValid = false;
-  float flLoudness = GetClientVoiceMgr()->GetPlayerLoudness( pPlayer->entindex(), &bValid );
-  return bValid ? flLoudness : 1.0f;
-}
-
 // ---------------------------------------------------------------------------
 // Per-steamid voice volume scale (GMod Player:Get/SetVoiceVolumeScale --
 // client-realm Player methods; the reference stores the scale per steam id,
@@ -501,7 +487,11 @@ static int CHL2MP_Player_IsSpeaking (lua_State *L) {
 }
 static int CHL2MP_Player_VoiceVolume (lua_State *L) {
 #ifdef CLIENT_DLL
-  lua_pushnumber(L, HL2SB_PlayerVoiceVolume( luaL_checkhl2mpplayer(L, 1) ));
+  const int entindex = luaL_checkhl2mpplayer( L, 1 )->entindex();
+  constexpr int kMaxVoiceVolumeIndex = 128;
+  if ( entindex < 1 || entindex > kMaxVoiceVolumeIndex )
+    return 0;
+  lua_pushnumber( L, GetClientVoiceMgr()->GetPlayerLoudness( entindex ) );
 #else
   lua_pushnumber(L, 0.0f);
 #endif
