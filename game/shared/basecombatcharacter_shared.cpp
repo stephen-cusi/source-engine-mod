@@ -201,6 +201,19 @@ void CBaseCombatCharacter::SetAmmoCount( int iCount, int iAmmoIndex )
 	m_iAmmo.Set( iAmmoIndex, iCount );
 }
 
+#if defined( LUA_SDK )
+void CBaseCombatCharacter::SetAmmoCount( int iCount, int iAmmoIndex, bool bNotifyAmmoChanged )
+{
+	const int iOld = m_iAmmo[iAmmoIndex];
+	SetAmmoCount( iCount, iAmmoIndex );
+	if ( bNotifyAmmoChanged && iOld != iCount && IsPlayer() )
+	{
+		extern void HL2SB_LuaPlayerAmmoChanged( CBasePlayer *pPlayer, int iAmmoType, int iOld, int iNew );
+		HL2SB_LuaPlayerAmmoChanged( ToBasePlayer( this ), iAmmoIndex, iOld, iCount );
+	}
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: Returns the amount of ammunition of a particular type owned
 //			owned by the character

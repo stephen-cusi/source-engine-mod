@@ -4046,14 +4046,16 @@ void C_BaseAnimating::FireEvent( const Vector& origin, const QAngle& angles, int
 	// model scope only: the local world weapon's duplicate of the event is
 	// already suppressed by the HL2SB block in the AE_MUZZLEFLASH case, so
 	// first person ends up with exactly one flash.
-	extern bool HL2SB_ViewmodelFireAnimationEvent( C_BaseCombatWeapon *pWpn, const Vector &pos, const QAngle &ang, int event, const char *options );
+	extern bool HL2SB_ViewmodelFireAnimationEvent( C_BaseCombatWeapon *pWpn, C_BaseEntity *pSource, const Vector &pos, const QAngle &ang, int event, const char *options );
 
 	if ( IsViewModel() )
 	{
-		C_BasePlayer *pLocal = C_BasePlayer::GetLocalPlayer();
-		C_BaseCombatWeapon *pWpn = pLocal ? pLocal->GetActiveWeapon() : NULL;
-		if ( pWpn && HL2SB_ViewmodelFireAnimationEvent( pWpn, origin, angles, event, options ) )
-			return;		// the script disabled this event (wiki: return true)
+		if ( C_BaseViewModel *pViewModel = dynamic_cast<C_BaseViewModel *>( this ) )
+		{
+			C_BaseCombatWeapon *pWpn = pViewModel->GetOwningWeapon();
+			if ( HL2SB_ViewmodelFireAnimationEvent( pWpn, pViewModel, origin, angles, event, options ) )
+				return;		// the script disabled this event (wiki: return true)
+		}
 	}
 #endif
 

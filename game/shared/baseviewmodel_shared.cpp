@@ -14,7 +14,7 @@
 #include "client_virtualreality.h"
 #include "sourcevr/isourcevirtualreality.h"
 #include "luamanager.h"	// HL2SB GMod compat: SWEP:CalcViewModelView / SWEP:GetViewModelPosition
-#include "mathlib/lvector.h"	// lua_pushvector / lua_pushangle / luaL_checkvector / luaL_checkangle
+#include "mathlib/lvector.h"	// lua_pushvector / lua_pushangle
 #include "lbasecombatweapon_shared.h"	// lua_pushweapon
 #include "lbaseentity_shared.h"	// lua_pushentity
 #else
@@ -439,6 +439,7 @@ void CBaseViewModel::CalcViewModelView( CBasePlayer *owner, const Vector& eyePos
 #if defined( LUA_SDK )
 	if ( pWeapon != NULL && L != NULL && !prediction->InPrediction() )
 	{
+		const int top = lua_gettop( L );
 		BEGIN_LUA_CALL_HOOK( "CalcViewModelView" );
 			lua_pushweapon( L, pWeapon );
 			lua_pushentity( L, this );
@@ -448,16 +449,16 @@ void CBaseViewModel::CalcViewModelView( CBasePlayer *owner, const Vector& eyePos
 			lua_pushangle( L, vmangles );
 		END_LUA_CALL_HOOK( 6, 2 );
 
-		int nRet = lua_gettop( L );
-		if ( nRet >= 2 )
+		if ( lua_gettop( L ) == top + 2 )
 		{
-			if ( lua_isuserdata( L, -2 ) && luaL_checkudata( L, -2, "Vector" ) )
-				vmorigin = luaL_checkvector( L, -2 );
-			if ( lua_isuserdata( L, -1 ) && luaL_checkudata( L, -1, "Angle" ) )
-				vmangles = luaL_checkangle( L, -1 );
+			const Vector *origin = static_cast<const Vector *>( luaL_testudata( L, top + 1, "Vector" ) );
+			const QAngle *angles = static_cast<const QAngle *>( luaL_testudata( L, top + 2, "Angle" ) );
+			if ( origin )
+				vmorigin = *origin;
+			if ( angles )
+				vmangles = *angles;
 		}
-		if ( nRet > 0 )
-			lua_pop( L, nRet );
+		lua_settop( L, top );
 	}
 #endif
 

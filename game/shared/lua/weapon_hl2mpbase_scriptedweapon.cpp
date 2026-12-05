@@ -307,6 +307,12 @@ static int lua_getweaponfield ( lua_State *L, int ref, const char *tblKey, const
 	}
 
 	lua_getref( L, ref );                    // [T]
+	if ( !lua_istable( L, -1 ) )
+	{
+		lua_pop( L, 1 );
+		lua_pushnil( L );
+		return 1;
+	}
 	lua_getfield( L, -1, tblKey );           // [T, tbl]
 	if ( lua_istable( L, -1 ) )
 	{
@@ -343,6 +349,48 @@ static float lua_getweaponfloat ( lua_State *L, int ref, const char *tblKey, con
 	float flResult = lua_isnumber( L, -1 ) ? (float)lua_tonumber( L, -1 ) : flDefault;
 	lua_pop( L, 1 );
 	return flResult;
+}
+
+static int lua_getweaponclip( lua_State *L, int ref, const char *slot, const char *field,
+	const char *flatKey, int fallback )
+{
+	if ( L == NULL )
+		return fallback;
+
+	lua_getweaponfield( L, ref, slot, field, flatKey );
+	const int clip = lua_isnumber( L, -1 ) ? lua_tointeger( L, -1 ) : fallback;
+	lua_pop( L, 1 );
+	return clip;
+}
+
+static int lua_getweaponammotype( lua_State *L, int ref, const char *slot, int fallback )
+{
+	if ( L == NULL )
+		return fallback;
+
+	lua_getweaponfield( L, ref, slot, "Ammo", "" );
+	const char *ammo = lua_tostring( L, -1 );
+	int ammoType = fallback;
+	if ( ammo )
+	{
+		if ( !ammo[0] || !Q_stricmp( ammo, "none" ) || !Q_strcmp( ammo, "-1" ) )
+		{
+			ammoType = -1;
+		}
+		else
+		{
+			CAmmoDef *ammoDef = GetAmmoDef();
+			const Ammo_t *current = fallback > 0 ? ammoDef->GetAmmoOfIndex( fallback ) : NULL;
+			if ( !current || Q_stricmp( ammo, current->pName ) )
+			{
+				const int registeredType = ammoDef->Index( ammo );
+				if ( registeredType >= 0 )
+					ammoType = registeredType;
+			}
+		}
+	}
+	lua_pop( L, 1 );
+	return ammoType;
 }
 
 void CHL2MPScriptedWeapon::InitScriptedWeapon( void )
@@ -1221,48 +1269,63 @@ const char *CHL2MPScriptedWeapon::GetPrintName( void ) const
 
 int CHL2MPScriptedWeapon::GetMaxClip1( void ) const
 {
+	const int fallback = BaseClass::GetMaxClip1();
 #if defined ( LUA_SDK )
-	lua_pushweaponfield( L, m_nTableReference, "Primary.ClipSize" );
-
-	RETURN_LUA_INTEGER();
+	return lua_getweaponclip( L, m_nTableReference, "Primary", "ClipSize", "Primary.ClipSize", fallback );
+#else
+	return fallback;
 #endif
-
-	return BaseClass::GetMaxClip1();
 }
 
 int CHL2MPScriptedWeapon::GetMaxClip2( void ) const
 {
+	const int fallback = BaseClass::GetMaxClip2();
 #if defined ( LUA_SDK )
-	lua_pushweaponfield( L, m_nTableReference, "Secondary.ClipSize" );
-
-	RETURN_LUA_INTEGER();
+	return lua_getweaponclip( L, m_nTableReference, "Secondary", "ClipSize", "Secondary.ClipSize", fallback );
+#else
+	return fallback;
 #endif
-
-	return BaseClass::GetMaxClip2();
 }
 
 int CHL2MPScriptedWeapon::GetDefaultClip1( void ) const
 {
+	const int fallback = BaseClass::GetDefaultClip1();
 #if defined ( LUA_SDK )
-	lua_pushweaponfield( L, m_nTableReference, "Primary.DefaultClip" );
-
-	RETURN_LUA_INTEGER();
+	return lua_getweaponclip( L, m_nTableReference, "Primary", "DefaultClip", "Primary.DefaultClip", fallback );
+#else
+	return fallback;
 #endif
-
-	return BaseClass::GetDefaultClip1();
 }
 
 int CHL2MPScriptedWeapon::GetDefaultClip2( void ) const
 {
+	const int fallback = BaseClass::GetDefaultClip2();
 #if defined ( LUA_SDK )
-	lua_pushweaponfield( L, m_nTableReference, "Secondary.DefaultClip" );
-
-	RETURN_LUA_INTEGER();
+	return lua_getweaponclip( L, m_nTableReference, "Secondary", "DefaultClip", "Secondary.DefaultClip", fallback );
+#else
+	return fallback;
 #endif
-
-	return BaseClass::GetDefaultClip2();
 }
 
+int CHL2MPScriptedWeapon::GetPrimaryAmmoType( void ) const
+{
+	const int fallback = BaseClass::GetPrimaryAmmoType();
+#if defined ( LUA_SDK )
+	return lua_getweaponammotype( L, m_nTableReference, "Primary", fallback );
+#else
+	return fallback;
+#endif
+}
+
+int CHL2MPScriptedWeapon::GetSecondaryAmmoType( void ) const
+{
+	const int fallback = BaseClass::GetSecondaryAmmoType();
+#if defined ( LUA_SDK )
+	return lua_getweaponammotype( L, m_nTableReference, "Secondary", fallback );
+#else
+	return fallback;
+#endif
+}
 
 bool CHL2MPScriptedWeapon::IsMeleeWeapon() const
 {
@@ -1817,9 +1880,9 @@ bool HL2SB_GetWeaponTracerOrigin( CBaseEntity *pShooter, Vector &vecOut )
 //
 // Returns true when the script disabled the event.
 //-----------------------------------------------------------------------------
-bool HL2SB_ViewmodelFireAnimationEvent( C_BaseCombatWeapon *pWpn, const Vector &pos, const QAngle &ang, int event, const char *options )
+bool HL2SB_ViewmodelFireAnimationEvent( C_BaseCombatWeapon *pWpn, C_BaseEntity *pSource, const Vector &pos, const QAngle &ang, int event, const char *options )
 {
-	if ( L == NULL || pWpn == NULL )
+	if ( L == NULL || pWpn == NULL || pSource == NULL )
 		return false;
 
 	CHL2MPScriptedWeapon *pScripted = dynamic_cast< CHL2MPScriptedWeapon * >( pWpn );
@@ -1852,12 +1915,8 @@ bool HL2SB_ViewmodelFireAnimationEvent( C_BaseCombatWeapon *pWpn, const Vector &
 		lua_pushstring( L, options );
 	else
 		lua_pushnil( L );
-	// wiki arg 5: source entity - the viewmodel on the client
-	C_BasePlayer *pLocal = C_BasePlayer::GetLocalPlayer();
-	if ( pLocal && pLocal->GetViewModel() )
-		lua_pushentity( L, pLocal->GetViewModel() );
-	else
-		lua_pushnil( L );
+	// The source is the viewmodel which emitted this event.
+	lua_pushentity( L, pSource );
 
 	if ( luasrc_pcall( L, 6, 1, 0 ) != 0 )
 	{
@@ -2093,6 +2152,10 @@ float CHL2MPScriptedWeapon::TranslateFOV( float flFOV )
 void CHL2MPScriptedWeapon::CalcView( CBasePlayer *pPlayer, Vector &vecOrigin, QAngle &vecAngles, float &flFOV )
 {
 #if defined ( LUA_SDK )
+	if ( !L )
+		return;
+
+	const int top = lua_gettop( L );
 	BEGIN_LUA_CALL_WEAPON_METHOD( "CalcView" );
 	lua_pushplayer( L, pPlayer );
 	lua_pushvector( L, vecOrigin );
@@ -2100,22 +2163,18 @@ void CHL2MPScriptedWeapon::CalcView( CBasePlayer *pPlayer, Vector &vecOrigin, QA
 	lua_pushnumber( L, flFOV );
 	END_LUA_CALL_WEAPON_METHOD( 4, 3 );
 
-	int nRet = lua_gettop( L );
-	if ( nRet >= 3 )
+	if ( lua_gettop( L ) == top + 3 )
 	{
-		if ( lua_isuserdata( L, -3 ) && luaL_checkudata( L, -3, "Vector" ) )
-			vecOrigin = luaL_checkvector( L, -3 );
-		if ( lua_isuserdata( L, -2 ) && luaL_checkudata( L, -2, "Angle" ) )
-			vecAngles = luaL_checkangle( L, -2 );
-		if ( lua_isnumber( L, -1 ) )
-			flFOV = (float)lua_tonumber( L, -1 );
-
-		lua_pop( L, 3 );
+		const Vector *origin = static_cast<const Vector *>( luaL_testudata( L, top + 1, "Vector" ) );
+		const QAngle *angles = static_cast<const QAngle *>( luaL_testudata( L, top + 2, "Angle" ) );
+		if ( origin )
+			vecOrigin = *origin;
+		if ( angles )
+			vecAngles = *angles;
+		if ( lua_isnumber( L, top + 3 ) )
+			flFOV = static_cast<float>( lua_tonumber( L, top + 3 ) );
 	}
-	else if ( nRet > 0 )
-	{
-		lua_pop( L, nRet );
-	}
+	lua_settop( L, top );
 #endif
 }
 
@@ -2271,6 +2330,12 @@ void CHL2MPScriptedWeapon::ItemPostFrame( void )
 	BEGIN_LUA_CALL_WEAPON_METHOD( "Tick" );
 	END_LUA_CALL_WEAPON_METHOD( 0, 0 );
 
+#ifndef CLIENT_DLL
+	// Attachments can change ammo after Initialize. Only the server publishes
+	// those changes to the networked fields.
+	m_iPrimaryAmmoType = GetPrimaryAmmoType();
+	m_iSecondaryAmmoType = GetSecondaryAmmoType();
+#endif
 
 
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );

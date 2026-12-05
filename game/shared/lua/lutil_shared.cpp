@@ -2309,57 +2309,58 @@ static int luasrc_util_Decompress (lua_State *L) {
     return 1;
   }
 
-  if ( nLen < 8 + LZMA_PROPS_SIZE + 8 ) {
+  constexpr size_t nSizeBytes = 8;
+  constexpr size_t nAloneHeaderSize = LZMA_PROPS_SIZE + nSizeBytes;
+  if ( nLen <= nAloneHeaderSize ) {
     lua_pushnil( L );
     return 1;
   }
 
-  unsigned long long nActual = 0;
-  for ( int i = 7; i >= 0; i-- )
-    nActual = ( nActual << 8 ) | (unsigned char)pIn[ i ];
+  const auto readSize = [nSizeBytes]( const char *pSize ) {
+    unsigned long long size = 0;
+    for ( size_t i = nSizeBytes; i > 0; --i )
+      size = ( size << 8 ) | static_cast<unsigned char>( pSize[i - 1] );
+    return size;
+  };
+
+  // Workshop presets also ship the standard .lzma layout with no prefix.
+  // Recognize our older size-prefixed output by its matching size fields.
+  size_t nPrefixBytes = 0;
+  unsigned long long nActual = readSize( pIn + LZMA_PROPS_SIZE );
+  if ( nLen > nSizeBytes + nAloneHeaderSize ) {
+    const unsigned long long nPrefixedSize = readSize( pIn );
+    const unsigned long long nInnerSize = readSize( pIn + nSizeBytes + LZMA_PROPS_SIZE );
+    if ( nPrefixedSize > 0 && nPrefixedSize <= 0x7FFFFFFFull &&
+         ( nPrefixedSize == nInnerSize || nInnerSize == ~0ull ) ) {
+      nPrefixBytes = nSizeBytes;
+      nActual = nPrefixedSize;
+    }
+  }
   if ( nActual == 0 || nActual > 0x7FFFFFFFull || ( nMaxSize > 0 && (unsigned long long)nMaxSize < nActual ) ) {
     lua_pushnil( L );
     return 1;
   }
 
-  // GMod envelope: [8-byte LE size][props(5)][size(8)][data].  Wrap the raw
-  // stream in the engine's "LZMA!" header and let tier1's CLZMA decode it --
-  // the same battle-tested path the engine uses for BSP lumps (a hand-rolled
-  // LzmaDec loop here answered nil for this fork's own output).
-  size_t nDataLen = nLen - 8 - LZMA_PROPS_SIZE - 8;
-  if ( nDataLen > UINT_MAX ) {
-    lua_pushnil( L );
-    return 1;
-  }
-  size_t nWrapSize = sizeof( lzma_header_t ) + nDataLen;
-  unsigned char *pWrap = (unsigned char *)malloc( nWrapSize );
-  if ( !pWrap ) {
-    lua_pushnil( L );
-    return 1;
-  }
-  lzma_header_t *pHdr = (lzma_header_t *)pWrap;
-  pHdr->id = LZMA_ID;
-  pHdr->actualSize = (unsigned int)nActual;
-  pHdr->lzmaSize = (unsigned int)nDataLen;
-  memcpy( pHdr->properties, pIn + 8, LZMA_PROPS_SIZE );
-  memcpy( pWrap + sizeof( lzma_header_t ), pIn + 8 + LZMA_PROPS_SIZE + 8, nDataLen );
-
-  unsigned char *pOut = (unsigned char *)malloc( (size_t)nActual );
+  SizeT nOutput = static_cast<SizeT>( nActual );
+  unsigned char *pOut = static_cast<unsigned char *>( malloc( nOutput ) );
   if ( !pOut ) {
-    free( pWrap );
     lua_pushnil( L );
     return 1;
   }
 
-  unsigned int nUncompressed = CLZMA::Uncompress( pWrap, pOut );
-  free( pWrap );
-  if ( nUncompressed == 0 || nUncompressed != (unsigned int)nActual ) {
+  const auto *pProperties = reinterpret_cast<const Byte *>( pIn + nPrefixBytes );
+  SizeT nInput = nLen - nPrefixBytes - nAloneHeaderSize;
+  ELzmaStatus status;
+  ISzAlloc alloc = { HL2SB_LzmaAlloc, HL2SB_LzmaFree };
+  const SRes result = LzmaDecode( pOut, &nOutput, pProperties + nAloneHeaderSize, &nInput,
+    pProperties, LZMA_PROPS_SIZE, LZMA_FINISH_END, &status, &alloc );
+  if ( result != SZ_OK || nOutput != nActual ) {
     free( pOut );
     lua_pushnil( L );
     return 1;
   }
 
-  lua_pushlstring( L, (const char *)pOut, nUncompressed );
+  lua_pushlstring( L, reinterpret_cast<const char *>( pOut ), nOutput );
   free( pOut );
   return 1;
 }

@@ -35,12 +35,14 @@ struct ParticleControlPoint_t
 		iControlPoint = 0;
 		iAttachType = PATTACH_ABSORIGIN_FOLLOW;
 		iAttachmentPoint = 0;
+		iLastAttachmentModel = -1;
 		vecOriginOffset = vec3_origin;
 	}
 
 	int								iControlPoint;
 	ParticleAttachment_t			iAttachType;
 	int								iAttachmentPoint;
+	int								iLastAttachmentModel;
 	Vector							vecOriginOffset;
 	EHANDLE							hEntity;
 };
