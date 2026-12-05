@@ -11,6 +11,11 @@
 #include <vector>
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <cstdio>
+#include <filesystem>
+#include <mach-o/dyld.h>
+#include <unistd.h>
 #else
 #include <unistd.h>
 #endif
@@ -28,6 +33,10 @@
 #include "include/cef_resource_handler.h"
 #include "include/cef_request_handler.h"
 #include "include/cef_scheme.h"
+#if defined(__APPLE__)
+#include "include/wrapper/cef_library_loader.h"
+#include "mac_cef_host.h"
+#endif
 
 struct HtmlView;
 
@@ -354,6 +363,38 @@ static HtmlBackend *Create(const char *cache, const char *helper) {
   constexpr char platform[] = "Windows NT";
   constexpr wchar_t separator_char = L'\\';
   constexpr char log_path[] = "\\chromium.log";
+#elif defined(__APPLE__)
+  MacCefAutoreleasePool pool;
+  // Chromium can only initialize once per process. Keep the framework mapped
+  // for the lifetime of the process, including its Objective-C classes.
+  static bool initialized = false;
+  if (initialized) return nullptr;
+  const std::filesystem::path helperPath(helper);
+  if (!helperPath.is_absolute() || access(helper, X_OK) != 0) return nullptr;
+  const auto helperBundle = helperPath.parent_path().parent_path().parent_path();
+  const auto frameworks = helperBundle.parent_path();
+  const auto appBundle = frameworks.parent_path().parent_path();
+  const auto framework = frameworks / "Chromium Embedded Framework.framework";
+  const auto frameworkBinary = framework / "Chromium Embedded Framework";
+  const auto info = appBundle / "Contents" / "Info.plist";
+  if (appBundle.extension() != ".app" || access(info.c_str(), R_OK) != 0) return nullptr;
+  char executable[4096];
+  uint32_t executableSize = sizeof(executable);
+  if (_NSGetExecutablePath(executable, &executableSize) != 0) return nullptr;
+  char *argv[] = {executable, nullptr};
+  CefMainArgs args(1, argv);
+  constexpr char platform[] = "Macintosh; Intel Mac OS X 10_15_7";
+  constexpr char log_path[] = "/chromium.log";
+  if (!MacCefInstallApplicationProtocol()) {
+    std::fprintf(stderr, "CEF HTML: could not adapt the macOS application's event handler.\n");
+    return nullptr;
+  }
+  if (!cef_load_library(frameworkBinary.c_str())) {
+    std::fprintf(stderr, "CEF HTML: could not load %s.\n", frameworkBinary.c_str());
+    MacCefRestoreApplicationClass();
+    return nullptr;
+  }
+  initialized = true;
 #else
   char executable[4096];
   const auto length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
@@ -371,6 +412,13 @@ static HtmlBackend *Create(const char *cache, const char *helper) {
   CefString(&settings.user_agent) = std::string("Mozilla/5.0 (") + platform +
       "; Valve Source Client) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36 GMod/13";
   CefString(&settings.browser_subprocess_path) = helper;
+#if defined(__APPLE__)
+  CefString(&settings.framework_dir_path) = framework.string();
+  CefString(&settings.main_bundle_path) = appBundle.string();
+  settings.disable_signal_handlers = true;
+  CefString(&settings.keychain_service_name) = "HL2SB Chromium Safe Storage";
+  CefString(&settings.keychain_account_name) = "HL2SB Chromium";
+#else
   std::wstring helper_path = CefString(helper).ToWString();
   const auto separator = helper_path.find_last_of(L"\\/");
   if (separator != std::wstring::npos) {
@@ -378,6 +426,7 @@ static HtmlBackend *Create(const char *cache, const char *helper) {
     CefString(&settings.resources_dir_path) = directory;
     CefString(&settings.locales_dir_path) = directory + separator_char + L"locales";
   }
+#endif
   if (cache && *cache) {
     CefString(&settings.root_cache_path) = cache;
     CefString(&settings.cache_path) = cache;
@@ -387,6 +436,10 @@ static HtmlBackend *Create(const char *cache, const char *helper) {
   backend->app = new BrowserApp;
   if (!CefInitialize(args, settings, backend->app, nullptr)) {
     delete backend;
+#if defined(__APPLE__)
+    std::fprintf(stderr, "CEF HTML: CEF initialization failed (%d).\n", CefGetExitCode());
+    MacCefRestoreApplicationClass();
+#endif
     return nullptr;
   }
   CefRegisterSchemeHandlerFactory("asset", "", new AssetFactory);
@@ -415,6 +468,9 @@ static void Start(HtmlView *v) {
 }
 static void Pump(HtmlBackend *b) {
   if (!b) return;
+#if defined(__APPLE__)
+  MacCefAutoreleasePool pool;
+#endif
   CefDoMessageLoopWork();
   if (b->app->ready) for (HtmlView *v : b->views) {
     Start(v);
@@ -435,6 +491,9 @@ static HtmlView *ViewCreate(HtmlBackend *b, uint32_t width, uint32_t height) {
 }
 static void ViewDestroy(HtmlView *v) {
   if (!v) return;
+#if defined(__APPLE__)
+  MacCefAutoreleasePool pool;
+#endif
   v->closing = true;
   {
     std::lock_guard<std::mutex> lock(v->shared->mutex);
@@ -450,9 +509,15 @@ static void ViewDestroy(HtmlView *v) {
 }
 static void Destroy(HtmlBackend *b) {
   if (!b) return;
+#if defined(__APPLE__)
+  MacCefAutoreleasePool pool;
+#endif
   while (!b->views.empty()) ViewDestroy(b->views.back());
   b->app = nullptr;
   CefShutdown();
+#if defined(__APPLE__)
+  MacCefRestoreApplicationClass();
+#endif
   delete b;
 }
 static void Resize(HtmlView *v, uint32_t width, uint32_t height) {
@@ -530,6 +595,9 @@ static int Poll(HtmlView *v, HtmlEvent *out) {
 static void Mouse(HtmlView *v, int32_t type, int32_t x, int32_t y, int32_t button,
                   uint32_t modifiers, int32_t dx, int32_t dy) {
   if (!v || !v->browser) return;
+#if defined(__APPLE__)
+  MacCefAutoreleasePool pool;
+#endif
   CefMouseEvent event;
   event.x = x; event.y = y; event.modifiers = modifiers;
   CefRefPtr<CefBrowserHost> host = v->browser->GetHost();
@@ -543,6 +611,9 @@ static void Mouse(HtmlView *v, int32_t type, int32_t x, int32_t y, int32_t butto
 static void Key(HtmlView *v, int32_t type, int32_t native, int32_t key,
                 uint32_t modifiers, uint32_t character) {
   if (!v || !v->browser) return;
+#if defined(__APPLE__)
+  MacCefAutoreleasePool pool;
+#endif
   CefKeyEvent event;
   event.type = type == 2 ? KEYEVENT_CHAR : type == 1 ? KEYEVENT_KEYUP : KEYEVENT_RAWKEYDOWN;
   event.native_key_code = native;
@@ -550,10 +621,16 @@ static void Key(HtmlView *v, int32_t type, int32_t native, int32_t key,
   event.character = static_cast<char16_t>(character);
   event.unmodified_character = static_cast<char16_t>(character);
   event.modifiers = modifiers;
+#if defined(__APPLE__)
+  if (!MacCefTranslateKey(event, key)) return;
+#endif
   v->browser->GetHost()->SendKeyEvent(event);
 }
 static void Ime(HtmlView *v, int32_t stage, const char *utf8) {
   if (!v || !v->browser) return;
+#if defined(__APPLE__)
+  MacCefAutoreleasePool pool;
+#endif
   auto host = v->browser->GetHost();
   if (stage == 0) return;
   CefString text(utf8 ? utf8 : "");

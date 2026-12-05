@@ -1,0 +1,54 @@
+name: macOS ARM64 CEF tests
+
+on:
+  push:
+    paths: &cef_paths
+      - '.github/workflows/test-macos-cef.yml'
+      - 'html_cef/**'
+      - 'public/html_backend_abi.h'
+      - 'public/lua/vgui_controls/lPanel.cpp'
+      - 'scripts/prepare_cef.py'
+      - 'scripts/test_macos_cef.mm'
+  pull_request:
+    paths: *cef_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chromium:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Build bridge and helper against the official CEF SDK
+        run: |
+          brew install pkgconf sdl2
+          sdk=$(python3 scripts/prepare_cef.py macosarm64 --cache "$RUNNER_TEMP/cef-sdk")
+          cmake -S html_cef -B "$RUNNER_TEMP/cef-build" -DCMAKE_BUILD_TYPE=Release -DCEF_ROOT="$sdk"
+          cmake --build "$RUNNER_TEMP/cef-build" --parallel 3
+          cmake --install "$RUNNER_TEMP/cef-build" --prefix "$RUNNER_TEMP/cef-install"
+
+      - name: Exercise packaged browser after SDL Cocoa initialization
+        run: |
+          clang++ -std=c++17 -Wall -Wextra -Werror -I public scripts/test_macos_cef.mm \
+            $(pkg-config --cflags --libs sdl2) -framework Foundation -o "$RUNNER_TEMP/test-macos-cef"
+          chromium="$RUNNER_TEMP/cef-install/bin/chromium"
+          helper="$chromium/HL2SB Chromium.app/Contents/Frameworks/HL2SB Chromium Helper.app/Contents/MacOS/HL2SB Chromium Helper"
+          profile="$RUNNER_TEMP/cef-profile"
+          mkdir -p "$profile"
+          cd "$RUNNER_TEMP"
+          if ! SDL_VIDEODRIVER=cocoa "$RUNNER_TEMP/test-macos-cef" "$chromium/libhtml_cef.dylib" "$helper" "$profile"; then
+            if [ -f "$profile/chromium.log" ]; then tail -n 100 "$profile/chromium.log"; fi
+            exit 1
+          fi

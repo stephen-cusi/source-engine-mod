@@ -12,6 +12,9 @@
 #include "include/cef_render_process_handler.h"
 #include "include/cef_scheme.h"
 #include "include/cef_v8.h"
+#if defined(__APPLE__)
+#include "include/wrapper/cef_library_loader.h"
+#endif
 
 class RendererApp final : public CefApp, public CefRenderProcessHandler, public CefV8Handler {
  public:
@@ -174,6 +177,10 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
   CefMainArgs args(instance);
 #else
 int main(int argc, char *argv[]) {
+#if defined(__APPLE__)
+  CefScopedLibraryLoader loader;
+  if (!loader.LoadInHelper()) return 1;
+#endif
   CefMainArgs args(argc, argv);
 #endif
   CefRefPtr<RendererApp> app(new RendererApp);
