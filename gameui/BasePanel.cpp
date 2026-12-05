@@ -2192,7 +2192,11 @@ void CBasePanel::RunMenuCommand(const char *command)
 	}
 	else if ( !Q_stricmp( command, "Quit" ) )
 	{
-		OnOpenQuitConfirmationDialog();
+		const char *gameName = ModInfo().GetGameName();
+		if ( !GameUI().IsConsoleUI() && ( !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" ) ) )
+			RunMenuCommand( "QuitNoConfirm" );
+		else
+			OnOpenQuitConfirmationDialog();
 	}
 	else if ( !Q_stricmp( command, "QuitNoConfirm" ) )
 	{
