@@ -278,70 +278,74 @@ public:
 				{
 					float u = x * flInvWidth - 1.0f;
 					float oow = 1.0f / sqrt( 1.0f + u*u + v*v );
-#ifdef DX_TO_GL_ABSTRACTION
-					float flX = (255.0f * 0.5 * (u*oow + 1.0f) + 0.5f);
-					float flY = (255.0f * 0.5 * (v*oow + 1.0f) + 0.5f);
-					float flZ = (255.0f * 0.5 * (oow + 1.0f) + 0.5f);
-
-					flX /= 256.0f;
-					flY /= 256.0f;
-					flZ /= 256.0f;
-
-					switch (iFace)
+					// The active renderer determines the VTF format at runtime.
+					if ( pixelWriter.IsUsingFloatFormat() )
 					{
-					case CUBEMAP_FACE_RIGHT:
-						pixelWriter.WritePixelF( flZ, 1.f - flY, 1.f - flX, 1.f );
-						break;
-					case CUBEMAP_FACE_LEFT:
-						pixelWriter.WritePixelF( 1.f - flZ, 1.f - flY, flX, 1.f );
-						break;
-					case CUBEMAP_FACE_BACK:
-						pixelWriter.WritePixelF( flX, flZ, flY, 1.f );
-						break;
-					case CUBEMAP_FACE_FRONT:
-						pixelWriter.WritePixelF( flX, 1.f - flZ, 1.f - flY, 1.f );
-						break;
-					case CUBEMAP_FACE_UP:
-						pixelWriter.WritePixelF( flX, 1.f - flY, flZ, 1.f );
-						break;
-					case CUBEMAP_FACE_DOWN:
-						pixelWriter.WritePixelF( 1.f - flX, 1.f - flY, 1.f - flZ, 1.f );
-						break;
-					default:
-						break;
-					}
-#else
-					int ix = (int)(255.0f * 0.5f * (u*oow + 1.0f) + 0.5f);
-					ix = clamp( ix, 0, 255 );
-					int iy = (int)(255.0f * 0.5f * (v*oow + 1.0f) + 0.5f);
-					iy = clamp( iy, 0, 255 );
-					int iz = (int)(255.0f * 0.5f * (oow + 1.0f) + 0.5f);
-					iz = clamp( iz, 0, 255 );
+						float flX = (255.0f * 0.5 * (u*oow + 1.0f) + 0.5f);
+						float flY = (255.0f * 0.5 * (v*oow + 1.0f) + 0.5f);
+						float flZ = (255.0f * 0.5 * (oow + 1.0f) + 0.5f);
 
-					switch (iFace)
-					{
-					case CUBEMAP_FACE_RIGHT:
-						pixelWriter.WritePixel( iz, 255 - iy, 255 - ix, 255 );
-						break;
-					case CUBEMAP_FACE_LEFT:
-						pixelWriter.WritePixel( 255 - iz, 255 - iy, ix, 255 );
-						break;
-					case CUBEMAP_FACE_BACK:	
-						pixelWriter.WritePixel( ix, iz, iy, 255 );
-						break;
-					case CUBEMAP_FACE_FRONT:
-						pixelWriter.WritePixel( ix, 255 - iz, 255 - iy, 255 );
-						break;
-					case CUBEMAP_FACE_UP:
-						pixelWriter.WritePixel( ix, 255 - iy, iz, 255 );
-						break;
-					case CUBEMAP_FACE_DOWN:
-						pixelWriter.WritePixel( 255 - ix, 255 - iy, 255 - iz, 255 );
-						break;
-					default:
-						break;
+						flX /= 256.0f;
+						flY /= 256.0f;
+						flZ /= 256.0f;
+
+						switch (iFace)
+						{
+						case CUBEMAP_FACE_RIGHT:
+							pixelWriter.WritePixelF( flZ, 1.f - flY, 1.f - flX, 1.f );
+							break;
+						case CUBEMAP_FACE_LEFT:
+							pixelWriter.WritePixelF( 1.f - flZ, 1.f - flY, flX, 1.f );
+							break;
+						case CUBEMAP_FACE_BACK:
+							pixelWriter.WritePixelF( flX, flZ, flY, 1.f );
+							break;
+						case CUBEMAP_FACE_FRONT:
+							pixelWriter.WritePixelF( flX, 1.f - flZ, 1.f - flY, 1.f );
+							break;
+						case CUBEMAP_FACE_UP:
+							pixelWriter.WritePixelF( flX, 1.f - flY, flZ, 1.f );
+							break;
+						case CUBEMAP_FACE_DOWN:
+							pixelWriter.WritePixelF( 1.f - flX, 1.f - flY, 1.f - flZ, 1.f );
+							break;
+						default:
+							break;
+						}
 					}
-#endif
+					else
+					{
+						int ix = (int)(255.0f * 0.5f * (u*oow + 1.0f) + 0.5f);
+						ix = clamp( ix, 0, 255 );
+						int iy = (int)(255.0f * 0.5f * (v*oow + 1.0f) + 0.5f);
+						iy = clamp( iy, 0, 255 );
+						int iz = (int)(255.0f * 0.5f * (oow + 1.0f) + 0.5f);
+						iz = clamp( iz, 0, 255 );
+
+						switch (iFace)
+						{
+						case CUBEMAP_FACE_RIGHT:
+							pixelWriter.WritePixel( iz, 255 - iy, 255 - ix, 255 );
+							break;
+						case CUBEMAP_FACE_LEFT:
+							pixelWriter.WritePixel( 255 - iz, 255 - iy, ix, 255 );
+							break;
+						case CUBEMAP_FACE_BACK:
+							pixelWriter.WritePixel( ix, iz, iy, 255 );
+							break;
+						case CUBEMAP_FACE_FRONT:
+							pixelWriter.WritePixel( ix, 255 - iz, 255 - iy, 255 );
+							break;
+						case CUBEMAP_FACE_UP:
+							pixelWriter.WritePixel( ix, 255 - iy, iz, 255 );
+							break;
+						case CUBEMAP_FACE_DOWN:
+							pixelWriter.WritePixel( 255 - ix, 255 - iy, 255 - iz, 255 );
+							break;
+						default:
+							break;
+						}
+					}
 				}
 			}
 		}
@@ -386,151 +390,154 @@ public:
 					float u = x * flInvWidth - 1.0f;
 					float oow = 1.0f / sqrt( 1.0f + u*u + v*v );
 
-#ifdef DX_TO_GL_ABSTRACTION
-					float flX = (255.0f * 0.5 * (u*oow + 1.0f) + 0.5f);
-					float flY = (255.0f * 0.5 * (v*oow + 1.0f) + 0.5f);
-					float flZ = (255.0f * 0.5 * (oow + 1.0f) + 0.5f);
-
-					switch (iFace)
+					if ( pixelWriter.IsUsingFloatFormat() )
 					{
+						float flX = (255.0f * 0.5 * (u*oow + 1.0f) + 0.5f);
+						float flY = (255.0f * 0.5 * (v*oow + 1.0f) + 0.5f);
+						float flZ = (255.0f * 0.5 * (oow + 1.0f) + 0.5f);
+
+						switch (iFace)
+						{
+							case CUBEMAP_FACE_RIGHT:
+								flX = 255.0f - flX;
+								flY = 255.0f - flY;
+								break;
+							case CUBEMAP_FACE_LEFT:
+								flY = 255.0f - flY;
+								flZ = 255.0f - flZ;
+								break;
+							case CUBEMAP_FACE_BACK:
+								break;
+							case CUBEMAP_FACE_FRONT:
+								flY = 255.0f - flY;
+								flZ = 255.0f - flZ;
+								break;
+							case CUBEMAP_FACE_UP:
+								flY = 255.0f - flY;
+								break;
+							case CUBEMAP_FACE_DOWN:
+								flX = 255.0f - flX;
+								flY = 255.0f - flY;
+								flZ = 255.0f - flZ;
+								break;
+							default:
+								break;
+						}
+
+						flX -= 128.0f;
+						flY -= 128.0f;
+						flZ -= 128.0f;
+
+						flX /= 128.0f;
+						flY /= 128.0f;
+						flZ /= 128.0f;
+
+						switch ( iFace )
+						{
+							case CUBEMAP_FACE_RIGHT:
+								pixelWriter.WritePixelF( flZ, flY, flX, 0.0f );
+								break;
+							case CUBEMAP_FACE_LEFT:
+								pixelWriter.WritePixelF( flZ, flY, flX, 0.0f );
+								break;
+							case CUBEMAP_FACE_BACK:
+								pixelWriter.WritePixelF( flX,  flZ,  flY, 0.0f );
+								break;
+							case CUBEMAP_FACE_FRONT:
+								pixelWriter.WritePixelF( flX,  flZ,  flY, 0.0f );
+								break;
+							case CUBEMAP_FACE_UP:
+								pixelWriter.WritePixelF( flX, flY,  flZ, 0.0f );
+								break;
+							case CUBEMAP_FACE_DOWN:
+								pixelWriter.WritePixelF( flX, flY, flZ, 0.0f );
+								break;
+							default:
+								break;
+						}
+					}
+					else
+					{
+						int ix = (int)(255 * 0.5 * (u*oow + 1.0f) + 0.5f);
+						ix = clamp( ix, 0, 255 );
+						int iy = (int)(255 * 0.5 * (v*oow + 1.0f) + 0.5f);
+						iy = clamp( iy, 0, 255 );
+						int iz = (int)(255 * 0.5 * (oow + 1.0f) + 0.5f);
+						iz = clamp( iz, 0, 255 );
+
+						switch (iFace)
+						{
 						case CUBEMAP_FACE_RIGHT:
-							flX = 255.0f - flX;
-							flY = 255.0f - flY;
+							ix = 255 - ix;
+							iy = 255 - iy;
 							break;
 						case CUBEMAP_FACE_LEFT:
-							flY = 255.0f - flY;
-							flZ = 255.0f - flZ;
+							iy = 255 - iy;
+							iz = 255 - iz;
 							break;
-						case CUBEMAP_FACE_BACK:	
+						case CUBEMAP_FACE_BACK:
 							break;
 						case CUBEMAP_FACE_FRONT:
-							flY = 255.0f - flY;
-							flZ = 255.0f - flZ;
+							iy = 255 - iy;
+							iz = 255 - iz;
 							break;
 						case CUBEMAP_FACE_UP:
-							flY = 255.0f - flY;
+							iy = 255 - iy;
 							break;
 						case CUBEMAP_FACE_DOWN:
-							flX = 255.0f - flX;
-							flY = 255.0f - flY;
-							flZ = 255.0f - flZ;
+							ix = 255 - ix;
+							iy = 255 - iy;
+							iz = 255 - iz;
 							break;
 						default:
 							break;
-					}
+						}
 
-					flX -= 128.0f;
-					flY -= 128.0f;
-					flZ -= 128.0f;
+						ix -= 128;
+						iy -= 128;
+						iz -= 128;
 
-					flX /= 128.0f;
-					flY /= 128.0f;
-					flZ /= 128.0f;
+						Assert( ix >= -128 && ix <= 127 );
+						Assert( iy >= -128 && iy <= 127 );
+						Assert( iz >= -128 && iz <= 127 );
 
-					switch ( iFace )
-					{
+						switch (iFace)
+						{
 						case CUBEMAP_FACE_RIGHT:
-							pixelWriter.WritePixelF( flZ, flY, flX, 0.0f );
+							// correct
+//						pixelWriter.WritePixelSigned( -128, -128, -128, 0 );
+							pixelWriter.WritePixelSigned( iz, iy, ix, 0 );
 							break;
 						case CUBEMAP_FACE_LEFT:
-							pixelWriter.WritePixelF( flZ, flY, flX, 0.0f );
-							break;
-						case CUBEMAP_FACE_BACK:	
-							pixelWriter.WritePixelF( flX,  flZ,  flY, 0.0f );
-							break;
-						case CUBEMAP_FACE_FRONT:
-							pixelWriter.WritePixelF( flX,  flZ,  flY, 0.0f );
-							break;
-						case CUBEMAP_FACE_UP:
-							pixelWriter.WritePixelF( flX, flY,  flZ, 0.0f );
-							break;
-						case CUBEMAP_FACE_DOWN:
-							pixelWriter.WritePixelF( flX, flY, flZ, 0.0f );
-							break;
-						default:
-							break;
-					}
-#else
-					int ix = (int)(255 * 0.5 * (u*oow + 1.0f) + 0.5f);
-					ix = clamp( ix, 0, 255 );
-					int iy = (int)(255 * 0.5 * (v*oow + 1.0f) + 0.5f);
-					iy = clamp( iy, 0, 255 );
-					int iz = (int)(255 * 0.5 * (oow + 1.0f) + 0.5f);
-					iz = clamp( iz, 0, 255 );
-
-					switch (iFace)
-					{
-					case CUBEMAP_FACE_RIGHT:
-						ix = 255 - ix;
-						iy = 255 - iy;
-						break;
-					case CUBEMAP_FACE_LEFT:
-						iy = 255 - iy;
-						iz = 255 - iz;
-						break;
-					case CUBEMAP_FACE_BACK:	
-						break;
-					case CUBEMAP_FACE_FRONT:
-						iy = 255 - iy;
-						iz = 255 - iz;
-						break;
-					case CUBEMAP_FACE_UP:
-						iy = 255 - iy;
-						break;
-					case CUBEMAP_FACE_DOWN:
-						ix = 255 - ix;
-						iy = 255 - iy;
-						iz = 255 - iz;
-						break;
-					default:
-						break;
-					}
-
-					ix -= 128;
-					iy -= 128;
-					iz -= 128;
-
-					Assert( ix >= -128 && ix <= 127 );
-					Assert( iy >= -128 && iy <= 127 );
-					Assert( iz >= -128 && iz <= 127 );
-
-					switch (iFace)
-					{
-					case CUBEMAP_FACE_RIGHT:
-						// correct
+							// correct
 //						pixelWriter.WritePixelSigned( -128, -128, -128, 0 );
-						pixelWriter.WritePixelSigned( iz, iy, ix, 0 );
-						break;
-					case CUBEMAP_FACE_LEFT:
-						// correct
+							pixelWriter.WritePixelSigned( iz, iy, ix, 0 );
+							break;
+						case CUBEMAP_FACE_BACK:
+							// wrong
 //						pixelWriter.WritePixelSigned( -128, -128, -128, 0 );
-						pixelWriter.WritePixelSigned( iz, iy, ix, 0 );
-						break;
-					case CUBEMAP_FACE_BACK:	
-						// wrong
-//						pixelWriter.WritePixelSigned( -128, -128, -128, 0 );
-						pixelWriter.WritePixelSigned( ix, iz, iy, 0 );
+							pixelWriter.WritePixelSigned( ix, iz, iy, 0 );
 //						pixelWriter.WritePixelSigned( -127, -127, 127, 0 );
-						break;
-					case CUBEMAP_FACE_FRONT:
-						// wrong
+							break;
+						case CUBEMAP_FACE_FRONT:
+							// wrong
 //						pixelWriter.WritePixelSigned( -128, -128, -128, 0 );
-						pixelWriter.WritePixelSigned( ix, iz, iy, 0 );
-						break;
-					case CUBEMAP_FACE_UP:
-						// correct
+							pixelWriter.WritePixelSigned( ix, iz, iy, 0 );
+							break;
+						case CUBEMAP_FACE_UP:
+							// correct
 //						pixelWriter.WritePixelSigned( -128, -128, -128, 0 );
-						pixelWriter.WritePixelSigned( ix, iy, iz, 0 );
-						break;
-					case CUBEMAP_FACE_DOWN:
-						// correct
+							pixelWriter.WritePixelSigned( ix, iy, iz, 0 );
+							break;
+						case CUBEMAP_FACE_DOWN:
+							// correct
 //						pixelWriter.WritePixelSigned( -128, -128, -128, 0 );
-						pixelWriter.WritePixelSigned( ix, iy, iz, 0 );
-						break;
-					default:
-						break;
+							pixelWriter.WritePixelSigned( ix, iy, iz, 0 );
+							break;
+						default:
+							break;
+						}
 					}
-#endif
 				} // x
 			} // y
 		} // iFace

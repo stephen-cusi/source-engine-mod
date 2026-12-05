@@ -1,0 +1,54 @@
+Subject: Limit Adreno partial clears per command submission
+Base revision: 83ff83a44173f66a04bda801c2839f8ac1764d64
+
+Submit after 128 partial attachment clears on Android with the proprietary
+Qualcomm driver. Follow the batching limit used by the Windows Adreno
+clear workaround and use the existing submission queue for backpressure.
+
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index c12ccc70..0558ad3e 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -1490,6 +1490,18 @@ namespace dxvk {
+             cAspectMask,
+             cClearValue);
+         });
++#if defined(__ANDROID__)
++        // Bound the partial clears in each submission on Adreno. A batch
++        // of thousands of small render passes can make queue submission fail.
++        constexpr uint32_t maxPartialClears = 128;
++        constexpr uint32_t qualcommVendorId = 0x5143;
++        const auto& props = m_dxvkDevice->properties();
++        const auto driver = props.khrDeviceDriverProperties.driverID;
++        if (props.core.properties.vendorID == qualcommVendorId
++         && (driver == VK_DRIVER_ID_QUALCOMM_PROPRIETARY || !driver)
++         && ++m_partialClearCount >= maxPartialClears)
++          Flush();
++#endif
+       }
+     };
+ 
+@@ -5043,6 +5055,9 @@ namespace dxvk {
+   void D3D9DeviceEx::Flush() {
+     D3D9DeviceLock lock = LockDevice();
+ 
++#if defined(__ANDROID__)
++    m_partialClearCount = 0;
++#endif
+     m_initializer->Flush();
+     m_converter->Flush();
+ 
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index 57260419..6c5c3d48 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -1239,6 +1239,9 @@ namespace dxvk {
+     DxvkCsThread                    m_csThread;
+     DxvkCsChunkRef                  m_csChunk;
+     bool                            m_csIsBusy = false;
++#if defined(__ANDROID__)
++    uint32_t                        m_partialClearCount = 0;
++#endif
+ 
+     std::atomic<int64_t>            m_availableMemory = { 0 };
+     std::atomic<int32_t>            m_samplerCount    = { 0 };

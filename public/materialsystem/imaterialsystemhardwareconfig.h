@@ -15,6 +15,7 @@
 
 
 #include "tier1/interface.h"
+#include "appframework/android_render_backend.h"
 
 //-----------------------------------------------------------------------------
 // GL helpers
@@ -27,7 +28,13 @@ FORCEINLINE bool IsEmulatingGL()
 
 FORCEINLINE bool IsOpenGL( void )
 {
+#if defined( DXVK_NATIVE_SHADER )
+	return false;
+#elif defined( ANDROID_DXVK )
+	return !AndroidUsesDXVK();
+#else
 	return IsPlatformOpenGL() || IsEmulatingGL();
+#endif
 }
 
 //-----------------------------------------------------------------------------

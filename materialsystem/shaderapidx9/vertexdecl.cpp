@@ -149,12 +149,18 @@ static D3DDECLTYPE VertexElementToDeclType( VertexElement_t element, VertexCompr
 	}
 
 	// Uncompressed-vertex element sizes
+#if defined( DXVK_NATIVE_SHADER )
+	// Both Android backends share the byte order used by CVertexBuilder.
+	const D3DDECLTYPE colorType = D3DDECLTYPE_UBYTE4N;
+#else
+	const D3DDECLTYPE colorType = D3DDECLTYPE_D3DCOLOR;
+#endif
 	switch ( element )
 	{
 		case VERTEX_ELEMENT_POSITION:		return D3DDECLTYPE_FLOAT3;
 		case VERTEX_ELEMENT_NORMAL:			return D3DDECLTYPE_FLOAT3;
-		case VERTEX_ELEMENT_COLOR:			return D3DDECLTYPE_D3DCOLOR;
-		case VERTEX_ELEMENT_SPECULAR:		return D3DDECLTYPE_D3DCOLOR;
+		case VERTEX_ELEMENT_COLOR:			return colorType;
+		case VERTEX_ELEMENT_SPECULAR:		return colorType;
 		case VERTEX_ELEMENT_TANGENT_S:		return D3DDECLTYPE_FLOAT3;
 		case VERTEX_ELEMENT_TANGENT_T:		return D3DDECLTYPE_FLOAT3;
 		case VERTEX_ELEMENT_WRINKLE:
@@ -162,7 +168,7 @@ static D3DDECLTYPE VertexElementToDeclType( VertexElement_t element, VertexCompr
 			Assert( 0 );
 			return D3DDECLTYPE_UNUSED;
 #if !defined( _X360 )
-		case VERTEX_ELEMENT_BONEINDEX:		return D3DDECLTYPE_D3DCOLOR;
+		case VERTEX_ELEMENT_BONEINDEX:		return colorType;
 #else
 		// UBYTE4 comes in as [0,255] in the shader, which is ideal for bone indices
 		// (unfortunately, UBYTE4 is not universally supported on PC DX8 GPUs)

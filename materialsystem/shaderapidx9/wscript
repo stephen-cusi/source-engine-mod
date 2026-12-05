@@ -97,3 +97,23 @@ def build(bld):
 		idx      = bld.get_taskgen_count()
 	)
 
+	if bld.env.ANDROID_DXVK_HEADERS:
+		dxvk_env = bld.env.derive()
+		dxvk_env.DEFINES = [define for define in bld.env.DEFINES if define not in (
+			'DX_TO_GL_ABSTRACTION', 'TOGLES',
+			'strncpy=use_Q_strncpy_instead', '_snprintf=use_Q_snprintf_instead',
+		)]
+		dxvk_headers = bld.env.ANDROID_DXVK_HEADERS
+		bld.shlib(
+			env = dxvk_env,
+			source = source + ['dxvk_d3dx9.cpp', 'dxvk_imageformat.cpp'],
+			target = 'shaderapidx9_vk',
+			name = 'shaderapidx9_vk',
+			features = 'c cxx',
+			includes = includes + [os.path.join(dxvk_headers, 'windows'), os.path.join(dxvk_headers, 'directx')],
+			defines = ['DXVK_NATIVE_SHADER'],
+			use = [lib for lib in libs if lib != 'togl'] + ['SDL2'],
+			install_path = install_path,
+			idx = bld.get_taskgen_count(),
+		)
+

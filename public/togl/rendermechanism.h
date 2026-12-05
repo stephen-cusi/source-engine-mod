@@ -70,6 +70,9 @@
 			#include "../../dx9sdk/include/d3dx9.h"
 		#endif
 		typedef HWND VD3DHWND;
+	#elif defined( DXVK_NATIVE_SHADER )
+		#include "togl/dxvk_d3d9.h"
+		typedef HWND VD3DHWND;
 	#endif
 
 	#define	GLMPRINTF(args)	

@@ -26,6 +26,11 @@
 #include "winutils.h"
 #include "tier0/vprof_telemetry.h"
 
+#if defined( DXVK_NATIVE_SHADER )
+#include "appframework/ilaunchermgr.h"
+#include <dlfcn.h>
+#endif
+
 #if defined ( DX_TO_GL_ABSTRACTION )
 // Placed here so inlines placed in dxabstract.h can access gGL
 COpenGLEntryPoints *gGL = NULL;
@@ -86,6 +91,43 @@ IDirect3D9 *m_pD3D;
 #endif
 
 IDirect3DDevice *g_pD3DDevice = NULL;
+
+#if defined( DXVK_NATIVE_SHADER )
+static void *s_hDXVKD3D9 = NULL;
+static ILauncherMgr *s_pDXVKLauncherMgr = NULL;
+
+static void UpdateDXVKRenderedSize( const D3DPRESENT_PARAMETERS &parameters )
+{
+	uint width = parameters.BackBufferWidth;
+	uint height = parameters.BackBufferHeight;
+	s_pDXVKLauncherMgr->RenderedSize( width, height, true );
+}
+
+static IDirect3D9 *CreateAndroidDXVKD3D9()
+{
+	// DXVK's SDL2 build uses SDL_Window* as its HWND.
+	s_hDXVKD3D9 = dlopen( "libdxvk_d3d9.so", RTLD_NOW | RTLD_LOCAL );
+	if ( !s_hDXVKD3D9 )
+	{
+		Warning( "DXVK: could not load libdxvk_d3d9.so: %s\n", dlerror() );
+		return NULL;
+	}
+
+	typedef IDirect3D9 *( WINAPI *CreateD3D9Func_t )( UINT );
+	CreateD3D9Func_t createD3D9 = reinterpret_cast<CreateD3D9Func_t>( dlsym( s_hDXVKD3D9, "Direct3DCreate9" ) );
+	IDirect3D9 *d3d = createD3D9 ? createD3D9( D3D_SDK_VERSION ) : NULL;
+	if ( !d3d )
+	{
+		Warning( "DXVK: failed to create a Direct3D 9 interface.\n" );
+		dlclose( s_hDXVKD3D9 );
+		s_hDXVKD3D9 = NULL;
+		return NULL;
+	}
+
+	Msg( "Using Android DXVK Direct3D 9 backend.\n" );
+	return d3d;
+}
+#endif
 
 #if defined(IS_WINDOWS_PC) && defined(SHADERAPIDX9)
 // HACK: need to pass knowledge of D3D9Ex usage into callers of D3D Create* methods
@@ -286,6 +328,10 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 	
 	mat_supports_d3d9ex.SetValue( bD3D9ExAvailable ? 1 : 0 );
 #endif
+#elif defined( DXVK_NATIVE_SHADER )
+	s_pDXVKLauncherMgr = static_cast<ILauncherMgr *>( factory( SDLMGR_INTERFACE_VERSION, NULL ) );
+	if ( s_pDXVKLauncherMgr )
+		m_pD3D = CreateAndroidDXVKD3D9();
 #else
 	#if defined( DO_DX9_HOOK )
 		m_pD3D = Direct3DCreate9Hook(D3D_SDK_VERSION);
@@ -353,6 +399,13 @@ void CShaderDeviceMgrDx8::Disconnect()
 	if ( s_hDXVKD3D9 )
 	{
 		FreeLibrary( s_hDXVKD3D9 );
+		s_hDXVKD3D9 = NULL;
+	}
+#elif defined( DXVK_NATIVE_SHADER )
+	s_pDXVKLauncherMgr = NULL;
+	if ( s_hDXVKD3D9 )
+	{
+		dlclose( s_hDXVKD3D9 );
 		s_hDXVKD3D9 = NULL;
 	}
 #endif
@@ -497,6 +550,23 @@ void CShaderDeviceMgrDx8::CheckVendorDependentShadowMappingSupport( HardwareCaps
 
 	pCaps->m_bSupportsShadowDepthTextures = true;
 
+	pCaps->m_bSupportsFetch4 = false;
+	return;
+#elif defined( DXVK_NATIVE_SHADER )
+	// DXVK supports comparison sampling of D3D9 depth textures independently of
+	// the Vulkan adapter vendor. These image formats select the engine's PCF shaders.
+	pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_UNKNOWN;
+	if ( m_pD3D->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, D3DFMT_D16 ) == S_OK )
+	{
+		pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_NV_DST16;
+		Msg( "DXVK: using D16 for flashlight shadow maps.\n" );
+	}
+	else if ( m_pD3D->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, D3DFMT_D24S8 ) == S_OK )
+	{
+		pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_NV_DST24;
+		Msg( "DXVK: using D24S8 for flashlight shadow maps.\n" );
+	}
+	pCaps->m_bSupportsShadowDepthTextures = pCaps->m_ShadowDepthTextureFormat != IMAGE_FORMAT_UNKNOWN;
 	pCaps->m_bSupportsFetch4 = false;
 	return;
 #endif
@@ -1937,6 +2007,10 @@ bool CShaderDeviceDx8::InitDevice( void* hwnd, int nAdapter, const ShaderDeviceI
 	if ( !CreateD3DDevice( (VD3DHWND)hwnd, nAdapter, info ) )
 		return false;
 
+#if defined( DXVK_NATIVE_SHADER )
+	UpdateDXVKRenderedSize( m_PresentParameters );
+#endif
+
 	// Hook up our own windows proc to get at messages to tell us when
 	// other instances of the material system are trying to set the mode
 	InstallWindowHook( (VD3DHWND)m_hWnd );
@@ -2394,7 +2468,7 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 
 	VD3DHWND hWnd = (VD3DHWND)pHWnd;
 
-#if ( !defined( PIX_INSTRUMENTATION ) && !defined( _X360 ) && !defined( NVPERFHUD ) && !defined( WOA ) )
+#if ( !defined( PIX_INSTRUMENTATION ) && !defined( _X360 ) && !defined( NVPERFHUD ) && !defined( WOA ) && !defined( DXVK_NATIVE_SHADER ) )
 	D3DPERF_SetOptions(1);	// Explicitly disallow PIX instrumented profiling in external builds
 #endif
 
@@ -2890,6 +2964,9 @@ bool CShaderDeviceDx8::ResizeWindow( const ShaderDeviceInfo_t &info )
 	}
 	else
 	{
+#if defined( DXVK_NATIVE_SHADER )
+		UpdateDXVKRenderedSize( m_PresentParameters );
+#endif
 		ReacquireResourcesInternal( true, true, "ResizeWindow" );
 	}
 
@@ -3707,10 +3784,12 @@ void CShaderDeviceDx8::DestroyPixelShader( PixelShaderHandle_t hShader )
 	ShaderManager()->DestroyPixelShader( hShader );
 }
 
-#ifdef DX_TO_GL_ABSTRACTION
+#if defined( DX_TO_GL_ABSTRACTION ) || defined( DXVK_NATIVE_SHADER )
 void CShaderDeviceDx8::DoStartupShaderPreloading( void )
 {
+#ifdef DX_TO_GL_ABSTRACTION
 	ShaderManager()->DoStartupShaderPreloading();
+#endif
 }
 #endif
 

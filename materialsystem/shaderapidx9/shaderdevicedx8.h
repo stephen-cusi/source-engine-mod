@@ -299,9 +299,9 @@ protected:
 
 	void ReacquireResourcesInternal( bool bResetState = false, bool bForceReacquire = false, char const *pszForceReason = NULL );
 
-#ifdef DX_TO_GL_ABSTRACTION
+#if defined( DX_TO_GL_ABSTRACTION ) || defined( DXVK_NATIVE_SHADER )
 public:
-	virtual void DoStartupShaderPreloading( void );
+	void DoStartupShaderPreloading( void ) override;
 protected:
 #endif
 

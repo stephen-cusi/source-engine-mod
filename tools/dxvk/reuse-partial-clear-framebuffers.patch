@@ -1,0 +1,67 @@
+Subject: Reuse framebuffers for partial attachment clears
+Base revision: 83ff83a44173f66a04bda801c2839f8ac1764d64
+
+Keep one color and one depth/stencil framebuffer per command recording.
+Match the original image view and layout and keep command-list lifetime
+tracking for every recorded use.
+
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index a1c67a90..6f61c375 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -70,6 +70,8 @@ namespace dxvk {
+     this->spillRenderPass(true);
+     this->flushSharedImages();
+ 
++    m_partialClearFramebuffers = {};
++
+     m_sdmaBarriers.recordCommands(m_cmd);
+     m_initBarriers.recordCommands(m_cmd);
+     m_execBarriers.recordCommands(m_cmd);
+@@ -3116,7 +3118,9 @@ namespace dxvk {
+       VkPipelineStageFlags clearStages = 0;
+       VkAccessFlags        clearAccess = 0;
+       
+-      if (imageView->info().aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
++      const bool isColorAttachment = imageView->info().aspect & VK_IMAGE_ASPECT_COLOR_BIT;
++
++      if (isColorAttachment) {
+         clearStages |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+         clearAccess |= VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                     |  VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+@@ -3147,11 +3151,19 @@ namespace dxvk {
+       ops.barrier.dstStages = imageView->imageInfo().stages;
+       ops.barrier.dstAccess = imageView->imageInfo().access;
+ 
+-      // We cannot leverage render pass clears
+-      // because we clear only part of the view
++      // Keep one framebuffer for each attachment kind in this recording.
++      // Color and depth clears often alternate for the same rectangles.
++      auto& framebuffer = m_partialClearFramebuffers[isColorAttachment ? 0 : 1];
++      if (framebuffer == nullptr || !framebuffer->hasTargets(attachments))
++        framebuffer = m_device->createFramebuffer(attachments);
++
++      if (framebuffer->handle() == VK_NULL_HANDLE) {
++        framebuffer = nullptr;
++        return;
++      }
++
+       this->renderPassBindFramebuffer(
+-        m_device->createFramebuffer(attachments),
+-        ops, 0, nullptr);
++        framebuffer, ops, 0, nullptr);
+     } else {
+       // Make sure the render pass is active so
+       // that we can actually perform the clear
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+index 46c90375..91e4143e 100644
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1075,6 +1075,7 @@ namespace dxvk {
+     Rc<DxvkCommandList>     m_cmd;
+     Rc<DxvkDescriptorPool>  m_descPool;
+     Rc<DxvkBuffer>          m_zeroBuffer;
++    std::array<Rc<DxvkFramebuffer>, 2> m_partialClearFramebuffers;
+ 
+     DxvkContextFlags        m_flags;
+     DxvkContextState        m_state;

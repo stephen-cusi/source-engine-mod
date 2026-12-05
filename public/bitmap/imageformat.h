@@ -108,7 +108,7 @@ enum ImageFormat
 	NUM_IMAGE_FORMATS
 };
 
-#if defined( POSIX  ) || defined( DX_TO_GL_ABSTRACTION )
+#if !defined( DXVK_NATIVE_SHADER ) && ( defined( POSIX ) || defined( DX_TO_GL_ABSTRACTION ) )
 typedef enum _D3DFORMAT
 	{
 		D3DFMT_INDEX16,
@@ -410,8 +410,10 @@ namespace ImageLoader
 	// convert back and forth from D3D format to ImageFormat, regardless of
 	// whether it's supported or not
 	//-----------------------------------------------------------------------------
+#if !defined( DXVK_NATIVE_SHADER ) || defined( DXVK_D3D9_H )
 	ImageFormat D3DFormatToImageFormat( D3DFORMAT format );
 	D3DFORMAT ImageFormatToD3DFormat( ImageFormat format );
+#endif
 
 	// Flags for ResampleRGBA8888
 	enum

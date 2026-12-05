@@ -661,6 +661,13 @@ bool CMaterialSystem::Connect( CreateInterfaceFn factory )
 	}
 
 	// Get at the interfaces exported by the shader DLL
+#if defined( ANDROID_DXVK )
+	if ( !m_ShaderAPIFactory )
+	{
+		Warning( "Could not load shader API module %s\n", m_pShaderDLL );
+		return false;
+	}
+#endif
 	g_pShaderDeviceMgr = (IShaderDeviceMgr*)m_ShaderAPIFactory( SHADER_DEVICE_MGR_INTERFACE_VERSION, 0 );
 	if ( !g_pShaderDeviceMgr )
 		return false;

@@ -10,6 +10,7 @@
 #endif
 
 #include "appframework/ilaunchermgr.h"
+#include "appframework/android_render_backend.h"
 #include "inputsystem/ButtonCode.h"
 
 #include "togl/rendermechanism.h"
@@ -519,17 +520,22 @@ InitReturnVal_t CSDLMgr::Init()
 			Error( "SDL_Init(SDL_INIT_VIDEO) failed: %s", SDL_GetError() );
 
 #if defined( DX_TO_GL_ABSTRACTION )
-		if ( CommandLine()->FindParm( "-gl_debug" ) )
+#if defined( ANDROID_DXVK )
+		if ( !AndroidUsesDXVK() )
+#endif
 		{
-			SDL_GL_SetAttribute( SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG );
-		}
+			if ( CommandLine()->FindParm( "-gl_debug" ) )
+			{
+				SDL_GL_SetAttribute( SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG );
+			}
 
 #if defined( TOGLES )
-		if (SDL_GL_LoadLibrary("libGLESv3.so") == -1)
+			if (SDL_GL_LoadLibrary("libGLESv3.so") == -1)
 #else
-		if (SDL_GL_LoadLibrary(NULL) == -1)
+			if (SDL_GL_LoadLibrary(NULL) == -1)
 #endif
-			Error( "SDL_GL_LoadLibrary(NULL) failed: %s", SDL_GetError() );
+				Error( "SDL_GL_LoadLibrary(NULL) failed: %s", SDL_GetError() );
+		}
 #endif
 	}
 
@@ -593,6 +599,16 @@ InitReturnVal_t CSDLMgr::Init()
 	m_flPrevGLSwapWindowTime = 0.0f;
 
 	memset(m_pixelFormatAttribs, '\0', sizeof (m_pixelFormatAttribs));
+
+#if defined( ANDROID_DXVK )
+	if ( AndroidUsesDXVK() )
+	{
+		if ( !CreateHiddenGameWindow( "", 1280, 720 ) )
+			return INIT_FAILED;
+		SDL_HideWindow( m_Window );
+		return INIT_OK;
+	}
+#endif
 
 	int *attCursor = m_pixelFormatAttribs;
 
@@ -724,7 +740,10 @@ void CSDLMgr::Shutdown()
 		DestroyGameWindow();
 	}
 
-	SDL_GL_UnloadLibrary();
+#if defined( ANDROID_DXVK )
+	if ( !AndroidUsesDXVK() )
+#endif
+		SDL_GL_UnloadLibrary();
 	SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
@@ -804,11 +823,19 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	m_bFullScreen = false;
 	sdl_displayindex_fullscreen.SetValue( -1 );
 
+#if defined( ANDROID_DXVK )
+	const bool useDXVK = AndroidUsesDXVK();
+#else
+	const bool useDXVK = false;
+#endif
+
 #if defined( DX_TO_GL_ABSTRACTION )
-	// Set up GL context...
-	const int *attrib = m_pixelFormatAttribs;
-	for (int i = 0; i < m_pixelFormatAttribCount; i++, attrib += 2)
-		SDL_GL_SetAttribute((SDL_GLattr) attrib[0], attrib[1]);
+	if ( !useDXVK )
+	{
+		const int *attrib = m_pixelFormatAttribs;
+		for (int i = 0; i < m_pixelFormatAttribCount; i++, attrib += 2)
+			SDL_GL_SetAttribute((SDL_GLattr) attrib[0], attrib[1]);
+	}
 #endif
 
 	// no window yet? Create one now!
@@ -818,12 +845,12 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	int y = SDL_WINDOWPOS_CENTERED;
 	int flags = SDL_WINDOW_HIDDEN;
 #if defined( DX_TO_GL_ABSTRACTION )
-	flags |= SDL_WINDOW_OPENGL;
+	flags |= useDXVK ? SDL_WINDOW_VULKAN : SDL_WINDOW_OPENGL;
 #endif
 	m_Window = SDL_CreateWindow( pTitle, x, y, width, height, flags );
 
 	if (m_Window == NULL)
-		Error( "Failed to create SDL window: %s", SDL_GetError() );
+		Error( "Failed to create %sSDL window: %s", useDXVK ? "Vulkan " : "", SDL_GetError() );
 	SetAssertDialogParent( m_Window );
 
 #ifdef OSX
@@ -849,82 +876,85 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 #endif
 
 #if defined( DX_TO_GL_ABSTRACTION )
-	m_GLContext = SDL_GL_CreateContext(m_Window);
-	if (m_GLContext == NULL)
-		Error( "Failed to create GL context: %s", SDL_GetError() );
+	if ( !useDXVK )
+	{
+		m_GLContext = SDL_GL_CreateContext(m_Window);
+		if (m_GLContext == NULL)
+			Error( "Failed to create GL context: %s", SDL_GetError() );
 
-	SDL_GL_MakeCurrent(m_Window, m_GLContext);
+		SDL_GL_MakeCurrent(m_Window, m_GLContext);
 
 #if defined ANDROID && !defined TOGLES
-	if( l_gl4es )
-	{
-		_glGetProcAddress = (t_glGetProcAddress)dlsym(l_gl4es, "gl4es_GetProcAddress" );
-		void (*initialize_gl4es)( );
-		initialize_gl4es = (void(*)())dlsym(l_gl4es, "initialize_gl4es" );
-		initialize_gl4es();
-	}
+		if( l_gl4es )
+		{
+			_glGetProcAddress = (t_glGetProcAddress)dlsym(l_gl4es, "gl4es_GetProcAddress" );
+			void (*initialize_gl4es)( );
+			initialize_gl4es = (void(*)())dlsym(l_gl4es, "initialize_gl4es" );
+			initialize_gl4es();
+		}
 #endif
 
-	// !!! FIXME: note for later...we never delete this context anywhere, I think.
-	// !!! FIXME:  when we do get around to that, don't forget to delete/NULL gGL!
+		// !!! FIXME: note for later...we never delete this context anywhere, I think.
+		// !!! FIXME:  when we do get around to that, don't forget to delete/NULL gGL!
 
-	static CDynamicFunctionOpenGL< true, const GLubyte *( APIENTRY *)(GLenum name), const GLubyte * > glGetString("glGetString");
-	static CDynamicFunctionOpenGL< true, GLvoid ( APIENTRY *)(GLenum pname, GLint *params), GLvoid > glGetIntegerv("glGetIntegerv");
+		static CDynamicFunctionOpenGL< true, const GLubyte *( APIENTRY *)(GLenum name), const GLubyte * > glGetString("glGetString");
+		static CDynamicFunctionOpenGL< true, GLvoid ( APIENTRY *)(GLenum pname, GLint *params), GLvoid > glGetIntegerv("glGetIntegerv");
 
 #ifdef DBGFLAG_ASSERT
-	const char *pszString = ( const char * )glGetString(GL_VENDOR);
-	pszString = ( const char * )glGetString(GL_RENDERER);
-	pszString = ( const char * )glGetString(GL_VERSION);
-	pszString = ( const char * )glGetString(GL_EXTENSIONS);
+		const char *pszString = ( const char * )glGetString(GL_VENDOR);
+		pszString = ( const char * )glGetString(GL_RENDERER);
+		pszString = ( const char * )glGetString(GL_VERSION);
+		pszString = ( const char * )glGetString(GL_EXTENSIONS);
 
-	// If we specified -gl_debug, make sure the extension string is present now.
-	if ( CommandLine()->FindParm( "-gl_debug" ) )
-	{
+		// If we specified -gl_debug, make sure the extension string is present now.
+		if ( CommandLine()->FindParm( "-gl_debug" ) )
+		{
 #ifndef TOGLES
-		Assert( V_strstr(pszString, "GL_ARB_debug_output") );
+			Assert( V_strstr(pszString, "GL_ARB_debug_output") );
 #endif
-	}
+		}
 #endif // DBGFLAG_ASSERT
 
-	gGL = GetOpenGLEntryPoints(VoidFnPtrLookup_GlMgr);
+		gGL = GetOpenGLEntryPoints(VoidFnPtrLookup_GlMgr);
 
-	// It is now safe to call any base GL entry point that's supplied by gGL.
-	// You still need to explicitly test for extension entry points, though!
+		// It is now safe to call any base GL entry point that's supplied by gGL.
+		// You still need to explicitly test for extension entry points, though!
 
-	if ( CommandLine()->FindParm( "-gl_dump_strings" ) )
-	{
-		DebugPrintf("GL_RENDERER: %s\n", (const char *) gGL->glGetString(GL_RENDERER));
-		DebugPrintf("GL_VENDOR: %s\n", (const char *) gGL->glGetString(GL_VENDOR));
-		DebugPrintf("GL_VERSION: %s\n", (const char *) gGL->glGetString(GL_VERSION));
-		const char *exts = (const char *) gGL->glGetString(GL_EXTENSIONS);
-		DebugPrintf("GL_EXTENSIONS:%s\n", exts ? "" : NULL);
-		if (exts)
+		if ( CommandLine()->FindParm( "-gl_dump_strings" ) )
 		{
-			for (const char *ptr = exts; *ptr; ptr++)
-				DebugPrintf("%c", *ptr == ' ' ? '\n' : *ptr);
+			DebugPrintf("GL_RENDERER: %s\n", (const char *) gGL->glGetString(GL_RENDERER));
+			DebugPrintf("GL_VENDOR: %s\n", (const char *) gGL->glGetString(GL_VENDOR));
+			DebugPrintf("GL_VERSION: %s\n", (const char *) gGL->glGetString(GL_VERSION));
+			const char *exts = (const char *) gGL->glGetString(GL_EXTENSIONS);
+			DebugPrintf("GL_EXTENSIONS:%s\n", exts ? "" : NULL);
+			if (exts)
+			{
+				for (const char *ptr = exts; *ptr; ptr++)
+					DebugPrintf("%c", *ptr == ' ' ? '\n' : *ptr);
+				DebugPrintf("\n");
+			}
 			DebugPrintf("\n");
 		}
-		DebugPrintf("\n");
-	}
 
 #ifdef TOGLES
-	gGL->glGenFramebuffers(1, &m_readFBO);
+		gGL->glGenFramebuffers(1, &m_readFBO);
 #else
-	gGL->glGenFramebuffersEXT(1, &m_readFBO);
+		gGL->glGenFramebuffersEXT(1, &m_readFBO);
 #endif
 
-	gGL->glViewport(0, 0, width, height);    /* Reset The Current Viewport And Perspective Transformation */
-	gGL->glScissor(0, 0, width, height);    /* Reset The Current Viewport And Perspective Transformation */
+		gGL->glViewport(0, 0, width, height);    /* Reset The Current Viewport And Perspective Transformation */
+		gGL->glScissor(0, 0, width, height);    /* Reset The Current Viewport And Perspective Transformation */
 
-	// Blank out the initial window, so we're not looking at uninitialized
-	//  video RAM trash until we start proper drawing.
-	gGL->glClearColor(0,0,0,0);
-	gGL->glClear(GL_COLOR_BUFFER_BIT);
-	SDL_GL_SwapWindow(m_Window);
-	gGL->glClear(GL_COLOR_BUFFER_BIT);
-	SDL_GL_SwapWindow(m_Window);
-	gGL->glClear(GL_COLOR_BUFFER_BIT);
-	SDL_GL_SwapWindow(m_Window);
+		// Blank out the initial window, so we're not looking at uninitialized
+		//  video RAM trash until we start proper drawing.
+		gGL->glClearColor(0,0,0,0);
+		gGL->glClear(GL_COLOR_BUFFER_BIT);
+		SDL_GL_SwapWindow(m_Window);
+		gGL->glClear(GL_COLOR_BUFFER_BIT);
+		SDL_GL_SwapWindow(m_Window);
+		gGL->glClear(GL_COLOR_BUFFER_BIT);
+		SDL_GL_SwapWindow(m_Window);
+	}
 #endif // DX_TO_GL_ABSTRACTION
 
 	m_WindowWidth = width;
@@ -1189,7 +1219,7 @@ void CSDLMgr::ShowPixels( CShowPixelsParams *params )
 	
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, __FUNCTION__ );
 
-	if (params->m_onlySyncView)
+	if (params->m_onlySyncView || !m_GLContext)
 		return;
 
 	int swapInterval	= 0;
@@ -1564,11 +1594,18 @@ void CSDLMgr::SizeWindow( int width, int tall )
 	m_nMouseTargetY = m_WindowHeight / 2;
 	m_nWarpDelta = Max( m_WindowHeight / 3, 200 );
 
+	// Android's Surface controls the physical window size. Setting the render
+	// dimensions as the SDL window size would overwrite the presentation extent.
+#if !defined( ANDROID )
 	SDL_SetWindowSize( m_Window, width, tall );
+#endif
 
 #if defined( DX_TO_GL_ABSTRACTION )
-	gGL->glViewport(0, 0, (GLsizei) width, (GLsizei) tall);
-	gGL->glScissor( 0,0, (GLsizei) width, (GLsizei) tall );
+	if ( m_GLContext )
+	{
+		gGL->glViewport(0, 0, (GLsizei) width, (GLsizei) tall);
+		gGL->glScissor( 0,0, (GLsizei) width, (GLsizei) tall );
+	}
 #endif
 
 	// If the Window hasn't been shown yet, show it now.
@@ -2014,29 +2051,29 @@ void CSDLMgr::DecWindowRefCount()
 	if ( !m_nWindowRefCount )
 	{
 #if defined( DX_TO_GL_ABSTRACTION )
-		if ( m_Window )
+		if ( m_GLContext )
 		{
 			SDL_GL_MakeCurrent( m_Window, m_GLContext );
-		}
 
-		if ( gGL && m_readFBO )
-		{
+			if ( gGL && m_readFBO )
+			{
 #ifdef TOGLES
-			gGL->glDeleteFramebuffers( 1, &m_readFBO );
+				gGL->glDeleteFramebuffers( 1, &m_readFBO );
 #else
-			gGL->glDeleteFramebuffersEXT( 1, &m_readFBO );
+				gGL->glDeleteFramebuffersEXT( 1, &m_readFBO );
 #endif
-		}
-		m_readFBO = 0;
-								
-		SDL_GL_DeleteContext( m_GLContext );
+			}
+			m_readFBO = 0;
+
+			SDL_GL_DeleteContext( m_GLContext );
 #if !defined( OSX ) && defined( DBGFLAG_ASSERT )
-		// Clear the GL entrypoint pointers, ensuring we crash if someone tries to call GL after we delete the context.
-		Msg( "%s: Calling ClearOpenGLEntryPoints. Should crash if someone calls GL after this.\n", __FUNCTION__ );
-		ClearOpenGLEntryPoints();
+			// Clear the GL entrypoint pointers, ensuring we crash if someone tries to call GL after we delete the context.
+			Msg( "%s: Calling ClearOpenGLEntryPoints. Should crash if someone calls GL after this.\n", __FUNCTION__ );
+			ClearOpenGLEntryPoints();
 #endif
 
-		m_GLContext = NULL;
+			m_GLContext = NULL;
+		}
 #endif // DX_TO_GL_ABSTRACTION
 
 		SDL_SetWindowFullscreen(m_Window, SDL_FALSE);  // just in case.

@@ -22,6 +22,11 @@
 
 class GLMDisplayDB;
 class CShowPixelsParams;
+#elif defined( DXVK_NATIVE_SHADER )
+typedef void *PseudoGLContextPtr;
+class GLMDisplayDB;
+struct GLMRendererInfoFields;
+class CShowPixelsParams;
 #endif
 
 // if you rev this version also update materialsystem/cmaterialsystem.cpp CMaterialSystem::Connect as it defines the string directly
@@ -74,7 +79,7 @@ public:
 	virtual void RenderedSize( uint &width, uint &height, bool set ) = 0;	// either set or retrieve rendered size value (from dxabstract)
 	virtual void DisplayedSize( uint &width, uint &height ) = 0;			// query backbuffer size (window size whether FS or windowed)
 	
-#if defined( DX_TO_GL_ABSTRACTION )
+#if defined( DX_TO_GL_ABSTRACTION ) || defined( DXVK_NATIVE_SHADER )
 	virtual PseudoGLContextPtr	GetMainContext() = 0;
 	// Get the NSGLContext for a window's main view - note this is the carbon windowref as an argument
 	virtual PseudoGLContextPtr GetGLContextForWindow( void* windowref ) = 0;

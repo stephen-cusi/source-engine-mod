@@ -20,6 +20,7 @@
 #else
 #error
 #endif
+#include "appframework/android_render_backend.h"
 #include "appframework/ilaunchermgr.h"
 #include <stdio.h>
 #include "tier0/icommandline.h"
@@ -752,6 +753,10 @@ bool CSourceAppSystemGroup::Create()
 	// Load up the appropriate shader DLL
 	// This has to be done before connection.
 	char const* pDLLName = "shaderapidx9" DLL_EXT_STRING;
+#if defined( ANDROID_DXVK )
+	if ( AndroidUsesDXVK() )
+		pDLLName = "shaderapidx9_vk" DLL_EXT_STRING;
+#endif
 	if ( CommandLine()->FindParm( "-noshaderapi" ) )
 	{
 		pDLLName = "shaderapiempty" DLL_EXT_STRING;
