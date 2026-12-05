@@ -61,6 +61,16 @@
 #if defined(_WIN32)
 #include <windows.h>
 #undef GetClassName
+#elif defined(__linux__) && !defined(__ANDROID__)
+#include <dlfcn.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#define HL2SB_DESKTOP_CEF 1
+#else
+#define HL2SB_DESKTOP_CEF 0
 #endif
 
 extern ConVar hl2sb_dev_msgs;
@@ -2438,38 +2448,56 @@ static ConVar hl2sb_html_servo("hl2sb_html_servo", "0", FCVAR_ARCHIVE,
 static HLSBServoRuntime *s_htmlServoRuntime = NULL;
 static int s_htmlServoViews = 0;
 
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
 class CHL2SBLuaHTML;
 static std::vector<CHL2SBLuaHTML *> s_htmlCefPanels;
 static ConVar hl2sb_html_cef("hl2sb_html_cef", "1", FCVAR_ARCHIVE,
   "Use the CEF HTML backend for new HTML panels.");
 static const HtmlBackendVTable *s_htmlCefAPI = NULL;
 static HtmlBackend *s_htmlCefRuntime = NULL;
+#if defined(_WIN32)
+static const char s_htmlCefBridgePath[] = "bin/chromium/html_cef.dll";
 static HMODULE s_htmlCefModule = NULL;
 static HMODULE s_htmlCefLibrary = NULL;
+#else
+static const char s_htmlCefBridgePath[] = "bin/chromium/libhtml_cef.so";
+static void *s_htmlCefModule = NULL;
+#endif
 
 static void HL2SB_ReleaseCEFModules()
 {
   s_htmlCefAPI = NULL;
   if (s_htmlCefModule) {
+#if defined(_WIN32)
     FreeLibrary(s_htmlCefModule);
+#else
+    dlclose(s_htmlCefModule);
+#endif
     s_htmlCefModule = NULL;
   }
+#if defined(_WIN32)
   if (s_htmlCefLibrary) {
     FreeLibrary(s_htmlCefLibrary);
     s_htmlCefLibrary = NULL;
   }
+#endif
 }
 
 static bool HL2SB_InitializeCEF()
 {
   if (s_htmlCefRuntime) return true;
+#if defined(_WIN32)
   const char helperPath[] = "bin/chromium/html_cef_helper.exe";
   const char runtimePath[] = "bin/chromium/libcef.dll";
+#else
+  const char helperPath[] = "bin/chromium/html_cef_helper";
+  const char runtimePath[] = "bin/chromium/libcef.so";
+#endif
   if (!filesystem->FileExists(helperPath, "BASE_PATH")) {
     Warning("CEF HTML: %s is missing.\n", helperPath);
     return false;
   }
+#if defined(_WIN32)
   HMODULE loadedCEF = GetModuleHandleA("libcef.dll");
   if (loadedCEF) {
     char actual[MAX_PATH], expected[MAX_PATH], fullExpected[MAX_PATH];
@@ -2491,10 +2519,21 @@ static bool HL2SB_InitializeCEF()
       return false;
     }
   }
+#endif
+#if defined(__linux__)
+  char runtime[MAX_PATH];
+  struct stat expected;
+  if (!filesystem->RelativePathToFullPath(runtimePath, "BASE_PATH", runtime, sizeof(runtime)) ||
+      stat(runtime, &expected) != 0) {
+    Warning("CEF HTML: %s is missing.\n", runtimePath);
+    return false;
+  }
+#endif
   if (!s_htmlCefModule) {
     char library[MAX_PATH];
-    if (!filesystem->RelativePathToFullPath("bin/chromium/html_cef.dll", "BASE_PATH", library, sizeof(library)))
+    if (!filesystem->RelativePathToFullPath(s_htmlCefBridgePath, "BASE_PATH", library, sizeof(library)))
       return false;
+#if defined(_WIN32)
     s_htmlCefModule = LoadLibraryExA(library, NULL,
       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!s_htmlCefModule) {
@@ -2503,6 +2542,27 @@ static bool HL2SB_InitializeCEF()
     }
     HtmlGetBackendFn getBackend = reinterpret_cast<HtmlGetBackendFn>(
       GetProcAddress(s_htmlCefModule, "hl2sb_html_get_backend"));
+#else
+    s_htmlCefModule = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    if (!s_htmlCefModule) {
+      Warning("CEF HTML: failed to load %s (%s).\n", library, dlerror());
+      return false;
+    }
+    // A libcef.so already loaded into this process can take precedence over
+    // the bridge's $ORIGIN runpath.
+    void *const cefApiHash = dlsym(s_htmlCefModule, "cef_api_hash");
+    Dl_info loaded;
+    struct stat actual;
+    if (!cefApiHash || !dladdr(cefApiHash, &loaded) || !loaded.dli_fname ||
+        stat(loaded.dli_fname, &actual) != 0 ||
+        actual.st_dev != expected.st_dev || actual.st_ino != expected.st_ino) {
+      Warning("CEF HTML: could not verify that the bridge loaded %s.\n", runtime);
+      HL2SB_ReleaseCEFModules();
+      return false;
+    }
+    HtmlGetBackendFn getBackend = reinterpret_cast<HtmlGetBackendFn>(
+      dlsym(s_htmlCefModule, "hl2sb_html_get_backend"));
+#endif
     s_htmlCefAPI = getBackend ? getBackend() : NULL;
     if (!s_htmlCefAPI || s_htmlCefAPI->abi_version != HL2SB_HTML_ABI_VERSION ||
         s_htmlCefAPI->struct_size < sizeof(HtmlBackendVTable) || !s_htmlCefAPI->create || !s_htmlCefAPI->destroy ||
@@ -2518,6 +2578,7 @@ static bool HL2SB_InitializeCEF()
       return false;
     }
   }
+#if defined(_WIN32)
   if (!s_htmlCefLibrary) {
     char library[MAX_PATH];
     if (!filesystem->RelativePathToFullPath(runtimePath, "BASE_PATH", library, sizeof(library))) {
@@ -2533,6 +2594,7 @@ static bool HL2SB_InitializeCEF()
       return false;
     }
   }
+#endif
   char cache[MAX_PATH], helper[MAX_PATH];
   filesystem->CreateDirHierarchy(".cef", "MOD");
   if (!filesystem->RelativePathToFullPath(".cef", "MOD", cache, sizeof(cache))) {
@@ -2541,6 +2603,13 @@ static bool HL2SB_InitializeCEF()
     return false;
   }
   const char *helperArg = filesystem->RelativePathToFullPath(helperPath, "BASE_PATH", helper, sizeof(helper)) ? helper : NULL;
+#if defined(__linux__)
+  if (!helperArg || access(helperArg, X_OK) != 0) {
+    Warning("CEF HTML: cannot execute %s.\n", helperPath);
+    HL2SB_ReleaseCEFModules();
+    return false;
+  }
+#endif
   s_htmlCefRuntime = s_htmlCefAPI->create(cache, helperArg);
   if (!s_htmlCefRuntime) {
     Warning("CEF HTML: backend initialization failed.\n");
@@ -2551,7 +2620,12 @@ static bool HL2SB_InitializeCEF()
 
 static bool HL2SB_UseCEF()
 {
+#if defined(_WIN32)
   return hl2sb_html_cef.GetBool();
+#else
+  return hl2sb_html_cef.GetBool() && filesystem &&
+    filesystem->FileExists(s_htmlCefBridgePath, "BASE_PATH");
+#endif
 }
 #endif
 
@@ -2562,6 +2636,8 @@ static bool HL2SB_SuppressSteamHTML(lua_State *state)
   return true;
 #elif defined(_WIN32)
   return state == LGameUI || HL2SB_UseCEF();
+#elif HL2SB_DESKTOP_CEF
+  return state == LGameUI || hl2sb_html_servo.GetBool() || HL2SB_UseCEF();
 #else
   return state == LGameUI || hl2sb_html_servo.GetBool();
 #endif
@@ -2779,38 +2855,49 @@ static int HL2SB_HTMLMouseButton(MouseCode code)
   }
 }
 
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
+// Chromium uses Windows virtual key codes in this CEF field on every platform.
 static int HL2SB_HTMLVirtualKey(KeyCode code)
 {
   if (code >= KEY_A && code <= KEY_Z) return 'A' + code - KEY_A;
   if (code >= KEY_0 && code <= KEY_9) return '0' + code - KEY_0;
-  if (code >= KEY_PAD_0 && code <= KEY_PAD_9) return VK_NUMPAD0 + code - KEY_PAD_0;
-  if (code >= KEY_F1 && code <= KEY_F12) return VK_F1 + code - KEY_F1;
+  if (code >= KEY_PAD_0 && code <= KEY_PAD_9) return 0x60 + code - KEY_PAD_0;
+  if (code >= KEY_F1 && code <= KEY_F12) return 0x70 + code - KEY_F1;
   switch (code) {
-    case KEY_ENTER: case KEY_PAD_ENTER: return VK_RETURN;
-    case KEY_BACKSPACE: return VK_BACK; case KEY_DELETE: return VK_DELETE;
-    case KEY_TAB: return VK_TAB; case KEY_ESCAPE: return VK_ESCAPE;
-    case KEY_SPACE: return VK_SPACE; case KEY_INSERT: return VK_INSERT;
-    case KEY_UP: return VK_UP; case KEY_DOWN: return VK_DOWN;
-    case KEY_LEFT: return VK_LEFT; case KEY_RIGHT: return VK_RIGHT;
-    case KEY_HOME: return VK_HOME; case KEY_END: return VK_END;
-    case KEY_PAGEUP: return VK_PRIOR; case KEY_PAGEDOWN: return VK_NEXT;
-    case KEY_LSHIFT: return VK_LSHIFT; case KEY_RSHIFT: return VK_RSHIFT;
-    case KEY_LCONTROL: return VK_LCONTROL; case KEY_RCONTROL: return VK_RCONTROL;
-    case KEY_LALT: return VK_LMENU; case KEY_RALT: return VK_RMENU;
-    case KEY_CAPSLOCK: return VK_CAPITAL; case KEY_NUMLOCK: return VK_NUMLOCK;
-    case KEY_SCROLLLOCK: return VK_SCROLL; case KEY_BREAK: return VK_PAUSE;
-    case KEY_PAD_DIVIDE: return VK_DIVIDE; case KEY_PAD_MULTIPLY: return VK_MULTIPLY;
-    case KEY_PAD_MINUS: return VK_SUBTRACT; case KEY_PAD_PLUS: return VK_ADD;
-    case KEY_PAD_DECIMAL: return VK_DECIMAL;
-    case KEY_LBRACKET: return VK_OEM_4; case KEY_RBRACKET: return VK_OEM_6;
-    case KEY_SEMICOLON: return VK_OEM_1; case KEY_APOSTROPHE: return VK_OEM_7;
-    case KEY_BACKQUOTE: return VK_OEM_3; case KEY_COMMA: return VK_OEM_COMMA;
-    case KEY_PERIOD: return VK_OEM_PERIOD; case KEY_SLASH: return VK_OEM_2;
-    case KEY_BACKSLASH: return VK_OEM_5; case KEY_MINUS: return VK_OEM_MINUS;
-    case KEY_EQUAL: return VK_OEM_PLUS;
+    case KEY_ENTER: case KEY_PAD_ENTER: return 0x0d;
+    case KEY_BACKSPACE: return 0x08; case KEY_DELETE: return 0x2e;
+    case KEY_TAB: return 0x09; case KEY_ESCAPE: return 0x1b;
+    case KEY_SPACE: return 0x20; case KEY_INSERT: return 0x2d;
+    case KEY_UP: return 0x26; case KEY_DOWN: return 0x28;
+    case KEY_LEFT: return 0x25; case KEY_RIGHT: return 0x27;
+    case KEY_HOME: return 0x24; case KEY_END: return 0x23;
+    case KEY_PAGEUP: return 0x21; case KEY_PAGEDOWN: return 0x22;
+    case KEY_LSHIFT: return 0xa0; case KEY_RSHIFT: return 0xa1;
+    case KEY_LCONTROL: return 0xa2; case KEY_RCONTROL: return 0xa3;
+    case KEY_LALT: return 0xa4; case KEY_RALT: return 0xa5;
+    case KEY_CAPSLOCK: return 0x14; case KEY_NUMLOCK: return 0x90;
+    case KEY_SCROLLLOCK: return 0x91; case KEY_BREAK: return 0x13;
+    case KEY_PAD_DIVIDE: return 0x6f; case KEY_PAD_MULTIPLY: return 0x6a;
+    case KEY_PAD_MINUS: return 0x6d; case KEY_PAD_PLUS: return 0x6b;
+    case KEY_PAD_DECIMAL: return 0x6e;
+    case KEY_LBRACKET: return 0xdb; case KEY_RBRACKET: return 0xdd;
+    case KEY_SEMICOLON: return 0xba; case KEY_APOSTROPHE: return 0xde;
+    case KEY_BACKQUOTE: return 0xc0; case KEY_COMMA: return 0xbc;
+    case KEY_PERIOD: return 0xbe; case KEY_SLASH: return 0xbf;
+    case KEY_BACKSLASH: return 0xdc; case KEY_MINUS: return 0xbd;
+    case KEY_EQUAL: return 0xbb;
     default: return 0;
   }
+}
+
+static int HL2SB_HTMLNativeKey(int key)
+{
+#if defined(_WIN32)
+  return MapVirtualKeyA(key, MAPVK_VK_TO_VSC);
+#else
+  (void)key;
+  return 0;
+#endif
 }
 
 static uint32_t HL2SB_HTMLModifiers()
@@ -2837,7 +2924,7 @@ public:
   std::vector<std::string> m_bridges;
   std::string m_tempFile;
   HLSBServoView *m_servo;
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
   HtmlView *m_cef;
   bool m_cefDoubleClick[3];
   std::vector<std::pair<std::string, std::string> > m_cefCallbacks;
@@ -2855,7 +2942,7 @@ public:
   CHL2SBLuaHTML(Panel *parent, const char *name, lua_State *state)
     : HTML(parent, name, true, false, HL2SB_SuppressSteamHTML(state)), m_lua_State(state), m_loading(true),
       m_servo(NULL),
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
       m_cef(NULL), m_cefDoubleClick(),
 #endif
       m_servoTexture(0), m_servoSequence(0), m_servoMouseX(0), m_servoMouseY(0),
@@ -2864,19 +2951,20 @@ public:
     luaPushPanelRefTable(state, this, true);
     m_nTableReference = luaL_ref(state, LUA_REGISTRYINDEX);
     HL2SB_LuaPanelTrack(this, state);
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (HL2SB_UseCEF()) {
       if (HL2SB_InitializeCEF()) m_cef = s_htmlCefAPI->view_create(s_htmlCefRuntime, 1, 1);
       if (m_cef) {
         s_htmlCefPanels.push_back(this);
         SetMouseInputEnabled(true);
         SetKeyBoardInputEnabled(true);
+        return;
       }
-      else {
-        Warning("CEF HTML backend unavailable; using the existing HTML backend.\n");
-        InitializeSteamBackend();
-      }
-    } else if (state == LGameUI) {
+      Warning("CEF HTML backend unavailable; using the existing HTML backend.\n");
+    }
+#endif
+#if defined(_WIN32)
+    if (state == LGameUI || HL2SB_UseCEF()) {
       InitializeSteamBackend();
     }
 #elif !defined(__ANDROID__)
@@ -2901,12 +2989,17 @@ public:
         InitializeSteamBackend();
       }
     }
+#if HL2SB_DESKTOP_CEF
+    else if (HL2SB_UseCEF()) {
+      InitializeSteamBackend();
+    }
+#endif
 #endif
   }
 
   virtual ~CHL2SBLuaHTML()
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       for (size_t i = 0; i < s_htmlCefPanels.size(); ++i) {
         if (s_htmlCefPanels[i] == this) { s_htmlCefPanels.erase(s_htmlCefPanels.begin() + i); break; }
@@ -2949,7 +3042,7 @@ public:
     std::string key = HL2SB_HTMLQuote(name);
     std::string script = "window[" + key + "]=window[" + key + "]||{};";
     m_bridges.push_back(script);
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       if (!m_loading) s_htmlCefAPI->eval_js(m_cef, script.c_str());
       return;
@@ -2962,7 +3055,7 @@ public:
 
   void AddCallback(const char *object, const char *function)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       const std::pair<std::string, std::string> callback(object, function);
       bool exists = false;
@@ -3069,7 +3162,7 @@ public:
   virtual void OnThink()
   {
     BaseClass::OnThink();
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       int wide, tall; GetSize(wide, tall);
       if (wide > 0 && tall > 0) s_htmlCefAPI->view_resize(m_cef, wide, tall);
@@ -3285,7 +3378,7 @@ public:
 
   virtual void Paint()
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       if (!m_servoTexture) return;
       int wide, tall; GetSize(wide, tall);
@@ -3305,7 +3398,7 @@ public:
 
   virtual void RunJavascript(const char *script)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) { s_htmlCefAPI->eval_js(m_cef, script); return; }
 #endif
     if (!m_servo) { BaseClass::RunJavascript(script); return; }
@@ -3314,7 +3407,7 @@ public:
 
   virtual bool Refresh()
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) { s_htmlCefAPI->reload(m_cef); return true; }
 #endif
     return m_servo ? HLSBServoReload(m_servo) : BaseClass::Refresh();
@@ -3322,7 +3415,7 @@ public:
 
   virtual bool StopLoading()
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) { s_htmlCefAPI->stop(m_cef); return true; }
 #endif
     return BaseClass::StopLoading();
@@ -3330,7 +3423,7 @@ public:
 
   virtual void GoBack()
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) { s_htmlCefAPI->back(m_cef); return; }
 #endif
     if (m_servo) HLSBServoBack(m_servo); else BaseClass::GoBack();
@@ -3338,7 +3431,7 @@ public:
 
   virtual void GoForward()
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) { s_htmlCefAPI->forward(m_cef); return; }
 #endif
     if (m_servo) HLSBServoForward(m_servo); else BaseClass::GoForward();
@@ -3346,7 +3439,7 @@ public:
 
   virtual void OnCursorMoved(int x, int y)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       m_servoMouseX = x; m_servoMouseY = y;
       s_htmlCefAPI->mouse(m_cef, 0, x, y, 0, HL2SB_HTMLModifiers(), 0, 0);
@@ -3358,7 +3451,7 @@ public:
     HLSBServoMouseMove(m_servo, (float)x, (float)y);
   }
 
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
   void CefMousePressed(MouseCode code, bool doubleClick)
   {
     const int button = HL2SB_HTMLMouseButton(code);
@@ -3373,7 +3466,7 @@ public:
 
   virtual void OnMousePressed(MouseCode code)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) { CefMousePressed(code, false); return; }
 #endif
     if (!m_servo) { BaseClass::OnMousePressed(code); return; }
@@ -3384,7 +3477,7 @@ public:
 
   virtual void OnMouseDoublePressed(MouseCode code)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) { CefMousePressed(code, true); return; }
 #endif
     if (!m_servo) { BaseClass::OnMouseDoublePressed(code); return; }
@@ -3393,7 +3486,7 @@ public:
 
   virtual void OnMouseReleased(MouseCode code)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       const int button = HL2SB_HTMLMouseButton(code);
       if (button >= 0 && button < ARRAYSIZE(m_cefDoubleClick)) {
@@ -3412,7 +3505,7 @@ public:
 
   virtual void OnMouseWheeled(int delta)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       s_htmlCefAPI->mouse(m_cef, 3, m_servoMouseX, m_servoMouseY, 0, HL2SB_HTMLModifiers(), 0, delta * 120);
       return;
@@ -3424,10 +3517,10 @@ public:
 
   virtual void OnKeyCodeTyped(KeyCode code)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       const int key = HL2SB_HTMLVirtualKey(code);
-      if (key) s_htmlCefAPI->key(m_cef, 0, MapVirtualKeyA(key, MAPVK_VK_TO_VSC), key, HL2SB_HTMLModifiers(), 0);
+      if (key) s_htmlCefAPI->key(m_cef, 0, HL2SB_HTMLNativeKey(key), key, HL2SB_HTMLModifiers(), 0);
       return;
     }
 #endif
@@ -3438,10 +3531,10 @@ public:
 
   virtual void OnKeyCodeReleased(KeyCode code)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       const int key = HL2SB_HTMLVirtualKey(code);
-      if (key) s_htmlCefAPI->key(m_cef, 1, MapVirtualKeyA(key, MAPVK_VK_TO_VSC), key, HL2SB_HTMLModifiers(), 0);
+      if (key) s_htmlCefAPI->key(m_cef, 1, HL2SB_HTMLNativeKey(key), key, HL2SB_HTMLModifiers(), 0);
       return;
     }
 #endif
@@ -3452,7 +3545,7 @@ public:
 
   virtual void OnKeyTyped(wchar_t unichar)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       if (m_servoComposing) { m_servoIMECommit += unichar; return; }
       if (unichar >= 32 && unichar != 127)
@@ -3481,7 +3574,7 @@ public:
 
   MESSAGE_FUNC_WCHARPTR(ServoComposition, "DoCompositionString", string)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       if (string && *string) {
         if (!m_servoComposing) {
@@ -3524,13 +3617,13 @@ public:
 
   MESSAGE_FUNC(ServoShowCandidates, "DoShowIMECandidates")
   { if (m_servo
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     || m_cef
 #endif
     ) m_servoIME.Update(m_servoMouseX, m_servoMouseY + 20); }
   MESSAGE_FUNC(ServoUpdateCandidates, "DoUpdateIMECandidates")
   { if (m_servo
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     || m_cef
 #endif
     ) m_servoIME.Update(m_servoMouseX, m_servoMouseY + 20); }
@@ -3553,7 +3646,7 @@ public:
 
   void LoadMarkup(const char *markup)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       m_loading = true;
       const std::string url = HL2SB_HTMLDataURL(markup);
@@ -3589,7 +3682,7 @@ public:
 
   void LoadURL(const char *url)
   {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
     if (m_cef) {
       std::string assetPath;
       if (Q_stricmp(url, "about:blank") && Q_strnicmp(url, "http://", 7) &&
@@ -3652,7 +3745,7 @@ public:
   }
 };
 
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
 namespace
 {
 // This view has no registered JavaScript functions or RunLua handler. Its
@@ -3786,7 +3879,7 @@ DHANDLE<CHL2SBMapLoadingHTML> s_mapLoadingHTML;
 
 vgui::VPANEL HL2SB_CreateMapLoadingBrowser(lua_State *state)
 {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
   if (!state || !HL2SB_UseCEF() || !filesystem->FileExists("html/loading.html", "GAME") ||
       !HL2SB_InitializeCEF())
     return 0;
@@ -3805,7 +3898,7 @@ vgui::VPANEL HL2SB_CreateMapLoadingBrowser(lua_State *state)
 
 void HL2SB_UpdateMapLoadingBrowser(const HL2SBMapLoadingDetails &details, const char *status)
 {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
   if (s_mapLoadingHTML.Get())
     s_mapLoadingHTML->Update(details, status);
 #endif
@@ -3813,7 +3906,7 @@ void HL2SB_UpdateMapLoadingBrowser(const HL2SBMapLoadingDetails &details, const 
 
 void HL2SB_DestroyMapLoadingBrowser()
 {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
   CHL2SBMapLoadingHTML *panel = s_mapLoadingHTML.Get();
   s_mapLoadingHTML = NULL;
   if (panel) {
@@ -3826,7 +3919,7 @@ void HL2SB_DestroyMapLoadingBrowser()
 
 void HL2SB_HTMLBackendShutdown()
 {
-#if defined(_WIN32)
+#if HL2SB_DESKTOP_CEF
   while (!s_htmlCefPanels.empty()) {
     CHL2SBLuaHTML *panel = s_htmlCefPanels.back();
     s_htmlCefPanels.pop_back();

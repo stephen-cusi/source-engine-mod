@@ -8,42 +8,52 @@ import struct
 CEF_VERSION = '156.0.26+g8ea0c73+chromium-156.0.8078.88'
 CEF_PE_MACHINES = {'x86': 0x014c, 'amd64': 0x8664, 'x86_64': 0x8664,
                    'arm64': 0xaa64, 'aarch64': 0xaa64}
+CEF_ELF_MACHINES = {'amd64': 62, 'x86_64': 62, 'arm64': 183, 'aarch64': 183}
 
 
 def configure(conf):
     root = conf.env.CEF_ROOT
+    windows = conf.env.DEST_OS == 'win32'
     version_file = os.path.join(root, 'include', 'cef_version.h')
     wrapper_file = os.path.join(root, 'libcef_dll', 'CMakeLists.txt')
-    library = os.path.join(root, 'Release', 'libcef.lib')
-    runtime = os.path.join(root, 'Release', 'libcef.dll')
-    for path in (version_file, wrapper_file, library, runtime):
+    runtime = os.path.join(root, 'Release', 'libcef.dll' if windows else 'libcef.so')
+    required = [version_file, wrapper_file, runtime]
+    if windows:
+        required.append(os.path.join(root, 'Release', 'libcef.lib'))
+    for path in required:
         if not os.path.isfile(path):
             conf.fatal('CEF SDK file is missing: %s' % path)
     with open(version_file, 'r', encoding='utf-8') as f:
         version = re.search(r'^#define CEF_VERSION "([^"]+)"', f.read(), re.M)
     if not version or version.group(1) != CEF_VERSION:
         conf.fatal('CEF SDK must be version %s' % CEF_VERSION)
-    expected = CEF_PE_MACHINES.get(conf.env.DEST_CPU)
+    machines = CEF_PE_MACHINES if windows else CEF_ELF_MACHINES
+    expected = machines.get(conf.env.DEST_CPU)
     if expected is None:
-        conf.fatal('Unsupported Windows CEF target: %s' % conf.env.DEST_CPU)
+        conf.fatal('Unsupported CEF target: %s %s' % (conf.env.DEST_OS, conf.env.DEST_CPU))
     with open(runtime, 'rb') as f:
-        dos_header = f.read(64)
-        if len(dos_header) != 64 or dos_header[:2] != b'MZ':
-            conf.fatal('CEF SDK runtime is not a Windows PE file: %s' % runtime)
-        f.seek(struct.unpack_from('<I', dos_header, 60)[0])
-        pe_header = f.read(6)
-    if pe_header != b'PE\0\0' + struct.pack('<H', expected):
-        conf.fatal('CEF SDK runtime does not match Windows target %s: %s' % (conf.env.DEST_CPU, runtime))
+        header = f.read(64)
+        if windows:
+            if len(header) != 64 or header[:2] != b'MZ':
+                conf.fatal('CEF SDK runtime is not a Windows PE file: %s' % runtime)
+            f.seek(struct.unpack_from('<I', header, 60)[0])
+            matches = f.read(6) == b'PE\0\0' + struct.pack('<H', expected)
+        else:
+            matches = (len(header) == 64 and header[:6] == b'\x7fELF\x02\x01' and
+                       struct.unpack_from('<HH', header, 16) == (3, expected))
+    if not matches:
+        conf.fatal('CEF SDK runtime does not match target %s: %s' % (conf.env.DEST_CPU, runtime))
 
 
 def build(bld):
     root = bld.env.CEF_ROOT
+    windows = bld.env.DEST_OS == 'win32'
     wrapper = os.path.join(root, 'libcef_dll')
     with open(os.path.join(wrapper, 'CMakeLists.txt'), 'r', encoding='utf-8') as f:
         contents = f.read()
     sources = []
     for name, body in re.findall(r'set\((LIBCEF_[A-Z0-9_]+)\s+(.*?)\)', contents, re.S):
-        if name.endswith(('_MAC', '_LINUX')):
+        if name.endswith(('_MAC', '_LINUX') if windows else ('_MAC', '_WIN', '_WINDOWS')):
             continue
         sources.extend(os.path.join(wrapper, item) for item in
                        re.findall(r'(?m)^\s*([\w/.-]+\.cc)\s*$', body))
@@ -54,32 +64,40 @@ def build(bld):
         bld.fatal('Unable to resolve CEF wrapper source paths')
 
     env = bld.env.derive()
-    env.append_value('CXXFLAGS', ['/std:c++20', '/MT', '/GR-', '/utf-8'])
-    env.append_value('DEFINES', ['UNICODE', '_UNICODE', 'WINVER=0x0A00',
-        '_WIN32_WINNT=0x0A00', 'NTDDI_VERSION=NTDDI_WIN10_FE', 'NOMINMAX',
-        'WIN32_LEAN_AND_MEAN', '_HAS_EXCEPTIONS=0', 'CEF_USE_BOOTSTRAP',
-        'CEF_API_VERSION=CEF_API_VERSION_LAST', '__STDC_CONSTANT_MACROS',
-        '__STDC_FORMAT_MACROS'])
-    common = dict(includes=[root, '../public'],
-                  libpath=[os.path.join(root, 'Release')],
-                  lib=['libcef', 'comctl32', 'crypt32', 'delayimp', 'gdi32',
-                       'rpcrt4', 'shlwapi', 'wintrust', 'ws2_32'])
+    env.append_value('DEFINES', ['CEF_API_VERSION=CEF_API_VERSION_LAST',
+        '__STDC_CONSTANT_MACROS', '__STDC_FORMAT_MACROS'])
+    common = dict(includes=[root, '../public'], libpath=[os.path.join(root, 'Release')])
+    if windows:
+        env.append_value('CXXFLAGS', ['/std:c++20', '/MT', '/GR-', '/utf-8'])
+        env.append_value('DEFINES', ['UNICODE', '_UNICODE', 'WINVER=0x0A00',
+            '_WIN32_WINNT=0x0A00', 'NTDDI_VERSION=NTDDI_WIN10_FE', 'NOMINMAX',
+            'WIN32_LEAN_AND_MEAN', '_HAS_EXCEPTIONS=0', 'CEF_USE_BOOTSTRAP'])
+        common['lib'] = ['libcef', 'comctl32', 'crypt32', 'delayimp', 'gdi32',
+                         'rpcrt4', 'shlwapi', 'wintrust', 'ws2_32']
+        options = dict(linkflags=['/DELAYLOAD:libcef.dll'])
+        helper_options = dict(subsystem='WINDOWS,6.00',
+                              linkflags=options['linkflags'] + ['/STACK:0x800000'])
+    else:
+        env.append_value('CXXFLAGS', ['-std=c++20', '-fPIC', '-pthread'])
+        common['lib'] = ['cef', 'X11', 'dl']
+        options = dict(rpath=['$ORIGIN'], linkflags=['-pthread'])
+        helper_options = options
     install_path = bld.env.PREFIX + '/bin/chromium'
     bld.stlib(target='hl2sb_cef_wrapper', name='hl2sb_cef_wrapper',
               source=sources, env=env.derive(), includes=[root], defines=['WRAPPING_CEF_SHARED'])
     backend = bld.shlib(target='html_cef', name='html_cef', source=['cef_backend.cpp'],
                         use=['hl2sb_cef_wrapper'], install_path=install_path, env=env.derive(),
-                        linkflags=['/DELAYLOAD:libcef.dll'], **common)
+                        **common, **options)
     bld.program(target='html_cef_helper', name='html_cef_helper', source=['helper.cpp'],
-                use=['hl2sb_cef_wrapper'], subsystem='WINDOWS,6.00',
+                use=['hl2sb_cef_wrapper'],
                 install_path=install_path, env=env.derive(),
-                linkflags=['/DELAYLOAD:libcef.dll', '/STACK:0x800000'], **common)
+                **common, **helper_options)
     release = bld.root.find_node(os.path.join(root, 'Release'))
     resources = bld.root.find_node(os.path.join(root, 'Resources'))
     if not release or not resources:
         bld.fatal('CEF SDK Release or Resources directory is missing')
     backend.add_install_files(install_to=install_path,
-        install_from=release.ant_glob('*.dll *.bin *.json'))
+        install_from=release.ant_glob('*.dll *.bin *.json' if windows else '*.so *.so.* *.bin *.json'))
     backend.add_install_files(install_to=install_path,
         install_from=resources.ant_glob('*.pak *.dat'))
     backend.add_install_files(install_to=install_path,
