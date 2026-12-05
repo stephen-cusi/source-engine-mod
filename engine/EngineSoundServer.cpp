@@ -186,7 +186,7 @@ bool CEngineSoundServer::IsSoundPrecached( const char *pSample )
 	}
 
 	int idx = SV_SoundIndex( pSample );
-	if ( idx == -1 )
+	if ( idx <= 0 )
 	{
 		return false;
 	}
@@ -202,7 +202,7 @@ void CEngineSoundServer::PrefetchSound( const char *pSample )
 	}
 
 	int idx = SV_SoundIndex( pSample );
-	if ( idx == -1 )
+	if ( idx <= 0 )
 	{
 		return;
 	}

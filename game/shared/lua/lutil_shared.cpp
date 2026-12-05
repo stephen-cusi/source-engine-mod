@@ -951,8 +951,19 @@ static int luasrc_UTIL_PlayerByIndex (lua_State *L) {
 // ("Direct precache of %s", SoundEmitterSystem.cpp:1494) every time it is called
 // outside the precache phase, and a weapon that is re-created (every pickup,
 // every map reload) ran this on each spawn.
+#ifndef CLIENT_DLL
+bool HL2SB_PrecacheLuaSoundFile( const char *soundName );
+#endif
+
 static int luasrc_util_PrecacheSound (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 1);
+  if ( !*pszName )
+    return 0;
+
+#ifndef CLIENT_DLL
+  if ( HL2SB_PrecacheLuaSoundFile( pszName ) )
+    return 0;
+#endif
 
   // HL2SB: ask once per name per session (see HL2SB_PrecacheOnce).
   if ( !HL2SB_PrecacheOnce( pszName ) )
@@ -3456,8 +3467,9 @@ static CSoundPatch *HL2SB_ChannelEnsurePatch( lua_State *L, int nIndex ) {
   // HL2SB: same "ask once per name" cache as util.PrecacheSound -- the addon
   // creates this channel on every deploy and every first shot, and each create
   // used to re-run the engine's precache query.
-  if ( !enginesound->IsSoundPrecached( pszSound ) && HL2SB_PrecacheOnce( pszSound ) )
-    CBaseEntity::PrecacheSound( pszSound );
+  if ( !HL2SB_PrecacheLuaSoundFile( pszSound ) && !enginesound->IsSoundPrecached( pszSound ) &&
+       HL2SB_PrecacheOnce( pszSound ) )
+    CBaseEntity::PrecacheScriptSound( pszSound );
 #endif
 
   CPASAttenuationFilter soundFilter( pEntity, pszSound );

@@ -805,6 +805,10 @@ static CBaseEntity *GetLuaEntitySoundSource( CBaseEntity *pEntity, CBaseCombatWe
     return pOwner ? pOwner : pEntity;
 }
 
+#ifndef CLIENT_DLL
+bool HL2SB_PrecacheLuaSoundFile( const char *soundName );
+#endif
+
 static int CBaseEntity_EmitSound (lua_State *L) {
   if (lua_isuserdata(L, 1) && lua_toentity(L, 1)) {
 	CBaseEntity *pSoundEnt = luaL_checkentity(L, 1);
@@ -842,36 +846,11 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 	const int nChannelArg    = luaL_optint(L, 6, -1);
 	const float flSoundTime  = 0.0f;
 
-	// HL2SB GMod compat #1: GMod scripts play sounds by name without ever
-	// precaching them.  SV_StartSound drops any wave that was never registered
-	// during map load ("SV_StartSound: weapons/awp/awp1.wav not precached (0)"),
-	// which is why the stock SWEP's explosion sound was silent even though the
-	// sound script name was valid.  Register the script -- or the raw wave -- the
-	// first time a script plays it.
-	//
-	// HL2SB: check IsSoundPrecached() first.  This binding runs on EVERY
-	// EmitSound, and precaching unconditionally re-registered the wave on every
-	// single shot -- the log carried six "Direct precache of
-	// weapons/automag/deagle-1.wav" lines per burst (CBaseEntity::PrecacheSound
-	// warns whenever it is called outside the precache phase, see
-	// SoundEmitterSystem.cpp:1494).  Register it once, then leave the cache
-	// alone.
 #ifndef CLIENT_DLL
-	// Precache raw .wav paths from addons (weapons/nyan/nya1.wav).  Do NOT
-	// gate on IsSoundPrecached -- it and SV_StartSound disagree for addon
-	// waves.  HL2SB_PrecacheOnce prevents per-shot spam.
 	if ( pszSoundName[0] != '!' && pszSoundName[0] != '?' &&
-	     HL2SB_PrecacheOnce( pszSoundName ) )
+	     !HL2SB_PrecacheLuaSoundFile( pszSoundName ) && HL2SB_PrecacheOnce( pszSoundName ) )
 	{
 		CBaseEntity::PrecacheScriptSound( pszSoundName );
-		// HL2SB (2026-09-29): was CBaseEntity::PrecacheSound, which prints
-		// "Direct precache of %s" (SoundEmitterSystem.cpp:1498) for any wave
-		// registered after the load phase - which is exactly what this lazy
-		// path is, so every addon sound's first use printed it ("Direct
-		// precache of hoff/mpl/seal_c4/satchel_plant.wav").  What that helper
-		// actually does underneath is this call with preload=true (the old
-		// second line here forgot the flag); doing it directly keeps the
-		// registration and drops the warning.
 		enginesound->PrecacheSound( pszSoundName, true );
 	}
 #endif
