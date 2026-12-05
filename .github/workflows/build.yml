@@ -173,50 +173,114 @@ jobs:
 
   build-android-aarch64:
     name: Android (arm64-v8a)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
 
     steps:
       - name: Check out source
         uses: actions/checkout@v5
         with:
           submodules: recursive
+          persist-credentials: false
+
+      - name: Check out pinned Android DXVK
+        uses: actions/checkout@v5
+        with:
+          repository: Star1xr/dxvk-native-android
+          ref: 83ff83a44173f66a04bda801c2839f8ac1764d64
+          path: .ci-dxvk
+          persist-credentials: false
+
+      - name: Check out glslang for DXVK shaders
+        uses: actions/checkout@v5
+        with:
+          repository: KhronosGroup/glslang
+          ref: e1b562a8bed273a02f30b59b66a5d499793cede5
+          path: .ci-glslang
+          persist-credentials: false
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -f -y libopenal-dev g++-multilib gcc-multilib libpng-dev libjpeg-dev libfreetype6-dev libfontconfig1-dev libcurl4-gnutls-dev libsdl2-dev zlib1g-dev libbz2-dev libedit-dev
+          sudo apt-get install --no-install-recommends -y \
+            libopenal-dev g++-multilib gcc-multilib libpng-dev libjpeg-dev \
+            libfreetype6-dev libfontconfig1-dev libcurl4-gnutls-dev libsdl2-dev \
+            zlib1g-dev libbz2-dev libedit-dev cmake meson ninja-build patchelf
 
       - name: Download Android NDK
         run: |
-          wget https://dl.google.com/android/repository/android-ndk-r27b-linux.zip -nc -q
-          unzip -q android-ndk-r27b-linux.zip
+          wget -q https://dl.google.com/android/repository/android-ndk-r27b-linux.zip -O "$RUNNER_TEMP/android-ndk.zip"
+          unzip -q "$RUNNER_TEMP/android-ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r27b" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/android-ndk-r27b/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Build host GLSL compiler
+        run: |
+          cmake -S .ci-glslang -B "$RUNNER_TEMP/glslang" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=OFF \
+            -DGLSLANG_TESTS=OFF -DENABLE_HLSL=OFF
+          cmake --build "$RUNNER_TEMP/glslang" --target glslang-standalone
+          "$RUNNER_TEMP/glslang/StandAlone/glslangValidator" --version
+          echo "$RUNNER_TEMP/glslang/StandAlone" >> "$GITHUB_PATH"
+
+      - name: Build Android DXVK D3D9 runtime
+        run: |
+          test "$(git -C .ci-dxvk rev-parse HEAD)" = 83ff83a44173f66a04bda801c2839f8ac1764d64
+          scripts/build-android-dxvk.sh .ci-dxvk "$RUNNER_TEMP/dxvk-build" "$RUNNER_TEMP/dxvk-libs"
 
       - name: Configure
         run: |
-          export ANDROID_NDK_HOME="${{ github.workspace }}/android-ndk-r27b"
-          export PATH="${{ github.workspace }}/android-ndk-r27b/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
           python3 scripts/prepare_lua_http_curl.py android-aarch64
           python3 ./waf configure \
             -T release \
-            --prefix=../android_build \
-            --android=aarch64,host,21 \
-            --target=../android_build/aarch64 \
+            --prefix="$RUNNER_TEMP/android_build" \
+            --android=aarch64,host,29 \
             --disable-warns \
             --build-games=hl2sb \
-            --togles
+            --togles \
+            --android-dxvk-headers="$PWD/.ci-dxvk/include/native"
 
       - name: Build and install
         run: |
-          export ANDROID_NDK_HOME="${{ github.workspace }}/android-ndk-r27b"
-          export PATH="${{ github.workspace }}/android-ndk-r27b/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
           python3 ./waf install --strip
+          libdir="$RUNNER_TEMP/android_build/lib/arm64-v8a"
+          install -m 0644 "$RUNNER_TEMP/dxvk-libs/"*.so "$libdir"
+          install -m 0644 .ci-dxvk/LICENSE "$libdir/dxvk-license.txt"
 
-      - name: Upload Android build
+      - name: Verify Android renderer dependencies
+        run: |
+          libdir="$RUNNER_TEMP/android_build/lib/arm64-v8a"
+          for name in libSDL2.so libshaderapidx9.so libshaderapidx9_vk.so libtogl.so libdxvk_d3d9.so; do
+            test -s "$libdir/$name"
+          done
+          for library in "$libdir/"*.so; do
+            llvm-readelf -h "$library" | grep -F 'AArch64'
+            dynamic=$(llvm-readelf -d "$library")
+            if grep -Eq '\(NEEDED\).*\[[^]]*/|\((RPATH|RUNPATH)\)' <<< "$dynamic"; then
+              printf 'Unexpected runtime library path in %s:\n%s\n' "$library" "$dynamic"
+              exit 1
+            fi
+          done
+          llvm-readelf -d "$libdir/libSDL2.so" | grep -F '(SONAME)' | grep -F '[libSDL2.so]'
+          for name in libshaderapidx9_vk.so libdxvk_d3d9.so; do
+            llvm-readelf -d "$libdir/$name" | grep -F '(NEEDED)' | grep -F '[libSDL2.so]'
+          done
+          llvm-readelf -d "$libdir/libdxvk_d3d9.so" | grep -F '(NEEDED)' | grep -F '[libvulkan.so]'
+          if llvm-readelf -d "$libdir/libshaderapidx9_vk.so" | grep -F '(NEEDED)' | grep -F '[libtogl.so]'; then
+            echo "The DXVK shader module must not depend on TOGLES"
+            exit 1
+          fi
+
+      # This is the native engine bundle. Launcher APK assembly also needs its
+      # own JNI-compatible SDL2 build and should keep that launcher library.
+      - name: Upload Android native build
         uses: actions/upload-artifact@v7
         with:
           name: build-android-aarch64
-          path: /home/runner/work/source-engine-mod/android_build/lib/arm64-v8a/*.*
+          path: ${{ runner.temp }}/android_build/lib/arm64-v8a/*
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
