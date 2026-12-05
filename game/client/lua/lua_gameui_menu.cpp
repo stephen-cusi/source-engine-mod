@@ -927,6 +927,7 @@ void HL2SB_PaintMenuLuaOverlay()
 }
 
 void HL2SB_FlushMenuLuaErrors();
+void HL2SB_FlushLocalAddonDiagnostics( lua_State *menu );
 
 class CHL2SBMenuTick : public vgui::Panel
 {
@@ -964,6 +965,7 @@ public:
 		}
 		HL2SB_MenuCallHook( "Think" );
 		HL2SB_FlushMenuLuaErrors();
+		HL2SB_FlushLocalAddonDiagnostics( LGameUI );
 		m_bInTick = false;
 	}
 private:

@@ -22,6 +22,11 @@
 #include "tier2/tier2.h"
 #include "zip_utils.h"
 #include "packfile.h"
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+#include <errno.h>
 #ifdef _X360
 #include "xbox/xbox_launch.h"
 #endif
@@ -57,6 +62,173 @@ ConVar fs_warning_mode( "fs_warning_mode", "0", 0, "0:Off, 1:Warn main thread, 2
 #define BSPOUTPUT	0	// bsp output flag -- determines type of fs_log output to generate
 
 static void AddSeperatorAndFixPath( char *str );
+
+static CThreadFastMutex s_LocalProblemMutex;
+static CUtlVector<HL2SBLocalFileProblem> s_LocalFileProblems;
+
+static void QueueLocalFileProblem( HL2SBLocalFileProblemType type, const char *path )
+{
+	if ( !path || V_strlen( path ) >= sizeof( HL2SBLocalFileProblem::path ) )
+		return;
+	AUTO_LOCK( s_LocalProblemMutex );
+	for ( int i = 0; i < s_LocalFileProblems.Count(); ++i )
+		if ( s_LocalFileProblems[i].type == type && !V_strcmp( s_LocalFileProblems[i].path, path ) )
+			return;
+	if ( s_LocalFileProblems.Count() == 128 )
+		s_LocalFileProblems.Remove( 0 );
+	HL2SBLocalFileProblem &problem = s_LocalFileProblems[s_LocalFileProblems.AddToTail()];
+	problem.type = type;
+	V_strncpy( problem.path, path, sizeof( problem.path ) );
+}
+
+bool CBaseFileSystem::PopLocalFileProblem( HL2SBLocalFileProblem &problem )
+{
+	AUTO_LOCK( s_LocalProblemMutex );
+	if ( !s_LocalFileProblems.Count() )
+		return false;
+	problem = s_LocalFileProblems[0];
+	s_LocalFileProblems.Remove( 0 );
+	return true;
+}
+
+void CBaseFileSystem::ReadLocalAddonConflicts( const char *addonRoot, HL2SBLocalAddonConflictCallback callback, void *context )
+{
+	if ( !addonRoot || !callback || !Q_IsAbsolutePath( addonRoot ) )
+		return;
+
+	char root[MAX_FILEPATH];
+	V_strncpy( root, addonRoot, sizeof( root ) );
+	V_FixSlashes( root, '/' );
+	V_AppendSlash( root, sizeof( root ) );
+	V_FixSlashes( root, '/' );
+	const size_t rootLength = V_strlen( root );
+	struct FileOwner
+	{
+		std::string addon;
+		int64 size;
+	};
+	std::map<std::string, FileOwner> files;
+	std::set<std::string> visitedAddons;
+
+	auto addFile = [&]( const char *name, const std::string &addon, int64 size )
+	{
+		const char *extension = V_GetFileExtension( name );
+		if ( !extension || V_stricmp( extension, "lua" ) || V_strlen( name ) >= MAX_PATH )
+			return;
+		char normalized[MAX_PATH];
+		V_strncpy( normalized, name, sizeof( normalized ) );
+		V_FixSlashes( normalized, '/' );
+		V_strlower( normalized );
+		const auto inserted = files.emplace( normalized, FileOwner{ addon, size } );
+		if ( !inserted.second )
+		{
+			FileOwner &previous = inserted.first->second;
+			if ( previous.addon != addon && previous.size != size )
+				callback( addon.c_str(), previous.addon.c_str(), normalized, context );
+			previous = { addon, size };
+		}
+	};
+
+	CSearchPathsIterator paths( this, "MOD", FILTER_NONE );
+	for ( CSearchPath *search = paths.GetFirst(); search; search = paths.GetNext() )
+	{
+		CPackFile *pack = search->GetPackFile();
+		if ( pack && !pack->IsGmaArchive() )
+			continue;
+		char fullPath[MAX_FILEPATH];
+		V_strncpy( fullPath, pack ? pack->m_ZipName.String() : search->GetPathString(), sizeof( fullPath ) );
+		V_FixSlashes( fullPath, '/' );
+		V_StripTrailingSlash( fullPath );
+#ifdef _WIN32
+		if ( V_strnicmp( fullPath, root, rootLength ) )
+#else
+		if ( V_strncmp( fullPath, root, rootLength ) )
+#endif
+			continue;
+		const char *name = fullPath + rootLength;
+		if ( !*name || *name == '.' || strchr( name, '/' ) )
+			continue;
+		std::string addon = std::string( "addons/" ) + name;
+		if ( !visitedAddons.insert( addon ).second )
+			continue;
+
+		if ( pack )
+		{
+			const auto &entries = static_cast<CGmaPackFile *>( pack )->GetEntries();
+			for ( int i = 0; i < entries.Count(); ++i )
+				addFile( entries[i].m_Name.String(), addon, entries[i].m_nOriginalSize );
+			continue;
+		}
+
+		struct _stat rootInfo;
+		if ( FS_stat( fullPath, &rootInfo ) == -1 )
+		{
+			QueueLocalFileProblem( errno == ENOENT ? HL2SB_ADDON_MISSING : HL2SB_ADDON_UNREADABLE, fullPath );
+			continue;
+		}
+		// Search the actual loose addon. Skip directory links below its root
+		// so a junction or symlink cannot turn the diagnostic into a cycle.
+		struct Directory
+		{
+			std::string path;
+			int depth;
+		};
+		std::vector<Directory> pending{ { "", 0 } };
+		while ( !pending.empty() )
+		{
+			const Directory directory = pending.back();
+			pending.pop_back();
+			const std::string prefix = directory.path.empty() ? "" : directory.path + "/";
+			const std::string pattern = std::string( fullPath ) + "/" + prefix + "*";
+			if ( directory.depth == 32 || pattern.size() >= MAX_PATH )
+				continue;
+			WIN32_FIND_DATA data;
+			HANDLE find = FS_FindFirstFile( pattern.c_str(), &data );
+			if ( find == INVALID_HANDLE_VALUE )
+			{
+				if ( !directory.depth &&
+#ifdef _WIN32
+					GetLastError() == ERROR_ACCESS_DENIED
+#else
+					errno == EACCES
+#endif
+				)
+					QueueLocalFileProblem( HL2SB_ADDON_UNREADABLE, fullPath );
+				continue;
+			}
+			do
+			{
+				const char *entry = data.cFileName;
+				if ( !V_strcmp( entry, "." ) || !V_strcmp( entry, ".." ) )
+					continue;
+				const std::string relative = prefix + entry;
+				const std::string file = std::string( fullPath ) + "/" + relative;
+				if ( data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY )
+				{
+#ifdef _WIN32
+					if ( !( data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ) )
+#else
+					struct stat dirInfo;
+					if ( lstat( file.c_str(), &dirInfo ) == 0 && S_ISDIR( dirInfo.st_mode ) )
+#endif
+						pending.push_back( { relative, directory.depth + 1 } );
+				}
+				else
+				{
+					const char *ext = V_GetFileExtension( entry );
+					if ( ext && !V_stricmp( ext, "lua" ) )
+					{
+						struct _stat info;
+						if ( FS_stat( file.c_str(), &info ) != -1 )
+							addFile( relative.c_str(), addon, info.st_size );
+					}
+				}
+			}
+			while ( FS_FindNextFile( find, &data ) );
+			FS_FindClose( find );
+		}
+	}
+}
 
 // Case-insensitive symbol table for path IDs.
 CUtlSymbolTableMT g_PathIDTable( 0, 32, true );
@@ -1007,6 +1179,7 @@ void CBaseFileSystem::AddGmaFile( const char *pPath, const char *pPathID, Search
 		struct _stat buf;
 		if ( FS_stat( newPath, &buf ) == -1 )
 		{
+			QueueLocalFileProblem( errno == ENOENT ? HL2SB_ADDON_MISSING : HL2SB_ADDON_UNREADABLE, newPath );
 			Warning( FILESYSTEM_WARNING, "Cannot mount '%s' - file not found\n", pPath );
 			return;
 		}
@@ -1017,6 +1190,7 @@ void CBaseFileSystem::AddGmaFile( const char *pPath, const char *pPathID, Search
 		if ( !pf->m_hPackFileHandleFS )
 		{
 			delete pf;
+			QueueLocalFileProblem( HL2SB_ADDON_UNREADABLE, newPath );
 			Warning( FILESYSTEM_WARNING, "Cannot open GMA addon archive '%s'\n", pPath );
 			return;
 		}
@@ -1030,6 +1204,7 @@ void CBaseFileSystem::AddGmaFile( const char *pPath, const char *pPathID, Search
 			Trace_FClose( pf->m_hPackFileHandleFS );
 			pf->m_hPackFileHandleFS = NULL;
 			delete pf;
+			QueueLocalFileProblem( HL2SB_ADDON_INVALID, newPath );
 			Warning( FILESYSTEM_WARNING, "'%s' is not a readable GMA archive; skipped\n", pPath );
 			return;
 		}
@@ -2782,6 +2957,18 @@ FileHandle_t CBaseFileSystem::OpenForWrite( const char *pFileName, const char *p
 	FILE *fp = Trace_FOpen( pTmpFileName, pOptions, 0, &size );
 	if ( !fp )
 	{
+		const int openError = errno;
+		struct _stat info;
+		if ( FS_stat( pTmpFileName, &info ) != -1 )
+		{
+#ifdef _WIN32
+			const bool regularFile = ( info.st_mode & _S_IFMT ) == _S_IFREG;
+#else
+			const bool regularFile = S_ISREG( info.st_mode );
+#endif
+			if ( regularFile && ( openError == EROFS || !IsFileWritable( pTmpFileName ) ) )
+				QueueLocalFileProblem( HL2SB_FILE_READONLY, pTmpFileName );
+		}
 		return ( FileHandle_t )0;
 	}
 
