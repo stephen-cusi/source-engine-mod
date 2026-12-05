@@ -1640,14 +1640,16 @@ static Panel *GetClientHudPanel() {
   return mode ? mode->GetScriptedHudViewport() : NULL;
 }
 
+static DHANDLE<Panel> s_ParentToHUDPanel;
+
 // Panel::DeletePanel() deletes immediately. Defer deletion from Lua callbacks.
 static int Panel_Remove (lua_State *L) {
   // Removing a handle whose panel has already been destroyed is harmless.
   // The handle remains a Lua userdata even after its native panel has gone.
   luaL_checktype(L, 1, LUA_TUSERDATA);
   Panel *pPanel = lua_topanel(L, 1);
-  // The client mode owns the HUD root returned by GetHUDPanel().
-  if (!pPanel || pPanel == GetClientHudPanel()) return 0;
+  // Both HUD containers are engine-owned.
+  if (!pPanel || pPanel == GetClientHudPanel() || pPanel == s_ParentToHUDPanel.Get()) return 0;
 
   if ( pPanel && vgui::ivgui() ) {
     vgui::ivgui()->MarkPanelForDeletion(pPanel->GetVPanel());
@@ -2018,18 +2020,39 @@ static int Panel_SetDrawOnTop (lua_State *L) {
   return 0;
 }
 
-// HL2SB (2026-10-13): GMod Panel:ParentToHUD() -- parents the panel to the
-// game HUD viewport (reference behavior: the panel follows the HUD and is
-// hidden on the escape menu).  g_pClientMode->GetViewport() is the same HUD
-// container the engine HUD elements parent to.
+// A plain panel preserves Lua-set child positions when the HUD is resized.
+class CScriptedHudParent : public Panel {
+public:
+  explicit CScriptedHudParent(VPANEL parent) : Panel(NULL, "GModParentToHUDPanel") {
+    SetParent(parent);
+    SetKeyBoardInputEnabled(false);
+    SetMouseInputEnabled(false);
+    SetPaintBackgroundEnabled(false);
+    OnThink();
+  }
+
+  void OnThink() override {
+    int wide, tall;
+    surface()->GetScreenSize(wide, tall);
+    SetSize(wide, tall);
+  }
+};
+
 static int Panel_ParentToHUD (lua_State *L) {
-  vgui::Panel *pPanel = luaL_checkpanel(L, 1);
-  if ( g_pClientMode == NULL )
+  Panel *pPanel = luaL_checkpanel(L, 1);
+  if (!enginevgui || !g_pClientMode)
     return 0;
-  vgui::Panel *pViewport = g_pClientMode->GetViewport();
-  if ( pViewport == NULL )
-    return 0;
-  pPanel->SetParent( pViewport );
+
+  Panel *pHudParent = s_ParentToHUDPanel.Get();
+  if (!pHudParent) {
+    const VPANEL root = enginevgui->GetPanel(PANEL_CLIENTDLL);
+    if (!root)
+      return 0;
+    pHudParent = new CScriptedHudParent(root);
+    s_ParentToHUDPanel = pHudParent;
+  }
+  if (pPanel != pHudParent && pPanel != GetClientHudPanel())
+    pPanel->SetParent(pHudParent);
   return 0;
 }
 
