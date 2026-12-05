@@ -14,5 +14,5 @@ class MacCefAutoreleasePool {
 };
 
 bool MacCefInstallApplicationProtocol();
-void MacCefRestoreApplicationClass();
+void MacCefRestoreSendEvent();
 bool MacCefTranslateKey(cef_key_event_t &event, int key);
