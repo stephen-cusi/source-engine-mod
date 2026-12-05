@@ -26,6 +26,55 @@
 #include "winutils.h"
 #include "tier0/vprof_telemetry.h"
 
+#if defined( WOA ) && defined( SHADERAPIDX9 ) && !defined( DX_TO_GL_ABSTRACTION )
+#include "../../thirdparty/SDL-src/src/video/khronos/vulkan/vulkan_core.h"
+
+// DXVK D3D9 device interop, first method after IUnknown.
+MIDL_INTERFACE("2eaa4b89-0107-4bdb-87f7-0f541c493ce0")
+ID3D9VkInteropDevice : public IUnknown
+{
+	virtual void STDMETHODCALLTYPE GetVulkanHandles( VkInstance *instance,
+		VkPhysicalDevice *physicalDevice, VkDevice *device ) = 0;
+};
+
+static bool s_bDXVKAdrenoX185 = false;
+
+bool IsDXVKAdrenoX185()
+{
+	return s_bDXVKAdrenoX185;
+}
+
+static bool IsAdrenoX185Device( IDirect3DDevice9 *device )
+{
+	ID3D9VkInteropDevice *interop = NULL;
+	if ( FAILED( device->QueryInterface( __uuidof( ID3D9VkInteropDevice ),
+		reinterpret_cast<void **>( &interop ) ) ) )
+		return false;
+
+	VkInstance instance = VK_NULL_HANDLE;
+	VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+	interop->GetVulkanHandles( &instance, &physicalDevice, NULL );
+	interop->Release();
+
+	// Query the selected physical device directly. DXVK can spoof the D3D9 IDs.
+	HMODULE vulkan = GetModuleHandleW( L"vulkan-1.dll" );
+	if ( !vulkan || !instance || !physicalDevice )
+		return false;
+	const auto getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+		GetProcAddress( vulkan, "vkGetInstanceProcAddr" ) );
+	if ( !getInstanceProcAddr )
+		return false;
+	const auto getProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+		getInstanceProcAddr( instance, "vkGetPhysicalDeviceProperties" ) );
+	if ( !getProperties )
+		return false;
+
+	VkPhysicalDeviceProperties properties = {};
+	getProperties( physicalDevice, &properties );
+	return properties.vendorID == 0x5143 && properties.deviceID == 0x36334330;
+}
+#endif
+
 #if defined ( DX_TO_GL_ABSTRACTION )
 // Placed here so inlines placed in dxabstract.h can access gGL
 COpenGLEntryPoints *gGL = NULL;
@@ -1937,6 +1986,12 @@ bool CShaderDeviceDx8::InitDevice( void* hwnd, int nAdapter, const ShaderDeviceI
 	if ( !CreateD3DDevice( (VD3DHWND)hwnd, nAdapter, info ) )
 		return false;
 
+#if defined( WOA ) && defined( SHADERAPIDX9 ) && !defined( DX_TO_GL_ABSTRACTION )
+	s_bDXVKAdrenoX185 = IsAdrenoX185Device( Dx9Device() );
+	if ( s_bDXVKAdrenoX185 )
+		DevMsg( "DXVK: Adreno X1-85 (5143:36334330) shader compatibility enabled.\n" );
+#endif
+
 	// Hook up our own windows proc to get at messages to tell us when
 	// other instances of the material system are trying to set the mode
 	InstallWindowHook( (VD3DHWND)m_hWnd );
@@ -1945,6 +2000,9 @@ bool CShaderDeviceDx8::InitDevice( void* hwnd, int nAdapter, const ShaderDeviceI
 
 void CShaderDeviceDx8::ShutdownDevice()
 {
+#if defined( WOA ) && defined( SHADERAPIDX9 ) && !defined( DX_TO_GL_ABSTRACTION )
+	s_bDXVKAdrenoX185 = false;
+#endif
 	if ( IsPC() && IsActive() )
 	{
 		Dx9Device()->Release();
