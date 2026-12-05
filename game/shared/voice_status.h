@@ -9,6 +9,7 @@
 #define VOICE_STATUS_H
 #pragma once
 
+#include <atomic>
 
 #include <vgui_controls/Label.h>
 //#include "vgui_bitmap.h"
@@ -136,20 +137,9 @@ public:
 	// mask; SetPlayerBlockedState above is the stock scoreboard toggle).
 	void	SetPlayerBlocked(int iPlayerIndex, bool bBlocked);
 
-	// HL2SB: per-player loudness (0..1) pushed from the engine voice path,
-	// keyed by real player entity index (the client resolves the local
-	// microphone marker).  pValid answers whether the engine has delivered a
-	// sample yet, so voice HUD readers can fall back to the speaking
-	// endpoints (1/0) while no mixer data has arrived (no mixer, Steam voice
-	// path, before the first pull).  Plain aligned floats: written from the
-	// mixer thread, read from the main thread; a naturally aligned 32-bit
-	// store is atomic on the supported architectures.
+	// Latest per-player sample (0..1), shared by the mixer and client threads.
 	void	SetPlayerLoudness(int entindex, float flLoudness);
-	float	GetPlayerLoudness(int iPlayerIndex, bool *pValid) const;
-
-	// HL2SB: forget a player's loudness validity when a new speaking stretch
-	// begins so readers never serve a stale sample from the previous one.
-	void	ClearLoudnessValid(int iPlayerIndex);
+	float	GetPlayerLoudness(int iPlayerIndex) const;
 
 	void	SetHeadLabelMaterial( const char *pszMaterial );
 
@@ -158,6 +148,7 @@ public:
 private:
 
 	void			UpdateServerState(bool bForce);
+	void			UpdateLuaSpeakerStatus();
 
 	// Update the button artwork to reflect the client's current state.
 	void			UpdateBanButton(int iClient);
@@ -169,6 +160,8 @@ private:
 
 	vgui::VPANEL	m_pParentPanel;
 	CPlayerBitVec	m_VoicePlayers;		// Who is currently talking. Indexed by client index.
+	CPlayerBitVec	m_ReportedVoicePlayers;
+	bool			m_bReportedLocalVoice;
 	
 	// This is the gamerules-defined list of players that you can hear. It is based on what teams people are on 
 	// and is totally separate from the ban list. Indexed by client index.
@@ -181,10 +174,7 @@ private:
 	// It is checked periodically, and the server is told to squelch or unsquelch the appropriate players.
 	CPlayerBitVec	m_ServerBannedPlayers;
 
-	// HL2SB: per-player loudness samples from the engine voice path (see the
-	// accessors above for the threading contract).  Indexed by client index.
-	float			m_flVoiceLoudness[VOICE_MAX_PLAYERS];
-	bool			m_bVoiceLoudnessValid[VOICE_MAX_PLAYERS];
+	std::atomic<float> m_flVoiceLoudness[VOICE_MAX_PLAYERS];
 
 	IVoiceStatusHelper	*m_pHelper;		// Each mod provides an implementation of this.
 

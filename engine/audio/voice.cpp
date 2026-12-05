@@ -37,8 +37,7 @@
 // behavior: GMod forwards exactly this value from its own voice consumption
 // points - the remote playback mix pull and the local microphone capture).
 // iEntIndex -1 marks the local microphone leg.  Called from the mixer pull
-// path as well as the main thread; the client-side sink only stores an
-// aligned float, so no locking is needed.
+// path as well as the main thread; the client-side sink stores an atomic sample.
 static void Voice_ComputeLoudness( int iEntIndex, const short *pSamples, int nSamples )
 {
 	if ( pSamples == NULL || nSamples <= 0 )
@@ -1062,22 +1061,20 @@ bool Voice_RecordStart(
 
 void Voice_UserDesiresStop()
 {
-	if ( g_bVoiceRecordStopping )
+	if ( !g_bVoiceRecording || g_bVoiceRecordStopping )
 		return;
 
-	g_bVoiceRecordStopping = true;
-	g_pSoundServices->OnChangeVoiceStatus( -1, false );		// Tell the client DLL.
+	// The native codec sends its final packet before reaching this point.
+	if ( !g_bUsingSteamVoice )
+	{
+		Voice_RecordStop();
+		return;
+	}
 
-	// If we're using Steam voice, we'll keep recording until Steam tells us we
-	// received all the data.
-	if ( g_bUsingSteamVoice )
-	{
-		steamapicontext->SteamUser()->StopVoiceRecording();
-	}
-	else
-	{
-		VoiceRecord_Stop();
-	}
+	// Leave Steam available for packet polling until its capture queue drains.
+	g_bVoiceRecordStopping = true;
+	g_pSoundServices->OnChangeVoiceStatus( -1, false );
+	VoiceRecord_Stop();
 }
 
 
@@ -1108,18 +1105,21 @@ bool Voice_RecordStop()
 
 	VoiceRecord_Stop();
 
-	if ( g_bVoiceRecording )
-	{
-		if ( steamapicontext->SteamFriends() && steamapicontext->SteamUser() )
-		{
-			// Tell Friends' Voice chat that the local user has stopped speaking
-			steamapicontext->SteamFriends()->SetInGameVoiceSpeaking( steamapicontext->SteamUser()->GetSteamID(), false );
-		}
-	}
-
+	const bool bWasRecording = g_bVoiceRecording;
+	const bool bReportStop = bWasRecording && !g_bVoiceRecordStopping;
 	g_bVoiceRecording = false;
 	g_bVoiceRecordStopping = false;
-	return(true);
+
+	if ( bReportStop )
+		g_pSoundServices->OnChangeVoiceStatus( -1, false );
+
+	if ( bWasRecording && steamapicontext && steamapicontext->SteamFriends() && steamapicontext->SteamUser() )
+	{
+		// Tell Friends' Voice chat that the local user has stopped speaking.
+		steamapicontext->SteamFriends()->SetInGameVoiceSpeaking( steamapicontext->SteamUser()->GetSteamID(), false );
+	}
+
+	return true;
 }
 
 
@@ -1186,16 +1186,10 @@ int Voice_GetCompressedData(char *pchDest, int nCount, bool bFinal)
 			g_MicStartTime = curtime;
 		}
 
-		// HL2SB: the local capture path is the local-microphone consumption
-		// point - forward the block's loudness (entindex -1 = local leg).
-		// Computed before the voice_vox threshold gate so a vox-rejected
-		// silent block still reports ~0 instead of a stale level.  The Steam
-		// voice branch above never surfaces raw samples, so it forwards
-		// nothing and the client keeps its speaking-endpoint fallback.
 		Voice_ComputeLoudness( -1, tempData, gotten );
 
 #ifdef VOICE_VOX_ENABLE
-		else if ( gotten && voice_vox.GetBool() == true )
+		if ( !g_pMicInputFileData && gotten && voice_vox.GetBool() )
 		{
 			// If the voice data is essentially silent, don't transmit
 			short *pData = tempData;

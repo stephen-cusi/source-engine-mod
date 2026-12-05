@@ -2092,7 +2092,9 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 		const bool bDoDamageAndImpact = bHitSomething && ( !bHitWater || ( ( info.m_nFlags & FIRE_BULLETS_DONT_HIT_UNDERWATER ) == 0 ) );
 		bool bRunCallback = false;
 #ifdef LUA_SDK
-		bRunCallback = ( nLuaCallbackRef >= 0 );
+		// GMod skips this callback on a trace miss, but still calls it for
+		// impacts that do not apply damage, including world geometry.
+		bRunCallback = ( nLuaCallbackRef >= 0 && tr.fraction != 1.0f );
 #endif
 
 		if ( bDoDamageAndImpact || bRunCallback )
@@ -2149,7 +2151,7 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 			bool bCallbackDamage = true;
 
 #ifdef LUA_SDK
-			if ( nLuaCallbackRef >= 0 )
+			if ( bRunCallback )
 			{
 				EHANDLE hHitEntity( tr.m_pEnt );
 
