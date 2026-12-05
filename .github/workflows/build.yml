@@ -573,6 +573,28 @@ jobs:
           python3 ./waf build -j3
           python3 ./waf install -j3
 
+      - name: Verify packaged macOS launcher dependencies
+        run: |
+          for file in macos/bin/*.dylib macos/hl2sb/bin/*.dylib; do
+            dependencies=$(otool -L "$file")
+            if grep -F "$PWD/build/" <<< "$dependencies"; then
+              echo "::error file=$file::The installed library still references the CI build directory"
+              exit 1
+            fi
+          done
+          clang -x c - -o "$RUNNER_TEMP/check-macos-launcher" <<'C'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          int main(void) {
+            void *launcher = dlopen("./bin/liblauncher.dylib", RTLD_NOW | RTLD_LOCAL);
+            if (launcher && dlsym(launcher, "LauncherMain")) return 0;
+            const char *error = dlerror();
+            fprintf(stderr, "%s\n", error ? error : "LauncherMain is unavailable");
+            return 1;
+          }
+          C
+          (cd macos && env -u DYLD_LIBRARY_PATH "$RUNNER_TEMP/check-macos-launcher")
+
       - name: Build and install the CEF bridge
         env:
           PYTHONUTF8: '1'

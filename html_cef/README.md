@@ -5,7 +5,8 @@ This backend uses the official prebuilt CEF SDK version
 architecture (`windows32`, `windows64`, `windowsarm64`, `linux64`,
 `linuxarm64`, or `macosarm64`).
 
-Configure the engine with the external SDK to enable the native Waf targets:
+On Windows, configure the engine with the external SDK to enable the native
+Waf targets:
 
 ```powershell
 $cef = python scripts/prepare_cef.py windows64
@@ -62,7 +63,9 @@ The macOS install places `libhtml_cef.dylib` in `bin/chromium` and the framework
 and helper apps in `bin/chromium/HL2SB Chromium.app/Contents/Frameworks`.
 Extract the macOS CI artifact, then unpack `source-engine-macos-arm64.tar.gz`
 into the installation directory to retain executable permissions and framework
-symlinks.
+symlinks. The engine package uses the Homebrew runtime libraries from the macOS
+build job (`curl`, `fontconfig`, `freetype`, `jpeg-turbo`, `libpng`, `sdl2`,
+and `zlib`). Start `./hl2_launcher -game hl2sb` from the installation root.
 
 When installing the standalone Windows CMake build, place `html_cef.dll` and
 `html_cef_helper.exe` in the engine's `bin/chromium` directory. The helper loads

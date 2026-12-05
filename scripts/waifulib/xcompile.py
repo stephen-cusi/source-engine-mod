@@ -434,3 +434,18 @@ def apply_android_soname(self):
 	libname = node.name
 	v = self.env.SONAME_ST % libname
 	self.env.append_value('LINKFLAGS', v.split())
+
+
+@TaskGen.feature('cprogram', 'cxxprogram', 'cshlib', 'cxxshlib')
+@TaskGen.after_method('apply_link', 'propagate_uselib_vars')
+def apply_darwin_library_paths(self):
+	if self.env.DEST_OS != 'darwin':
+		return
+
+	# Resolve sibling libraries and the engine's bin directory when loading
+	# game modules from hl2sb/bin. Installed artifacts cannot use build paths.
+	self.env.append_unique('RPATH', ['@loader_path', '@executable_path/bin'])
+	if 'cshlib' in self.features or 'cxxshlib' in self.features:
+		if not getattr(self, 'vnum', None):
+			libname = self.link_task.outputs[0].name
+			self.env.append_value('LINKFLAGS', ['-Wl,-install_name,@rpath/%s' % libname])
