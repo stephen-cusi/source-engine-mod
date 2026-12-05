@@ -44,6 +44,7 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 		SHADER_PARAM( LINEARWRITE,SHADER_PARAM_TYPE_INTEGER,"0","")
 		SHADER_PARAM( X360APPCHOOSER, SHADER_PARAM_TYPE_INTEGER, "0", "Needed for movies in 360 launcher" )
 		SHADER_PARAM( COPYALPHA, SHADER_PARAM_TYPE_INTEGER, "0", "")
+		SHADER_PARAM( VERTEXSHADER, SHADER_PARAM_TYPE_STRING, "", "Name of an optional custom vertex shader" )
 	END_SHADER_PARAMS
 
     SHADER_INIT
@@ -118,7 +119,8 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 
 	SHADER_DRAW
 	{
-		const char *pCustomVertexShader = GetCustomVertexShader( params );
+		const char *pVertexShader = params[VERTEXSHADER]->IsDefined() ? params[VERTEXSHADER]->GetStringValue() : NULL;
+		const bool bCustomVertexShader = pVertexShader && pVertexShader[0];
 		SHADOW_STATE
 		{
 			pShaderShadow->EnableDepthWrites( false );
@@ -184,9 +186,9 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 			pShaderShadow->EnableSRGBWrite( srgb_write );
 
 			// Pre-cache shaders
-			if ( pCustomVertexShader )
+			if ( bCustomVertexShader )
 			{
-				pShaderShadow->SetVertexShader( pCustomVertexShader, 0 );
+				pShaderShadow->SetVertexShader( pVertexShader, 0 );
 			}
 			else
 			{
@@ -319,7 +321,7 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 			pShaderAPI->SetVertexShaderIndex( 0 );
 			pShaderAPI->SetPixelShaderIndex( 0 );
 
-			if ( !pCustomVertexShader )
+			if ( !bCustomVertexShader )
 			{
 				DECLARE_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
 				SET_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
@@ -327,8 +329,6 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 		}
 		Draw();
 	}
-
-	virtual const char *GetCustomVertexShader( IMaterialVar **params ) const { return NULL; }
 END_SHADER
 
 namespace
@@ -343,7 +343,6 @@ namespace
 		{ "$LINEARREAD_TEXTURE5", "Read texture 5 without sRGB conversion", SHADER_PARAM_TYPE_INTEGER, "0", 0 },
 		{ "$LINEARREAD_TEXTURE6", "Read texture 6 without sRGB conversion", SHADER_PARAM_TYPE_INTEGER, "0", 0 },
 		{ "$LINEARREAD_TEXTURE7", "Read texture 7 without sRGB conversion", SHADER_PARAM_TYPE_INTEGER, "0", 0 },
-		{ "$VERTEXSHADER", "Name of an optional custom vertex shader", SHADER_PARAM_TYPE_STRING, "", 0 },
 	};
 
 	class CScreenSpaceGeneral8Tex : public screenspace_general_dx9::CShader
@@ -418,13 +417,6 @@ namespace
 			// The extra samplers do not consume pixel constants. The shared path
 			// retains the original dimension constants and draws the single pass.
 			BaseClass::OnDrawElements( params, pShaderShadow, pShaderAPI, vertexCompression, pContextDataPtr );
-		}
-
-	private:
-		const char *GetCustomVertexShader( IMaterialVar **params ) const override
-		{
-			const char *pName = params[BaseClass::GetNumParams() + 8]->GetStringValue();
-			return pName && pName[0] ? pName : NULL;
 		}
 	};
 

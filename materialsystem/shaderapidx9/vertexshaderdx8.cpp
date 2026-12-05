@@ -25,6 +25,7 @@ typedef int SOCKET;
 #include "togl/rendermechanism.h"
 #ifdef WOA
 #include <d3dcompiler.h>
+#include "tier1/checksum_crc.h"
 #endif
 #include "vertexshaderdx8.h"
 #include "tier1/utlsymbol.h"
@@ -404,6 +405,43 @@ static void PatchPixelShaderForAtiMsaaHack(DWORD *pShader, DWORD dwTexCoordMask)
 static ConVar mat_force_ps_patch( "mat_force_ps_patch", "0" );
 static ConVar mat_disable_ps_patch( "mat_disable_ps_patch", "0", FCVAR_ALLOWED_IN_COMPETITIVE );
 
+#if defined( WOA ) && defined( SHADERAPIDX9 ) && !defined( DX_TO_GL_ABSTRACTION )
+extern bool IsDXVKAdrenoX185();
+
+// On the Adreno X1-85 DXVK path, the shipped ARC9 FXAA program samples the
+// top-left texel when VPOS collapses to zero. Its paired vertex shader supplies
+// fullscreen UVs. Use those to reconstruct VPOS + 0.5, preserving all taps.
+// Match the exact program before replacing instructions at fixed offsets.
+static void UseTextureCoordinatesForLegacyFXAA( const DWORD *pByteCode, int byteCount,
+	const char *pShaderName, CUtlVector<DWORD> &patched )
+{
+	if ( !IsDXVKAdrenoX185() || byteCount != 7156 || !pShaderName ||
+		Q_stricmp( pShaderName, "arc9_fxaa_ps30" ) != 0 ||
+		CRC32_ProcessSingleBuffer( pByteCode, byteCount ) != 0xCF2F1384u )
+		return;
+
+	static const DWORD vertexInput[] = {
+		0x0200001F, 0x80000005, 0x90030000, // dcl_texcoord0 v0.xy
+	};
+	static const DWORD pixelPosition[] = {
+		0x02000006, 0x80010000, 0xA0000004, // rcp r0.x, c4.x
+		0x02000006, 0x80020000, 0xA0550004, // rcp r0.y, c4.y
+		0x03000005, 0x80030000, 0x80E40000, 0x90E40000, // mul r0.xy, r0, v0
+	};
+	constexpr int inputOffset = 72;
+	constexpr int positionOffset = 78;
+	constexpr int originalPositionLength = 4; // add r0.xy, c2.x, vPos
+	constexpr int positionEnd = positionOffset + originalPositionLength;
+	const int remaining = byteCount - positionEnd * sizeof( DWORD );
+	patched.SetCount( byteCount / sizeof( DWORD ) + ARRAYSIZE( pixelPosition ) - originalPositionLength );
+	DWORD *pOut = patched.Base();
+	V_memcpy( pOut, pByteCode, positionOffset * sizeof( DWORD ) );
+	V_memcpy( pOut + inputOffset, vertexInput, sizeof( vertexInput ) );
+	V_memcpy( pOut + positionOffset, pixelPosition, sizeof( pixelPosition ) );
+	V_memcpy( pOut + positionOffset + ARRAYSIZE( pixelPosition ), pByteCode + positionEnd, remaining );
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // The lovely low-level dx call to create a pixel shader
 //-----------------------------------------------------------------------------
@@ -413,6 +451,16 @@ static HardwareShader_t CreateD3DPixelShader( DWORD *pByteCode, unsigned int nCe
 	
 	if ( !pByteCode )
 		return INVALID_HARDWARE_SHADER;
+
+#if defined( WOA ) && defined( SHADERAPIDX9 ) && !defined( DX_TO_GL_ABSTRACTION )
+	CUtlVector<DWORD> patched;
+	UseTextureCoordinatesForLegacyFXAA( pByteCode, numBytes, pShaderName, patched );
+	if ( patched.Count() )
+	{
+		pByteCode = patched.Base();
+		numBytes = patched.Count() * sizeof( DWORD );
+	}
+#endif
 
 	if ( IsPC() && nCentroidMask && 
 		( HardwareConfig()->NeedsATICentroidHack()  ||
