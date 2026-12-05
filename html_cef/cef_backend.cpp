@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -8,12 +9,17 @@
 #include <set>
 #include <string>
 #include <vector>
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "html_backend_abi.h"
 #include "include/cef_app.h"
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
+#include "include/cef_command_line.h"
 #include "include/cef_display_handler.h"
 #include "include/cef_load_handler.h"
 #include "include/cef_render_handler.h"
@@ -25,10 +31,21 @@
 
 struct HtmlView;
 
+static uint64_t MonotonicMilliseconds() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
 class BrowserApp final : public CefApp, public CefBrowserProcessHandler {
  public:
   CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
   void OnContextInitialized() override { ready = true; }
+#if defined(__linux__)
+  void OnBeforeCommandLineProcessing(const CefString &process_type,
+                                    CefRefPtr<CefCommandLine> command_line) override {
+    if (process_type.empty()) command_line->AppendSwitchWithValue("ozone-platform", "headless");
+  }
+#endif
   void OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) override {
     registrar->AddCustomScheme("asset", CEF_SCHEME_OPTION_STANDARD | CEF_SCHEME_OPTION_SECURE |
                                         CEF_SCHEME_OPTION_CORS_ENABLED | CEF_SCHEME_OPTION_FETCH_ENABLED);
@@ -308,7 +325,7 @@ void BrowserClient::OnLoadEnd(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, 
       view_->end_pending = true;
       view_->end_status = status;
       view_->end_url = frame->GetURL().ToString();
-      view_->end_time = GetTickCount64();
+      view_->end_time = MonotonicMilliseconds();
     }
   }
 }
@@ -332,24 +349,39 @@ bool BrowserClient::OnConsoleMessage(CefRefPtr<CefBrowser>, cef_log_severity_t s
 
 static HtmlBackend *Create(const char *cache, const char *helper) {
   if (!helper || !*helper) return nullptr;
+#if defined(_WIN32)
   CefMainArgs args(GetModuleHandleW(nullptr));
+  constexpr char platform[] = "Windows NT";
+  constexpr wchar_t separator_char = L'\\';
+  constexpr char log_path[] = "\\chromium.log";
+#else
+  char executable[4096];
+  const auto length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
+  if (length <= 0 || static_cast<size_t>(length) == sizeof(executable) - 1) return nullptr;
+  executable[length] = '\0';
+  char *argv[] = {executable, nullptr};
+  CefMainArgs args(1, argv);
+  constexpr char platform[] = "X11; Linux";
+  constexpr wchar_t separator_char = L'/';
+  constexpr char log_path[] = "/chromium.log";
+#endif
   CefSettings settings;
   settings.no_sandbox = true;
   settings.windowless_rendering_enabled = true;
-  CefString(&settings.user_agent) = "Mozilla/5.0 (Windows NT; Valve Source Client) "
-      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36 GMod/13";
+  CefString(&settings.user_agent) = std::string("Mozilla/5.0 (") + platform +
+      "; Valve Source Client) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36 GMod/13";
   CefString(&settings.browser_subprocess_path) = helper;
   std::wstring helper_path = CefString(helper).ToWString();
   const auto separator = helper_path.find_last_of(L"\\/");
   if (separator != std::wstring::npos) {
     std::wstring directory = helper_path.substr(0, separator);
     CefString(&settings.resources_dir_path) = directory;
-    CefString(&settings.locales_dir_path) = directory + L"\\locales";
+    CefString(&settings.locales_dir_path) = directory + separator_char + L"locales";
   }
   if (cache && *cache) {
     CefString(&settings.root_cache_path) = cache;
     CefString(&settings.cache_path) = cache;
-    CefString(&settings.log_file) = std::string(cache) + "\\chromium.log";
+    CefString(&settings.log_file) = std::string(cache) + log_path;
   }
   HtmlBackend *backend = new HtmlBackend;
   backend->app = new BrowserApp;
@@ -364,7 +396,7 @@ static HtmlBackend *Create(const char *cache, const char *helper) {
 static void Start(HtmlView *v) {
   if (v->starting || v->browser || v->closing) return;
   CefWindowInfo window;
-  window.SetAsWindowless(nullptr);
+  window.SetAsWindowless(CefWindowHandle{});
   CefBrowserSettings settings;
   v->client = new BrowserClient(v);
   auto info = CefDictionaryValue::Create();
@@ -386,7 +418,7 @@ static void Pump(HtmlBackend *b) {
   CefDoMessageLoopWork();
   if (b->app->ready) for (HtmlView *v : b->views) {
     Start(v);
-    if (v->end_pending && GetTickCount64() - v->end_time >= 2000) {
+    if (v->end_pending && MonotonicMilliseconds() - v->end_time >= 2000) {
       Event(v, HTML_EVENT_LOAD_END, v->end_status, v->end_url);
       v->end_pending = false;
     }
@@ -540,7 +572,13 @@ static int Lock(HtmlView *v, HtmlFrame *frame) {
 }
 static void Unlock(HtmlView *) {}
 
-extern "C" __declspec(dllexport) const HtmlBackendVTable *hl2sb_html_get_backend() {
+extern "C"
+#if defined(_WIN32)
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+const HtmlBackendVTable *hl2sb_html_get_backend() {
   static const HtmlBackendVTable table = {
     HL2SB_HTML_ABI_VERSION, sizeof(HtmlBackendVTable), Create, Destroy, Pump,
     ViewCreate, ViewDestroy, Resize, Navigate, Back, Forward, Reload, Stop, Eval,

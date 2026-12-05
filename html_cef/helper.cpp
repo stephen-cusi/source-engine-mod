@@ -1,4 +1,6 @@
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 #include <map>
 #include <set>
 #include <string>
@@ -167,8 +169,13 @@ class RendererApp final : public CefApp, public CefRenderProcessHandler, public 
   IMPLEMENT_REFCOUNTING(RendererApp);
 };
 
+#if defined(_WIN32)
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
   CefMainArgs args(instance);
+#else
+int main(int argc, char *argv[]) {
+  CefMainArgs args(argc, argv);
+#endif
   CefRefPtr<RendererApp> app(new RendererApp);
   return CefExecuteProcess(args, app, nullptr);
 }
