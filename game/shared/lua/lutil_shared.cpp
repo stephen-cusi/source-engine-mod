@@ -708,15 +708,15 @@ static bool luasrc_TraceArgsFromTable (lua_State *L, Vector *pStart, Vector *pEn
   return true;
 }
 
-// Fill a caller-owned result table, preserving its identity and unrelated keys.
-static void luasrc_PushTraceOutput( lua_State *L, CGameTrace &trace )
+// Table-form traces return a mutable TraceResult. Reuse a supplied output
+// table so callers retain its identity and any fields they added.
+static void luasrc_PushTraceOutput( lua_State *L, const CGameTrace &trace )
 {
   lua_getfield( L, 1, "output" );
   if ( !lua_istable( L, -1 ) )
   {
     lua_pop( L, 1 );
-    lua_pushtrace( L, trace );
-    return;
+    lua_newtable( L );
   }
   lua_writetraceresult( L, lua_gettop( L ), trace );
 }
