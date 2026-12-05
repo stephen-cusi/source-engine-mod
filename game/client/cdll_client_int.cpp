@@ -1128,6 +1128,8 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 		HL2SB_RenderBrushOverrideConnect( appSystemFactory );
 		extern void HL2SB_LuaFrameProfileConnect( CreateInterfaceFn );
 		HL2SB_LuaFrameProfileConnect( appSystemFactory );
+		extern void HL2SB_LocalAddonDiagnosticsConnect( CreateInterfaceFn );
+		HL2SB_LocalAddonDiagnosticsConnect( appSystemFactory );
 	}
 #endif
 	if ( (random = (IUniformRandomStream *)appSystemFactory(VENGINE_CLIENT_RANDOM_INTERFACE_VERSION, NULL)) == NULL )
@@ -1406,6 +1408,8 @@ void CHLClient::Shutdown( void )
 #ifdef LUA_SDK
 	extern void HL2SB_LuaFrameProfileConnect( CreateInterfaceFn );
 	HL2SB_LuaFrameProfileConnect( NULL );
+	extern void HL2SB_LocalAddonDiagnosticsConnect( CreateInterfaceFn );
+	HL2SB_LocalAddonDiagnosticsConnect( NULL );
 #endif
 
 	// HL2SB: sound.PlayFile runtime. Runs before the Lua state closes so the

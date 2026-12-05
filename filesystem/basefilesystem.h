@@ -8,6 +8,8 @@
 #ifndef BASEFILESYSTEM_H
 #define BASEFILESYSTEM_H
 
+#include "filesystem/ihl2sblocaladdondiagnostics.h"
+
 #ifdef _WIN32
 #pragma once
 #endif
@@ -320,6 +322,8 @@ public:
 	virtual time_t				GetFileTime( const char *pFileName, const char *pPathID = NULL );
 	virtual bool				IsFileWritable( char const *pFileName, const char *pPathID = NULL );
 	virtual bool				SetFileWritable( char const *pFileName, bool writable, const char *pPathID = 0 );
+	void ReadLocalAddonConflicts( const char *addonRoot, HL2SBLocalAddonConflictCallback callback, void *context );
+	bool PopLocalFileProblem( HL2SBLocalFileProblem &problem );
 	virtual void				FileTimeToString( char *pString, int maxChars, time_t fileTime );
 	
 	virtual const char			*FindFirst( const char *pWildCard, FileFindHandle_t *pHandle );

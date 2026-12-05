@@ -361,6 +361,7 @@ public:
 
 	// Addon header metadata (may be empty for malformed headers)
 	const char *GetAddonName() const { return m_szName; }
+	const CUtlSortVector<CGmaFileEntry, CGmaFileLessFunc> &GetEntries() const { return m_PackFiles; }
 
 protected:
 	virtual int  ReadFromPack( int nIndex, void* buffer, int nDestBytes, int nBytes, int64 nOffset ) OVERRIDE;

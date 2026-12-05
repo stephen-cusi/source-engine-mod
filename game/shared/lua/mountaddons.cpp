@@ -9,7 +9,13 @@
 #include "luamanager.h"
 #include "hl2sb_addonlist.h"
 #include "hl2sb_gma.h"
+#include "filesystem/ihl2sblocaladdondiagnostics.h"
 #include "tier0/icommandline.h"
+#ifdef CLIENT_DLL
+#include <map>
+#include <set>
+#include <string>
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 extern ConVar hl2sb_dev_msgs;
@@ -47,6 +53,271 @@ static void HL2SB_AddonsPath( const char *relativePath, char *path, int pathSize
 	if ( gamePath[0] )
 		V_ComposeFileName( gamePath, relativePath, path, pathSize );
 }
+
+// The archive and loose-addon diagnostics use paths relative to the active
+// game root. Absolute paths outside it are never shown as local addon problems.
+bool HL2SB_LocalGameRelativePath( const char *absolute, char *relative, size_t capacity )
+{
+	char root[MAX_PATH];
+	HL2SB_AddonsPath( "", root, sizeof( root ) );
+	if ( !absolute || !V_IsAbsolutePath( absolute ) || !root[0] )
+		return false;
+	V_FixSlashes( root, '/' );
+	V_StripTrailingSlash( root );
+	char path[MAX_PATH];
+	if ( V_strlen( absolute ) >= sizeof( path ) )
+		return false;
+	V_strncpy( path, absolute, sizeof( path ) );
+	V_FixSlashes( path, '/' );
+	const size_t rootLength = V_strlen( root );
+#ifdef _WIN32
+	const bool sameRoot = !V_strnicmp( path, root, rootLength );
+#else
+	const bool sameRoot = !V_strncmp( path, root, rootLength );
+#endif
+	if ( !sameRoot || path[rootLength] != '/' || !path[rootLength + 1] )
+		return false;
+	V_strncpy( relative, path + rootLength + 1, capacity );
+	return true;
+}
+
+#ifdef CLIENT_DLL
+static IHL2SBLocalAddonDiagnostics *s_LocalAddonDiagnostics;
+static bool s_ScanLocalConflicts;
+static bool s_CheckReadonlyFiles;
+static std::map<std::string, std::string> s_ReportedLocalConflicts;
+
+void HL2SB_LocalAddonDiagnosticsConnect( CreateInterfaceFn factory )
+{
+	s_LocalAddonDiagnostics = factory ? static_cast<IHL2SBLocalAddonDiagnostics *>(
+		factory( HL2SB_LOCAL_ADDON_DIAGNOSTICS_VERSION, NULL ) ) : NULL;
+	s_ScanLocalConflicts = s_CheckReadonlyFiles = factory != NULL;
+	s_ReportedLocalConflicts.clear();
+}
+
+// The existing markup consumer interprets angle brackets and line breaks.
+static void SanitizeProblemText( char *text )
+{
+	for ( char *p = text; *p; ++p )
+		if ( *p == '<' || *p == '>' || *p == '\r' || *p == '\n' )
+			*p = '?';
+}
+
+struct ReadonlyPath
+{
+	const char *path;
+	const char *effect;
+};
+
+static const ReadonlyPath s_ReadonlyPaths[] = {
+	{ "cfg/config.cfg", "User settings will not save!" },
+	{ "cfg/client.vdf", "Client settings will not save!" },
+	{ "cfg/server.vdf", "Server settings will not save!" },
+	{ "cfg/mountdepots.txt", "Mounted game settings will not save!" },
+	{ "addons_disabled.txt", "Addon enable and disable settings will not save!" },
+	{ "settings/addonpresets.txt", "Addon presets will not save!" },
+	{ "cl.db", "Client data will not save!" },
+	{ "sv.db", "Server data will not save!" },
+	{ "mn.db", "Menu data will not save!" },
+};
+
+static void ReportReadonlyFile( lua_State *menu, const char *relative )
+{
+	const char *effect = "Changes to this file will not save!";
+	for ( const ReadonlyPath &item : s_ReadonlyPaths )
+		if ( !V_stricmp( relative, item.path ) )
+		{
+			effect = item.effect;
+			break;
+		}
+	char text[MAX_PATH + 128];
+	V_snprintf( text, sizeof( text ), "'%s' is not writable! %s", relative, effect );
+	SanitizeProblemText( text );
+	lua_getglobal( menu, "FireProblemFromEngine" );
+	if ( !lua_isfunction( menu, -1 ) )
+	{
+		lua_pop( menu, 1 );
+		return;
+	}
+	lua_pushliteral( menu, "readonly_file" );
+	lua_pushinteger( menu, 1 );
+	lua_pushstring( menu, text );
+	luasrc_pcall( menu, 3, 0, 0 );
+}
+
+static void ReportMenuAddonProblem( lua_State *menu, const char *id, const char *text, int severity )
+{
+	lua_getglobal( menu, "FireProblem" );
+	if ( !lua_isfunction( menu, -1 ) )
+	{
+		lua_pop( menu, 1 );
+		return;
+	}
+	lua_createtable( menu, 0, 4 );
+	lua_pushstring( menu, id ); lua_setfield( menu, -2, "id" );
+	lua_pushstring( menu, text ); lua_setfield( menu, -2, "text" );
+	lua_pushliteral( menu, "addons" ); lua_setfield( menu, -2, "type" );
+	lua_pushinteger( menu, severity ); lua_setfield( menu, -2, "severity" );
+	luasrc_pcall( menu, 1, 0, 0 );
+}
+
+using LocalAddonPair = std::pair<std::string, std::string>;
+using LocalAddonConflicts = std::map<LocalAddonPair, std::set<std::string>>;
+
+static void CollectLocalAddonConflict( const char *addon, const char *previous, const char *path, void *context )
+{
+	auto &conflicts = *static_cast<LocalAddonConflicts *>( context );
+	LocalAddonPair pair( addon, previous );
+	if ( pair.second < pair.first )
+		pair = LocalAddonPair( previous, addon );
+	conflicts[pair].insert( path );
+}
+
+static std::string FormatLocalAddonConflict( lua_State *menu, const std::string &first, const std::string &second, const std::string &paths )
+{
+	const int top = lua_gettop( menu );
+	lua_getglobal( menu, "string" );
+	if ( lua_istable( menu, -1 ) )
+		lua_getfield( menu, -1, "format" );
+	else
+		lua_pushnil( menu );
+	lua_getglobal( menu, "language" );
+	if ( lua_istable( menu, -1 ) )
+		lua_getfield( menu, -1, "GetPhrase" );
+	else
+		lua_pushnil( menu );
+	lua_remove( menu, -2 );
+	lua_pushliteral( menu, "problem.addon_conflict" );
+	std::string text;
+	if ( lua_isfunction( menu, top + 2 ) && lua_isfunction( menu, top + 3 ) &&
+		!luasrc_pcall( menu, 1, 1, 0 ) && lua_isstring( menu, -1 ) &&
+		V_strcmp( lua_tostring( menu, -1 ), "problem.addon_conflict" ) )
+	{
+		// The bundled localization files preserve escaped line breaks in this phrase.
+		std::string format = lua_tostring( menu, -1 );
+		for ( size_t offset = 0; ( offset = format.find( "\\n", offset ) ) != std::string::npos; ++offset )
+			format.replace( offset, 2, "\n" );
+		lua_pop( menu, 1 );
+		lua_pushstring( menu, format.c_str() );
+		lua_pushstring( menu, first.c_str() );
+		lua_pushstring( menu, second.c_str() );
+		lua_pushstring( menu, paths.c_str() );
+		if ( !luasrc_pcall( menu, 4, 1, 0 ) && lua_isstring( menu, -1 ) )
+			text = lua_tostring( menu, -1 );
+	}
+	lua_settop( menu, top );
+	if ( text.empty() )
+		text = "Local addons '" + first + "' and '" + second + "' both contain the following Lua files:\n\n" + paths;
+	return text;
+}
+
+static void ReportLocalAddonConflicts( lua_State *menu, const LocalAddonConflicts &conflicts )
+{
+	std::map<std::string, std::string> current;
+	for ( const auto &conflict : conflicts )
+	{
+		std::string first = conflict.first.first;
+		std::string second = conflict.first.second;
+		SanitizeProblemText( &first[0] );
+		SanitizeProblemText( &second[0] );
+		std::string paths;
+		for ( std::string path : conflict.second )
+		{
+			SanitizeProblemText( &path[0] );
+			paths += path + "\n";
+		}
+		const std::string id = "hl2sb_local_addon_conflict:" + std::to_string( conflict.first.first.size() ) +
+			":" + conflict.first.first + conflict.first.second;
+		const std::string text = FormatLocalAddonConflict( menu, first, second, paths );
+		// The stock workshop-conflict callback calls Steam for both IDs.
+		// Local conflicts go straight to the same Problems panel.
+		const auto previous = s_ReportedLocalConflicts.find( id );
+		if ( previous == s_ReportedLocalConflicts.end() || previous->second != text )
+			ReportMenuAddonProblem( menu, id.c_str(), text.c_str(), 0 );
+		current.emplace( id, text );
+	}
+	for ( const auto &old : s_ReportedLocalConflicts )
+		if ( current.find( old.first ) == current.end() )
+		{
+			lua_getglobal( menu, "ClearProblem" );
+			if ( lua_isfunction( menu, -1 ) )
+			{
+				lua_pushstring( menu, old.first.c_str() );
+				luasrc_pcall( menu, 1, 0, 0 );
+			}
+			else
+				lua_pop( menu, 1 );
+		}
+	s_ReportedLocalConflicts.swap( current );
+}
+
+static void ReportLocalAddonMountProblem( lua_State *menu, const HL2SBLocalFileProblem &problem, const char *relative )
+{
+	const char *reason = "could not be opened";
+	if ( problem.type == HL2SB_ADDON_MISSING )
+		reason = "was missing when it was mounted";
+	else if ( problem.type == HL2SB_ADDON_INVALID )
+		reason = "is not a readable GMA archive";
+	char text[MAX_PATH + 96];
+	V_snprintf( text, sizeof( text ), "Local addon '%s' %s.", relative, reason );
+	SanitizeProblemText( text );
+
+	// The stock missing_addon_file phrase asks the player to verify the game
+	// through Steam. Local archives use the same problem list with local wording.
+	char id[MAX_PATH + 32];
+	V_snprintf( id, sizeof( id ), "hl2sb_local_addon_mount:%s", relative );
+	ReportMenuAddonProblem( menu, id, text, 2 );
+}
+
+void HL2SB_FlushLocalAddonDiagnostics( lua_State *menu )
+{
+	if ( !menu )
+		return;
+	lua_getglobal( menu, "FireProblem" );
+	const bool ready = lua_isfunction( menu, -1 );
+	lua_pop( menu, 1 );
+	if ( !ready )
+		return;
+
+	if ( s_ScanLocalConflicts && s_LocalAddonDiagnostics )
+	{
+		s_ScanLocalConflicts = false;
+		char addonRoot[MAX_PATH];
+		HL2SB_AddonsPath( LUA_PATH_ADDONS, addonRoot, sizeof( addonRoot ) );
+		// Collect from the actual mount table; disabled addons and -noaddons
+		// have no eligible search paths here.
+		LocalAddonConflicts conflicts;
+		s_LocalAddonDiagnostics->ReadConflicts( addonRoot, CollectLocalAddonConflict, &conflicts );
+		ReportLocalAddonConflicts( menu, conflicts );
+	}
+	if ( s_CheckReadonlyFiles && filesystem )
+	{
+		s_CheckReadonlyFiles = false;
+		for ( const ReadonlyPath &item : s_ReadonlyPaths )
+		{
+			char absolute[MAX_PATH];
+			HL2SB_AddonsPath( item.path, absolute, sizeof( absolute ) );
+			if ( absolute[0] && filesystem->FileExists( absolute ) && !filesystem->IsDirectory( absolute ) &&
+				!filesystem->IsFileWritable( absolute ) )
+				ReportReadonlyFile( menu, item.path );
+		}
+	}
+	for ( int i = 0; s_LocalAddonDiagnostics && i < 32; ++i )
+	{
+		HL2SBLocalFileProblem problem;
+		if ( !s_LocalAddonDiagnostics->PopProblem( problem ) )
+			break;
+		char relative[MAX_PATH];
+		if ( !HL2SB_LocalGameRelativePath( problem.path, relative, sizeof( relative ) ) )
+			continue;
+		if ( problem.type == HL2SB_FILE_READONLY )
+			ReportReadonlyFile( menu, relative );
+		else if ( !V_strnicmp( relative, LUA_PATH_ADDONS "/", sizeof( LUA_PATH_ADDONS "/" ) - 1 ) &&
+			!strchr( relative + sizeof( LUA_PATH_ADDONS "/" ) - 1, '/' ) )
+			ReportLocalAddonMountProblem( menu, problem, relative );
+	}
+}
+#endif
 
 static void HL2SB_LoadDisabledAddons( void )
 {
@@ -257,6 +528,9 @@ bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 	}
 
 	Msg( "[HL2SB] addons: '%s' %s now\n", pszAddonName, bEnabled ? "mounted" : "unmounted" );
+#ifdef CLIENT_DLL
+	s_ScanLocalConflicts = true;
+#endif
 	return true;
 }
 

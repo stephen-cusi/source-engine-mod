@@ -2055,6 +2055,8 @@ static HL2SBLuaErrorRealm HL2SB_GetErrorRealm( lua_State *state )
 
 // Attribute the first identifiable script frame without changing the stack
 // names delivered to Lua. Virtual paths resolve through the active MOD mount.
+extern bool HL2SB_LocalGameRelativePath( const char *absolute, char *relative, size_t capacity );
+
 static void HL2SB_ErrorAddonFromTraceback( const char *pszTraceback, char *pszOut, size_t outLen )
 {
 	Q_strncpy( pszOut, "Other", outLen );
@@ -2081,6 +2083,31 @@ static void HL2SB_ErrorAddonFromTraceback( const char *pszTraceback, char *pszOu
 			}
 		}
 
+		const char *extension = Q_stristr( line, ".lua:" );
+		if ( filesystem && extension && ( !newline || extension < newline ) &&
+			extension[5] >= '0' && extension[5] <= '9' &&
+			( !V_strnicmp( line, "lua/", 4 ) || !V_strnicmp( line, "gamemodes/", 10 ) ) )
+		{
+			const size_t length = extension + 4 - line;
+			char filename[MAX_PATH], fullPath[MAX_PATH], fromGame[MAX_PATH];
+			if ( length < sizeof( filename ) )
+			{
+				V_memcpy( filename, line, length );
+				filename[length] = '\0';
+				if ( filesystem->RelativePathToFullPath( filename, "MOD", fullPath, sizeof( fullPath ) ) &&
+					HL2SB_LocalGameRelativePath( fullPath, fromGame, sizeof( fromGame ) ) &&
+					!V_strnicmp( fromGame, "addons/", 7 ) )
+				{
+					const char *name = fromGame + 7;
+					const char *end = strchr( name, '/' );
+					if ( end && end != name && size_t( end - name ) < outLen )
+					{
+						V_strncpy( pszOut, name, end - name + 1 );
+						return;
+					}
+				}
+			}
+		}
 		line = newline ? newline + 1 : NULL;
 	}
 }

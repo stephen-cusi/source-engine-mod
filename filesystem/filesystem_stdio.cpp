@@ -207,6 +207,22 @@ private:
 // singleton
 //-----------------------------------------------------------------------------
 CFileSystem_Stdio g_FileSystem_Stdio;
+
+class CHL2SBLocalAddonDiagnostics : public IHL2SBLocalAddonDiagnostics
+{
+public:
+	void ReadConflicts( const char *addonRoot, HL2SBLocalAddonConflictCallback callback, void *context ) OVERRIDE
+	{
+		g_FileSystem_Stdio.ReadLocalAddonConflicts( addonRoot, callback, context );
+	}
+
+	bool PopProblem( HL2SBLocalFileProblem &problem ) OVERRIDE
+	{
+		return g_FileSystem_Stdio.PopLocalFileProblem( problem );
+	}
+};
+
+static CHL2SBLocalAddonDiagnostics s_LocalAddonDiagnostics;
 #if defined(_WIN32) && defined(DEDICATED)
 CBaseFileSystem *BaseFileSystem_Stdio( void )
 {
@@ -291,6 +307,8 @@ CFileSystem_Stdio::~CFileSystem_Stdio()
 //-----------------------------------------------------------------------------
 void *CFileSystem_Stdio::QueryInterface( const char *pInterfaceName )
 {
+	if ( !Q_strcmp( pInterfaceName, HL2SB_LOCAL_ADDON_DIAGNOSTICS_VERSION ) )
+		return &s_LocalAddonDiagnostics;
 	// We also implement the IMatSystemSurface interface
 	if (!Q_strncmp(	pInterfaceName, FILESYSTEM_INTERFACE_VERSION, Q_strlen(FILESYSTEM_INTERFACE_VERSION) + 1))
 		return (IFileSystem*)this;
