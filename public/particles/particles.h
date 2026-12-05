@@ -300,6 +300,16 @@ public:
 //-----------------------------------------------------------------------------
 typedef int ParticleSystemHandle_t;
 
+enum ParticleEnvironmentTraceResult_t
+{
+	PARTICLE_ENVIRONMENT_UNAVAILABLE,
+	PARTICLE_ENVIRONMENT_MISS,
+	PARTICLE_ENVIRONMENT_HIT
+};
+
+using ParticleEnvironmentTraceFn = ParticleEnvironmentTraceResult_t (*)(
+	const char *pName, const Vector &start, const Vector &end, float &fraction, Vector &normal );
+
 class CParticleSystemMgr
 {
 public:
@@ -309,6 +319,8 @@ public:
 
 	// Initialize the particle system
 	bool Init( IParticleSystemQuery *pQuery );
+	void SetEnvironmentTrace( ParticleEnvironmentTraceFn pTrace ) { m_pEnvironmentTrace = pTrace; }
+	ParticleEnvironmentTraceFn GetEnvironmentTrace() const { return m_pEnvironmentTrace; }
 
 	// methods to add builtin operators. If you don't call these at startup, you won't be able to sim or draw. These are done separately from Init, so that
 	// the server can omit the code needed for rendering/simulation, if desired.
@@ -461,6 +473,7 @@ private:
 	CParticleCollection *m_pVisualizedParticles;
 	DmObjectId_t m_VisualizedOperatorId;
 	IParticleSystemQuery *m_pQuery;
+	ParticleEnvironmentTraceFn m_pEnvironmentTrace = NULL;
 	CUtlVector< RenderCache_t > m_RenderCache;
 	IMaterial *m_pShadowDepthMaterial;
 	float m_flLastSimulationTime;

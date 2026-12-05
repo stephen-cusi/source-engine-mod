@@ -29,6 +29,12 @@ enum PrecipitationType_t
 
 #ifdef HL2SB
 enum { MAX_PRECIPITATION_PARTICLE_NAME = 128 };
+
+#ifdef CLIENT_DLL
+void InitParticleWeatherEnvironmentTrace();
+void PrepareParticleWeatherEnvironmentTrace();
+void ClearParticleWeatherEnvironmentTrace();
+#endif
 #endif
 
 
