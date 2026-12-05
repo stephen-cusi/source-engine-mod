@@ -86,6 +86,7 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "SDL Cocoa initialization failed: %s\n", SDL_GetError());
             return 1;
         }
+        std::fprintf(stderr, "SDL video driver: %s\n", SDL_GetCurrentVideoDriver());
         void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
         if (!library) {
             std::fprintf(stderr, "Cannot load CEF bridge: %s\n", dlerror());
@@ -97,11 +98,13 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "Invalid CEF bridge ABI\n");
             return 1;
         }
+        std::fprintf(stderr, "Starting packaged CEF backend\n");
         auto *backend = api->create(argv[3], argv[2]);
         if (!backend) {
             std::fprintf(stderr, "CEF initialization failed\n");
             return 1;
         }
+        std::fprintf(stderr, "CEF backend created; exercising browser view\n");
         const bool passed = exercise(*api, backend);
         api->destroy(backend);
         SDL_Quit();
