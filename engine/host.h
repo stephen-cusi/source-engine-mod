@@ -108,7 +108,19 @@ void Host_FreeStateAndWorld( bool server );
 void Host_Disconnect( bool bShowMainMenu, const char *pszReason = "" );
 void Host_RunFrame( float time );
 bool Host_IsFrameProfileActive();
+bool Host_IsFrameProfileDetailActive();
 void Host_RecordFrameProfileWait( double flLimiterSeconds, double flFocusSeconds, double flIOSeconds );
+enum FrameProfileScreenPhase_t
+{
+	FRAME_PROFILE_SCREEN_BEGIN,
+	FRAME_PROFILE_SCREEN_VIEW,
+	FRAME_PROFILE_SCREEN_SWAP,
+	FRAME_PROFILE_SCREEN_FINALIZE,
+	FRAME_PROFILE_SCREEN_MODELS,
+	FRAME_PROFILE_SCREEN_END,
+	FRAME_PROFILE_SCREEN_COUNT
+};
+void Host_RecordFrameProfileScreen( const double *pPhaseSeconds );
 void Host_DumpMemoryStats( void );
 void Host_UpdateMapList( void );
 float Host_GetSoundDuration( const char *pSample );

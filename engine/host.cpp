@@ -308,6 +308,12 @@ public:
 		m_flIO += flIOSeconds;
 	}
 
+	void RecordScreen( const double *pPhaseSeconds )
+	{
+		for ( int i = 0; i < FRAME_PROFILE_SCREEN_COUNT; ++i )
+			m_flScreenCurrent[i] += pPhaseSeconds[i];
+	}
+
 	void EndFrame( const double *pPhaseSeconds )
 	{
 		if ( m_flPendingSeconds > 0.0 )
@@ -319,6 +325,9 @@ public:
 			m_bStopRequested = false;
 			m_nFrames = m_nThreadedFrames = 0;
 			m_flLimiter = m_flFocus = m_flIO = m_flWallSum = 0.0;
+			m_LastPeakCounters = {};
+			m_nPeakFrames = 0;
+			std::fill_n( m_flScreenCurrent, FRAME_PROFILE_SCREEN_COUNT, 0.0 );
 			std::fill_n( m_flPhaseTotals, NUM_FRAME_SEGMENTS, 0.0 );
 			{
 				AUTO_LOCK( m_LuaMutex );
@@ -349,6 +358,11 @@ public:
 			m_nThreadedFrames += IsEngineThreaded() ? 1 : 0;
 			for ( int i = 0; i < NUM_FRAME_SEGMENTS; ++i )
 				m_flPhaseTotals[i] += pPhaseSeconds[i];
+			if ( IsDetailActive() )
+			{
+				RecordPeakFrame( flNow, flInterval, pPhaseSeconds );
+				std::fill_n( m_flScreenCurrent, FRAME_PROFILE_SCREEN_COUNT, 0.0 );
+			}
 		}
 
 		if ( m_bStopRequested || flNow >= m_flDeadline || m_nFrames == MAX_FRAMES )
@@ -359,6 +373,7 @@ private:
 	static const int MAX_FRAMES = 32768;
 	static const int MAX_NAMED_ENTRIES = 384;
 	static const int MAX_REPORTED_NAMES = 8;
+	static const int MAX_PEAK_FRAMES = 24;
 
 	struct NamedLuaTotals
 	{
@@ -374,6 +389,78 @@ private:
 		int nCalls;
 		int nErrors;
 	};
+
+	struct PeakCounters
+	{
+		double flLimiter, flFocus, flIO, flClientLua, flServerLua, flRenderLua;
+	};
+
+	struct PeakFrame
+	{
+		double flTime, flWall;
+		double phaseSeconds[NUM_FRAME_SEGMENTS];
+		double screenSeconds[FRAME_PROFILE_SCREEN_COUNT];
+		PeakCounters counters;
+	};
+
+	void RecordPeakFrame( double flNow, double flWall, const double *pPhaseSeconds )
+	{
+		PeakCounters counter;
+		{
+			AUTO_LOCK( m_LuaMutex );
+			counter = { m_flLimiter, m_flFocus, m_flIO, m_Lua[0].flVM, m_Lua[1].flVM, m_RenderLua.flVM };
+		}
+		const PeakCounters previous = m_LastPeakCounters;
+		m_LastPeakCounters = counter;
+		if ( flWall < 0.025 )
+			return;
+
+		PeakFrame *frame = m_PeakFrames + m_nPeakFrames;
+		if ( m_nPeakFrames < MAX_PEAK_FRAMES )
+			++m_nPeakFrames;
+		else
+		{
+			frame = std::min_element( m_PeakFrames, frame, []( const PeakFrame &left, const PeakFrame &right )
+			{
+				return left.flWall < right.flWall;
+			} );
+			if ( frame->flWall >= flWall )
+				return;
+		}
+
+		frame->flTime = flNow;
+		frame->flWall = flWall;
+		std::copy_n( pPhaseSeconds, NUM_FRAME_SEGMENTS, frame->phaseSeconds );
+		std::copy_n( m_flScreenCurrent, FRAME_PROFILE_SCREEN_COUNT, frame->screenSeconds );
+		frame->counters = { counter.flLimiter - previous.flLimiter, counter.flFocus - previous.flFocus,
+			counter.flIO - previous.flIO, counter.flClientLua - previous.flClientLua,
+			counter.flServerLua - previous.flServerLua, counter.flRenderLua - previous.flRenderLua };
+	}
+
+	void ReportPeakFrames()
+	{
+		std::sort( m_PeakFrames, m_PeakFrames + m_nPeakFrames, []( const PeakFrame &left, const PeakFrame &right )
+		{
+			return left.flTime < right.flTime;
+		} );
+		for ( int i = 0; i < m_nPeakFrames; ++i )
+		{
+			const PeakFrame &frame = m_PeakFrames[i];
+			const double *phase = frame.phaseSeconds;
+			const PeakCounters &counter = frame.counters;
+			ConMsg( "[Frame profile] Peak at %.6fs | wall=%.3fms input=%.3f cmd=%.3f client=%.3f prediction=%.3f update=%.3f server=%.3f render=%.3f sound=%.3f join=%.3f | limiter=%.3f focus=%.3f io=%.3f | Lua client=%.3f server=%.3f render=%.3f\n",
+				frame.flTime, frame.flWall * 1000.0, phase[FRAME_SEGMENT_INPUT] * 1000.0, phase[FRAME_SEGMENT_CMD_EXECUTE] * 1000.0,
+				phase[FRAME_SEGMENT_CLIENT] * 1000.0, phase[FRAME_SEGMENT_PREDICTION] * 1000.0, phase[FRAME_SEGMENT_CLDLL] * 1000.0,
+				phase[FRAME_SEGMENT_SERVER] * 1000.0, phase[FRAME_SEGMENT_RENDER] * 1000.0, phase[FRAME_SEGMENT_SOUND] * 1000.0,
+				phase[FRAME_SEGMENT_SERVER_JOIN] * 1000.0, counter.flLimiter * 1000.0, counter.flFocus * 1000.0, counter.flIO * 1000.0,
+				counter.flClientLua * 1000.0, counter.flServerLua * 1000.0, counter.flRenderLua * 1000.0 );
+			const double *screen = frame.screenSeconds;
+			ConMsg( "[Frame profile] Peak screen at %.6fs | begin=%.3fms view=%.3f swap=%.3f finalize=%.3f models=%.3f material end=%.3f\n",
+				frame.flTime, screen[FRAME_PROFILE_SCREEN_BEGIN] * 1000.0, screen[FRAME_PROFILE_SCREEN_VIEW] * 1000.0,
+				screen[FRAME_PROFILE_SCREEN_SWAP] * 1000.0, screen[FRAME_PROFILE_SCREEN_FINALIZE] * 1000.0,
+				screen[FRAME_PROFILE_SCREEN_MODELS] * 1000.0, screen[FRAME_PROFILE_SCREEN_END] * 1000.0 );
+		}
+	}
 
 	void ReportNamedLua( int nRealm, const char *pszRealm, double flFactor )
 	{
@@ -457,6 +544,7 @@ private:
 		{
 			ConMsg( "[Frame profile] Client Lua within host render protected/VM = %.3f/%.3f ms/frame (%d calls, %d errors)\n",
 				renderLua.flProtected * flFactor, renderLua.flVM * flFactor, renderLua.nCalls, renderLua.nErrors );
+			ReportPeakFrames();
 			ReportNamedLua( 0, "Client", flFactor );
 			ReportNamedLua( 1, "Server", flFactor );
 			ConMsg( "[Frame profile] Named callbacks use inclusive timing. Parent callbacks can include nested callbacks in the rankings.\n" );
@@ -481,6 +569,10 @@ private:
 	double m_flFocus = 0.0;
 	double m_flIO = 0.0;
 	double m_flPhaseTotals[NUM_FRAME_SEGMENTS]{};
+	double m_flScreenCurrent[FRAME_PROFILE_SCREEN_COUNT]{};
+	PeakCounters m_LastPeakCounters{};
+	PeakFrame m_PeakFrames[MAX_PEAK_FRAMES]{};
+	int m_nPeakFrames = 0;
 	int m_nFrames = 0;
 	int m_nThreadedFrames = 0;
 	float m_FrameMS[MAX_FRAMES]{};
@@ -493,6 +585,16 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CHL2SBFrameProfile, IHL2SBFrameProfileDetaile
 bool Host_IsFrameProfileActive()
 {
 	return g_HL2SBFrameProfile.IsActive();
+}
+
+bool Host_IsFrameProfileDetailActive()
+{
+	return g_HL2SBFrameProfile.IsDetailActive();
+}
+
+void Host_RecordFrameProfileScreen( const double *pPhaseSeconds )
+{
+	g_HL2SBFrameProfile.RecordScreen( pPhaseSeconds );
 }
 
 void Host_RecordFrameProfileWait( double flLimiterSeconds, double flFocusSeconds, double flIOSeconds )

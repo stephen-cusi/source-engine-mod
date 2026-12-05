@@ -26,6 +26,7 @@
 #include "toolframework/itoolframework.h"
 #include "matchmaking.h"
 #include "datacache/idatacache.h"
+#include "host.h"
 #include "sys_dll.h"
 #if defined( REPLAY_ENABLED )
 #include "replay_internal.h"
@@ -244,6 +245,19 @@ void SCR_UpdateScreen( void )
 		return;				
 	}
 
+	const bool bProfile = Host_IsFrameProfileDetailActive();
+	double flPhases[FRAME_PROFILE_SCREEN_COUNT];
+	double flStart = bProfile ? Plat_FloatTime() : 0.0;
+	auto MarkScreenPhase = [&]( FrameProfileScreenPhase_t phase )
+	{
+		if ( bProfile )
+		{
+			const double flNow = Plat_FloatTime();
+			flPhases[phase] = flNow - flStart;
+			flStart = flNow;
+		}
+	};
+
 	SCR_ShowVCRPlaybackAmount();
 
 	// Let demo system overwrite view origin/angles during playback
@@ -273,11 +287,14 @@ void SCR_UpdateScreen( void )
 	cl.UpdateAreaBits_BackwardsCompatible();
 	
 	Shader_BeginRendering();
+	MarkScreenPhase( FRAME_PROFILE_SCREEN_BEGIN );
 				
 	// Draw world, etc.
 	V_RenderView();
+	MarkScreenPhase( FRAME_PROFILE_SCREEN_VIEW );
 
 	CL_TakeSnapshotAndSwap();	   
+	MarkScreenPhase( FRAME_PROFILE_SCREEN_SWAP );
 	
 #if defined( REPLAY_ENABLED )
 	if ( g_pReplay )
@@ -295,6 +312,7 @@ void SCR_UpdateScreen( void )
 
 		g_EngineRenderer->FrameEnd();
 	}
+	MarkScreenPhase( FRAME_PROFILE_SCREEN_FINALIZE );
 
 	// moved dynamic model update here because this takes the materials lock
 	// and materials->EndFrame() is where we will synchronize anyway.
@@ -306,11 +324,17 @@ void SCR_UpdateScreen( void )
 		CMDLCacheCriticalSection critsec( g_pMDLCache );
 		modelloader->UpdateDynamicModels();
 	}
+	MarkScreenPhase( FRAME_PROFILE_SCREEN_MODELS );
 
 	{
 		tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "materials_EndFrame" );
 
 		materials->EndFrame();
+	}
+	if ( bProfile )
+	{
+		MarkScreenPhase( FRAME_PROFILE_SCREEN_END );
+		Host_RecordFrameProfileScreen( flPhases );
 	}
 }
 
