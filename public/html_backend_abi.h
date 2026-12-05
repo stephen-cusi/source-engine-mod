@@ -47,7 +47,8 @@ typedef enum HtmlEventModifiers {
     HTML_MOD_ALT = 1u << 3,
     HTML_MOD_LEFT_MOUSE = 1u << 4,
     HTML_MOD_MIDDLE_MOUSE = 1u << 5,
-    HTML_MOD_RIGHT_MOUSE = 1u << 6
+    HTML_MOD_RIGHT_MOUSE = 1u << 6,
+    HTML_MOD_COMMAND = 1u << 7
 } HtmlEventModifiers;
 
 /*

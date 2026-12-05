@@ -2,8 +2,8 @@
 
 This backend uses the official prebuilt CEF SDK version
 `156.0.26+g8ea0c73+chromium-156.0.8078.88`. Match the SDK to the target
-architecture (`windows32`, `windows64`, `windowsarm64`, `linux64`, or
-`linuxarm64`).
+architecture (`windows32`, `windows64`, `windowsarm64`, `linux64`,
+`linuxarm64`, or `macosarm64`).
 
 Configure the engine with the external SDK to enable the native Waf targets:
 
@@ -48,8 +48,25 @@ On Linux use `cmake -S html_cef -B build-html-cef -DCMAKE_BUILD_TYPE=Release
 -DCEF_ROOT="$cef"`, build the same targets, then run `cmake --install
 build-html-cef --prefix /path/to/engine` to install the Linux runtime layout.
 
-Place `html_cef.dll` and `html_cef_helper.exe` in the engine's `bin/chromium`
-directory. The helper must be able to load the CEF runtime from that directory.
+On Apple Silicon, CEF requires macOS 13 or later. Build and install the bridge
+and helper apps separately from Waf, using the same engine installation prefix:
+
+```sh
+cef=$(python3 scripts/prepare_cef.py macosarm64)
+cmake -S html_cef -B build-html-cef -DCMAKE_BUILD_TYPE=Release -DCEF_ROOT="$cef"
+cmake --build build-html-cef --parallel 3
+cmake --install build-html-cef --prefix /path/to/engine
+```
+
+The macOS install places `libhtml_cef.dylib` in `bin/chromium` and the framework
+and helper apps in `bin/chromium/HL2SB Chromium.app/Contents/Frameworks`.
+Extract the macOS CI artifact, then unpack `source-engine-macos-arm64.tar.gz`
+into the installation directory to retain executable permissions and framework
+symlinks.
+
+When installing the standalone Windows CMake build, place `html_cef.dll` and
+`html_cef_helper.exe` in the engine's `bin/chromium` directory. The helper loads
+the CEF runtime from that directory.
 For the SDK version above, copy the SDK `Release` DLLs,
 `v8_context_snapshot.bin`, and `vk_swiftshader_icd.json`, plus the SDK
 `Resources` files and `locales` directory, alongside the helper. The caller

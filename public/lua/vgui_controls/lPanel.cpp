@@ -58,16 +58,22 @@
 #include "html_backend_abi.h"
 #include "hl2sb_menu_lifecycle.h"
 
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+#define HL2SB_MAC_CEF 1
+#else
+#define HL2SB_MAC_CEF 0
+#endif
+
 #if defined(_WIN32)
 #include <windows.h>
 #undef GetClassName
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif (defined(__linux__) && !defined(__ANDROID__)) || HL2SB_MAC_CEF
 #include <dlfcn.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) || HL2SB_MAC_CEF
 #define HL2SB_DESKTOP_CEF 1
 #else
 #define HL2SB_DESKTOP_CEF 0
@@ -2455,10 +2461,19 @@ static ConVar hl2sb_html_cef("hl2sb_html_cef", "1", FCVAR_ARCHIVE,
   "Use the CEF HTML backend for new HTML panels.");
 static const HtmlBackendVTable *s_htmlCefAPI = NULL;
 static HtmlBackend *s_htmlCefRuntime = NULL;
+#if HL2SB_MAC_CEF
+static constexpr size_t kHTMLCEFPathSize = PATH_MAX;
+#else
+static constexpr size_t kHTMLCEFPathSize = MAX_PATH;
+#endif
 #if defined(_WIN32)
 static const char s_htmlCefBridgePath[] = "bin/chromium/html_cef.dll";
 static HMODULE s_htmlCefModule = NULL;
 static HMODULE s_htmlCefLibrary = NULL;
+#elif HL2SB_MAC_CEF
+static const char s_htmlCefBridgePath[] = "bin/chromium/libhtml_cef.dylib";
+static void *s_htmlCefModule = NULL;
+static bool s_htmlCefCreateAttempted = false;
 #else
 static const char s_htmlCefBridgePath[] = "bin/chromium/libhtml_cef.so";
 static void *s_htmlCefModule = NULL;
@@ -2467,6 +2482,10 @@ static void *s_htmlCefModule = NULL;
 static void HL2SB_ReleaseCEFModules()
 {
   s_htmlCefAPI = NULL;
+#if HL2SB_MAC_CEF
+  // The browser may have installed Objective-C methods on NSApplication.
+  if (s_htmlCefCreateAttempted) return;
+#endif
   if (s_htmlCefModule) {
 #if defined(_WIN32)
     FreeLibrary(s_htmlCefModule);
@@ -2489,6 +2508,11 @@ static bool HL2SB_InitializeCEF()
 #if defined(_WIN32)
   const char helperPath[] = "bin/chromium/html_cef_helper.exe";
   const char runtimePath[] = "bin/chromium/libcef.dll";
+#elif HL2SB_MAC_CEF
+  // CEF initialization may only be attempted once per browser process.
+  if (s_htmlCefCreateAttempted) return false;
+  const char helperPath[] = "bin/chromium/HL2SB Chromium.app/Contents/Frameworks/"
+    "HL2SB Chromium Helper.app/Contents/MacOS/HL2SB Chromium Helper";
 #else
   const char helperPath[] = "bin/chromium/html_cef_helper";
   const char runtimePath[] = "bin/chromium/libcef.so";
@@ -2530,7 +2554,7 @@ static bool HL2SB_InitializeCEF()
   }
 #endif
   if (!s_htmlCefModule) {
-    char library[MAX_PATH];
+    char library[kHTMLCEFPathSize];
     if (!filesystem->RelativePathToFullPath(s_htmlCefBridgePath, "BASE_PATH", library, sizeof(library)))
       return false;
 #if defined(_WIN32)
@@ -2548,6 +2572,7 @@ static bool HL2SB_InitializeCEF()
       Warning("CEF HTML: failed to load %s (%s).\n", library, dlerror());
       return false;
     }
+#if defined(__linux__)
     // A libcef.so already loaded into this process can take precedence over
     // the bridge's $ORIGIN runpath.
     void *const cefApiHash = dlsym(s_htmlCefModule, "cef_api_hash");
@@ -2560,6 +2585,7 @@ static bool HL2SB_InitializeCEF()
       HL2SB_ReleaseCEFModules();
       return false;
     }
+#endif
     HtmlGetBackendFn getBackend = reinterpret_cast<HtmlGetBackendFn>(
       dlsym(s_htmlCefModule, "hl2sb_html_get_backend"));
 #endif
@@ -2595,7 +2621,7 @@ static bool HL2SB_InitializeCEF()
     }
   }
 #endif
-  char cache[MAX_PATH], helper[MAX_PATH];
+  char cache[kHTMLCEFPathSize], helper[kHTMLCEFPathSize];
   filesystem->CreateDirHierarchy(".cef", "MOD");
   if (!filesystem->RelativePathToFullPath(".cef", "MOD", cache, sizeof(cache))) {
     Warning("CEF HTML: cannot resolve the .cef profile directory.\n");
@@ -2603,12 +2629,15 @@ static bool HL2SB_InitializeCEF()
     return false;
   }
   const char *helperArg = filesystem->RelativePathToFullPath(helperPath, "BASE_PATH", helper, sizeof(helper)) ? helper : NULL;
-#if defined(__linux__)
+#if defined(__linux__) || HL2SB_MAC_CEF
   if (!helperArg || access(helperArg, X_OK) != 0) {
     Warning("CEF HTML: cannot execute %s.\n", helperPath);
     HL2SB_ReleaseCEFModules();
     return false;
   }
+#endif
+#if HL2SB_MAC_CEF
+  s_htmlCefCreateAttempted = true;
 #endif
   s_htmlCefRuntime = s_htmlCefAPI->create(cache, helperArg);
   if (!s_htmlCefRuntime) {
@@ -2875,6 +2904,9 @@ static int HL2SB_HTMLVirtualKey(KeyCode code)
     case KEY_LSHIFT: return 0xa0; case KEY_RSHIFT: return 0xa1;
     case KEY_LCONTROL: return 0xa2; case KEY_RCONTROL: return 0xa3;
     case KEY_LALT: return 0xa4; case KEY_RALT: return 0xa5;
+#if HL2SB_MAC_CEF
+    case KEY_LWIN: return 0x5b; case KEY_RWIN: return 0x5c;
+#endif
     case KEY_CAPSLOCK: return 0x14; case KEY_NUMLOCK: return 0x90;
     case KEY_SCROLLLOCK: return 0x91; case KEY_BREAK: return 0x13;
     case KEY_PAD_DIVIDE: return 0x6f; case KEY_PAD_MULTIPLY: return 0x6a;
@@ -2907,6 +2939,9 @@ static uint32_t HL2SB_HTMLModifiers()
   if (vgui::input()->IsKeyDown(KEY_LSHIFT) || vgui::input()->IsKeyDown(KEY_RSHIFT)) mods |= 1u << 1;
   if (vgui::input()->IsKeyDown(KEY_LCONTROL) || vgui::input()->IsKeyDown(KEY_RCONTROL)) mods |= 1u << 2;
   if (vgui::input()->IsKeyDown(KEY_LALT) || vgui::input()->IsKeyDown(KEY_RALT)) mods |= 1u << 3;
+#if HL2SB_MAC_CEF
+  if (vgui::input()->IsKeyDown(KEY_LWIN) || vgui::input()->IsKeyDown(KEY_RWIN)) mods |= HTML_MOD_COMMAND;
+#endif
   if (vgui::input()->IsMouseDown(MOUSE_LEFT)) mods |= 1u << 4;
   if (vgui::input()->IsMouseDown(MOUSE_MIDDLE)) mods |= 1u << 5;
   if (vgui::input()->IsMouseDown(MOUSE_RIGHT)) mods |= 1u << 6;

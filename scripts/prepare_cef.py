@@ -17,6 +17,7 @@ CEF_BUILDS = "https://cef-builds.spotifycdn.com/"
 CEF_ARCHIVES = {
     "linux64": (333351579, "cacfbb7d7261fea682fb67c108de7e4347519ff7"),
     "linuxarm64": (431274515, "1e66c55ca1a7e4de7c37b3c056435999c7420ebf"),
+    "macosarm64": (134979837, "ca4fafe7a9c52d9f28200bb8713971a9662b891c"),
     "windows32": (153604957, "571bb1d3ef9ded0507061e232ab53753774fce00"),
     "windows64": (175046254, "15d29eea209d857c22dc163706080295aea69b5c"),
     "windowsarm64": (170143761, "846e3bc120ba7b4b731f4be58c169ccd1c0b4de9"),

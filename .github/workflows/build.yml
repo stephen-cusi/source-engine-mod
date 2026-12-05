@@ -573,9 +573,28 @@ jobs:
           python3 ./waf build -j3
           python3 ./waf install -j3
 
+      - name: Build and install the CEF bridge
+        env:
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: utf-8
+        run: |
+          sdk=$(python3 scripts/prepare_cef.py macosarm64 --cache "$RUNNER_TEMP/hl2sb-cef-sdk")
+          cef_build="$RUNNER_TEMP/hl2sb-cef-build"
+          cmake -S html_cef -B "$cef_build" -DCMAKE_BUILD_TYPE=Release -DCEF_ROOT="$sdk"
+          cmake --build "$cef_build" --parallel 3
+          cmake --install "$cef_build" --prefix "$PWD/macos"
+
       - name: Package macOS build
         run: |
-          for file in macos/hl2_launcher macos/bin/liblua_shared.dylib macos/bin/libvaudio_opus.dylib; do
+          chromium="macos/bin/chromium"
+          frameworks="$chromium/HL2SB Chromium.app/Contents/Frameworks"
+          framework="$frameworks/Chromium Embedded Framework.framework"
+          helper="$frameworks/HL2SB Chromium Helper.app/Contents/MacOS/HL2SB Chromium Helper"
+          test -L "$framework/Versions/Current"
+          test -s "$framework/Resources/icudtl.dat"
+          test -x "$helper"
+          for file in macos/hl2_launcher macos/bin/liblua_shared.dylib macos/bin/libvaudio_opus.dylib \
+            "$chromium/libhtml_cef.dylib" "$framework/Chromium Embedded Framework" "$helper"; do
             test "$(lipo -archs "$file")" = arm64
           done
           cp "$RUNNER_TEMP/hl2sb-opus/opus-1.6.1/COPYING" macos/bin/opus-license.txt
