@@ -1479,13 +1479,23 @@ bool CBaseCombatWeapon::DefaultDeploy( char *szViewModel, char *szWeaponModel, i
 
 		pOwner->SetAnimationExtension( szAnimExt );
 
+		float flViewModelPlaybackRate = flDeploySpeed;
+#if defined( CLIENT_DLL ) && defined( LUA_SDK )
+		if ( IsScripted() && gpGlobals->maxClients <= 1 )
+		{
+			// Single-player SWEP Deploy Lua runs on the server. Keep its
+			// networked rate even if the local draw resets the sequence rate.
+			CBaseViewModel *pViewModel = pOwner->GetViewModel( m_nViewModelIndex, false );
+			flViewModelPlaybackRate = pViewModel ? pViewModel->GetPlaybackRate() : 1.0f;
+		}
+#endif
 		SetViewModel();
 		SendWeaponAnim( iActivity );
 
 		CBaseViewModel *pViewModel = pOwner->GetViewModel( m_nViewModelIndex, false );
 		if ( pViewModel )
 		{
-			pViewModel->SetPlaybackRate( flDeploySpeed );
+			pViewModel->SetPlaybackRate( flViewModelPlaybackRate );
 		}
 		pOwner->SetNextAttack( gpGlobals->curtime + SequenceDuration() / flDeploySpeed );
 	}

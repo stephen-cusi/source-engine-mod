@@ -1983,19 +1983,18 @@ bool CHL2MPScriptedWeapon::Deploy( void )
 		SetViewModel();
 		SetWeaponVisible( true );
 	}
+#ifdef CLIENT_DLL
+	// Single-player Deploy is a server Lua hook, including playback rate changes.
+	if ( gpGlobals->maxClients <= 1 )
+		return true;
+#endif
+
 	if ( pOwner != NULL )
 	{
 		CBaseViewModel *pViewModel = pOwner->GetViewModel( m_nViewModelIndex, false );
 		if ( pViewModel != NULL )
 			pViewModel->SetPlaybackRate( MAX( 0.1f, GetDeploySpeed() ) );
 	}
-
-#ifdef CLIENT_DLL
-	// Single-player Deploy is a server Lua hook. Keep the native client
-	// viewmodel setup without running the script ahead of its networked state.
-	if ( gpGlobals->maxClients <= 1 )
-		return true;
-#endif
 
 	BEGIN_LUA_CALL_WEAPON_METHOD( "Deploy" );
 	END_LUA_CALL_WEAPON_METHOD( 0, 1 );
