@@ -378,6 +378,9 @@ public:
 	
 	// This is a sort of hack back-door only used by physgun!
 	void SetAmmoCount( int iCount, int iAmmoIndex );
+#if defined( LUA_SDK )
+	void SetAmmoCount( int iCount, int iAmmoIndex, bool bNotifyAmmoChanged );
+#endif
 
 	// This is a hack to blat out the current active weapon...
 	// Used by weapon_slam + game_ui

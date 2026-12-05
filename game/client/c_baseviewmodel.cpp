@@ -18,6 +18,7 @@
 #include "tools/bonelist.h"
 #include <KeyValues.h>
 #include "hltvcamera.h"
+#include "gamestringpool.h"
 #include "luamanager.h"
 #include "lbaseentity_shared.h"	// HL2SB: lua_pushentity (OnViewModelChanged hook dispatch)
 #include "lbaseplayer_shared.h"
@@ -595,31 +596,26 @@ void C_BaseViewModel::PostDataUpdate( DataUpdateType_t updateType )
 CStudioHdr *C_BaseViewModel::OnNewModel( void )
 {
 	m_nServerAnimationSequence = -1;
-	// HL2SB (2026-10-02): GMod's contract is ENT:ViewModelChanged( vm, old, new )
-	// - capture the OLD model name before BaseClass swaps m_nModelIndex.
-	char szOldModel[ MAX_PATH ] = "";
-	if ( GetModel() != NULL )
-	{
-		const char *pszOld = modelinfo->GetModelName( GetModel() );
-		if ( pszOld != NULL )
-			Q_strncpy( szOldModel, pszOld, sizeof( szOldModel ) );
-	}
-
 	CStudioHdr *pResult = BaseClass::OnNewModel();
 #if defined( LUA_SDK )
-	// HL2SB (2026-09-27): GMod's engine hook (the name lives only in
-	// lua_shared's registry there -> by-ID dispatch; gmod_hands re-parents onto
-	// the fresh viewmodel through it).  Args mirror GMod's only consumer,
-	// ENT:ViewModelChanged( vm, old, new ).
-	// LevelShutdown releases entities before closing Lua.  Their viewmodel
-	// updates must not call scripts whose instance tables are being removed.
+	// SetModelPointer installs the new pointer before OnNewModel. Keep the
+	// previous ready model name, including across a deferred model load.
+	if ( IsDynamicModelLoading() )
+		return pResult;
+	const char *pszNewModel = GetModel() ? modelinfo->GetModelName( GetModel() ) : NULL;
+	const string_t newModel = pszNewModel && pszNewModel[0] ? AllocPooledString( pszNewModel ) : NULL_STRING;
+	const string_t oldModel = m_sVMName;
+	if ( newModel == oldModel )
+		return pResult;
+	m_sVMName = newModel;
+
+	// LevelShutdown releases entities before closing Lua.
 	if ( g_bLevelInitialized && L != NULL )
 	{
 		BEGIN_LUA_CALL_HOOK( "OnViewModelChanged" );
 			lua_pushentity( L, this );
-			lua_pushstring( L, szOldModel );
-			const char *pszModelName = modelinfo->GetModelName( GetModel() );
-			lua_pushstring( L, ( pszModelName != NULL ) ? pszModelName : "" );
+			lua_pushstring( L, oldModel != NULL_STRING ? STRING( oldModel ) : "" );
+			lua_pushstring( L, newModel != NULL_STRING ? STRING( newModel ) : "" );
 		END_LUA_CALL_HOOK( 3, 0 );
 	}
 #endif

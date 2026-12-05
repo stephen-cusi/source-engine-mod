@@ -634,8 +634,10 @@ bool CBaseCombatWeapon::CanBeSelected( void )
 //-----------------------------------------------------------------------------
 bool CBaseCombatWeapon::HasAmmo( void )
 {
+	const int primaryAmmoType = GetPrimaryAmmoType();
+	const int secondaryAmmoType = GetSecondaryAmmoType();
 	// Weapons with no ammo types can always be selected
-	if ( m_iPrimaryAmmoType == -1 && m_iSecondaryAmmoType == -1  )
+	if ( primaryAmmoType == -1 && secondaryAmmoType == -1 )
 		return true;
 	if ( GetWeaponFlags() & ITEM_FLAG_SELECTONEMPTY )
 		return true;
@@ -643,7 +645,7 @@ bool CBaseCombatWeapon::HasAmmo( void )
 	CBasePlayer *player = ToBasePlayer( GetOwner() );
 	if ( !player )
 		return false;
-	return ( m_iClip1 > 0 || player->GetAmmoCount( m_iPrimaryAmmoType ) || m_iClip2 > 0 || player->GetAmmoCount( m_iSecondaryAmmoType ) );
+	return ( m_iClip1 > 0 || player->GetAmmoCount( primaryAmmoType ) || m_iClip2 > 0 || player->GetAmmoCount( secondaryAmmoType ) );
 }
 
 //-----------------------------------------------------------------------------
@@ -1299,7 +1301,7 @@ bool CBaseCombatWeapon::HasPrimaryAmmo( void )
 		if ( pOwner->IsNPC() && UsesClipsForAmmo1() )
 			return false;
 #endif
-		if ( pOwner->GetAmmoCount( m_iPrimaryAmmoType ) > 0 ) 
+		if ( pOwner->GetAmmoCount( GetPrimaryAmmoType() ) > 0 )
 			return true;
 	}
 	else
@@ -1329,7 +1331,7 @@ bool CBaseCombatWeapon::HasSecondaryAmmo( void )
 	CBaseCombatCharacter		*pOwner = GetOwner();
 	if ( pOwner )
 	{
-		if ( pOwner->GetAmmoCount( m_iSecondaryAmmoType ) > 0 ) 
+		if ( pOwner->GetAmmoCount( GetSecondaryAmmoType() ) > 0 )
 			return true;
 	}
 
@@ -1341,9 +1343,7 @@ bool CBaseCombatWeapon::HasSecondaryAmmo( void )
 //-----------------------------------------------------------------------------
 bool CBaseCombatWeapon::UsesPrimaryAmmo( void )
 {
-	if ( m_iPrimaryAmmoType < 0 )
-		return false;
-	return true;
+	return GetPrimaryAmmoType() >= 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -1351,9 +1351,7 @@ bool CBaseCombatWeapon::UsesPrimaryAmmo( void )
 //-----------------------------------------------------------------------------
 bool CBaseCombatWeapon::UsesSecondaryAmmo( void )
 {
-	if ( m_iSecondaryAmmoType < 0 )
-		return false;
-	return true;
+	return GetSecondaryAmmoType() >= 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -2048,7 +2046,8 @@ bool CBaseCombatWeapon::DefaultReload( int iClipSize1, int iClipSize2, int iActi
 		return false;
 
 	// If I don't have any spare ammo, I can't reload
-	if ( pOwner->GetAmmoCount(m_iPrimaryAmmoType) <= 0 )
+	const int primaryAmmo = pOwner->GetAmmoCount( GetPrimaryAmmoType() );
+	if ( primaryAmmo <= 0 )
 		return false;
 
 	bool bReload = false;
@@ -2057,8 +2056,8 @@ bool CBaseCombatWeapon::DefaultReload( int iClipSize1, int iClipSize2, int iActi
 	if ( UsesClipsForAmmo1() )
 	{
 		// need to reload primary clip?
-		int primary	= MIN(iClipSize1 - m_iClip1, pOwner->GetAmmoCount(m_iPrimaryAmmoType));
-		if ( primary != 0 )
+		int primary	= MIN( iClipSize1 - m_iClip1, primaryAmmo );
+		if ( primary > 0 )
 		{
 			bReload = true;
 		}
@@ -2067,8 +2066,8 @@ bool CBaseCombatWeapon::DefaultReload( int iClipSize1, int iClipSize2, int iActi
 	if ( UsesClipsForAmmo2() )
 	{
 		// need to reload secondary clip?
-		int secondary = MIN(iClipSize2 - m_iClip2, pOwner->GetAmmoCount(m_iSecondaryAmmoType));
-		if ( secondary != 0 )
+		int secondary = MIN( iClipSize2 - m_iClip2, pOwner->GetAmmoCount( GetSecondaryAmmoType() ) );
+		if ( secondary > 0 )
 		{
 			bReload = true;
 		}
@@ -2191,7 +2190,8 @@ void CBaseCombatWeapon::CheckReload( void )
 			}
 
 			// If out of ammo end reload
-			if (pOwner->GetAmmoCount(m_iPrimaryAmmoType) <=0)
+			const int primaryAmmoType = GetPrimaryAmmoType();
+			if ( pOwner->GetAmmoCount( primaryAmmoType ) <= 0 )
 			{
 				FinishReload();
 				return;
@@ -2201,7 +2201,7 @@ void CBaseCombatWeapon::CheckReload( void )
 			{
 				// Add them to the clip
 				m_iClip1 += 1;
-				pOwner->RemoveAmmo( 1, m_iPrimaryAmmoType );
+				pOwner->RemoveAmmo( 1, primaryAmmoType );
 
 				Reload();
 				return;
@@ -2240,17 +2240,19 @@ void CBaseCombatWeapon::FinishReload( void )
 		// If I use primary clips, reload primary
 		if ( UsesClipsForAmmo1() )
 		{
-			int primary	= MIN( GetMaxClip1() - m_iClip1, pOwner->GetAmmoCount(m_iPrimaryAmmoType));	
+			const int primaryAmmoType = GetPrimaryAmmoType();
+			int primary = MIN( MAX( GetMaxClip1() - m_iClip1, 0 ), pOwner->GetAmmoCount( primaryAmmoType ) );
 			m_iClip1 += primary;
-			pOwner->RemoveAmmo( primary, m_iPrimaryAmmoType);
+			pOwner->RemoveAmmo( primary, primaryAmmoType );
 		}
 
 		// If I use secondary clips, reload secondary
 		if ( UsesClipsForAmmo2() )
 		{
-			int secondary = MIN( GetMaxClip2() - m_iClip2, pOwner->GetAmmoCount(m_iSecondaryAmmoType));
+			const int secondaryAmmoType = GetSecondaryAmmoType();
+			int secondary = MIN( MAX( GetMaxClip2() - m_iClip2, 0 ), pOwner->GetAmmoCount( secondaryAmmoType ) );
 			m_iClip2 += secondary;
-			pOwner->RemoveAmmo( secondary, m_iSecondaryAmmoType );
+			pOwner->RemoveAmmo( secondary, secondaryAmmoType );
 		}
 
 		if ( m_bReloadsSingly )

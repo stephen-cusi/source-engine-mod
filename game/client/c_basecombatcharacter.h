@@ -84,6 +84,9 @@ public:
 
 	// This is a sort of hack back-door only used by physgun!
 	void SetAmmoCount( int iCount, int iAmmoIndex );
+#if defined( LUA_SDK )
+	void SetAmmoCount( int iCount, int iAmmoIndex, bool bNotifyAmmoChanged );
+#endif
 
 	float				GetNextAttack() const { return m_flNextAttack; }
 	void				SetNextAttack( float flWait ) { m_flNextAttack = flWait; }

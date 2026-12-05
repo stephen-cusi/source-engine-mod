@@ -305,7 +305,11 @@ static int CBasePlayer_CmdSetButtons (lua_State *L) {
 }
 
 static int CBasePlayer_CmdSetImpulse (lua_State *L) {
+  const byte impulse = static_cast<byte>(luaL_checkint(L, 2));
+  lua_pushinteger(L, impulse);
   lua_setfield(L, 1, "impulse");
+  CUserCmd *command = HL2SB_GetScopedUserCmd(L, 1);
+  if (command) command->impulse = impulse;
   return 0;
 }
 
@@ -1404,17 +1408,12 @@ static int CBasePlayer_SetAmmoCount (lua_State *L) {
 ** string resolves through the shared ammo definition first. */
 static int CBasePlayer_SetAmmo (lua_State *L) {
   CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
-  int iCount = luaL_checkint(L, 2);
-  if (lua_type(L, 3) == LUA_TSTRING)
-  {
-    int iAmmo = GetAmmoDef()->Index(luaL_checkstring(L, 3));
-    if ( iAmmo >= 0 )
-      pPlayer->SetAmmoCount(iCount, iAmmo);
-  }
-  else
-  {
-    pPlayer->SetAmmoCount(iCount, luaL_checkint(L, 3));
-  }
+  const int iCount = luaL_checkint(L, 2);
+  const int iAmmo = lua_type(L, 3) == LUA_TSTRING
+    ? GetAmmoDef()->Index(luaL_checkstring(L, 3))
+    : luaL_checkint(L, 3);
+  if (iAmmo > 0 && iAmmo < MAX_AMMO_SLOTS && GetAmmoDef()->GetAmmoOfIndex(iAmmo))
+    pPlayer->SetAmmoCount(iCount, iAmmo, true);
   return 0;
 }
 
@@ -4106,6 +4105,7 @@ int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszH
 		fallbackCmd.Reset();
 		fallbackCmd.viewangles = pMove->m_vecViewAngles;
 		fallbackCmd.buttons = pMove->m_nButtons;
+		fallbackCmd.impulse = static_cast<byte>( pMove->m_nImpulseCommand );
 		fallbackCmd.forwardmove = pMove->m_flForwardMove;
 		fallbackCmd.sidemove = pMove->m_flSideMove;
 		fallbackCmd.upmove = pMove->m_flUpMove;
@@ -4116,6 +4116,8 @@ int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszH
 
 	int iTableRef = LUA_NOREF;
 	int iTakesOver = 0;
+	const byte originalCmdImpulse = pCmd->impulse;
+	const int originalMoveImpulse = pMove->m_nImpulseCommand;
 
 	BEGIN_LUA_CALL_HOOK( pszHook );
 		lua_pushplayer( L, pPlayer );
@@ -4125,6 +4127,10 @@ int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszH
 		lua_pushvalue( L, -1 );
 		iTableRef = luaL_ref( L, LUA_REGISTRYINDEX );
 	END_LUA_CALL_HOOK( 3, 1 );
+	// SetupMove already copied the impulse into CMoveData. Keep an explicit
+	// CMoveData override, otherwise use any change made through CUserCmd.
+	if ( pCmd->impulse != originalCmdImpulse && pMove->m_nImpulseCommand == originalMoveImpulse )
+		pMove->m_nImpulseCommand = pCmd->impulse;
 	iTakesOver = lua_toboolean( L, -1 ) != 0 ? 1 : 0;
 	lua_pop( L, 1 );
 

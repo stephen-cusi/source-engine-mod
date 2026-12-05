@@ -12,6 +12,7 @@
 
 #include "c_baseentity.h"
 #include "c_baseanimating.h"
+#include "c_baseviewmodel.h"
 #include "recvproxy.h"
 #include "particles_new.h"
 #include "engine/ivdebugoverlay.h"
@@ -221,6 +222,7 @@ void CParticleProperty::AddControlPoint( int iEffectIndex, int iPoint, C_BaseEnt
 	pNewPoint->hEntity = pEntity;
 	pNewPoint->iAttachType = iAttachType;
 	pNewPoint->iAttachmentPoint = iAttachmentPoint;
+	pNewPoint->iLastAttachmentModel = -1;
 	pNewPoint->vecOriginOffset = vecOriginOffset;
 
 	UpdateParticleEffect( pEffect, true, iIndex );
@@ -608,16 +610,38 @@ void CParticleProperty::UpdateControlPoint( ParticleEffectList_t *pEffect, int i
 				Assert( pAnimating );
 				if ( pAnimating )
 				{
+					const int iModel = pAnimating->GetModelIndex();
+					const int iAttachment = pPoint->iAttachmentPoint;
+					const bool bHadAttachment = pPoint->iLastAttachmentModel >= 0;
+
+					// A recycled viewmodel must not carry the old weapon's muzzle effect.
+					if ( !bInitializing && bHadAttachment && iModel > 0 && iModel != pPoint->iLastAttachmentModel &&
+						 pPoint->iControlPoint == 0 && pPoint->iAttachType == PATTACH_POINT_FOLLOW &&
+						 dynamic_cast<C_BaseViewModel *>( pAnimating ) != NULL )
+					{
+						pPoint->iAttachType = PATTACH_CUSTOMORIGIN;
+						pEffect->pParticleEffect->SetControlPointEntity( 0, NULL );
+						pEffect->pParticleEffect->StopEmission( false, false );
+						return;
+					}
+
 					matrix3x4_t attachmentToWorld;
 
-					if ( !pAnimating->GetAttachment( pPoint->iAttachmentPoint, attachmentToWorld ) )
+					if ( iAttachment > 0 && pAnimating->GetAttachment( iAttachment, attachmentToWorld ) )
 					{
-						// try C_BaseAnimating if attach point is not on the weapon
-						if ( !pAnimating->C_BaseAnimating::GetAttachment( pPoint->iAttachmentPoint, attachmentToWorld ) )
+						pPoint->iLastAttachmentModel = iModel;
+					}
+					else
+					{
+						// Keep the last transform while bones or attachments are unavailable.
+						if ( !bInitializing && bHadAttachment )
+							return;
+
+						if ( bInitializing && iAttachment > 0 )
 						{
-							Warning( "Cannot update control point %d for effect '%s'.\n", pPoint->iAttachmentPoint, pEffect->pParticleEffect->GetEffectName() );
-							attachmentToWorld = pAnimating->RenderableToWorldTransform();
+							DevWarning( "Cannot update attachment %d for effect '%s'.\n", iAttachment, pEffect->pParticleEffect->GetEffectName() );
 						}
+						attachmentToWorld = pAnimating->RenderableToWorldTransform();
 					}
 
 					VMatrix vMat(attachmentToWorld);
