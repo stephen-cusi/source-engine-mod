@@ -156,6 +156,11 @@ bool C_BaseViewModel::Interpolate( float currentTime )
 
 	bool bret = BaseClass::Interpolate( currentTime );
 
+	if ( m_nServerAnimationSequence == GetSequence() )
+		m_flAnimTime = m_flServerAnimationTime;
+	else
+		m_nServerAnimationSequence = -1;
+
 	// Hack to extrapolate cycle counter for view model
 	float elapsed_time = currentTime - m_flAnimTime;
 	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
@@ -415,13 +420,8 @@ int C_BaseViewModel::DrawModel( int flags )
 		ret = BaseClass::DrawModel( flags );
 	}
 
-	// Now that we've rendered, reset the animation restart flag
 	if ( flags & STUDIO_RENDER )
 	{
-		if ( m_nOldAnimationParity != m_nAnimationParity )
-		{
-			m_nOldAnimationParity = m_nAnimationParity;
-		}
 		// Tell the weapon itself that we've rendered, in case it wants to do something
 		pWeapon = GetOwningWeapon();
 		if ( pWeapon )
@@ -553,20 +553,20 @@ bool C_BaseViewModel::UsesPowerOfTwoFrameBufferTexture( void )
 //-----------------------------------------------------------------------------
 void C_BaseViewModel::UpdateAnimationParity( void )
 {
+	if ( m_nOldAnimationParity == m_nAnimationParity )
+		return;
+
+	// Locally started animations already record their parity. A distinct
+	// server restart can arrive even on a predictable viewmodel, including
+	// when a scripted weapon plays the same sequence again.
+	m_nOldAnimationParity = m_nAnimationParity;
 	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
-	
-	// If we're predicting, then we don't use animation parity because we change the animations on the clientside
-	// while predicting. When not predicting, only the server changes the animations, so a parity mismatch
-	// tells us if we need to reset the animation.
-	if ( m_nOldAnimationParity != m_nAnimationParity && !GetPredictable() )
-	{
-		float curtime = (pPlayer && IsIntermediateDataAllocated()) ? pPlayer->GetFinalPredictedTime() : gpGlobals->curtime;
-		// FIXME: this is bad
-		// Simulate a networked m_flAnimTime and m_flCycle
-		// FIXME:  Do we need the magic 0.1?
-		SetCycle( 0.0f ); // GetSequenceCycleRate( GetSequence() ) * 0.1;
-		m_flAnimTime = curtime;
-	}
+	SetCycle( 0.0f );
+	m_flAnimTime = pPlayer && ( GetPredictable() || IsClientCreated() )
+		? pPlayer->GetFinalPredictedTime() : gpGlobals->curtime;
+	// Prediction can restore an older m_flAnimTime on the next frame.
+	m_nServerAnimationSequence = GetSequence();
+	m_flServerAnimationTime = m_flAnimTime;
 }
 
 //-----------------------------------------------------------------------------
@@ -594,6 +594,7 @@ void C_BaseViewModel::PostDataUpdate( DataUpdateType_t updateType )
 //-----------------------------------------------------------------------------
 CStudioHdr *C_BaseViewModel::OnNewModel( void )
 {
+	m_nServerAnimationSequence = -1;
 	// HL2SB (2026-10-02): GMod's contract is ENT:ViewModelChanged( vm, old, new )
 	// - capture the OLD model name before BaseClass swaps m_nModelIndex.
 	char szOldModel[ MAX_PATH ] = "";
