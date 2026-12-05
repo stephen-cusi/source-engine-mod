@@ -12,6 +12,7 @@
 #include "cmatrendercontext.h"
 #include "tier2/renderutils.h"
 #include "cmaterialsystem.h"
+#include "materialsystem/ihl2sbpixelreadback.h"
 #include "occlusionquerymgr.h"
 #include "texturemanager.h"
 #include "IHardwareConfigInternal.h"
@@ -24,6 +25,14 @@
 
 // NOTE: This must be the last file included!!!
 #include "tier0/memdbgon.h"
+
+bool CMatRenderContext::ReadPixelsWithStatus( int x, int y, int width, int height,
+	unsigned char *pData, ImageFormat dstFormat )
+{
+	IHL2SBPixelReadback *pReadback = static_cast<IHL2SBPixelReadback *>(
+		m_pMaterialSystem->QueryInterface( HL2SB_SHADER_PIXEL_READBACK_VERSION ) );
+	return pReadback && pReadback->ReadPixelsWithStatus( x, y, width, height, pData, dstFormat );
+}
 
 //-----------------------------------------------------------------------------
 

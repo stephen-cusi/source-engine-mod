@@ -1745,14 +1745,31 @@ void CMatQueuedRenderContext::UnlockLookup( ColorCorrectionHandle_t handle )
 // NOTE: We should also have a queued read pixels in the API for doing mid frame reads (as opposed to screenshots)
 void CMatQueuedRenderContext::ReadPixels( int x, int y, int width, int height, unsigned char *data, ImageFormat dstFormat )
 {
+	ReadPixelsInternal( x, y, width, height, data, dstFormat, false );
+}
+
+bool CMatQueuedRenderContext::ReadPixelsWithStatus( int x, int y, int width, int height,
+	unsigned char *data, ImageFormat dstFormat )
+{
+	return ReadPixelsInternal( x, y, width, height, data, dstFormat, true );
+}
+
+bool CMatQueuedRenderContext::ReadPixelsInternal( int x, int y, int width, int height,
+	unsigned char *data, ImageFormat dstFormat, bool bRequireStatus )
+{
 	if ( m_iRenderDepth > 0 )
 		m_queue.QueueCall( m_pHardwareContext, &IMatRenderContext::EndRender );
 	MaterialLock_t hLock = m_pMaterialSystem->Lock();
 	this->CallQueued(false);
-	g_pShaderAPI->ReadPixels( x, y, width, height, data, dstFormat );
+	bool bRead = false;
+	if ( bRequireStatus )
+		bRead = m_pHardwareContext->ReadPixelsWithStatus( x, y, width, height, data, dstFormat );
+	else
+		g_pShaderAPI->ReadPixels( x, y, width, height, data, dstFormat );
 	m_pMaterialSystem->Unlock( hLock );
 	if ( m_iRenderDepth > 0 )
 		m_queue.QueueCall( m_pHardwareContext, &IMatRenderContext::BeginRender );
+	return bRead;
 }
 
 void CMatQueuedRenderContext::ReadPixelsAndStretch( Rect_t *pSrcRect, Rect_t *pDstRect, unsigned char *pBuffer, ImageFormat dstFormat, int nDstStride )

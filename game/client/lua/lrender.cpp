@@ -1,5 +1,6 @@
 #include "cbase.h"
 #include "materialsystem/itexture.h"
+#include "materialsystem/ihl2sbpixelreadback.h"
 #include "luamanager.h"
 #include "luasrclib.h"
 #include "lrender.h"
@@ -526,21 +527,37 @@ LUA_BINDING_BEGIN( Renders, UpdateScreenEffectTexture, "library", "Update the sc
     const int index = GetScreenEffectTextureIndex( L );
     if ( IsErrorTexture( FindScreenEffectTexture( index ) ) )
         return 0;
-    const CViewSetup *pViewSetup = view->GetViewSetup();
 
     // HL2SB (2026-10-03): optional bDestFullScreen (arg 2).  The engine's own
     // screen-effect consumers (DoImageSpaceMotionBlur and the bloom composite
     // in viewpostprocess.cpp) pass true so the copy uses a NULL dest rect and
     // "_rt_FullFrameFB is always 100% filled"; modules/halo.lua passes it too.
-    bool bDestFullScreen = luaL_optboolean( L, 2, 0 ) ? true : false;
+    const bool bDestFullScreen = luaL_optboolean( L, 2, 0 ) != 0;
 
-    UpdateScreenEffectTexture(
-        index,
-        pViewSetup->x,
-        pViewSetup->y,
-        pViewSetup->width,
-        pViewSetup->height,
-        bDestFullScreen );
+    const CViewSetup *pViewSetup = view->GetViewSetup();
+    int x = pViewSetup->x;
+    int y = pViewSetup->y;
+    int width = pViewSetup->width;
+    int height = pViewSetup->height;
+    {
+        CMatRenderContextPtr context( materials );
+        if ( context->GetRenderTarget() )
+        {
+            // A nested scene can restore its outer view while Lua still draws
+            // into the scope's render target. Copy from its active viewport.
+            context->GetViewport( x, y, width, height );
+            int targetWidth, targetHeight;
+            context->GetRenderTargetDimensions( targetWidth, targetHeight );
+            if ( x < 0 || y < 0 || x >= targetWidth || y >= targetHeight )
+                return 0;
+            width = MIN( width, targetWidth - x );
+            height = MIN( height, targetHeight - y );
+            if ( width <= 0 || height <= 0 )
+                return 0;
+        }
+    }
+
+    UpdateScreenEffectTexture( index, x, y, width, height, bDestFullScreen );
     return 0;
 }
 LUA_BINDING_END()
@@ -1124,9 +1141,14 @@ LUA_BINDING_BEGIN( Renders, Capture, "library", "Captures a render target rectan
     int channels = alpha ? 4 : 3;
     CUtlVector<unsigned char> pixels;
     pixels.SetCount(width * height * channels);
-    // ReadPixels has no success result and may leave the destination untouched.
-    memset( pixels.Base(), 0, pixels.Count() );
-    context->ReadPixels(x, y, width, height, pixels.Base(), alpha ? IMAGE_FORMAT_RGBA8888 : IMAGE_FORMAT_RGB888);
+    IHL2SBPixelReadback *pReadback = static_cast<IHL2SBPixelReadback *>(
+        materials->QueryInterface( HL2SB_MATERIAL_PIXEL_READBACK_VERSION ) );
+    if ( !pReadback || !pReadback->ReadPixelsWithStatus( x, y, width, height, pixels.Base(),
+        alpha ? IMAGE_FORMAT_RGBA8888 : IMAGE_FORMAT_RGB888 ) )
+    {
+        lua_pushnil( L );
+        return 1;
+    }
     CUtlBuffer output;
     int written = png ? stbi_write_png_to_func(HL2SB_CaptureWrite, &output, width, height, channels, pixels.Base(), width * channels) :
         stbi_write_jpg_to_func(HL2SB_CaptureWrite, &output, width, height, channels, pixels.Base(), quality);
@@ -1469,7 +1491,9 @@ LUA_BINDING_BEGIN( Renders, RenderView, "library", "Renders a scene view into th
         ( viewSetup.x != 0 || viewSetup.y != 0 ||
           viewSetup.width != nScreenWidth || viewSetup.height != nScreenHeight );
 
-    int whatToDraw = 0;
+    // The main frame dispatches RenderScene before the native RenderView.
+    // A view requested from Lua must not consume that hook's dispatch.
+    int whatToDraw = RENDERVIEW_SUPPRESSRENDERSCENE;
     if ( bDrawViewModel )
         whatToDraw |= RENDERVIEW_DRAWVIEWMODEL;
     if ( bDrawHud )
@@ -1479,9 +1503,7 @@ LUA_BINDING_BEGIN( Renders, RenderView, "library", "Renders a scene view into th
     if ( !bDrawMonitors )
         whatToDraw |= RENDERVIEW_SUPPRESSMONITORRENDERING;
 
-    // GMod renders color+depth and leaves the stencil to the caller
-    // (render.Clear does it first).
-    view->RenderView( viewSetup, VIEW_CLEAR_COLOR | VIEW_CLEAR_DEPTH, whatToDraw );
+    view->RenderView( viewSetup, VIEW_CLEAR_COLOR | VIEW_CLEAR_DEPTH | VIEW_CLEAR_STENCIL, whatToDraw );
     return 0;
 }
 LUA_BINDING_END()
@@ -2141,19 +2163,13 @@ LUA_BINDING_BEGIN( Renders, RenderFlashlights, "library", "Render flashlights.",
     luaL_checktype( L, 1, LUA_TFUNCTION );
 
     CMatRenderContextPtr pRenderContext( materials );
+    const bool bWasFlashlight = pRenderContext->GetFlashlightMode();
     pRenderContext->SetFlashlightMode( true );
 
-    // Execute the function.
-    // HL2SB: luasrc_pcall() takes an explicit error-function slot; upstream's three
-    // argument form is a 5.1 era signature.
-    //
-    // nargs must be 0: the callback is the only value on the stack (it IS arg 1),
-    // and lua_pcall calls the function at top-(nargs+1).  Passing 1 made
-    // luasrc_pcall move its injected handler to index -3, which is BELOW this C
-    // function's frame -- an out-of-frame write that corrupted the Lua stack.
+    lua_pushvalue( L, 1 );
     luasrc_pcall( L, 0, 0, 0 );
 
-    pRenderContext->SetFlashlightMode( false );
+    pRenderContext->SetFlashlightMode( bWasFlashlight );
 
     return 0;
 }

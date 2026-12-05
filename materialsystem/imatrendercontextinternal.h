@@ -74,6 +74,9 @@ public:
 #endif
 
 	virtual void TextureManagerUpdate() = 0;
+
+	virtual bool ReadPixelsWithStatus( int x, int y, int width, int height,
+		unsigned char *pData, ImageFormat dstFormat ) { return false; }
 };
 
 #endif // IMATRENDERCONTEXTINTERNAL_H

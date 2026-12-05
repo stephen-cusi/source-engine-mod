@@ -1954,32 +1954,6 @@ const char *COM_GetModDirectory();
 // This renders the entire 3D view.
 void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatToDraw )
 {
-	// HL2SB GMod compat (2026-10-04): nested-render state protection.  render.RenderView()
-	// re-enters this function from Lua draw hooks while the outer view is still mid-scene,
-	// and the tail of this function resets per-frame state the outer view still needs
-	// (m_CurrentView, the current-view access flag, g_bRenderingView) and tears down the
-	// underwater overlay reference the outer scene drew with.  The overlay branch further
-	// down already save/restores m_CurrentView around its own nested RenderView for exactly
-	// this reason; do the same for every nested render so a view rendered from inside a
-	// draw hook cannot dismantle the outer view's in-flight state.
-	static int s_nNestedRenderViewDepth = 0;
-	const bool bNestedRenderView = ( ++s_nNestedRenderViewDepth > 1 );
-	CViewSetup savedCurrentView = m_CurrentView;
-	bool bSavedCanAccessCurrentView = s_bCanAccessCurrentView;
-	bool bSavedRenderingView = g_bRenderingView;
-	IMaterial *pSavedUnderwaterOverlay = NULL;
-	if ( bNestedRenderView )
-	{
-		pSavedUnderwaterOverlay = m_UnderWaterOverlayMaterial;	// keep the object alive ourselves
-		if ( pSavedUnderwaterOverlay )
-			pSavedUnderwaterOverlay->IncrementReferenceCount();
-		m_UnderWaterOverlayMaterial.Shutdown();	// the nested view starts with clean overlay state
-	}
-
-	m_UnderWaterOverlayMaterial.Shutdown();					// underwater view will set
-
-	m_CurrentView = view;
-
 	C_BaseAnimating::AutoAllowBoneAccess boneaccess( true, true );
 	VPROF( "CViewRender::RenderView" );
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
@@ -1997,10 +1971,30 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 				bFirstTime = false;
 				Msg( "This game has a minimum requirement of DirectX 8.0 to run properly.\n" );
 			}
-			--s_nNestedRenderViewDepth;
 			return;
 		}
 	}
+
+	// Lua can render another scene before the outer draw hook finishes.
+	// Preserve the active camera independently of the outer view setup.
+	static int s_nNestedRenderViewDepth = 0;
+	const bool bNestedRenderView = ( ++s_nNestedRenderViewDepth > 1 );
+	const CViewSetup savedCurrentView = m_CurrentView;
+	const bool bSavedCanAccessCurrentView = s_bCanAccessCurrentView;
+	const bool bSavedRenderingView = g_bRenderingView;
+	const Vector savedOrigin = g_vecCurrentRenderOrigin;
+	const QAngle savedAngles = g_vecCurrentRenderAngles;
+	const Vector savedForward = g_vecCurrentVForward;
+	const Vector savedRight = g_vecCurrentVRight;
+	const Vector savedUp = g_vecCurrentVUp;
+	const VMatrix savedCameraInverse = g_matCurrentCamInverse;
+	const int savedViewID = g_CurrentViewID;
+	IMaterial *pSavedUnderwaterOverlay = bNestedRenderView ? static_cast<IMaterial *>( m_UnderWaterOverlayMaterial ) : nullptr;
+	if ( pSavedUnderwaterOverlay )
+		pSavedUnderwaterOverlay->IncrementReferenceCount();
+
+	m_UnderWaterOverlayMaterial.Shutdown();
+	m_CurrentView = view;
 
 	CMatRenderContextPtr pRenderContext( materials );
 	ITexture *saveRenderTarget = pRenderContext->GetRenderTarget();
@@ -2076,7 +2070,8 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 		{
 			extern bool g_bRenderingReflection;
 			static int s_nLastRenderSceneFrame = -1;
-			if ( L != NULL && !g_bRenderingReflection && engine->IsInGame()
+			if ( ( whatToDraw & RENDERVIEW_SUPPRESSRENDERSCENE ) == 0
+				&& L != NULL && !g_bRenderingReflection && engine->IsInGame()
 				&& s_nLastRenderSceneFrame != gpGlobals->framecount )
 			{
 				s_nLastRenderSceneFrame = gpGlobals->framecount;
@@ -2531,13 +2526,20 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 
 	if ( bNestedRenderView )
 	{
-		// hand the in-flight outer view its state back (see the comment at the top)
+		m_UnderWaterOverlayMaterial.Shutdown();
 		if ( pSavedUnderwaterOverlay )
 		{
 			m_UnderWaterOverlayMaterial.Init( pSavedUnderwaterOverlay );
 			pSavedUnderwaterOverlay->DecrementReferenceCount();
 		}
 		m_CurrentView = savedCurrentView;
+		g_vecCurrentRenderOrigin = savedOrigin;
+		g_vecCurrentRenderAngles = savedAngles;
+		g_vecCurrentVForward = savedForward;
+		g_vecCurrentVRight = savedRight;
+		g_vecCurrentVUp = savedUp;
+		g_matCurrentCamInverse = savedCameraInverse;
+		g_CurrentViewID = savedViewID;
 		s_bCanAccessCurrentView = bSavedCanAccessCurrentView;
 		g_bRenderingView = bSavedRenderingView;
 	}

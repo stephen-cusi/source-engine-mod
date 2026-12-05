@@ -35,6 +35,7 @@ mat_fullbright 1 doesn't work properly on alpha materials in testroom_standards
 #include "shaderapi/commandbuffer.h"
 #include "shaderapidx8_global.h"
 #include "materialsystem/imaterialsystem.h"
+#include "materialsystem/ihl2sbpixelreadback.h"
 #include "materialsystem/itexture.h"
 #include "imaterialinternal.h"
 #include "imeshdx8.h"
@@ -914,6 +915,7 @@ public:
 	virtual void ClearBuffersObeyStencilEx( bool bClearColor, bool bClearAlpha, bool bClearDepth );
 	virtual void PerformFullScreenStencilOperation( void );
 	void ReadPixels( int x, int y, int width, int height, unsigned char *data, ImageFormat dstFormat );
+	bool ReadPixelsWithStatus( int x, int y, int width, int height, unsigned char *pData, ImageFormat dstFormat );
 	virtual void ReadPixels( Rect_t *pSrcRect, Rect_t *pDstRect, unsigned char *data, ImageFormat dstFormat, int nDstStride );
 
 	// Gets the current buffered state... (debug only)
@@ -1454,7 +1456,7 @@ private:
 	IDirect3DSurface* GetBackBufferImageHDR( Rect_t *pSrcRect, Rect_t *pDstRect, ImageFormat& format );
 
 	// Copy bits from a host-memory surface
-	void CopyBitsFromHostSurface( IDirect3DSurface* pSurfaceBits, 
+	bool CopyBitsFromHostSurface( IDirect3DSurface* pSurfaceBits,
 		const Rect_t &dstRect, unsigned char *pData, ImageFormat srcFormat, ImageFormat dstFormat, int nDstStride );
 
 	FORCEINLINE void SetTransform( D3DTRANSFORMSTATETYPE State, CONST D3DXMATRIX *pMatrix )
@@ -1823,6 +1825,17 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDx8, IShaderDevice,
 
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDx8, IDebugTextureInfo, 
 				DEBUG_TEXTURE_INFO_VERSION, g_ShaderAPIDX8 )
+
+class CShaderPixelReadback : public IHL2SBPixelReadback
+{
+public:
+	bool ReadPixelsWithStatus( int x, int y, int width, int height,
+		unsigned char *pData, ImageFormat dstFormat ) OVERRIDE
+	{
+		return g_ShaderAPIDX8.ReadPixelsWithStatus( x, y, width, height, pData, dstFormat );
+	}
+};
+EXPOSE_SINGLE_INTERFACE( CShaderPixelReadback, IHL2SBPixelReadback, HL2SB_SHADER_PIXEL_READBACK_VERSION );
 
 //-----------------------------------------------------------------------------
 // Accessors for major interfaces
@@ -12078,6 +12091,8 @@ IDirect3DSurface* CShaderAPIDx8::GetBackBufferImageHDR( Rect_t *pSrcRect, Rect_t
 				SMALL_BACK_BUFFER_SURFACE_WIDTH, SMALL_BACK_BUFFER_SURFACE_HEIGHT, 
 				desc.Format, D3DMULTISAMPLE_NONE, 0, TRUE, &m_pSmallBackBufferFP16TempSurface,
 				NULL );
+			if ( FAILED( hr ) )
+				goto CleanUp;
 		}
 		pTmpSurface = m_pSmallBackBufferFP16TempSurface;
 #if POSIX
@@ -12169,9 +12184,17 @@ IDirect3DSurface* CShaderAPIDx8::GetBackBufferImage( Rect_t *pSrcRect, Rect_t *p
 
 	// Find about its size and format
 	hr = pRenderTarget->GetDesc( &desc );
+	if ( FAILED( hr ) )
+	{
+		pRenderTarget->Release();
+		return NULL;
+	}
 
 	if ( desc.Format == D3DFMT_A16B16G16R16F || desc.Format == D3DFMT_A32B32G32R32F )
+	{
+		pRenderTarget->Release();
 		return GetBackBufferImageHDR( pSrcRect, pDstRect, format );
+	}
 
 	IDirect3DSurface *pSurfaceBits = NULL;
 	IDirect3DSurface *pTmpSurface = NULL;
@@ -12194,6 +12217,8 @@ IDirect3DSurface* CShaderAPIDx8::GetBackBufferImage( Rect_t *pSrcRect, Rect_t *p
 	{
 		Texture_t *pTex = &GetTexture( m_hFullScreenTexture );
 		IDirect3DTexture* pFullScreenTexture = (IDirect3DTexture*)pTex->GetTexture();
+		if ( !pFullScreenTexture )
+			goto CleanUp;
 
 		D3DTEXTUREFILTERTYPE filter = ((pDstRect->width != pSrcRect->width) || (pDstRect->height != pSrcRect->height)) ? D3DTEXF_LINEAR : D3DTEXF_NONE;
 
@@ -12232,7 +12257,8 @@ IDirect3DSurface* CShaderAPIDx8::GetBackBufferImage( Rect_t *pSrcRect, Rect_t *p
 
 	D3DSURFACE_DESC tmpDesc;
 	hr = pTmpSurface->GetDesc( &tmpDesc );
-	Assert( !FAILED(hr) );
+	if ( FAILED( hr ) )
+		goto CleanUp;
 
 	// Create a buffer the same size and format
 	hr = Dx9Device()->CreateOffscreenPlainSurface( tmpDesc.Width, tmpDesc.Height, 
@@ -12271,6 +12297,7 @@ CleanUp:
 	{
 		pTmpSurface->Release();
 	}
+	pRenderTarget->Release();
 #else
 	Assert( 0 );
 #endif
@@ -12282,7 +12309,7 @@ CleanUp:
 //-----------------------------------------------------------------------------
 // Copy bits from a host-memory surface
 //-----------------------------------------------------------------------------
-void CShaderAPIDx8::CopyBitsFromHostSurface( IDirect3DSurface* pSurfaceBits, 
+bool CShaderAPIDx8::CopyBitsFromHostSurface( IDirect3DSurface* pSurfaceBits,
 	const Rect_t &dstRect, unsigned char *pData, ImageFormat srcFormat, ImageFormat dstFormat, int nDstStride )
 {
 	// Copy out the bits...
@@ -12299,14 +12326,13 @@ void CShaderAPIDx8::CopyBitsFromHostSurface( IDirect3DSurface* pSurfaceBits,
 	tmZone( TELEMETRY_LEVEL1, TMZF_NONE, "%s", __FUNCTION__ );
 
 	hr = pSurfaceBits->LockRect( &lockedRect, &rect, flags );
-	if ( !FAILED( hr ) )
-	{
-		unsigned char *pImage = (unsigned char *)lockedRect.pBits;
-		ShaderUtil()->ConvertImageFormat( (unsigned char *)pImage, srcFormat,
-			pData, dstFormat, dstRect.width, dstRect.height, lockedRect.Pitch, nDstStride );
+	if ( FAILED( hr ) )
+		return false;
 
-		hr = pSurfaceBits->UnlockRect( );
-	}
+	const bool bConverted = ShaderUtil()->ConvertImageFormat(
+		static_cast<unsigned char *>( lockedRect.pBits ), srcFormat,
+		pData, dstFormat, dstRect.width, dstRect.height, lockedRect.Pitch, nDstStride );
+	return SUCCEEDED( pSurfaceBits->UnlockRect() ) && bConverted;
 }
 
 
@@ -12354,6 +12380,13 @@ void CShaderAPIDx8::ReadPixels( Rect_t *pSrcRect, Rect_t *pDstRect, unsigned cha
 //-----------------------------------------------------------------------------
 void CShaderAPIDx8::ReadPixels( int x, int y, int width, int height, unsigned char *pData, ImageFormat dstFormat )
 {
+	ReadPixelsWithStatus( x, y, width, height, pData, dstFormat );
+}
+
+bool CShaderAPIDx8::ReadPixelsWithStatus( int x, int y, int width, int height,
+	unsigned char *pData, ImageFormat dstFormat )
+{
+	LOCK_SHADERAPI();
 	Rect_t rect;
 	rect.x = x;
 	rect.y = y;
@@ -12366,10 +12399,11 @@ void CShaderAPIDx8::ReadPixels( int x, int y, int width, int height, unsigned ch
 		IDirect3DSurface* pSurfaceBits = GetBackBufferImage( &rect, &rect, format );
 		if (pSurfaceBits)
 		{
-			CopyBitsFromHostSurface( pSurfaceBits, rect, pData, format, dstFormat, 0 );
+			const bool bCopied = CopyBitsFromHostSurface( pSurfaceBits, rect, pData, format, dstFormat, 0 );
 		
 			// Release the temporary surface
 			pSurfaceBits->Release();
+			return bCopied;
 		}
 	}
 	else
@@ -12379,6 +12413,7 @@ void CShaderAPIDx8::ReadPixels( int x, int y, int width, int height, unsigned ch
 		ShaderUtil()->ReadBackBuffer( &rect, &rect, pData, dstFormat, 0 );
 #endif
 	}
+	return false;
 }
 
 

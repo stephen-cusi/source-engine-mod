@@ -155,6 +155,7 @@ public:
 	DEFINE_QUEUED_CALL_3(					ClearBuffers, bool, bool, bool, IMatRenderContext, m_pHardwareContext );
 
 	void									ReadPixels( int x, int y, int width, int height, unsigned char *data, ImageFormat dstFormat );
+	bool									ReadPixelsWithStatus( int x, int y, int width, int height, unsigned char *data, ImageFormat dstFormat ) OVERRIDE;
 
 	DEFINE_QUEUED_CALL_3(					SetAmbientLight, float, float, float, IMatRenderContext, m_pHardwareContext );
 
@@ -608,6 +609,8 @@ public:
 #endif
 
 private:
+	bool ReadPixelsInternal( int x, int y, int width, int height, unsigned char *data,
+		ImageFormat dstFormat, bool bRequireStatus );
 	void QueueMatrixSync();
 
 	//friend class CMatQueuedMesh;
