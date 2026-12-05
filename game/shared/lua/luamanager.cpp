@@ -52,6 +52,7 @@ extern "C" __declspec( dllimport ) unsigned short __stdcall
 #include "../../client/lua/lgmodaudio.h"
 #endif
 #include "luamanager.h"
+#include "luamanager_internal.h"
 #include "hl2sb_lua_errors.h"
 #include "../../../lua/luajit/src/hl2sb/hl2sb_lua_error_report.h"
 #include "mountaddons.h"
@@ -62,22 +63,18 @@ extern "C" __declspec( dllimport ) unsigned short __stdcall
 bool HL2SB_IsAddonDisabled( const char *pszAddonName );
 bool HL2SB_IsDisabledWorkshopAddonPath( const char *path );
 
-// HL2SB (sbrust): GMod 式第三方二进制模块加载（lua/bin/gm{sv,cl}_*_*.dll，
-// gmod13_open/gmod13_close 入口）。实现在 lua_shared.dll（lua/luajit/src/hl2sb/hl2sb_binmod.c）。
-// 调用点：luasrc_setmodulepaths 末尾装 searcher；两个 lua_close 之前跑 close。
-// 只写 extern "C" 不写 LUA_API：非 Windows 的 LUA_API 展开是 extern，
-// "extern "C" extern" 被 gcc 拒收（invalid use of 'extern' in linkage
-// specification），MSVC 容忍所以 Windows 先过了。
+// GMod-style binary module loader (lua/bin/gm{sv,cl}_*_*.dll, gmod13_open/close)
+// implemented in lua_shared (hl2sb_binmod.c). Use plain extern "C" without LUA_API
+// because non-Windows LUA_API expands to extern, which GCC rejects as "extern \"C\" extern".
 extern "C" void HL2SB_InstallBinaryModuleSearcher( lua_State *L, const char *pszGameDir );
 extern "C" void HL2SB_RunBinaryModuleCloses( lua_State *L );
 #ifndef _WIN32
 extern "C" void HL2SB_InstallBinaryModuleQuery( lua_State *L );
 #endif
-// HL2SB (sbrust): lua_shared 的 GMod 形状数据导出（g_pFullFileSystem / cvar）
-// 由这里在状态初始化时灌入真指针；同前，裸 extern "C" 不带 LUA_API。
+// Populate lua_shared's exported engine interface pointers (g_pFullFileSystem / cvar).
 extern "C" void HL2SB_InitializeEngineInterfaces( void *pFileSystem, void *pCvar );
-// GMod 的错误报告器（lua_shared 导出）：非字符串错误对象转成
-// "<type> was given as Lua error!"，作为 msgh 的第一步（见 luasrc_traceback）。
+// Error reporter exported by lua_shared: converts non-string error objects into
+// "<type> was given as Lua error!" as the first step of luasrc_traceback.
 extern "C" int AdvancedLuaErrorReporter( lua_State *L );
 
 static bool luasrc_PathInDisabledAddon (const char *fullpath);
@@ -522,250 +519,6 @@ static const luaL_Reg base_funcs[] = {
   {NULL, NULL}
 };
 
-#if defined( CLIENT_DLL ) && !defined( NO_STEAM )
-LUA_API void luasrc_report_error( lua_State *L, const char *pszError );
-
-class CLuaWorkshopFileInfo
-{
-public:
-  CLuaWorkshopFileInfo( lua_State *state, ISteamUGC *ugc, UGCQueryHandle_t query,
-                       int callback )
-    : m_pState( state ), m_pUGC( ugc ), m_Query( query ),
-      m_nCallback( callback ), m_bDone( false ) {}
-
-  ~CLuaWorkshopFileInfo()
-  {
-    m_Result.Cancel();
-    if ( m_pUGC && m_Query != k_UGCQueryHandleInvalid &&
-         steamapicontext && steamapicontext->SteamUGC() == m_pUGC )
-      m_pUGC->ReleaseQueryUGCRequest( m_Query );
-    luaL_unref( m_pState, LUA_REGISTRYINDEX, m_nCallback );
-  }
-
-  void Complete( SteamUGCQueryCompleted_t *result, bool failed )
-  {
-    m_bDone = true;
-    SteamUGCDetails_t details;
-    const bool valid = !( failed || !result || result->m_eResult != k_EResultOK ||
-         result->m_unNumResultsReturned == 0 ||
-         !m_pUGC->GetQueryUGCResult( m_Query, 0, &details ) ||
-         details.m_eResult != k_EResultOK );
-
-    const int top = lua_gettop( m_pState );
-    lua_rawgeti( m_pState, LUA_REGISTRYINDEX, m_nCallback );
-    if ( !valid )
-      lua_pushnil( m_pState );
-    else
-    {
-    lua_newtable( m_pState );
-    char id[32];
-    Q_snprintf( id, sizeof(id), "%llu", (unsigned long long)details.m_nPublishedFileId );
-    lua_pushstring( m_pState, id ); lua_setfield( m_pState, -2, "id" );
-    lua_pushstring( m_pState, details.m_rgchTitle ); lua_setfield( m_pState, -2, "title" );
-    lua_pushstring( m_pState, details.m_rgchDescription ); lua_setfield( m_pState, -2, "description" );
-    lua_pushnumber( m_pState, details.m_flScore ); lua_setfield( m_pState, -2, "score" );
-    lua_pushinteger( m_pState, details.m_nFileSize ); lua_setfield( m_pState, -2, "size" );
-    lua_pushinteger( m_pState, details.m_rtimeCreated ); lua_setfield( m_pState, -2, "created" );
-    lua_pushinteger( m_pState, details.m_rtimeUpdated ); lua_setfield( m_pState, -2, "updated" );
-    lua_pushstring( m_pState, details.m_rgchTags ); lua_setfield( m_pState, -2, "tags" );
-    lua_pushboolean( m_pState, details.m_bBanned ); lua_setfield( m_pState, -2, "banned" );
-    lua_pushboolean( m_pState, details.m_bAcceptedForUse ); lua_setfield( m_pState, -2, "accepted" );
-    lua_pushinteger( m_pState, details.m_unVotesUp ); lua_setfield( m_pState, -2, "up" );
-    lua_pushinteger( m_pState, details.m_unVotesDown ); lua_setfield( m_pState, -2, "down" );
-    lua_pushnumber( m_pState, (double)details.m_unVotesUp + details.m_unVotesDown );
-    lua_setfield( m_pState, -2, "total" );
-    Q_snprintf( id, sizeof(id), "%llu", (unsigned long long)details.m_ulSteamIDOwner );
-    lua_pushstring( m_pState, id ); lua_setfield( m_pState, -2, "owner" );
-    Q_snprintf( id, sizeof(id), "%llu", (unsigned long long)details.m_hFile );
-    lua_pushstring( m_pState, id ); lua_setfield( m_pState, -2, "fileid" );
-    Q_snprintf( id, sizeof(id), "%llu", (unsigned long long)details.m_hPreviewFile );
-    lua_pushstring( m_pState, id ); lua_setfield( m_pState, -2, "previewid" );
-    lua_pushinteger( m_pState, details.m_nPreviewFileSize ); lua_setfield( m_pState, -2, "previewsize" );
-    lua_pushinteger( m_pState, details.m_eVisibility ); lua_setfield( m_pState, -2, "visibility" );
-    char previewURL[512] = { 0 };
-    if ( !m_pUGC->GetQueryUGCPreviewURL( m_Query, 0, previewURL, sizeof(previewURL) ) )
-      previewURL[0] = 0;
-    lua_pushstring( m_pState, previewURL ); lua_setfield( m_pState, -2, "previewurl" );
-    lua_newtable( m_pState );
-    if ( details.m_unNumChildren > 0 && details.m_unNumChildren <= 10000 )
-    {
-      CUtlVector<PublishedFileId_t> children;
-      children.SetCount( details.m_unNumChildren );
-      if ( m_pUGC->GetQueryUGCChildren( m_Query, 0, children.Base(), children.Count() ) )
-        for ( int i = 0; i < children.Count(); ++i )
-        {
-          Q_snprintf( id, sizeof(id), "%llu", (unsigned long long)children[i] );
-          lua_pushstring( m_pState, id ); lua_rawseti( m_pState, -2, i + 1 );
-        }
-    }
-    lua_setfield( m_pState, -2, "children" );
-    lua_newtable( m_pState );
-    const uint32 previews = m_pUGC->GetQueryUGCNumAdditionalPreviews( m_Query, 0 );
-    for ( uint32 i = 0; i < previews && i < 10000; ++i )
-    {
-      char url[512] = { 0 };
-      bool image = false;
-      if ( !m_pUGC->GetQueryUGCAdditionalPreview( m_Query, 0, i, url, sizeof(url), &image ) )
-        continue;
-      lua_newtable( m_pState );
-      lua_pushstring( m_pState, url ); lua_setfield( m_pState, -2, "url" );
-      lua_pushinteger( m_pState, image ? 0 : 1 ); lua_setfield( m_pState, -2, "type" );
-      lua_rawseti( m_pState, -2, i + 1 );
-    }
-    lua_setfield( m_pState, -2, "extra_previews" );
-    ISteamFriends *friends = steamapicontext ? steamapicontext->SteamFriends() : NULL;
-    const char *ownerName = friends ? friends->GetFriendPersonaName( CSteamID( details.m_ulSteamIDOwner ) ) : NULL;
-    lua_pushstring( m_pState, ownerName ? ownerName : "Unnammed Player" );
-    lua_setfield( m_pState, -2, "ownername" );
-    lua_pushboolean( m_pState, ( m_pUGC->GetItemState( details.m_nPublishedFileId ) & k_EItemStateInstalled ) != 0 );
-    lua_setfield( m_pState, -2, "installed" );
-    }
-    if ( lua_pcall( m_pState, 1, 0, 0 ) != 0 )
-      luasrc_report_error( m_pState, lua_tostring( m_pState, -1 ) );
-    lua_settop( m_pState, top );
-  }
-
-  lua_State *m_pState;
-  ISteamUGC *m_pUGC;
-  UGCQueryHandle_t m_Query;
-  int m_nCallback;
-  bool m_bDone;
-  CCallResult<CLuaWorkshopFileInfo, SteamUGCQueryCompleted_t> m_Result;
-};
-
-class CLuaWorkshopRequests : public CAutoGameSystemPerFrame
-{
-public:
-  void Update( float )
-  {
-    for ( int i = m_Requests.Count() - 1; i >= 0; --i )
-    {
-      if ( !m_Requests[i]->m_bDone && m_Requests[i]->m_Query == k_UGCQueryHandleInvalid )
-        m_Requests[i]->Complete( NULL, true );
-      if ( m_Requests[i]->m_bDone )
-      {
-        delete m_Requests[i];
-        m_Requests.FastRemove( i );
-      }
-    }
-  }
-  void Clear( lua_State *state )
-  {
-    for ( int i = m_Requests.Count() - 1; i >= 0; --i )
-      if ( m_Requests[i]->m_pState == state )
-      {
-        delete m_Requests[i];
-        m_Requests.FastRemove( i );
-      }
-  }
-  CUtlVector<CLuaWorkshopFileInfo *> m_Requests;
-};
-static CLuaWorkshopRequests s_LuaWorkshopRequests;
-#endif
-
-#ifdef CLIENT_DLL
-int HL2SB_WorkshopDownloadPreview( lua_State *state );
-void HL2SB_WorkshopCancelPreviewDownloads( lua_State *state );
-
-static uint64 ParseWorkshopId( lua_State *L )
-{
-  const char *text = luaL_checkstring( L, 1 );
-  // Keep published IDs as decimal strings rather than losing uint64 precision.
-  uint64 id = 0;
-  for ( const char *p = text; *p; ++p )
-  {
-    if ( *p < '0' || *p > '9' || id > ( ~(uint64)0 - (*p - '0') ) / 10 )
-      return 0;
-    id = id * 10 + (*p - '0');
-  }
-  return id;
-}
-
-static int luasrc_WorkshopIsSubscribed( lua_State *L )
-{
-  const uint64 id = ParseWorkshopId( L );
-  bool subscribed = false;
-#ifndef NO_STEAM
-  ISteamUGC *ugc = steamapicontext ? steamapicontext->SteamUGC() : NULL;
-  subscribed = id && ugc && ( ugc->GetItemState( id ) & k_EItemStateSubscribed );
-#endif
-  lua_pushboolean( L, subscribed );
-  return 1;
-}
-
-static int luasrc_WorkshopViewFile( lua_State *L )
-{
-  const uint64 id = ParseWorkshopId( L );
-#ifndef NO_STEAM
-  ISteamFriends *friends = steamapicontext ? steamapicontext->SteamFriends() : NULL;
-  if ( id && friends )
-  {
-    char url[128];
-    V_snprintf( url, sizeof(url), "https://steamcommunity.com/sharedfiles/filedetails/?id=%llu",
-                static_cast<unsigned long long>( id ) );
-    friends->ActivateGameOverlayToWebPage( url );
-  }
-#endif
-  return 0;
-}
-
-static int luasrc_WorkshopFileInfo( lua_State *L )
-{
-  const uint64 id = ParseWorkshopId( L );
-  luaL_checktype( L, 2, LUA_TFUNCTION );
-  if ( id == 0 )
-    return 0;
-#ifndef NO_STEAM
-  ISteamUGC *ugc = steamapicontext ? steamapicontext->SteamUGC() : NULL;
-  PublishedFileId_t published = id;
-  UGCQueryHandle_t query = ugc ? ugc->CreateQueryUGCDetailsRequest( &published, 1 ) : k_UGCQueryHandleInvalid;
-  if ( query != k_UGCQueryHandleInvalid )
-  {
-    ugc->SetReturnChildren( query, true );
-    if ( lua_toboolean( L, 3 ) )
-    {
-      ugc->SetReturnLongDescription( query, true );
-      ugc->SetReturnAdditionalPreviews( query, true );
-    }
-  }
-  SteamAPICall_t call = query != k_UGCQueryHandleInvalid ? ugc->SendQueryUGCRequest( query ) : k_uAPICallInvalid;
-  if ( !ugc )
-    Warning( "[Lua] steamworks.FileInfo: Steam UGC is unavailable; the active Steam backend cannot query workshop metadata.\n" );
-  if ( query != k_UGCQueryHandleInvalid && call == k_uAPICallInvalid )
-  {
-    ugc->ReleaseQueryUGCRequest( query );
-    query = k_UGCQueryHandleInvalid;
-  }
-  lua_pushvalue( L, 2 );
-  CLuaWorkshopFileInfo *request = new CLuaWorkshopFileInfo(
-    L, ugc, query, luaL_ref( L, LUA_REGISTRYINDEX ) );
-  s_LuaWorkshopRequests.m_Requests.AddToTail( request );
-  if ( call != k_uAPICallInvalid )
-    request->m_Result.Set( call, request, &CLuaWorkshopFileInfo::Complete );
-#endif
-  return 0;
-}
-
-static void HL2SB_OpenWorkshopLibrary( lua_State *L )
-{
-  lua_getglobal( L, "steamworks" );
-  if ( !lua_istable( L, -1 ) )
-  {
-    lua_pop( L, 1 );
-    lua_newtable( L );
-  }
-  lua_pushcfunction( L, luasrc_WorkshopFileInfo );
-  lua_setfield( L, -2, "FileInfo" );
-  lua_pushcfunction( L, luasrc_WorkshopIsSubscribed );
-  lua_setfield( L, -2, "IsSubscribed" );
-  lua_pushcfunction( L, luasrc_WorkshopViewFile );
-  lua_setfield( L, -2, "ViewFile" );
-  lua_pushcfunction( L, HL2SB_WorkshopDownloadPreview );
-  lua_setfield( L, -2, "Download" );
-  lua_setglobal( L, "steamworks" );
-}
-#endif
-
 static void base_open (lua_State *L) {
   HL2SB_OpenLuaHTTP( L );
   /* set global _R */
@@ -847,9 +600,8 @@ void luasrc_setmodulepaths(lua_State *L) {
 
   lua_pop(L, 1);  /* pop result */
 
-  // HL2SB (sbrust): GMod 式第三方二进制模块搜索器（lua/bin/gm{sv,cl}_*.dll，
-  // gmod13_open 入口）。绝对路径来自这里的 gamePath -- 安卓上 cwd 是 "/"，
-  // 相对路径的 loadlib 必然失败，所以模块路径从第一天起就用绝对路径。
+  // Install the GMod binary module searcher using the absolute gamePath
+  // (Android runs with cwd "/", so relative loadlib paths fail).
   HL2SB_InstallBinaryModuleSearcher( L, gamePath );
 
   // The stock Lua searcher uses stdio, so it cannot see mounted addon paths.
@@ -869,10 +621,8 @@ void luasrc_setmodulepaths(lua_State *L) {
   lua_call( L, 3, 0 );
   lua_pop( L, 1 );
 
-  // HL2SB (sbrust): GMod 的 lua_shared 把 g_pFullFileSystem / cvar 两个引擎
-  // 接口指针作为数据导出给第三方模块；本分叉的槽位在 lua_shared.dll 里，
-  // 这里（菜单/服务端/客户端三处状态初始化都会走到）灌入本 realm 已就绪的
-  // 真指针。g_pCVar 由引擎在 convar 系统起来时填充（public/icvar.h）。
+  // Provide live engine interface pointers (g_pFullFileSystem, g_pCVar) to lua_shared
+  // for binary modules across menu, server, and client states.
   HL2SB_InitializeEngineInterfaces( g_pFullFileSystem, g_pCVar );
 }
 
@@ -958,10 +708,9 @@ void luasrc_init_gameui (void) {
   luaopen_enginevgui(LGameUI);
   luaopen_FCVAR(LGameUI);
   luaopen_KeyValues(LGameUI);
-  // HL2SB: Localizations (g_pVGuiLocalize bridge: Find / AddString).  Static
-  // control text resolves "#token" through vgui on its own, but composite
-  // strings (e.g. "%d 位玩家") need the phrase as a Lua string first, so the
-  // start-game dialog calls Localizations.Find() before formatting.
+  // Localizations (g_pVGuiLocalize bridge: Find / AddString). Static control text
+  // resolves "#token" through vgui on its own, while composite format strings
+  // (e.g. "%d players") fetch the localized phrase first via Localizations.Find().
   luaopen_Localizations(LGameUI);
   luaopen_Panel(LGameUI);
   luaopen_surface(LGameUI);
@@ -1208,8 +957,7 @@ void luasrc_shutdown_gameui (void) {
   extern void ResetGameUIConVarDatabase( void );
   ResetGameUIConVarDatabase();
 
-  // HL2SB (sbrust): GMod 的 gmod13_close 生命周期 -- 状态销毁前逐个通知
-  // 已加载的二进制模块（见 lua/src/hl2sb_binmod.c）。
+  // Notify loaded binary modules (gmod13_close) before tearing down the state.
   HL2SB_RunBinaryModuleCloses( LGameUI );
   // Shutdown hooks can still schedule timers after the menu frame pump stops.
   extern void HL2SB_MenuShutdownTimers( lua_State *state );
@@ -1217,11 +965,8 @@ void luasrc_shutdown_gameui (void) {
   HL2SB_CancelLuaHTTP( LGameUI );
   lua_close(LGameUI);
 
-  // HL2SB (2026-10-01): 置空全局指针，与 luasrc_shutdown() 对 L 的处理同款。
-  // 引擎关机时 vgui 拆面板树发生在本函数之后，GameUI 派生面板的析构函数
-  // （HL2SB_LuaPanelUnref）靠"缓存指针 == 存活全局状态"判定能不能 unref；
-  // 不置空则关闭后的指针仍匹配，unref 会打进已释放的 lua_State
-  // （luaL_unref -> lua_rawgeti，2026-10-01 插件管理器退出崩溃）。
+  // Clear the global pointer right after lua_close() so VGUI panel destructors
+  // running later during shutdown skip unref against a freed lua_State.
   LGameUI = NULL;
 }
 #endif
@@ -1289,10 +1034,8 @@ static ConVar lua_log_sv( "lua_log_sv", "1", FCVAR_ARCHIVE,
 	"Log server Lua messages to hl2sb_lua.log (GMod-parity name)" );
 #endif
 
-// HL2SB (sbrust): GMod 的 lua_showerrors_cl / lua_showerrors_sv（默认 1，与
-// GMod 一致；置 0 时 Lua 错误不再刷控制台，但 hl2sb_lua.log 照常落盘 -- 本分叉
-// 的诊断主通道不随 GMod 开关消失）。实现为 ConVar：`lua_showerrors_cl 0` 与
-// GMod 的开关语义一致，console 补全里也和 GMod 一样出现在 lua_ 族里。
+// GMod-parity console error toggles (default 1). Setting 0 mutes console spam
+// while still writing errors to hl2sb_lua.log.
 #ifdef CLIENT_DLL
 static ConVar lua_showerrors_cl( "lua_showerrors_cl", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL,
 	"Show Clientside Lua errors in the console (GMod-parity name)" );
@@ -1453,8 +1196,7 @@ LUA_API void luasrc_LuaErrorMsg (const char *pszText)
 	}
 
 
-	// HL2SB (sbrust): GMod 的 lua_showerrors_cl/sv 开关 -- 置 0 只静音控制台，
-	// hl2sb_lua.log 照常落盘（本分叉的诊断主通道不随 GMod 开关消失）。
+	// Respect lua_showerrors_cl/sv for console output, while always logging to hl2sb_lua.log.
 #ifdef CLIENT_DLL
 	if ( !lua_showerrors_cl.GetBool() )
 	{
@@ -1532,9 +1274,8 @@ LUA_API void luasrc_LuaConsoleMsg (lua_State *state, const char *pszText, char c
 }
 
 //-----------------------------------------------------------------------------
-// HL2SB (sbrust): MsgC 的颜色直通形态。GMod 的 MsgC( Color, ... ) 按 Color 参数
-// 切换控制台颜色，文本分片不带换行地续在同行（与 Msg 半行机制同一通路）；
-// 调用方 lua_MsgC 只把最后一段交给 hl2sb_lua.log，不额外插入控制台换行。
+// Color passthrough for MsgC( Color, ... ): switches console color per segment
+// without forcing extra newlines; caller logs only the final segment when needed.
 //-----------------------------------------------------------------------------
 LUA_API void luasrc_LuaConsoleMsgColor (const char *pszText, const Color &clr, bool bLog)
 {
@@ -1779,12 +1520,8 @@ void luasrc_init (void) {
 
   L = lua_open();
 
-  // HL2SB (2026-10-19): timer records keep luaL_ref() indices into the registry
-  // of the state that created them, and this fork rebuilds the state on every
-  // level load.  Anything left over from the previous state would resolve to an
-  // unrelated object here (the "attempt to call a table value" under
-  // "Timer Failed! [Simple][...]" on map changes).  Must run AFTER L exists and
-  // BEFORE any script can register a new timer; it does not touch L.
+  // Clear stale timer registry refs from the previous level's state before any
+  // script registers new timers in the fresh state.
   HL2SB_TimerResetForNewState( L );
 
   // HL2SB: without this, any unprotected Lua error kills the process via
@@ -1848,21 +1585,23 @@ static void ResetLuaAmmoTypes()
 }
 
 void luasrc_shutdown (void) {
-  if (!g_bLuaInitialized)
+  static bool s_bInShutdown = false;
+  if (!g_bLuaInitialized || s_bInShutdown)
 	  return;
 
-  g_bLuaInitialized = false;
+  s_bInShutdown = true;
 
-#if defined( CLIENT_DLL ) && !defined( NO_STEAM )
-  s_LuaWorkshopRequests.Clear( L );
+#ifdef CLIENT_DLL
+  HL2SB_ClearWorkshopRequests( L );
 #endif
 
-  // HL2SB (2026-10-08): GM:ShutDown() - GMod raises it when the Lua state is
-  // about to go away (map change, quit), before anything is torn down, so
-  // gamemode code can persist state.  Fired first here: every database the
-  // hooks touch is still live.
+  // Reference behavior: GMod raises GM:ShutDown() while the realm is still
+  // marked initialized and all registries are live, then clears the flag.
   BEGIN_LUA_CALL_HOOK( "ShutDown" );
   END_LUA_CALL_HOOK( 0, 0 );
+
+  g_bLuaInitialized = false;
+  s_bInShutdown = false;
 
   filesystem->RemoveSearchPath( contentSearchPath, "MOD" );
   filesystem->RemoveSearchPath( baseContentSearchPath, "MOD" );
@@ -1898,29 +1637,20 @@ void luasrc_shutdown (void) {
   // dying state.
   HL2SB_TimerShutdown();
 
-  // HL2SB (2026-10-13): the resource once-cache is process-scoped but the
-  // engine precaches it gates are rebuilt every level -- without this the
-  // first map that asked for a sound/trail was the only one that ever got it
-  // ("SV_StartSound: weapons/nyan/nyan_loop.wav not precached" on every later
-  // map, the nyan gun silent for the rest of the process).
+  // Flush the process-scoped precache-once cache so the next level re-precaches
+  // sounds and trails cleanly after engine precache tables are rebuilt.
   HL2SB_PrecacheOnceFlushForNewLevel();
 
   extern void HL2SB_ClearCustomCollisionChecks();
   HL2SB_ClearCustomCollisionChecks();
 
 //  lcf_close(L);
-  // HL2SB (sbrust): GMod 的 gmod13_close 生命周期 -- 同菜单态。
+  // Notify loaded binary modules (gmod13_close) before closing the state.
   HL2SB_RunBinaryModuleCloses( L );
 #ifdef CLIENT_DLL
-  // HL2SB (2026-10-13): GMod deletes a state's panels together with the state
-  // (panel userdata is a GC subject -- __gc on the Lua class metatable).  The
-  // client state closes on every level load, so mark every panel this state
-  // created for vgui deletion BEFORE lua_close(): panels parented to surviving
-  // vgui subtrees (the HUD viewport -- the voice indicator list is the live
-  // case) would otherwise outlive the map holding a freed lua_State and crash
-  // the loading screen's Think traverse.  MarkForDeletion is deferred; the
-  // actual teardown runs on the next vgui frame, by which time the destructor
-  // unref is live-state gated and skips.  Must stay above lua_close(L).
+  // Mark scripted panels created by this state for VGUI deletion before lua_close()
+  // so panels parented to surviving viewports do not outlive the state holding a
+  // freed lua_State pointer.
   HL2SB_LuaPanelsDeleteForState( L );
 #endif
   extern void HL2SB_CleanupShutdown( lua_State *state );
@@ -2718,7 +2448,7 @@ static int HL2SB_LuaCompileString( lua_State *L )
 //
 // bReportError true  = report through luasrc_report_error and return non-zero.
 // bReportError false = leave an error message on the stack for the Lua caller.
-static int HL2SB_RunStringCore( lua_State *L, const char *pszCode, const char *pszIdentifier, bool bReportError )
+int HL2SB_RunStringCore( lua_State *L, const char *pszCode, const char *pszIdentifier, bool bReportError )
 {
 	if ( !pszCode || pszCode[0] == '\0' )
 	{
@@ -2879,7 +2609,7 @@ void luasrc_AutoRefreshTick( void )
 }
 
 #ifdef CLIENT_DLL
-static bool HL2SB_ClientLuaRequiresServerApproval( lua_State *state )
+bool HL2SB_ClientLuaRequiresServerApproval( lua_State *state )
 {
 	// Coroutines share their realm's registry. Keep menu Lua separate from
 	// the per-map client state even if the menu calls through a coroutine.
@@ -3691,16 +3421,16 @@ static int HL2SB_ProtectedLuaCall (lua_State *L, int nargs, int nresults, int er
 #endif
     luasrc_report_error( L, lua_tostring( L, -1 ) );
     lua_pop(L, 1);
-    /* HL2SB (2026-10-04): leave ONE nil behind when results were requested.
-    ** The old "errors leave nothing" convention made the stack one slot
-    ** SHORT of the promised shape, so every -1 reader after an erroring
-    ** hook read the value below it - through the armed api_check that is
-    ** a hard abort (the CalcView crash of 2026-10-04).  With the
-    ** placeholder the shape is always "nresults slots, nil on error";
-    ** the few callers that hand-balanced for the empty stack are
-    ** adjusted in this same round. */
-    if (nresults != 0)
+    // Reference behavior: GMod's protected call returns false without pushing
+    // placeholder nils. HL2SB's hook/method macros read requested result slots
+    // unconditionally after END_LUA_CALL_*, so push nresults nils (or one nil
+    // for LUA_MULTRET) to keep the caller's stack shape balanced on error.
+    if (nresults > 0) {
+      for (int i = 0; i < nresults; ++i)
+        lua_pushnil(L);
+    } else if (nresults == LUA_MULTRET) {
       lua_pushnil(L);
+    }
   }
   const double flBridgeSeconds = bTimeProtected ? Plat_FloatTime() - flBridgeStart : 0.0;
   if ( pInclusiveSeconds )
@@ -3846,8 +3576,7 @@ LUA_API bool luasrc_PushScriptField (lua_State *L, int nTableIdx, const char *ps
 
 		if ( luasrc_pcall( L, 2, 1, 0 ) != 0 )
 		{
-			// luasrc_pcall reported the error and left the nil placeholder
-			// (2026-10-04): the caller still gets its value slot.
+			// luasrc_pcall reported the error and left a nil placeholder on the stack.
 			if ( pbLookupErrored != NULL )
 				*pbLookupErrored = true;
 
@@ -5171,662 +4900,6 @@ bool luasrc_SetGamemode (const char *gamemode) {
 	return false;
   }
 }
-
-#ifdef LUA_SDK
-#ifdef CLIENT_DLL
-	CON_COMMAND( lua_dostring_cl, "Run a Lua string" )
-	{
-		if ( !g_bLuaInitialized )
-			return;
-
-		if ( args.ArgC() == 1 )
-		{
-			Msg( "Usage: lua_dostring_cl <string>\n" );
-			return;
-		}
-
-		int status = luasrc_dostring( L, args.ArgS() );
-		if (status == 0 && lua_gettop(L) > 0) {  /* any result to print? */
-		  lua_getglobal(L, "print");
-		  lua_insert(L, 1);
-		  if (lua_pcall(L, lua_gettop(L)-1, 0, 0) != 0)
-			Warning("%s", lua_pushfstring(L,
-							  "error calling " LUA_QL("print") " (%s)",
-							  lua_tostring(L, -1)));
-		}
-		lua_settop(L, 0);  /* clear stack */
-	}
-#else
-	CON_COMMAND( lua_dostring, "Run a Lua string" )
-	{
-		if ( !g_bLuaInitialized )
-			return;
-
-		if ( !UTIL_IsCommandIssuedByServerAdmin() )
-			return;
-
-		if ( args.ArgC() == 1 )
-		{
-			Msg( "Usage: lua_dostring <string>\n" );
-			return;
-		}
-
-		int status = luasrc_dostring( L, args.ArgS() );
-		if (status == 0 && lua_gettop(L) > 0) {  /* any result to print? */
-		  lua_getglobal(L, "print");
-		  lua_insert(L, 1);
-		  if (lua_pcall(L, lua_gettop(L)-1, 0, 0) != 0)
-			Warning("%s", lua_pushfstring(L,
-							  "error calling " LUA_QL("print") " (%s)",
-							  lua_tostring(L, -1)));
-		}
-		lua_settop(L, 0);  /* clear stack */
-	}
-#endif
-
-//-----------------------------------------------------------------------------
-// HL2SB: GMod-style script reload.
-//
-// GMod's lua_reloadents re-runs the entity scripts on the LIVE state; this fork
-// re-runs its entity/weapon loaders on every map load but had no way to do it
-// without leaving the map -- iterating on an addon therefore meant a full map
-// reload each time.
-//
-// This runs the same loader sequence the map-load path runs (gameinterface.cpp
-// for the server, cdll_client_int.cpp for the client), without the state reset:
-// re-registering hooks/concommands overwrites by name (what those registries
-// expect), and entity.register( ..., true ) overwrites the class table -- that
-// bReload argument exists for exactly this.
-//-----------------------------------------------------------------------------
-static void HL2SB_LuaReloadCmd( const CCommand &args )
-{
-	if ( !g_bLuaInitialized )
-	{
-		Warning( "[HL2SB] lua_reloadents: Lua is not initialized yet\n" );
-		return;
-	}
-
-	luasrc_LuaInfoMsgF( "[HL2SB] lua_reloadents: reloading scripted entities/weapons...\n" );
-
-	luasrc_LoadWeapons();
-	luasrc_LoadEntities();
-#ifdef CLIENT_DLL
-	luasrc_LoadEffects();
-#endif
-
-	// HL2SB (2026-09-21): rebuild the baseclass registry for the reloaded
-	// classes -- see luasrc_RunEntsOnLoaded.
-	luasrc_RunEntsOnLoaded();
-
-	luasrc_LuaInfoMsgF( "[HL2SB] lua_reloadents: done\n" );
-}
-
-// GMod's command name, plus the fork's own alias for discoverability.
-static ConCommand lua_reloadents_cmd( "lua_reloadents", HL2SB_LuaReloadCmd,
-	"Reload all scripted entities (and weapons/effects) on the live state." );
-static ConCommand hl2sb_lua_reload_cmd( "hl2sb_lua_reload", HL2SB_LuaReloadCmd,
-	"Reload all scripted entities (and weapons/effects) on the live state." );
-
-// ---------------------------------------------------------------------------
-// HL2SB: GMod's gamemode_reload / gamemode_reload_cl.
-//
-// Reference semantics: re-run the gamemode files on the live state.  This is
-// exactly the boot sequence (gameinterface.cpp / cdll_client_int.cpp walk
-// base first, then the active gamemode, then re-publish GAMEMODE), so the
-// reload re-walks it on the calling realm's state.  Scripts that re-register
-// on reload (net receivers, concommands, hooks) are handled by the same
-// re-entry guards the reference relies on (hook.lua / module loaders keep a
-// loaded-table sentinel).
-static void HL2SB_GamemodeReloadCmd( const CCommand &args )
-{
-	const char *pszCurrent = gamemode.GetString();
-	if ( !pszCurrent || pszCurrent[ 0 ] == '\0' )
-	{
-		Warning( "gamemode_reload: no active gamemode\n" );
-		return;
-	}
-
-	luasrc_LuaInfoMsgF( "[HL2SB] gamemode_reload: reloading '%s'\n", pszCurrent );
-	luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
-	luasrc_LoadGamemode( pszCurrent );
-	luasrc_SetGamemode( pszCurrent );
-	luasrc_LuaInfoMsgF( "[HL2SB] gamemode_reload: '%s' reloaded\n", pszCurrent );
-}
-
-// Both names exist in both realms of the reference build; each registration
-// lands in its own realm DLL and acts on that realm's state.
-static ConCommand gamemode_reload_cmd( "gamemode_reload", HL2SB_GamemodeReloadCmd,
-	"Reload the current gamemode (re-runs base and the active gamemode files)." );
-static ConCommand gamemode_reload_cl_cmd( "gamemode_reload_cl", HL2SB_GamemodeReloadCmd,
-	"Reload the current gamemode (re-runs base and the active gamemode files)." );
-
-#ifndef CLIENT_DLL
-// ---------------------------------------------------------------------------
-// HL2SB: GMod's lua_filestats (server realm).  Prints per-bucket counts of
-// the Lua files visible to the loader under the game root, mirroring the
-// reference command's purpose (statistics about the Lua file tree).
-static int HL2SB_FileStatsWalk( const char *pszDir, const char *pszBucket,
-                                CUtlDict<int, int> &buckets, int &total )
-{
-	char szWild[MAX_PATH];
-	Q_snprintf( szWild, sizeof( szWild ), "%s/*", pszDir );
-	FileFindHandle_t fh;
-	const char *fn = g_pFullFileSystem->FindFirstEx( szWild, "MOD", &fh );
-	int count = 0;
-	while ( fn )
-	{
-		if ( fn[0] != '.' )
-		{
-			char szPath[MAX_PATH];
-			Q_snprintf( szPath, sizeof( szPath ), "%s/%s", pszDir, fn );
-			if ( g_pFullFileSystem->FindIsDirectory( fh ) )
-			{
-				count += HL2SB_FileStatsWalk( szPath, pszBucket, buckets, total );
-			}
-			else if ( Q_stristr( fn, ".lua" ) != NULL )
-			{
-				int idx = buckets.Find( pszBucket );
-				if ( idx == buckets.InvalidIndex() )
-					idx = buckets.Insert( pszBucket, 0 );
-				buckets[idx]++;
-				count++;
-				total++;
-			}
-		}
-		fn = g_pFullFileSystem->FindNext( fh );
-	}
-	g_pFullFileSystem->FindClose( fh );
-	return count;
-}
-
-static void HL2SB_LuaFileStatsCmd( const CCommand &args )
-{
-	static const char *const kRoots[] = {
-		"lua/gameui", "lua/includes", "lua/game", "lua/gamemodes",
-		"lua/entities", "lua/weapons", "lua/effects", "lua/postprocess",
-		"lua/matproxy", "lua/autorun", "lua/vgui", "lua/derma",
-		"lua/skins", "lua/menu", "lua/drive", "lua/hl2sb",
-	};
-	CUtlDict<int, int> buckets;
-	int total = 0;
-	for ( int i = 0; i < ( int )NELEMS( kRoots ); i++ )
-		HL2SB_FileStatsWalk( kRoots[i], kRoots[i] + 4 /* skip "lua/" */, buckets, total );
-
-	Msg( "Lua file stats (MOD):\n" );
-	for ( int i = buckets.First(); i != buckets.InvalidIndex(); i = buckets.Next(i) )
-		Msg( "  %-14s %d\n", buckets.GetElementName(i), buckets[i] );
-	Msg( "  %-14s %d\n", "total", total );
-}
-
-static ConCommand lua_filestats_cmd( "lua_filestats", HL2SB_LuaFileStatsCmd,
-	"Print statistics about the Lua files under the game root." );
-#endif
-
-static int DoFileCompletion( const char *partial, char commands[ COMMAND_COMPLETION_MAXITEMS ][ COMMAND_COMPLETION_ITEM_LENGTH ] )
-{
-	int current = 0;
-
-#ifdef CLIENT_DLL
-	const char *cmdname = "lua_dofile_cl";
-#else
-	const char *cmdname = "lua_dofile";
-#endif
-	char *substring = NULL;
-	int substringLen = 0;
-	if ( Q_strstr( partial, cmdname ) && strlen(partial) > strlen(cmdname) + 1 )
-	{
-		substring = (char *)partial + strlen( cmdname ) + 1;
-		substringLen = strlen(substring);
-	}
-	
-	FileFindHandle_t fh;
-
-	char WildCard[ MAX_PATH ] = { 0 };
-	if ( substring == NULL )
-		substring = "";
-	Q_snprintf( WildCard, sizeof( WildCard ), LUA_ROOT "/%s*", substring );
-	Q_FixSlashes( WildCard );
-	char const *fn = g_pFullFileSystem->FindFirstEx( WildCard, "MOD", &fh );
-	while ( fn && current < COMMAND_COMPLETION_MAXITEMS )
-	{
-		if ( fn[0] != '.' )
-		{
-			char filename[ MAX_PATH ] = { 0 };
-			Q_snprintf( filename, sizeof( filename ), LUA_ROOT "/%s/%s", substring, fn );
-			Q_FixSlashes( filename );
-			if ( filesystem->FileExists( filename, "MOD" ) )
-			{
-				Q_snprintf( commands[ current ], sizeof( commands[ current ] ), "%s %s%s", cmdname, substring, fn );
-				current++;
-			}
-		}
-
-		fn = g_pFullFileSystem->FindNext( fh );
-	}
-	g_pFullFileSystem->FindClose( fh );
-
-	return current;
-}
-
-// ---------------------------------------------------------------------------
-// HL2SB: shared body for lua_dofile(_cl) / lua_openscript(_cl) /
-// lua_refresh_file (2026-09-20).  GMod names the "run a script file" command
-// lua_openscript(_cl) and also exposes lua_refresh_file (simulate a file
-// change to exercise auto-refresh); all three have the same semantics, so the
-// bodies are funnelled here instead of being pasted per command name.
-// ---------------------------------------------------------------------------
-static void HL2SB_LuaDoFile_Impl( const CCommand &args, bool bClient, const char *cmdname )
-{
-	if ( !g_bLuaInitialized )
-		return;
-
-	if ( args.ArgC() == 1 )
-	{
-		Msg( "Usage: %s <filename>\n", cmdname );
-		return;
-	}
-
-#ifndef CLIENT_DLL
-	// Server realm only -- the client has no such helper.
-	if ( !UTIL_IsCommandIssuedByServerAdmin() )
-		return;
-#else
-	if ( bClient && HL2SB_ClientLuaRequiresServerApproval( L ) )
-	{
-		Msg( "%s: refused, sv_allowcslua is 0\n", cmdname );
-		return;
-	}
-#endif
-
-	char fullpath[ 512 ] = { 0 };
-	char filename[ 256 ] = { 0 };
-	Q_snprintf( filename, sizeof( filename ), LUA_ROOT "/%s", args.ArgS() );
-	Q_strlower( filename );
-	Q_FixSlashes( filename );
-	if ( filesystem->FileExists( filename, "MOD" ) )
-	{
-		filesystem->RelativePathToFullPath( filename, "MOD", fullpath, sizeof( fullpath ) );
-	}
-	else
-	{
-		// filename is local to game dir for Steam, so we need to prepend game dir for regular file load
-#ifdef CLIENT_DLL
-		Q_snprintf( fullpath, sizeof( fullpath ), "%s/" LUA_ROOT "/%s", engine->GetGameDirectory(), args.ArgS() );
-#else
-		char gamePath[256];
-		engine->GetGameDir( gamePath, 256 );
-		Q_StripTrailingSlash( gamePath );
-		Q_snprintf( fullpath, sizeof( fullpath ), "%s/" LUA_ROOT "/%s", gamePath, args.ArgS() );
-#endif
-		Q_strlower( fullpath );
-		Q_FixSlashes( fullpath );
-	}
-
-	if ( Q_strstr( fullpath, ".." ) )
-	{
-		return;
-	}
-	Msg( "Running file %s...\n", args.ArgS() );
-	luasrc_dofile( L, fullpath );
-}
-
-#ifdef CLIENT_DLL
-	CON_COMMAND_F_COMPLETION( lua_dofile_cl, "Load and run a Lua file", 0, DoFileCompletion )
-	{
-		HL2SB_LuaDoFile_Impl( args, true, "lua_dofile_cl" );
-	}
-
-	// HL2SB: GMod's name for the same thing (2026-09-20).
-	CON_COMMAND_F_COMPLETION( lua_openscript_cl, "Load and run a Lua file (GMod name for lua_dofile_cl)", 0, DoFileCompletion )
-	{
-		HL2SB_LuaDoFile_Impl( args, true, "lua_openscript_cl" );
-	}
-
-	/*
-	** HL2SB: GMod's lua_run.  The only way to evaluate Lua in HL2SB used to be
-	** lua_dofile_cl, which needs the code written to a file first, so there was no
-	** way to poke at the Lua state from the console.  GMod has lua_run (server) and
-	** lua_run_cl (client); they are separated by realm for the same reason
-	** lua_dofile and lua_dofile_cl are -- both DLLs are loaded in a listen server
-	** and a bare lua_run would be registered twice.
-	*/
-	CON_COMMAND( lua_run_cl, "Run a Lua string (client)" )
-	{
-		if ( !g_bLuaInitialized )
-		{
-			// HL2SB: the Lua state is created per level (CHLClient::LevelInitPreEntity),
-			// so in the main menu there is nothing to run against -- say so instead of
-			// returning silently, which looks like the command did not exist.
-			Msg( "lua_run_cl: Lua is not initialized yet (enter a map first)\n" );
-			return;
-		}
-
-		if ( HL2SB_ClientLuaRequiresServerApproval( L ) )
-		{
-			Msg( "lua_run_cl: refused, sv_allowcslua is 0\n" );
-			return;
-		}
-
-		if ( args.ArgC() == 1 )
-		{
-			Msg( "Usage: lua_run_cl <lua code>\n" );
-			return;
-		}
-
-		// HL2SB: run through the shared GMod core (chunk named "@lua_run_cl"),
-		// so the GLua dialect (// comments, !=, DEFINE_BASECLASS) works in a
-		// console one-liner exactly as it does in a file.
-		HL2SB_RunStringCore( L, args.ArgS(), "lua_run_cl", true );
-	}
-#else
-	CON_COMMAND_F_COMPLETION( lua_dofile, "Load and run a Lua file", 0, DoFileCompletion )
-	{
-		HL2SB_LuaDoFile_Impl( args, false, "lua_dofile" );
-	}
-
-	// HL2SB: GMod's name for the same thing (2026-09-20).
-	CON_COMMAND_F_COMPLETION( lua_openscript, "Load and run a Lua file (GMod name for lua_dofile)", 0, DoFileCompletion )
-	{
-		HL2SB_LuaDoFile_Impl( args, false, "lua_openscript" );
-	}
-
-	// HL2SB: GMod's lua_refresh_file -- simulate a file change so auto-refresh
-	// style reloads can be exercised by hand.  Same semantics as lua_dofile:
-	// the file is re-executed top to bottom (note that, exactly like GMod, old
-	// hook.Add/concommand.Add registrations from the previous run are NOT
-	// removed -- clean them up in the file itself).
-	CON_COMMAND_F_COMPLETION( lua_refresh_file, "Re-run a Lua file, simulating a file change", 0, DoFileCompletion )
-	{
-		HL2SB_LuaDoFile_Impl( args, false, "lua_refresh_file" );
-	}
-
-	// HL2SB (sbrust): GMod 的 lua_autorefresh_file -- 与 lua_refresh_file 同语义
-	// 的 GMod 原名（lua_shared.dll 字符串簇里的两个 refresh 命令之一）。
-	CON_COMMAND_F_COMPLETION( lua_autorefresh_file, "Manually refresh a serverside Lua script, as if it was auto refreshed by editing it.", 0, DoFileCompletion )
-	{
-		// HL2SB: GMod's -disableluarefresh launch parameter turns the refresh
-		// system off.  This fork's refresh paths are manual, so honouring the
-		// flag means refusing the manual entry point too.
-		if ( CommandLine()->FindParm( "-disableluarefresh" ) != 0 )
-		{
-			Msg( "lua_autorefresh_file: -disableluarefresh is set\n" );
-			return;
-		}
-		HL2SB_LuaDoFile_Impl( args, false, "lua_autorefresh_file" );
-	}
-
-	/* HL2SB: GMod's lua_run, server realm.  See the client one above. */
-	CON_COMMAND( lua_run, "Run a Lua string (server)" )
-	{
-		if ( !g_bLuaInitialized )
-			return;
-
-		if ( !UTIL_IsCommandIssuedByServerAdmin() )
-			return;
-
-		if ( args.ArgC() == 1 )
-		{
-			Msg( "Usage: lua_run <lua code>\n" );
-			return;
-		}
-
-		// HL2SB: same shared GMod core as lua_run_cl (chunk named "@lua_run").
-		HL2SB_RunStringCore( L, args.ArgS(), "lua_run", true );
-	}
-#endif
-
-// ---------------------------------------------------------------------------
-// HL2SB: GMod-parity Lua management surface (2026-09-20).
-//
-// GMod ships a set of ConVars and diagnostics commands around its Lua system;
-// addons and debugging workflows expect them.  What already existed here:
-// lua_run(_cl), lua_dofile(_cl) (+GMod-name lua_openscript(_cl) above),
-// lua_reloadents, include, AddCSLuaFile (no-op stub).  What this block adds:
-//
-//   sv_allowcslua   (above) - replicated, default 0
-//   lua_openscript(_cl), lua_refresh_file        - GMod command names
-//   lua_dumpfonts(_menu)      - dump the per-state font registry
-//   lua_dumptimers(_cl/_sv/_menu) - dump timer.* state (needs timer.Dump,
-//                               lua/includes/modules/timer.lua)
-//   lua_filestats             - count lua/ files per top folder
-//   sv_kickerrornum, lua_strict, lua_networkvar_bytespertick, lua_matproxy,
-//   lua_log_cl, lua_log_sv    - GMod-parity ConVars (see each comment)
-//
-// Realm placement mirrors GMod: _cl commands register in client.dll, bare ones
-// in server.dll, _menu ones in client.dll (the menu lua_State lives there --
-// cdll_client_int.cpp calls luasrc_init_gameui).  No name is registered by
-// both DLLs (a bare name in both would collide, exactly like lua_run).
-// ---------------------------------------------------------------------------
-
-static ConVar sv_kickerrornum( "sv_kickerrornum", "0", FCVAR_REPLICATED,
-	"Kick a client after this many Lua errors (0 = never). HL2SB registers this for addon compatibility; the count is not enforced yet" );
-static ConVar lua_strict( "lua_strict", "0", FCVAR_REPLICATED | FCVAR_NOTIFY,
-	"Show optional Lua compatibility diagnostics without stopping scripts." );
-static ConVar lua_networkvar_bytespertick( "lua_networkvar_bytespertick", "256", FCVAR_REPLICATED,
-	"Bytes per tick available for NW variable replication. HL2SB NW variables are local-only, so this is advisory" );
-static ConVar lua_matproxy( "lua_matproxy", "1", FCVAR_REPLICATED,
-	"Enable Lua material proxies" );
-
-// GMod's miscellaneous console variables (ConVars In Garrysmod): the names and
-// defaults are the documented ones.  Entries whose feature needs a subsystem
-// this tree does not carry are still registered so addons that query them read
-// the reference value instead of nil.
-#ifdef CLIENT_DLL
-static ConVar cl_steamoverlay_pos( "cl_steamoverlay_pos", "1", FCVAR_ARCHIVE,
-	"Corner in which Steam notifications appear (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right). No overlay in this build; registered for compatibility" );
-static ConVar gmod_delete_temp_files( "gmod_delete_temp_files", "1", FCVAR_ARCHIVE,
-	"Delete temporary files downloaded from servers such as sprays." );
-#else
-static ConVar gmod_sneak_attack( "gmod_sneak_attack", "1", FCVAR_REPLICATED,
-	"If set to 0 disables HL2's sneak attack, where headshotting NPCs that have not seen the player is an instant kill" );
-static ConVar mp_weaponrespawn( "mp_weaponrespawn", "0", FCVAR_ARCHIVE | FCVAR_REPLICATED,
-	"Enables Half-Life 2 Deathmatch pickup respawning" );
-#endif
-
-static bool HL2SB_LuaStateReady( lua_State *pL, const char *cmdname, const char *realmname )
-{
-	if ( pL == NULL )
-	{
-		Msg( "%s: the %s Lua state is not available in this realm\n", cmdname, realmname );
-		return false;
-	}
-	if ( pL == L && !g_bLuaInitialized )
-	{
-		Msg( "%s: Lua is not initialized yet (enter a map first)\n", cmdname );
-		return false;
-	}
-	return true;
-}
-
-// Fonts live in a per-state registry table under the key below, filled by
-// surface.CreateFont( name, fontData ) -- public/lua/vgui/LISurface.cpp owns
-// the key, keep the two literals in sync.
-#define HL2SB_LUA_FONTS_REGISTRY_KEY  "hl2sb_lua_fonts"
-
-static void HL2SB_LuaDumpFonts( lua_State *pL, const char *cmdname )
-{
-	if ( !HL2SB_LuaStateReady( pL, cmdname, "target" ) )
-		return;
-
-	lua_getfield( pL, LUA_REGISTRYINDEX, HL2SB_LUA_FONTS_REGISTRY_KEY );
-	if ( !lua_istable( pL, -1 ) )
-	{
-		lua_pop( pL, 1 );
-		Msg( "%s: no fonts have been created in this state yet\n", cmdname );
-		return;
-	}
-
-	int n = 0;
-	lua_pushnil( pL );
-	while ( lua_next( pL, -2 ) != 0 )
-	{
-		Msg( "  %-32s HFont %d\n", lua_tostring( pL, -2 ), (int)lua_tointeger( pL, -1 ) );
-		++n;
-		lua_pop( pL, 1 );
-	}
-	lua_pop( pL, 1 );
-	Msg( "%s: %d font(s) registered in this state\n", cmdname, n );
-}
-
-static void HL2SB_LuaDumpTimers( lua_State *pL, const char *cmdname )
-{
-	if ( !HL2SB_LuaStateReady( pL, cmdname, "target" ) )
-		return;
-
-	// timer.* is a pure Lua module (lua/includes/modules/timer.lua); its table
-	// is module-local, so the dump goes through timer.Dump() added there.
-	luasrc_dostring( pL, "if timer ~= nil and type(timer.Dump) == \"function\" then timer.Dump() else print(\"[HL2SB] timer module (or its Dump) is not loaded in this realm\") end" );
-}
-
-#ifdef CLIENT_DLL
-	CON_COMMAND( lua_dumpfonts, "Dump fonts registered via surface.CreateFont (client)" )
-	{
-		HL2SB_LuaDumpFonts( L, "lua_dumpfonts" );
-	}
-
-	CON_COMMAND( lua_dumpfonts_menu, "Dump fonts registered in the main-menu Lua state" )
-	{
-		HL2SB_LuaDumpFonts( LGameUI, "lua_dumpfonts_menu" );
-	}
-
-	CON_COMMAND( lua_dumptimers_cl, "Dump all active Lua timers (client)" )
-	{
-		HL2SB_LuaDumpTimers( L, "lua_dumptimers_cl" );
-	}
-
-	CON_COMMAND( lua_dumptimers_menu, "Dump all active Lua timers (menu)" )
-	{
-		HL2SB_LuaDumpTimers( LGameUI, "lua_dumptimers_menu" );
-	}
-#else
-	CON_COMMAND( lua_dumptimers_sv, "Dump all active Lua timers (server)" )
-	{
-		HL2SB_LuaDumpTimers( L, "lua_dumptimers_sv" );
-	}
-
-	static int HL2SB_CountLuaFiles( const char *pszDir, int nDepth )
-	{
-		if ( nDepth > 8 )
-			return 0;
-
-		char szWild[ MAX_PATH ];
-		Q_snprintf( szWild, sizeof( szWild ), "%s/*", pszDir );
-		Q_FixSlashes( szWild );
-
-		int n = 0;
-		FileFindHandle_t fh;
-		char const *fn = g_pFullFileSystem->FindFirstEx( szWild, "MOD", &fh );
-		while ( fn )
-		{
-			if ( fn[ 0 ] != '.' )
-			{
-				char szSub[ MAX_PATH ];
-				Q_snprintf( szSub, sizeof( szSub ), "%s/%s", pszDir, fn );
-				if ( g_pFullFileSystem->FindIsDirectory( fh ) )
-				{
-					n += HL2SB_CountLuaFiles( szSub, nDepth + 1 );
-				}
-				else if ( Q_stristr( fn, ".lua" ) || Q_stristr( fn, ".dll" ) )
-				{
-					++n;
-				}
-			}
-			fn = g_pFullFileSystem->FindNext( fh );
-		}
-		g_pFullFileSystem->FindClose( fh );
-		return n;
-	}
-
-	// GMod's lua_filestats: summary of the Lua filesystem.  Ours counts what is
-	// visible under lua/ in the MOD search path (own tree + mounted addons).
-	CON_COMMAND( lua_filestats, "Show Lua file statistics (counts per lua/ folder)" )
-	{
-		if ( !g_pFullFileSystem )
-			return;
-
-		char szRoot[ MAX_PATH ];
-		Q_snprintf( szRoot, sizeof( szRoot ), LUA_ROOT );
-		Q_FixSlashes( szRoot );
-
-		int nTotal = 0;
-		FileFindHandle_t fh;
-		char szWild[ MAX_PATH ];
-		Q_snprintf( szWild, sizeof( szWild ), "%s/*", szRoot );
-		Q_FixSlashes( szWild );
-
-		Msg( "lua_filestats (search path \"MOD\", root %s):\n", szRoot );
-		char const *fn = g_pFullFileSystem->FindFirstEx( szWild, "MOD", &fh );
-		while ( fn )
-		{
-			if ( fn[ 0 ] != '.' )
-			{
-				char szSub[ MAX_PATH ];
-				Q_snprintf( szSub, sizeof( szSub ), "%s/%s", szRoot, fn );
-				if ( g_pFullFileSystem->FindIsDirectory( fh ) )
-				{
-					int n = HL2SB_CountLuaFiles( szSub, 1 );
-					Msg( "  %-24s %d file(s)\n", fn, n );
-					nTotal += n;
-				}
-				else if ( Q_stristr( fn, ".lua" ) )
-				{
-					Msg( "  %-24s 1 file(s)\n", fn );
-					++nTotal;
-				}
-			}
-			fn = g_pFullFileSystem->FindNext( fh );
-		}
-		g_pFullFileSystem->FindClose( fh );
-		Msg( "  %-24s %d file(s)\n", "TOTAL", nTotal );
-	}
-#endif
-
-#if DEBUG
-#ifdef CLIENT_DLL
-	CON_COMMAND( lua_dumpstack_cl, "Prints the Lua stack" )
-	{
-	  if (!g_bLuaInitialized)
-	    return;
-	  int n = lua_gettop(L);  /* number of objects */
-	  int i;
-	  lua_getglobal(L, "tostring");
-	  for (i=1; i<=n; i++) {
-		const char *s;
-		lua_pushvalue(L, -1);  /* function to be called */
-		lua_pushvalue(L, i);   /* value to print */
-		lua_call(L, 1, 1);
-		s = lua_tostring(L, -1);  /* get result */
-		Warning( " %d:\t%s\n", i, s );
-		lua_pop(L, 1);  /* pop result */
-	  }
-	  lua_pop(L, 1);  /* pop function */
-	  if (n>0)
-	    Warning( "Warning: %d object(s) left on the stack!\n", n );
-	}
-#else
-	CON_COMMAND( lua_dumpstack, "Prints the Lua stack" )
-	{
-	  if (!g_bLuaInitialized)
-	    return;
-	  int n = lua_gettop(L);  /* number of objects */
-	  int i;
-	  lua_getglobal(L, "tostring");
-	  for (i=1; i<=n; i++) {
-		const char *s;
-		lua_pushvalue(L, -1);  /* function to be called */
-		lua_pushvalue(L, i);   /* value to print */
-		lua_call(L, 1, 1);
-		s = lua_tostring(L, -1);  /* get result */
-		Warning( " %d:\t%s\n", i, s );
-		lua_pop(L, 1);  /* pop result */
-	  }
-	  lua_pop(L, 1);  /* pop function */
-	  if (n>0)
-	    Warning( "Warning: %d object(s) left on the stack!\n", n );
-	}
-#endif
-#endif
-#endif
 
 //-----------------------------------------------------------------------------
 // HL2SB: the Lua side owns the ammo type definitions.
