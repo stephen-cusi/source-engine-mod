@@ -2105,6 +2105,9 @@ void V_ExtractFileExtension( const char *path, char *dest, int destSize )
 //-----------------------------------------------------------------------------
 const char * V_GetFileExtension( const char * path )
 {
+	if ( !path || !*path )
+		return NULL;
+
 	const char    *src;
 
 	src = path + strlen(path) - 1;

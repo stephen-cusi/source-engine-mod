@@ -83,6 +83,21 @@ static bool IsDirectSoundFile( const char *name )
 		( extension && !Q_stricmp( extension, "ogg" ) );
 }
 
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+bool HL2SB_PrecacheLuaSoundFile( const char *soundName )
+{
+	if ( !IsDirectSoundFile( soundName ) )
+		return false;
+
+	// Use the level's network sound table instead of the shared Lua cache,
+	// which can be full before an addon first plays this file.
+	if ( soundName[0] > ' ' && soundName[0] != '?' && !enginesound->IsSoundPrecached( soundName ) )
+		enginesound->PrecacheSound( soundName, true );
+
+	return true;
+}
+#endif
+
 #if !defined( CLIENT_DLL )
 
 void ClearModelSoundsCache();
