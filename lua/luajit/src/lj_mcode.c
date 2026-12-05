@@ -33,7 +33,7 @@
 #include <windows.h>
 #endif
 
-#if LJ_TARGET_IOS
+#if LJ_TARGET_IOS || LJ_TARGET_OSX_ARM64
 void sys_icache_invalidate(void *start, size_t len);
 #endif
 
@@ -47,7 +47,7 @@ void lj_mcode_sync(void *start, void *end)
   UNUSED(start); UNUSED(end);
 #elif LJ_TARGET_WINDOWS
   FlushInstructionCache(GetCurrentProcess(), start, (char *)end-(char *)start);
-#elif LJ_TARGET_IOS
+#elif LJ_TARGET_IOS || LJ_TARGET_OSX_ARM64
   sys_icache_invalidate(start, (char *)end-(char *)start);
 #elif LJ_TARGET_PPC
   lj_vm_cachesync(start, end);
@@ -92,6 +92,9 @@ static int mcode_setprot(void *p, size_t sz, DWORD prot)
 #elif LJ_TARGET_POSIX
 
 #include <sys/mman.h>
+#if LJ_TARGET_OSX_ARM64
+#include <pthread.h>
+#endif
 
 #ifndef MAP_ANONYMOUS
 #define MAP_ANONYMOUS	MAP_ANON
@@ -103,7 +106,14 @@ static int mcode_setprot(void *p, size_t sz, DWORD prot)
 
 static void *mcode_alloc_at(jit_State *J, uintptr_t hint, size_t sz, int prot)
 {
+#if LJ_TARGET_OSX_ARM64
+  /* Apple Silicon enforces write/execute protection per thread. */
+  void *p = mmap((void *)hint, sz, MCPROT_RWX,
+		 MAP_PRIVATE|MAP_ANONYMOUS|MAP_JIT, -1, 0);
+  UNUSED(prot);
+#else
   void *p = mmap((void *)hint, sz, prot, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+#endif
   if (p == MAP_FAILED) {
     if (!hint) lj_trace_err(J, LJ_TRERR_MCODEAL);
     p = NULL;
@@ -119,7 +129,13 @@ static void mcode_free(jit_State *J, void *p, size_t sz)
 
 static int mcode_setprot(void *p, size_t sz, int prot)
 {
+#if LJ_TARGET_OSX_ARM64
+  UNUSED(p); UNUSED(sz);
+  pthread_jit_write_protect_np((prot & PROT_EXEC) != 0);
+  return 0;
+#else
   return mprotect(p, sz, prot);
+#endif
 }
 
 #elif LJ_64
@@ -289,6 +305,10 @@ static void mcode_allocarea(jit_State *J)
   size_t sz = (size_t)J->param[JIT_P_sizemcode] << 10;
   sz = (sz + LJ_PAGESIZE-1) & ~(size_t)(LJ_PAGESIZE - 1);
   J->mcarea = (MCode *)mcode_alloc(J, sz);
+#if LJ_TARGET_OSX_ARM64
+  /* Switch protection only after accepting the mapping's address. */
+  pthread_jit_write_protect_np(0);
+#endif
   J->szmcarea = sz;
   J->mcprot = MCPROT_GEN;
   J->mctop = (MCode *)((char *)J->mcarea + J->szmcarea);
