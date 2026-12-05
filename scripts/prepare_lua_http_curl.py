@@ -116,9 +116,10 @@ def main():
     parser.add_argument("--cache", type=Path, help="storage for archives and intermediate build files")
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 8))
     parser.add_argument("--debug", action="store_true", help="build the Windows /MTd library for Waf -T debug")
+    parser.add_argument("--msvc-ninja", action="store_true", help="use Ninja from a configured MSVC environment")
     args = parser.parse_args()
-    if args.debug and args.target not in windows:
-        parser.error("--debug is available for Windows targets")
+    if (args.debug or args.msvc_ninja) and args.target not in windows:
+        parser.error("--debug and --msvc-ninja are available for Windows targets")
     config = "Debug" if args.debug else "Release"
     default_dir = Path(__file__).resolve().parent.parent / "thirdparty/lua-http-curl"
     root = (args.root or default_dir / args.target).resolve()
@@ -126,7 +127,10 @@ def main():
     cache.mkdir(parents=True, exist_ok=True)
     root.mkdir(parents=True, exist_ok=True)
     curl = fetch_source(cache, CURL)
-    build_dir = cache / ("build-curl-" + args.target)
+    build_name = "build-curl-" + args.target
+    if args.msvc_ninja:
+        build_name += "-ninja-" + config.lower()
+    build_dir = cache / build_name
     options = [
         "-DCMAKE_BUILD_TYPE=" + config, "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
         "-DCMAKE_INSTALL_PREFIX=" + str(root), "-DCMAKE_INSTALL_LIBDIR=lib",
@@ -137,8 +141,11 @@ def main():
         "-DCURL_ZLIB=OFF", "-DCURL_DISABLE_LDAP=ON", "-DCURL_DISABLE_LDAPS=ON",
     ]
     if args.target in windows:
-        options += ["-G", "Visual Studio 17 2022", "-A", windows[args.target],
-                    "-DCURL_STATIC_CRT=ON", "-DCURL_USE_SCHANNEL=ON", "-DCURL_USE_OPENSSL=OFF"]
+        if args.msvc_ninja:
+            options += ["-G", "Ninja", "-DCMAKE_C_COMPILER=cl"]
+        else:
+            options += ["-G", "Visual Studio 17 2022", "-A", windows[args.target]]
+        options += ["-DCURL_STATIC_CRT=ON", "-DCURL_USE_SCHANNEL=ON", "-DCURL_USE_OPENSSL=OFF"]
     else:
         options += android_args(args.target, cache, root, args.jobs)
     run("cmake", "-S", curl, "-B", build_dir, *options)

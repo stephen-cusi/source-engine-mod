@@ -272,7 +272,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Build ARM64 DXVK and Opus
+      - name: Build ARM64 dependencies
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -361,8 +361,7 @@ jobs:
             -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DOPUS_CUSTOM_MODES=ON
           cmake --build $opusOutput --target opus
 
-      - name: Build libcurl
-        run: python scripts/prepare_lua_http_curl.py win32-arm64
+          python scripts/prepare_lua_http_curl.py win32-arm64 --msvc-ninja
 
       - name: Configure, build and install
         shell: pwsh

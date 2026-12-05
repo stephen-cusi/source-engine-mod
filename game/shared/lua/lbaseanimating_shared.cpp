@@ -259,7 +259,7 @@ LUA_BINDING_BEGIN( CBaseAnimating, GetLayerPlaybackRate, "class", "Gets the anim
 {
     CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );
     LuaAnimationLayer *layer = overlay ? GetLuaAnimationLayer( overlay, luaL_checknumber( L, 2 ) ) : NULL;
-    lua_pushnumber( L, layer ? layer->m_flPlaybackRate : 1.0f );
+    lua_pushnumber( L, layer ? static_cast<float>( layer->m_flPlaybackRate ) : 1.0f );
     return 1;
 }
 LUA_BINDING_END( "number", "Layer playback rate" )
