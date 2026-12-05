@@ -16,6 +16,8 @@
 #include "view_shared.h"
 #include "replay/ireplayscreenshotsystem.h"
 
+// Client-side extension to the RenderViewInfo_t flags in cdll_int.h.
+constexpr int RENDERVIEW_SUPPRESSPOSTPROCESSING = 1 << 3;
 
 //-----------------------------------------------------------------------------
 // Forward declarations

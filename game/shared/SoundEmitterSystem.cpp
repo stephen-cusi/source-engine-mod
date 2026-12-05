@@ -73,6 +73,16 @@ const wchar_t *GetStringForIndex( int index );
 #endif
 static bool g_bPermitDirectSoundPrecache = false;
 
+static bool IsDirectSoundFile( const char *name )
+{
+	if ( !name )
+		return false;
+
+	const char *extension = Q_GetFileExtension( name );
+	return Q_stristr( name, ".wav" ) || Q_stristr( name, ".mp3" ) ||
+		( extension && !Q_stricmp( extension, "ogg" ) );
+}
+
 #if !defined( CLIENT_DLL )
 
 void ClearModelSoundsCache();
@@ -411,7 +421,7 @@ public:
 		int soundIndex = soundemitterbase->GetSoundIndex( soundname );
 		if ( !soundemitterbase->IsValidIndex( soundIndex ) )
 		{
-			if ( Q_stristr( soundname, ".wav" ) || Q_strstr( soundname, ".mp3" ) )
+			if ( IsDirectSoundFile( soundname ) )
 			{
 				g_bPermitDirectSoundPrecache = true;
 	
@@ -449,7 +459,7 @@ public:
 		int soundIndex = soundemitterbase->GetSoundIndex( soundname );
 		if ( !soundemitterbase->IsValidIndex( soundIndex ) )
 		{
-			if ( Q_stristr( soundname, ".wav" ) || Q_strstr( soundname, ".mp3" ) )
+			if ( IsDirectSoundFile( soundname ) )
 			{
 				CBaseEntity::PrefetchSound( soundname );
 			}
@@ -601,10 +611,7 @@ public:
 		}
 #endif // STAGING_ONLY
 
-		if ( ep.m_pSoundName && 
-			( Q_stristr( ep.m_pSoundName, ".wav" ) || 
-			  Q_stristr( ep.m_pSoundName, ".mp3" ) || 
-			  ep.m_pSoundName[0] == '!' ) )
+		if ( ep.m_pSoundName && ( IsDirectSoundFile( ep.m_pSoundName ) || ep.m_pSoundName[0] == '!' ) )
 		{
 			const char *soundName = ep.m_pSoundName;
 			int soundChannel = ep.m_nChannel;
@@ -972,7 +979,7 @@ public:
 
 	void StopSound( int iEntIndex, int iChannel, const char *pSample )
 	{
-		if ( pSample && ( Q_stristr( pSample, ".wav" ) || Q_stristr( pSample, ".mp3" ) || pSample[0] == '!' ) )
+		if ( pSample && ( IsDirectSoundFile( pSample ) || pSample[0] == '!' ) )
 		{
 			enginesound->StopSound( iEntIndex, iChannel, pSample );
 
@@ -1014,7 +1021,7 @@ public:
 			return;
 #endif
 
-		if ( pSample && ( Q_stristr( pSample, ".wav" ) || Q_stristr( pSample, ".mp3" )) )
+		if ( IsDirectSoundFile( pSample ) )
 		{
 #if defined( CLIENT_DLL )
 			enginesound->EmitAmbientSound( pSample, volume, pitch, flags, soundtime );
@@ -1468,7 +1475,7 @@ static const char *UTIL_TranslateSoundName( const char *soundname, const char *a
 {
 	Assert( soundname );
 
-	if ( Q_stristr( soundname, ".wav" ) || Q_stristr( soundname, ".mp3" ) )
+	if ( IsDirectSoundFile( soundname ) )
 	{
 		if ( Q_stristr( soundname, ".wav" ) )
 		{

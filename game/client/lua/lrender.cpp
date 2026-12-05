@@ -1339,9 +1339,8 @@ LUA_BINDING_END()
 // portalgun renders each portal's view into its own render target with this
 // (SetRenderTarget -> Clear -> RenderView -> UpdateScreenEffectTexture).
 // Fields, GMod wiki: origin, angles, x, y, w, h, fov, znear, zfar, aspect,
-// drawviewmodel (default true), drawhud (default false), ortho (table with
-// left/top/right/bottom).  Unset fields inherit the frame's own view, so a
-// nested render matches the screen the hook is drawing inside.
+// drawviewmodel, drawhud, dopostprocess, drawmonitors, bloomtone, and ortho
+// (table with left/top/right/bottom). Camera fields inherit the current view.
 LUA_BINDING_BEGIN( Renders, RenderView, "library", "Renders a scene view into the current render target.", "client" )
 {
     if ( lua_isnoneornil( L, 1 ) )
@@ -1454,6 +1453,18 @@ LUA_BINDING_BEGIN( Renders, RenderView, "library", "Renders a scene view into th
     bool bDrawHud = lua_toboolean( L, -1 ) != 0;
     lua_pop( L, 1 );
 
+    lua_getfield( L, 1, "dopostprocess" );
+    const bool bDoPostProcess = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
+    lua_pop( L, 1 );
+
+    lua_getfield( L, 1, "drawmonitors" );
+    const bool bDrawMonitors = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
+    lua_pop( L, 1 );
+
+    lua_getfield( L, 1, "bloomtone" );
+    viewSetup.m_bDoBloomAndToneMapping = !lua_isboolean( L, -1 ) || lua_toboolean( L, -1 );
+    lua_pop( L, 1 );
+
     viewSetup.m_bRenderToSubrectOfLargerScreen =
         ( viewSetup.x != 0 || viewSetup.y != 0 ||
           viewSetup.width != nScreenWidth || viewSetup.height != nScreenHeight );
@@ -1463,6 +1474,10 @@ LUA_BINDING_BEGIN( Renders, RenderView, "library", "Renders a scene view into th
         whatToDraw |= RENDERVIEW_DRAWVIEWMODEL;
     if ( bDrawHud )
         whatToDraw |= RENDERVIEW_DRAWHUD;
+    if ( !bDoPostProcess )
+        whatToDraw |= RENDERVIEW_SUPPRESSPOSTPROCESSING;
+    if ( !bDrawMonitors )
+        whatToDraw |= RENDERVIEW_SUPPRESSMONITORRENDERING;
 
     // GMod renders color+depth and leaves the stencil to the caller
     // (render.Clear does it first).
