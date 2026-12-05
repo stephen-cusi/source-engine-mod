@@ -41,7 +41,7 @@ jobs:
 
       - name: Exercise packaged browser after SDL Cocoa initialization
         run: |
-          clang++ -std=c++17 -Wall -Wextra -Werror -I public scripts/test_macos_cef.mm \
+          clang++ -std=c++17 -g -Wall -Wextra -Werror -I public scripts/test_macos_cef.mm \
             $(pkg-config --cflags --libs sdl2) -framework Foundation -o "$RUNNER_TEMP/test-macos-cef"
           chromium="$RUNNER_TEMP/cef-install/bin/chromium"
           helper="$chromium/HL2SB Chromium.app/Contents/Frameworks/HL2SB Chromium Helper.app/Contents/MacOS/HL2SB Chromium Helper"
@@ -50,5 +50,8 @@ jobs:
           cd "$RUNNER_TEMP"
           if ! SDL_VIDEODRIVER=cocoa "$RUNNER_TEMP/test-macos-cef" "$chromium/libhtml_cef.dylib" "$helper" "$profile"; then
             if [ -f "$profile/chromium.log" ]; then tail -n 100 "$profile/chromium.log"; fi
+            mkdir -p "$RUNNER_TEMP/cef-debug-profile"
+            SDL_VIDEODRIVER=cocoa xcrun lldb --batch -o run -k 'thread backtrace' -- \
+              "$RUNNER_TEMP/test-macos-cef" "$chromium/libhtml_cef.dylib" "$helper" "$RUNNER_TEMP/cef-debug-profile" || true
             exit 1
           fi
