@@ -1,0 +1,57 @@
+name: macOS ARM64 LuaJIT tests
+
+on:
+  push:
+    paths: &jit_paths
+      - '.github/workflows/test-macos-luajit.yml'
+      - '.gitmodules'
+      - 'lua/**'
+      - 'public/lua/**'
+      - 'scripts/test_macos_luajit.c'
+      - 'scripts/waifulib/**'
+      - 'thirdparty'
+      - 'waf'
+      - 'wscript'
+  pull_request:
+    paths: *jit_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lua-shared:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Install configure dependencies
+        run: brew install curl fontconfig freetype jpeg-turbo libpng pkgconf sdl2 zlib
+
+      - name: Build LuaJIT as the engine shared library
+        run: |
+          test "$(uname -m)" = arm64
+          export PKG_CONFIG_PATH="$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix zlib)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          if ! python3 ./waf configure -T release --disable-warns --build-games=hl2sb --prefix="$RUNNER_TEMP/luajit-test"; then
+            tail -n 180 build/config.log
+            exit 1
+          fi
+          python3 ./waf install --targets=lua_shared -j3
+
+      - name: Test native traces and FFI
+        run: |
+          lua_bin="$RUNNER_TEMP/luajit-test/bin"
+          clang -Wall -Wextra -Werror -I lua/luajit/src scripts/test_macos_luajit.c \
+            "$lua_bin/liblua_shared.dylib" -o "$RUNNER_TEMP/test-macos-luajit"
+          DYLD_LIBRARY_PATH="$lua_bin" "$RUNNER_TEMP/test-macos-luajit"
