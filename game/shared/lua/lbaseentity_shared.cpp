@@ -719,17 +719,88 @@ static int CBaseEntity_DestroyDataObject (lua_State *L) {
   return 0;
 }
 
+bool HL2SB_IsEntityUserdata(lua_State *L, int index);
+
+// Convert a GMod TraceResult to a native trace. Keep HitTexture on the Lua
+// stack until the attack and its callbacks have completed.
+static void ReadTraceAttackResult( lua_State *L, int index, trace_t &trace )
+{
+  const auto pushField = [L, index]( const char *field ) {
+    lua_pushstring( L, field );
+    lua_rawget( L, index );
+  };
+  const auto readInteger = [L, &pushField]( const char *field ) {
+    pushField( field );
+    const int value = lua_tointeger( L, -1 );
+    lua_pop( L, 1 );
+    return value;
+  };
+  const auto readFloat = [L, &pushField]( const char *field ) {
+    pushField( field );
+    const float value = lua_tonumber( L, -1 );
+    lua_pop( L, 1 );
+    return value;
+  };
+  const auto readVector = [L, &pushField]( const char *field, const Vector &fallback ) {
+    pushField( field );
+    const Vector value = luaL_testudata( L, -1, "Vector" ) ? luaL_checkvector( L, -1 ) : fallback;
+    lua_pop( L, 1 );
+    return value;
+  };
+
+  trace.startpos = readVector( "StartPos", vec3_origin );
+  trace.endpos = readVector( "HitPos", vec3_origin );
+  trace.plane.normal = readVector( "HitNormal", Vector( 0.0f, 0.0f, 1.0f ) );
+  trace.plane.dist = DotProduct( trace.plane.normal, trace.endpos );
+  trace.fraction = readFloat( "Fraction" );
+  trace.fractionleftsolid = readFloat( "FractionLeftSolid" );
+  trace.contents = readInteger( "Contents" );
+  trace.dispFlags = readInteger( "DispFlags" );
+  trace.hitgroup = readInteger( "HitGroup" );
+  trace.hitbox = readInteger( "HitBox" );
+  trace.physicsbone = readInteger( "PhysicsBone" );
+  trace.surface.flags = readInteger( "SurfaceFlags" );
+  trace.surface.surfaceProps = readInteger( "SurfaceProps" );
+
+  // GMod's decoder uses StartsSolid, while TraceLine exports StartSolid.
+  pushField( "StartsSolid" );
+  if ( lua_isnil( L, -1 ) )
+  {
+    lua_pop( L, 1 );
+    pushField( "StartSolid" );
+  }
+  trace.startsolid = !lua_isboolean( L, -1 ) || lua_toboolean( L, -1 );
+  lua_pop( L, 1 );
+  trace.allsolid = trace.startsolid && trace.fractionleftsolid == 0.0f;
+
+  pushField( "Entity" );
+  trace.m_pEnt = HL2SB_IsEntityUserdata( L, -1 ) ? lua_toentity( L, -1 ) : NULL;
+  lua_pop( L, 1 );
+
+  pushField( "HitTexture" );
+  trace.surface.name = lua_type( L, -1 ) == LUA_TSTRING ? lua_tostring( L, -1 ) : "";
+}
+
 static int CBaseEntity_DispatchTraceAttack (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  // luaL_checkdamageinfo returns a reference, not a pointer.
   CTakeDamageInfo &info = luaL_checkdamageinfo(L, 2);
-  // HL2SB (2026-10-07): GMod's 2-arg overload is (dmginfo, trace) -- the
-  // trace alone.  This engine's util traces arrive as CGameTrace userdata at
-  // slot 3, but the old binding only recognised a trace at slot 4, so the
-  // 2-arg call fell into the two-vector branch and raised
-  // "bad argument #3 to 'DispatchTraceAttack' (Vector expected, got
-  // CGameTrace)" -- hl1sweps' crowbar Swing connected every hit and the
-  // damage never landed.
+  if ( lua_istable( L, 3 ) )
+  {
+    const bool hasDirection = luaL_testudata( L, 4, "Vector" ) != NULL;
+    trace_t tr{};
+    ReadTraceAttackResult( L, 3, tr );
+    Vector direction = hasDirection ? luaL_checkvector( L, 4 ) : tr.endpos - tr.startpos;
+    if ( !hasDirection )
+      VectorNormalize( direction );
+
+    ClearMultiDamage();
+    pEntity->DispatchTraceAttack( info, direction, &tr );
+    ApplyMultiDamage();
+    lua_pop( L, 1 ); // HitTexture
+    return 0;
+  }
+
+  // Keep the trace userdata overload for native callers.
   if (luaL_testudata(L, 3, "CGameTrace") != NULL) {
     CGameTrace &tr = luaL_checktrace(L, 3);
     /* HL2SB (2026-10-07): GMod's full signature is
@@ -999,8 +1070,6 @@ static int CBaseEntity_EndTouch (lua_State *L) {
   luaL_checkentity(L, 1)->EndTouch(luaL_checkentity(L, 2));
   return 0;
 }
-
-bool HL2SB_IsEntityUserdata(lua_State *L, int index);
 
 static int CBaseEntity_entindex (lua_State *L) {
   if (!lua_isnil(L, 1) && !HL2SB_IsEntityUserdata(L, 1))
