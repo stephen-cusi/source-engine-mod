@@ -202,6 +202,8 @@ private:
 
 #if defined( CLIENT_DLL )
 	int						m_nOldAnimationParity;
+	int						m_nServerAnimationSequence = -1;
+	float					m_flServerAnimationTime = 0.0f;
 #endif
 
 	typedef CHandle< CBaseCombatWeapon > CBaseCombatWeaponHandle;

@@ -368,6 +368,7 @@ void CBaseViewModel::SendViewModelMatchingSequence( int sequence )
 
 #if defined( CLIENT_DLL )
 	m_nOldAnimationParity = m_nAnimationParity;
+	m_nServerAnimationSequence = -1;
 
 	// Force frame interpolation to start at exactly frame zero
 	m_flAnimTime			= gpGlobals->curtime;
