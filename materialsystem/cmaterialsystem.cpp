@@ -5,6 +5,7 @@
 //===========================================================================//
 	
 #include "pch_materialsystem.h"
+#include "materialsystem/ihl2sbpixelreadback.h"
 
 #define MATSYS_INTERNAL
 
@@ -93,6 +94,18 @@ static int ReadListFromFile(CUtlVector<char*>* outReplacementMaterials, const ch
 CMaterialSystem g_MaterialSystem;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CMaterialSystem, IMaterialSystem, 
 						MATERIAL_SYSTEM_INTERFACE_VERSION, g_MaterialSystem );
+
+class CMaterialPixelReadback : public IHL2SBPixelReadback
+{
+public:
+	bool ReadPixelsWithStatus( int x, int y, int width, int height,
+		unsigned char *pData, ImageFormat dstFormat ) OVERRIDE
+	{
+		return g_MaterialSystem.GetRenderContextInternal()->ReadPixelsWithStatus(
+			x, y, width, height, pData, dstFormat );
+	}
+};
+EXPOSE_SINGLE_INTERFACE( CMaterialPixelReadback, IHL2SBPixelReadback, HL2SB_MATERIAL_PIXEL_READBACK_VERSION );
 
 // Expose this to the external shader DLLs
 MaterialSystem_Config_t g_config;

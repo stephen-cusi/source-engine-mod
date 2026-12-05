@@ -374,6 +374,7 @@ public:
 
 	// read to a unsigned char rgb image.
 	DELEGATE_TO_OBJECT_6V(					ReadPixels, int, int, int, int, unsigned char *, ImageFormat, g_pShaderAPI );
+	bool									ReadPixelsWithStatus( int x, int y, int width, int height, unsigned char *pData, ImageFormat dstFormat ) OVERRIDE;
 	void									ReadPixelsAndStretch( Rect_t *pSrcRect, Rect_t *pDstRect, unsigned char *pBuffer, ImageFormat dstFormat, int nDstStride ) { g_pShaderAPI->ReadPixels( pSrcRect, pDstRect, pBuffer, dstFormat, nDstStride ); }
 
 	// Gets/sets viewport
