@@ -442,7 +442,7 @@ def build(bld):
 	shlib_tg.linkflags = Utils.to_list(getattr(shlib_tg, 'linkflags', [])) + [lj_vm_node.abspath()]
 	shlib_tg.lj_object = lj_vm_node
 	shlib_tg.use = Utils.to_list(shlib_tg.use) + ['lua_shared_glue_cpp']
-	if not is_win:
+	if bld.env.DEST_BINFMT == 'elf':
 		# LuaJIT's generated VM assembly has no .note.GNU-stack marker; without
 		# this the ELF .so ships an executable-stack flag and Android 10+
 		# rejects loading it (W^X), desktop glibc warns on every link.
