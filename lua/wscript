@@ -164,6 +164,7 @@ def _lj_arch(bld):
 def build(bld):
 	lj_arch = _lj_arch(bld)
 	is_win = bld.env.DEST_OS == 'win32'
+	is_mac = bld.env.DEST_OS == 'darwin'
 	# x64 builds run in GC64 mode (the reference engine ships GC64 on x64;
 	# arm64 enables it through lj_arch.h unconditionally).
 	is_gc64 = lj_arch == 'x64'
@@ -215,7 +216,11 @@ def build(bld):
 	else:
 		# arm64: the same flag set the stock Makefile derives for LJARCH=arm64.
 		dasc = src_dir.make_node('vm_arm64.dasc')
-		dasm_flags = ['-LN', '-D', 'ENDIAN_LE', '-D', 'P64', '-D', 'JIT', '-D', 'FFI', '-D', 'FPU', '-D', 'DUALNUM', '-D', 'VER=80']
+		dasm_flags = ['-LN', '-D', 'ENDIAN_LE', '-D', 'P64', '-D', 'FFI', '-D', 'FPU', '-D', 'DUALNUM', '-D', 'VER=80']
+		# This LuaJIT version disables its trace compiler on Apple ARM64.
+		# Match LJ_HASJIT when generating the assembly interpreter.
+		if not is_mac:
+			dasm_flags += ['-D', 'JIT']
 		if is_win:
 			dasm_flags += ['-D', 'WIN']
 
@@ -306,7 +311,7 @@ def build(bld):
 		# Use the target C compiler driver for preprocessed assembly. Waf's
 		# generic assembler task has no AS configured on the Android path.
 		vm_asm = ctx.find_or_declare(LJ_GEN + '/lj_vm.S')
-		bvm_run('elfasm', vm_asm, [])
+		bvm_run('machasm' if is_mac else 'elfasm', vm_asm, [])
 		lj_vm_node = ctx.find_or_declare(LJ_GEN + '/lj_vm.o')
 		vm_tg = bld(
 			rule='${CC} ${CFLAGS} -c ${SRC} -o ${TGT}',
