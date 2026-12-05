@@ -8,6 +8,9 @@ int main(void)
     static const char check[] =
         "assert(jit.os == 'OSX' and jit.arch == 'arm64' and jit.status())\n"
         "jit.opt.start('hotloop=2', 'hotexit=2')\n"
+        "local exits = 0\n"
+        "local function onexit() exits = exits + 1 end\n"
+        "jit.attach(onexit, 'texit')\n"
         "local function sum(n)\n"
         "  local total = 0\n"
         "  for i = 1, n do total = total + i end\n"
@@ -16,6 +19,8 @@ int main(void)
         "assert(sum(10000) == 50005000)\n"
         "local code = assert(jit.util.tracemc(1), 'missing compiled trace')\n"
         "assert(#code > 0 and sum(12000) == 72006000)\n"
+        "jit.attach(onexit)\n"
+        "assert(exits > 0, 'no native trace exit observed')\n"
         "assert(not pcall(function() error('protected call test') end))\n"
         "local ffi = require('ffi')\n"
         "ffi.cdef[[\n"

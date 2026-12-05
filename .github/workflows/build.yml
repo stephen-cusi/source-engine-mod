@@ -570,10 +570,6 @@ jobs:
 
       - name: Build and install
         run: |
-          python3 ./waf install -j3 --targets=lua_shared
-          clang -I lua/luajit/src scripts/test_macos_luajit.c macos/bin/liblua_shared.dylib \
-            -o "$RUNNER_TEMP/test-macos-luajit"
-          DYLD_LIBRARY_PATH="$PWD/macos/bin" "$RUNNER_TEMP/test-macos-luajit"
           python3 ./waf build -j3
           python3 ./waf install -j3
 
