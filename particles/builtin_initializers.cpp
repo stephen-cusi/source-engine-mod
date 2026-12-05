@@ -1470,6 +1470,72 @@ void C_INIT_RandomRadius::InitNewParticlesScalar(
 
 
 //-----------------------------------------------------------------------------
+// Initialize any scalar particle attribute from an exponent-shaped range.
+//-----------------------------------------------------------------------------
+class C_INIT_RandomScalar : public CParticleOperatorInstance
+{
+	DECLARE_PARTICLE_OPERATOR( C_INIT_RandomScalar );
+
+	uint32 GetWrittenAttributes() const override
+	{
+		return m_nFieldOutput >= 0 ? 1U << m_nFieldOutput : 0;
+	}
+
+	uint32 GetReadAttributes() const override
+	{
+		return 0;
+	}
+
+	void InitParams( CParticleSystemDefinition *, CDmxElement * ) override
+	{
+		m_nFieldOutput = clamp( m_nFieldOutput, 0, PARTICLE_ATTRIBUTE_NORMAL );
+		if ( ATTRIBUTES_WHICH_ARE_VEC3S_MASK & ( 1U << m_nFieldOutput ) )
+			m_nFieldOutput = -1;
+	}
+
+	void InitNewParticlesScalar( CParticleCollection *pParticles, int start, int count,
+		int, void * ) const override
+	{
+		if ( m_nFieldOutput < 0 )
+			return;
+
+		for ( int i = start; i < start + count; ++i )
+		{
+			float *output = pParticles->GetFloatAttributePtrForWrite( m_nFieldOutput, i );
+			*output = m_flExponent == 1.0f
+				? pParticles->RandomFloat( m_flMin, m_flMax )
+				: pParticles->RandomFloatExp( m_flMin, m_flMax, m_flExponent );
+		}
+	}
+
+	void InitNewParticlesBlock( CParticleCollection *pParticles, int startBlock, int blockCount,
+		int, void * ) const override
+	{
+		if ( m_nFieldOutput < 0 )
+			return;
+
+		if ( m_flExponent == 1.0f )
+			InitScalarAttributeRandomRangeBlock( m_nFieldOutput, m_flMin, m_flMax, pParticles, startBlock, blockCount );
+		else
+			InitScalarAttributeRandomRangeExpBlock( m_nFieldOutput, m_flMin, m_flMax, m_flExponent, pParticles, startBlock, blockCount );
+	}
+
+	float m_flMin;
+	float m_flMax;
+	float m_flExponent;
+	int m_nFieldOutput;
+};
+
+DEFINE_PARTICLE_OPERATOR( C_INIT_RandomScalar, "Scalar Random", OPERATOR_GENERIC );
+
+BEGIN_PARTICLE_OPERATOR_UNPACK( C_INIT_RandomScalar )
+	DMXELEMENT_UNPACK_FIELD( "min", "0", float, m_flMin )
+	DMXELEMENT_UNPACK_FIELD( "max", "0", float, m_flMax )
+	DMXELEMENT_UNPACK_FIELD( "exponent", "1", float, m_flExponent )
+	DMXELEMENT_UNPACK_FIELD_USERDATA( "output field", "3", int, m_nFieldOutput, "intchoice particlefield_scalar" )
+END_PARTICLE_OPERATOR_UNPACK( C_INIT_RandomScalar )
+
+//-----------------------------------------------------------------------------
 // Random alpha
 //-----------------------------------------------------------------------------
 class C_INIT_RandomAlpha : public CParticleOperatorInstance
@@ -4991,6 +5057,7 @@ void AddBuiltInParticleInitializers( void )
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomLifeTime );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomAlpha );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomRadius );
+	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomScalar );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomRotation );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomYaw );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_RandomColor );
