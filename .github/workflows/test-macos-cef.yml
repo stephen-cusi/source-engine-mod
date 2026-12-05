@@ -51,7 +51,7 @@ jobs:
           if ! SDL_VIDEODRIVER=cocoa "$RUNNER_TEMP/test-macos-cef" "$chromium/libhtml_cef.dylib" "$helper" "$profile"; then
             if [ -f "$profile/chromium.log" ]; then tail -n 100 "$profile/chromium.log"; fi
             mkdir -p "$RUNNER_TEMP/cef-debug-profile"
-            SDL_VIDEODRIVER=cocoa xcrun lldb --batch -o run -k 'thread backtrace' -- \
+            SDL_VIDEODRIVER=cocoa xcrun lldb --batch -o run -k 'thread backtrace' -k 'image list -o -f' -- \
               "$RUNNER_TEMP/test-macos-cef" "$chromium/libhtml_cef.dylib" "$helper" "$RUNNER_TEMP/cef-debug-profile" || true
             exit 1
           fi

@@ -9,6 +9,7 @@ namespace {
 Class g_cefApplicationClass;
 using SendEvent = void (*)(NSApplication *, SEL, NSEvent *);
 SendEvent g_sendEvent;
+const char *g_sendEventEncoding;
 BOOL g_handlingSendEvent;
 
 BOOL IsHandlingSendEvent(NSApplication *, SEL) { return g_handlingSendEvent; }
@@ -114,42 +115,41 @@ MacCefAutoreleasePool::~MacCefAutoreleasePool() { [static_cast<NSAutoreleasePool
 bool MacCefInstallApplicationProtocol() {
   if (![NSThread isMainThread]) return false;
   NSApplication *application = [NSApplication sharedApplication];
-  if ([application conformsToProtocol:@protocol(CefAppProtocol)]) return true;
-
-  // SDL already owns NSApp and its delegate. Adapt its existing class so SDL
-  // keeps receiving events through its original sendEvent: implementation.
-  Class baseClass = object_getClass(application);
+  // Extend the published class without replacing NSApp or touching its ISA.
+  // AppKit and SDL may already have registered KVO on this object.
+  Class applicationClass = [application class];
   if (!g_cefApplicationClass) {
-    Method sendEvent = class_getInstanceMethod(baseClass, @selector(sendEvent:));
+    if ([application conformsToProtocol:@protocol(CefAppProtocol)]) return true;
+    Method sendEvent = class_getInstanceMethod(applicationClass, @selector(sendEvent:));
     if (!sendEvent) return false;
-    Class adapted = objc_allocateClassPair(baseClass, "HL2SBCefApplication", 0);
-    if (!adapted) return false;
+    if ([application respondsToSelector:@selector(isHandlingSendEvent)] ||
+        [application respondsToSelector:@selector(setHandlingSendEvent:)]) return false;
     const char *getter = protocol_getMethodDescription(@protocol(CrAppProtocol),
         @selector(isHandlingSendEvent), YES, YES).types;
     const char *setter = protocol_getMethodDescription(@protocol(CrAppControlProtocol),
         @selector(setHandlingSendEvent:), YES, YES).types;
-    if (!getter || !setter || !class_addProtocol(adapted, @protocol(CefAppProtocol)) ||
-        !class_addMethod(adapted, @selector(isHandlingSendEvent),
+    if (!getter || !setter ||
+        !class_addMethod(applicationClass, @selector(isHandlingSendEvent),
                          reinterpret_cast<IMP>(&IsHandlingSendEvent), getter) ||
-        !class_addMethod(adapted, @selector(setHandlingSendEvent:),
+        !class_addMethod(applicationClass, @selector(setHandlingSendEvent:),
                          reinterpret_cast<IMP>(&SetHandlingSendEvent), setter) ||
-        !class_addMethod(adapted, @selector(sendEvent:),
-                         reinterpret_cast<IMP>(&SendEventWithScope), method_getTypeEncoding(sendEvent))) {
-      objc_disposeClassPair(adapted);
-      return false;
-    }
+        !class_addProtocol(applicationClass, @protocol(CefAppProtocol))) return false;
     g_sendEvent = reinterpret_cast<SendEvent>(method_getImplementation(sendEvent));
-    objc_registerClassPair(adapted);
-    g_cefApplicationClass = adapted;
+    g_sendEventEncoding = method_getTypeEncoding(sendEvent);
+    g_cefApplicationClass = applicationClass;
   }
-  if (class_getSuperclass(g_cefApplicationClass) != baseClass) return false;
-  object_setClass(application, g_cefApplicationClass);
+  if (g_cefApplicationClass != applicationClass) return false;
+  class_replaceMethod(applicationClass, @selector(sendEvent:),
+                      reinterpret_cast<IMP>(&SendEventWithScope), g_sendEventEncoding);
   return true;
 }
 
-void MacCefRestoreApplicationClass() {
-  if (g_cefApplicationClass && object_getClass(NSApp) == g_cefApplicationClass) {
-    object_setClass(NSApp, class_getSuperclass(g_cefApplicationClass));
+void MacCefRestoreSendEvent() {
+  const SEL sendEvent = @selector(sendEvent:);
+  if (g_cefApplicationClass && class_getMethodImplementation(g_cefApplicationClass, sendEvent) ==
+          reinterpret_cast<IMP>(&SendEventWithScope)) {
+    class_replaceMethod(g_cefApplicationClass, sendEvent,
+                        reinterpret_cast<IMP>(g_sendEvent), g_sendEventEncoding);
     g_handlingSendEvent = NO;
   }
 }

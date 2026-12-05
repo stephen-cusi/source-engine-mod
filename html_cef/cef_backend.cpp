@@ -391,7 +391,7 @@ static HtmlBackend *Create(const char *cache, const char *helper) {
   }
   if (!cef_load_library(frameworkBinary.c_str())) {
     std::fprintf(stderr, "CEF HTML: could not load %s.\n", frameworkBinary.c_str());
-    MacCefRestoreApplicationClass();
+    MacCefRestoreSendEvent();
     return nullptr;
   }
   initialized = true;
@@ -438,7 +438,7 @@ static HtmlBackend *Create(const char *cache, const char *helper) {
     delete backend;
 #if defined(__APPLE__)
     std::fprintf(stderr, "CEF HTML: CEF initialization failed (%d).\n", CefGetExitCode());
-    MacCefRestoreApplicationClass();
+    MacCefRestoreSendEvent();
 #endif
     return nullptr;
   }
@@ -516,7 +516,7 @@ static void Destroy(HtmlBackend *b) {
   b->app = nullptr;
   CefShutdown();
 #if defined(__APPLE__)
-  MacCefRestoreApplicationClass();
+  MacCefRestoreSendEvent();
 #endif
   delete b;
 }
