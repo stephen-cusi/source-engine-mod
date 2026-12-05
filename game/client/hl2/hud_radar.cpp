@@ -12,7 +12,9 @@
 #include "hud_macros.h"
 #include "vgui/IVGui.h"
 #include "vgui/ILocalize.h"
+#if !defined( HL2SB )
 #include "mapoverview.h"
+#endif
 #include "hud_radar.h"
 #include "iclientvehicle.h"
 
@@ -36,7 +38,9 @@ CHudRadar *GetHudRadar()
 	return s_Radar;
 }
 
+#if !defined( HL2SB )
 DECLARE_HUDELEMENT( CMapOverview );
+#endif
 
 //---------------------------------------------------------
 //---------------------------------------------------------
@@ -194,11 +198,13 @@ void CHudRadar::SetVisible(bool state)
 {
 	BaseClass::SetVisible(state);
 
+#if !defined( HL2SB )
 	if( g_pMapOverview  &&  g_pMapOverview->GetMode() == CMapOverview::MAP_MODE_RADAR )
 	{
 		// We are the hud element still, but he is in charge of the new style now.
 		g_pMapOverview->SetVisible( state );		
 	}
+#endif
 }
 
 #define RADAR_BLIP_FADE_TIME 1.0f

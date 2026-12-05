@@ -8,6 +8,7 @@
 
 
 #include "cbase.h"
+#include "precipitation_shared.h"
 #include "particlemgr.h"
 #include "particledraw.h"
 #include "materialsystem/imesh.h"
@@ -1092,6 +1093,9 @@ bool CParticleMgr::Init(unsigned long count, IMaterialSystem *pMaterials)
 
 	// Initialize the particle system
 	g_pParticleSystemMgr->Init( g_pParticleSystemQuery );
+#ifdef HL2SB
+	InitParticleWeatherEnvironmentTrace();
+#endif
 	// tell particle mgr to add the default simulation + rendering ops
 	g_pParticleSystemMgr->AddBuiltinSimulationOperators();
 	g_pParticleSystemMgr->AddBuiltinRenderingOperators();
@@ -1859,6 +1863,9 @@ void CParticleMgr::UpdateNewEffects( float flTimeDelta )
 	if ( nCount )
 	{
 		UpdateDirtySpatialPartitionEntities();
+#ifdef HL2SB
+		PrepareParticleWeatherEnvironmentTrace();
+#endif
 		if ( !r_threaded_particles.GetBool() )
 		{
 			for( int i=0; i<nCount; i++)
@@ -1884,6 +1891,9 @@ void CParticleMgr::UpdateNewEffects( float flTimeDelta )
 				processor.Run( particlesToSimulate.Base(), nCount, INT_MAX, m_pThreadPool[nAltCore-1] );
 			}
 		}
+#ifdef HL2SB
+		ClearParticleWeatherEnvironmentTrace();
+#endif
 	}
 
 	// now, run non-reentrant part for updating changes

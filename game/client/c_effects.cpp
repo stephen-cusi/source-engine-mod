@@ -125,21 +125,44 @@ static bool IsLegacyPrecipitationBlocked( const Vector &position )
 	return false;
 }
 
-static void TraceWeatherBrush( C_BaseEntity *pBrush, const Ray_t &ray, trace_t &trace )
+struct ParticleWeatherBrush_t
 {
+	const CPhysCollide *pSolid = NULL;
+	Vector origin = vec3_origin;
+	QAngle angles = vec3_angle;
+	Vector mins = vec3_origin;
+	Vector maxs = vec3_origin;
+};
+
+static ParticleWeatherBrush_t GetParticleWeatherBrush( C_BaseEntity *pBrush )
+{
+	ParticleWeatherBrush_t brush;
 	const vcollide_t *pCollide = modelinfo->GetVCollide( pBrush->GetModelIndex() );
 	if ( pCollide && pCollide->solidCount > 0 && pCollide->solids && pCollide->solids[0] )
 	{
-		physcollision->TraceBox( ray, pCollide->solids[0], pBrush->GetAbsOrigin(), pBrush->GetAbsAngles(), &trace );
+		brush.pSolid = pCollide->solids[0];
+		brush.origin = pBrush->GetAbsOrigin();
+		brush.angles = pBrush->GetAbsAngles();
+	}
+	else
+	{
+		pBrush->CollisionProp()->WorldSpaceAABB( &brush.mins, &brush.maxs );
+	}
+	return brush;
+}
+
+static void TraceWeatherBrush( const ParticleWeatherBrush_t &brush, const Ray_t &ray, trace_t &trace )
+{
+	if ( brush.pSolid )
+	{
+		physcollision->TraceBox( ray, brush.pSolid, brush.origin, brush.angles, &trace );
 		return;
 	}
 
 	trace.fraction = 1.0f;
 	trace.startsolid = false;
 	trace.allsolid = false;
-	Vector mins, maxs;
-	pBrush->CollisionProp()->WorldSpaceAABB( &mins, &maxs );
-	IntersectRayWithBox( ray, mins, maxs, 0.0f, &trace );
+	IntersectRayWithBox( ray, brush.mins, brush.maxs, 0.0f, &trace );
 }
 #endif
 void SnowFallManagerDestroy( void );
@@ -379,6 +402,89 @@ void CClient_Precipitation::ClientThink()
 #ifdef HL2SB
 static ConVar r_RainParticleDensity( "r_RainParticleDensity", "1000", 0, "Density multiplier for particle weather.", true, 0.1f, false, 10000.0f );
 
+static CUtlVector<ParticleWeatherBrush_t> g_ParticleWeatherVolumes;
+static CUtlVector<ParticleWeatherBrush_t> g_ParticleWeatherBlockerVolumes;
+static bool g_bParticleWeatherTraceReady;
+
+void PrepareParticleWeatherEnvironmentTrace()
+{
+	if ( !engine->IsInGame() )
+		return;
+
+	// Particle initializers may run on worker threads. Resolve lazy entity
+	// transforms and collision bounds before exposing this frame's geometry.
+	FOR_EACH_VEC( g_Precipitations, i )
+	{
+		if ( !g_Precipitations[i]->IsDormant() )
+			g_ParticleWeatherVolumes.AddToTail( GetParticleWeatherBrush( g_Precipitations[i] ) );
+	}
+	FOR_EACH_VEC( g_PrecipitationBlockers, i )
+	{
+		if ( !g_PrecipitationBlockers[i]->IsDormant() )
+			g_ParticleWeatherBlockerVolumes.AddToTail( GetParticleWeatherBrush( g_PrecipitationBlockers[i] ) );
+	}
+	g_bParticleWeatherTraceReady = true;
+}
+
+void ClearParticleWeatherEnvironmentTrace()
+{
+	g_bParticleWeatherTraceReady = false;
+	g_ParticleWeatherVolumes.RemoveAll();
+	g_ParticleWeatherBlockerVolumes.RemoveAll();
+}
+
+static void TraceParticleWeatherVolume( const ParticleWeatherBrush_t &brush, const Vector &start,
+	const Vector &end, float &fraction, Vector &normal )
+{
+	Ray_t ray;
+	ray.Init( start, end );
+	trace_t trace{};
+	TraceWeatherBrush( brush, ray, trace );
+	float hitFraction = trace.fraction;
+
+	// Volume rays can start inside the brush. Trace back from the endpoint
+	// to obtain the exit face and its outward normal.
+	if ( trace.startsolid )
+	{
+		ray.Init( end, start );
+		TraceWeatherBrush( brush, ray, trace );
+		if ( !trace.DidHit() || trace.startsolid )
+			return;
+		hitFraction = 1.0f - trace.fraction;
+	}
+
+	if ( trace.DidHit() && hitFraction < fraction )
+	{
+		fraction = hitFraction;
+		normal = trace.plane.normal;
+	}
+}
+
+static ParticleEnvironmentTraceResult_t TraceParticleWeatherEnvironment( const char *pName, const Vector &start,
+	const Vector &end, float &fraction, Vector &normal )
+{
+	fraction = 1.0f;
+	if ( !g_bParticleWeatherTraceReady )
+		return PARTICLE_ENVIRONMENT_UNAVAILABLE;
+
+	const CUtlVector<ParticleWeatherBrush_t> *pBrushes;
+	if ( !Q_stricmp( pName, "PRECIPITATION" ) )
+		pBrushes = &g_ParticleWeatherVolumes;
+	else if ( !Q_stricmp( pName, "PRECIPITATIONBLOCKER" ) )
+		pBrushes = &g_ParticleWeatherBlockerVolumes;
+	else
+		return PARTICLE_ENVIRONMENT_UNAVAILABLE;
+
+	FOR_EACH_VEC( *pBrushes, i )
+		TraceParticleWeatherVolume( ( *pBrushes )[i], start, end, fraction, normal );
+	return fraction < 1.0f ? PARTICLE_ENVIRONMENT_HIT : PARTICLE_ENVIRONMENT_MISS;
+}
+
+void InitParticleWeatherEnvironmentTrace()
+{
+	g_pParticleSystemMgr->SetEnvironmentTrace( TraceParticleWeatherEnvironment );
+}
+
 void CClient_Precipitation::NotifyShouldTransmit( ShouldTransmitState_t state )
 {
 	BaseClass::NotifyShouldTransmit( state );
@@ -402,6 +508,7 @@ void CClient_Precipitation::StopParticleWeather()
 
 float CClient_Precipitation::ProbeParticleWeather( const Vector &origin, const Vector &forward, const Vector &right )
 {
+	const ParticleWeatherBrush_t volume = GetParticleWeatherBrush( this );
 	Vector directions[] = { forward, forward + right, forward - right, Vector( 0, 0, 1 ) };
 	float nearest = FLT_MAX;
 	for ( int i = 0; i < ARRAYSIZE( directions ); ++i )
@@ -411,7 +518,7 @@ float CClient_Precipitation::ProbeParticleWeather( const Vector &origin, const V
 		ray.Init( origin, origin + 320.0f * directions[i] );
 
 		trace_t weatherTrace;
-		TraceWeatherBrush( this, ray, weatherTrace );
+		TraceWeatherBrush( volume, ray, weatherTrace );
 		if ( !weatherTrace.DidHit() )
 			continue;
 
@@ -424,7 +531,7 @@ float CClient_Precipitation::ProbeParticleWeather( const Vector &origin, const V
 				continue;
 
 			trace_t blockerTrace;
-			TraceWeatherBrush( pBlocker, ray, blockerTrace );
+			TraceWeatherBrush( GetParticleWeatherBrush( pBlocker ), ray, blockerTrace );
 			if ( blockerTrace.startsolid || ( blockerTrace.DidHit() && blockerTrace.fraction <= fraction ) )
 			{
 				blocked = true;

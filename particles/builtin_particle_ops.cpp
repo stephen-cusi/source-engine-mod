@@ -3576,6 +3576,128 @@ void C_OP_PlaneCull::Operate( CParticleCollection *pParticles, float flStrength,
 }
 
 //-----------------------------------------------------------------------------
+// Cull particles inside or outside a sphere centered on a control point.
+//-----------------------------------------------------------------------------
+class C_OP_DistanceCull : public CParticleOperatorInstance
+{
+	DECLARE_PARTICLE_OPERATOR( C_OP_DistanceCull );
+
+	uint32 GetWrittenAttributes() const override { return 0; }
+	uint32 GetReadAttributes() const override { return PARTICLE_ATTRIBUTE_XYZ_MASK; }
+	uint64 GetReadControlPointMask() const override { return 1ULL << m_nControlPoint; }
+
+	void InitParams( CParticleSystemDefinition *pDef, CDmxElement *pElement ) override
+	{
+		m_nControlPoint = clamp( m_nControlPoint, 0, MAX_PARTICLE_CONTROL_POINTS - 1 );
+	}
+
+	void Operate( CParticleCollection *pParticles, float flStrength, void *pContext ) const override;
+
+	int m_nControlPoint;
+	Vector m_vecOffset;
+	float m_flDistance;
+	bool m_bCullInside;
+};
+
+DEFINE_PARTICLE_OPERATOR( C_OP_DistanceCull, "Cull when crossing sphere", OPERATOR_GENERIC );
+
+BEGIN_PARTICLE_OPERATOR_UNPACK( C_OP_DistanceCull )
+	DMXELEMENT_UNPACK_FIELD( "Control Point", "0", int, m_nControlPoint )
+	DMXELEMENT_UNPACK_FIELD( "Control Point offset", "0 0 0", Vector, m_vecOffset )
+	DMXELEMENT_UNPACK_FIELD( "Cull Distance", "0", float, m_flDistance )
+	DMXELEMENT_UNPACK_FIELD( "Cull inside instead of outside", "0", bool, m_bCullInside )
+END_PARTICLE_OPERATOR_UNPACK( C_OP_DistanceCull )
+
+void C_OP_DistanceCull::Operate( CParticleCollection *pParticles, float flStrength, void *pContext ) const
+{
+	const Vector center = pParticles->GetControlPointAtCurrentTime( m_nControlPoint ) + m_vecOffset;
+	for ( int i = 0; i < pParticles->m_nActiveParticles; ++i )
+	{
+		const float *pPosition = pParticles->GetFloatAttributePtr( PARTICLE_ATTRIBUTE_XYZ, i );
+		const Vector position( pPosition[0], pPosition[4], pPosition[8] );
+		const float distance = position.DistTo( center );
+		if ( m_bCullInside ? distance < m_flDistance : distance > m_flDistance )
+			pParticles->KillParticle( i );
+	}
+}
+
+//-----------------------------------------------------------------------------
+// Update a control point from a periodic trace, including the surface normal.
+//-----------------------------------------------------------------------------
+class C_OP_SetControlPointToImpactPoint : public CParticleOperatorInstance
+{
+	DECLARE_PARTICLE_OPERATOR( C_OP_SetControlPointToImpactPoint );
+
+	uint32 GetWrittenAttributes() const override { return 0; }
+	uint32 GetReadAttributes() const override { return 0; }
+	uint64 GetReadControlPointMask() const override { return 1ULL << m_nTraceControlPoint; }
+	size_t GetRequiredContextBytes() const override { return sizeof( float ); }
+
+	void InitParams( CParticleSystemDefinition *pDef, CDmxElement *pElement ) override
+	{
+		m_nOutputControlPoint = clamp( m_nOutputControlPoint, 0, MAX_PARTICLE_CONTROL_POINTS - 1 );
+		m_nTraceControlPoint = clamp( m_nTraceControlPoint, 0, MAX_PARTICLE_CONTROL_POINTS - 1 );
+		m_nCollisionGroup = g_pParticleSystemMgr->Query()->GetCollisionGroupFromName( m_szCollisionGroup );
+	}
+
+	void InitializeContextData( CParticleCollection *pParticles, void *pContext ) const override
+	{
+		*static_cast<float *>( pContext ) = -m_flUpdateRate;
+	}
+
+	void Operate( CParticleCollection *pParticles, float flStrength, void *pContext ) const override;
+
+	int m_nOutputControlPoint;
+	int m_nTraceControlPoint;
+	int m_nCollisionGroup;
+	float m_flUpdateRate;
+	float m_flTraceLength;
+	float m_flEndOffset;
+	Vector m_vecDirection;
+	char m_szCollisionGroup[128];
+};
+
+DEFINE_PARTICLE_OPERATOR( C_OP_SetControlPointToImpactPoint, "Set Control Point to Impact Point", OPERATOR_GENERIC );
+
+BEGIN_PARTICLE_OPERATOR_UNPACK( C_OP_SetControlPointToImpactPoint )
+	DMXELEMENT_UNPACK_FIELD( "Control Point to Set", "1", int, m_nOutputControlPoint )
+	DMXELEMENT_UNPACK_FIELD( "Control Point to Trace From", "1", int, m_nTraceControlPoint )
+	DMXELEMENT_UNPACK_FIELD( "Trace Direction Override", "0 0 0", Vector, m_vecDirection )
+	DMXELEMENT_UNPACK_FIELD( "Trace Update Rate", "0.5", float, m_flUpdateRate )
+	DMXELEMENT_UNPACK_FIELD( "Max Trace Length", "1024", float, m_flTraceLength )
+	DMXELEMENT_UNPACK_FIELD( "Offset End Point Amount", "0", float, m_flEndOffset )
+	DMXELEMENT_UNPACK_FIELD_STRING( "trace collision group", "NONE", m_szCollisionGroup )
+END_PARTICLE_OPERATOR_UNPACK( C_OP_SetControlPointToImpactPoint )
+
+void C_OP_SetControlPointToImpactPoint::Operate( CParticleCollection *pParticles, float flStrength, void *pContext ) const
+{
+	float &nextTraceTime = *static_cast<float *>( pContext );
+	if ( pParticles->m_flCurTime < nextTraceTime )
+		return;
+
+	Vector direction = m_vecDirection;
+	if ( direction == vec3_origin )
+	{
+		Vector right, up;
+		pParticles->GetControlPointOrientationAtCurrentTime( m_nTraceControlPoint, &direction, &right, &up );
+	}
+
+	const Vector start = pParticles->GetControlPointAtCurrentTime( m_nTraceControlPoint );
+	const Vector end = start + direction * m_flTraceLength;
+	CBaseTrace trace{};
+	trace.endpos = end;
+	g_pParticleSystemMgr->Query()->TraceLine( start, end, MASK_ALL, NULL, m_nCollisionGroup, &trace );
+	pParticles->SetControlPoint( m_nOutputControlPoint, trace.endpos - direction * m_flEndOffset );
+	if ( trace.plane.normal.LengthSqr() > 0.0f )
+	{
+		Vector right, up;
+		VectorVectors( trace.plane.normal, right, up );
+		pParticles->SetControlPointOrientation( m_nOutputControlPoint, trace.plane.normal, right, up );
+	}
+	nextTraceTime = pParticles->m_flCurTime + m_flUpdateRate;
+}
+
+//-----------------------------------------------------------------------------
 // Model Cull Operator - cull particles inside or outside of a brush/animated model
 //-----------------------------------------------------------------------------
 class C_OP_ModelCull : public CParticleOperatorInstance
@@ -4568,6 +4690,8 @@ void AddBuiltInParticleOperators( void )
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_SetChildControlPoints );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_SetControlPointPositions );	
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_PlaneCull );	
+	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_DistanceCull );
+	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_SetControlPointToImpactPoint );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_ModelCull );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_Cull );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_ControlpointLight ); 	

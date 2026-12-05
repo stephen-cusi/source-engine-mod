@@ -17,6 +17,7 @@
 #include "bspflags.h"
 #include "const.h"
 #include "particles_internal.h"
+#include "worldsize.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -4883,6 +4884,99 @@ void C_INIT_CreateFromPlaneCache::InitNewParticlesScalar(
 //
  
 //-----------------------------------------------------------------------------
+// Cull new particles against a named environment supplied by the game.
+//-----------------------------------------------------------------------------
+class C_INIT_CullRayEnvironment : public CParticleOperatorInstance
+{
+	DECLARE_PARTICLE_OPERATOR( C_INIT_CullRayEnvironment );
+
+	uint32 GetWrittenAttributes() const override { return PARTICLE_ATTRIBUTE_LIFE_DURATION_MASK; }
+	uint32 GetReadAttributes() const override
+	{
+		return PARTICLE_ATTRIBUTE_XYZ_MASK | PARTICLE_ATTRIBUTE_LIFE_DURATION_MASK
+			| ( m_bUseVelocity ? PARTICLE_ATTRIBUTE_PREV_XYZ_MASK : 0 );
+	}
+	bool InitMultipleOverride() override { return true; }
+	void InitNewParticlesScalar( CParticleCollection *pParticles, int first, int count,
+		int attributeWriteMask, void *pContext ) const override;
+
+	Vector m_vecDirection;
+	Vector m_vecCullNormal;
+	bool m_bUseVelocity;
+	bool m_bCullOnMiss;
+	bool m_bAdjustLifespan;
+	char m_szEnvironment[128];
+};
+
+DEFINE_PARTICLE_OPERATOR( C_INIT_CullRayEnvironment, "Cull relative to Ray Trace Environment", OPERATOR_GENERIC );
+
+BEGIN_PARTICLE_OPERATOR_UNPACK( C_INIT_CullRayEnvironment )
+	DMXELEMENT_UNPACK_FIELD( "test direction", "0 0 1", Vector, m_vecDirection )
+	DMXELEMENT_UNPACK_FIELD( "cull normal", "0 0 0", Vector, m_vecCullNormal )
+	DMXELEMENT_UNPACK_FIELD( "use velocity for test direction", "0", bool, m_bUseVelocity )
+	DMXELEMENT_UNPACK_FIELD( "cull on miss", "0", bool, m_bCullOnMiss )
+	DMXELEMENT_UNPACK_FIELD( "velocity test adjust lifespan", "0", bool, m_bAdjustLifespan )
+	DMXELEMENT_UNPACK_FIELD_STRING( "ray trace environment name", "PRECIPITATION", m_szEnvironment )
+END_PARTICLE_OPERATOR_UNPACK( C_INIT_CullRayEnvironment )
+
+void C_INIT_CullRayEnvironment::InitNewParticlesScalar( CParticleCollection *pParticles, int first, int count,
+	int attributeWriteMask, void *pContext ) const
+{
+	ParticleEnvironmentTraceFn pTrace = g_pParticleSystemMgr->GetEnvironmentTrace();
+	if ( !pTrace )
+		return;
+
+	for ( int i = first; i < first + count; ++i )
+	{
+		float *pLifespan = pParticles->GetFloatAttributePtrForWrite( PARTICLE_ATTRIBUTE_LIFE_DURATION, i );
+		if ( *pLifespan <= 0.0f )
+			continue;
+
+		Vector start;
+		SetVectorFromAttribute( start, pParticles->GetFloatAttributePtr( PARTICLE_ATTRIBUTE_XYZ, i ) );
+		Vector direction = m_vecDirection;
+		float speed = 0.0f;
+		float distance = MAX_TRACE_LENGTH;
+		if ( m_bUseVelocity )
+		{
+			Vector previous;
+			SetVectorFromAttribute( previous, pParticles->GetFloatAttributePtr( PARTICLE_ATTRIBUTE_PREV_XYZ, i ) );
+			direction = start - previous;
+			if ( pParticles->m_flPreviousDt <= 0.0f )
+				continue;
+			speed = VectorNormalize( direction ) / pParticles->m_flPreviousDt;
+			distance = MIN( distance, speed * *pLifespan );
+		}
+		if ( direction == vec3_origin || distance <= 0.0f )
+			continue;
+
+		float fraction;
+		Vector normal;
+		const ParticleEnvironmentTraceResult_t result = pTrace( m_szEnvironment,
+			start, start + direction * distance, fraction, normal );
+		if ( result == PARTICLE_ENVIRONMENT_UNAVAILABLE )
+			return;
+
+		const bool hit = result == PARTICLE_ENVIRONMENT_HIT;
+		const bool hasCullNormal = m_vecCullNormal != vec3_origin;
+		const bool matchesNormal = hasCullNormal && hit && normal == m_vecCullNormal;
+		const bool cull = m_bCullOnMiss ? !hit || matchesNormal : hit && ( !hasCullNormal || matchesNormal );
+		if ( !cull )
+			continue;
+
+		if ( m_bUseVelocity && m_bAdjustLifespan )
+		{
+			if ( hit )
+				*pLifespan = MIN( *pLifespan, fraction * distance / ( speed + 1.0f ) );
+		}
+		else
+		{
+			*pLifespan = -1.0f;
+		}
+	}
+}
+
+//-----------------------------------------------------------------------------
 // Purpose: Add all operators to be considered active, here
 //-----------------------------------------------------------------------------
 void AddBuiltInParticleInitializers( void )
@@ -4924,5 +5018,6 @@ void AddBuiltInParticleInitializers( void )
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_DistanceToCPInit );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_LifespanFromVelocity );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_CreateFromPlaneCache );
+	REGISTER_PARTICLE_OPERATOR( FUNCTION_INITIALIZER, C_INIT_CullRayEnvironment );
 }
 

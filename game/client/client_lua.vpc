@@ -43,6 +43,12 @@ $Project "Client (HL2SB)"
 		$File "NextBot\C_NextBot.h"
 	}
 
+	$Folder "Episodic VGUI"
+	{
+		$File "hl2/hud_radar.cpp"
+		$File "hl2/hud_radar.h"
+	}
+
 	$Folder "Client Lua"
 	{
 		$File "episodic/c_prop_scalable.cpp"
