@@ -149,6 +149,9 @@ def get_optimization_flags(conf):
 	:returns: tuple of cflags and linkflags
 	'''
 	linkflags = conf.get_flags_by_type(LINKFLAGS, conf.options.BUILD_TYPE, conf.env.COMPILER_CC, conf.env.CC_VERSION[0])
+	if conf.env.DEST_OS == 'darwin':
+		# The Mach-O linker rejects unresolved symbols by default.
+		linkflags = [flag for flag in linkflags if flag not in ('--no-undefined', '-Wl,--no-undefined')]
 
 	cflags = conf.get_flags_by_type(CFLAGS, conf.options.BUILD_TYPE, conf.env.COMPILER_CC, conf.env.CC_VERSION[0])
 
