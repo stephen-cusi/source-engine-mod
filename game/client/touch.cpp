@@ -12,9 +12,22 @@
 #include "tier0/icommandline.h"
 #include "vgui_controls/Button.h"
 #include "viewrender.h"
+#if defined( __ANDROID__ )
+#include "materialsystem/imaterialsystemhardwareconfig.h"
+#include "tier2/tier2.h"
+#endif
 
 #define STB_RECT_PACK_IMPLEMENTATION
 #include "stb_rect_pack.h"
+
+#if defined( __ANDROID__ )
+// Keep the touch decoder independent of the Lua client library.
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#include "../../thirdparty/stb/stb_image.h"
+#endif
 
 extern ConVar cl_sidespeed;
 extern ConVar cl_forwardspeed;
@@ -443,6 +456,83 @@ int nextPowerOfTwo(int x)
 	return t << 1;
 }
 
+static CTouchTexture *FindOrAddTouchTexture( CUtlVector<CTouchTexture *> &textures, const char *name )
+{
+	if ( !name[0] )
+		return NULL;
+
+	for ( int i = 0; i < textures.Count(); ++i )
+	{
+		if ( !Q_strcmp( textures[i]->szName, name ) )
+			return textures[i];
+	}
+
+	CTouchTexture *texture = new CTouchTexture;
+	texture->isInAtlas = false;
+	texture->textureID = 0;
+	texture->X0 = 0; texture->X1 = 0; texture->Y0 = 0; texture->Y1 = 0;
+	Q_strncpy( texture->szName, name, sizeof( texture->szName ) );
+	textures.AddToTail( texture );
+	return texture;
+}
+
+#if defined( __ANDROID__ )
+static bool IsTouchPNG( const char *name )
+{
+	const char *extension = Q_GetFileExtension( name );
+	return extension && !Q_stricmp( extension, "png" );
+}
+
+static int LoadTouchPNG( const char *name )
+{
+	char path[MAX_PATH];
+	if ( Q_IsAbsolutePath( name ) || Q_strstr( name, ":" ) ||
+		 Q_strstr( name, "../" ) || Q_strstr( name, "..\\" ) ||
+		 Q_strlen( name ) >= sizeof( path ) - sizeof( "materials/" ) + 1 )
+		return -1;
+	Q_snprintf( path, sizeof( path ), "materials/%s", name );
+	Q_FixSlashes( path, '/' );
+
+	const unsigned int maxFileSize = 24 * 1024 * 1024;
+	const int maxDimension = 2048;
+	static const unsigned char signature[] = { 137, 'P', 'N', 'G', 13, 10, 26, 10 };
+
+	FileHandle_t file = filesystem->Open( path, "rb", "GAME" );
+	if ( !file )
+		return -1;
+	const unsigned int size = filesystem->Size( file );
+	CUtlBuffer bytes;
+	int bytesRead = 0;
+	if ( size >= sizeof( signature ) && size <= maxFileSize )
+	{
+		bytes.EnsureCapacity( size );
+		bytesRead = filesystem->Read( bytes.Base(), size, file );
+	}
+	filesystem->Close( file );
+	if ( bytesRead < static_cast<int>( sizeof( signature ) ) || static_cast<unsigned int>( bytesRead ) != size ||
+		 Q_memcmp( bytes.Base(), signature, sizeof( signature ) ) != 0 )
+		return -1;
+
+	const stbi_uc *data = static_cast<const stbi_uc *>( bytes.Base() );
+	int width, height;
+	if ( !stbi_info_from_memory( data, bytesRead, &width, &height, NULL ) ||
+		 width <= 0 || height <= 0 || width > maxDimension || height > maxDimension ||
+		 nextPowerOfTwo( width ) > g_pMaterialSystemHardwareConfig->MaxTextureWidth() ||
+		 nextPowerOfTwo( height ) > g_pMaterialSystemHardwareConfig->MaxTextureHeight() )
+		return -1;
+
+	stbi_uc *rgba = stbi_load_from_memory( data, bytesRead, &width, &height, NULL, STBI_rgb_alpha );
+	if ( !rgba )
+		return -1;
+
+	int textureID = vgui::surface()->CreateNewTextureID( true );
+	if ( textureID > 0 )
+		vgui::surface()->DrawSetTextureRGBA( textureID, rgba, width, height, true, true );
+	stbi_image_free( rgba );
+	return textureID > 0 ? textureID : -1;
+}
+#endif
+
 void CTouchControls::CreateAtlasTexture()
 {
 	char fullFileName[MAX_PATH];
@@ -450,16 +540,31 @@ void CTouchControls::CreateAtlasTexture()
 	int atlasSize = 0;
 
 	stbrp_rect *rects = (stbrp_rect*)malloc(textureList.Count()*sizeof(stbrp_rect));
+#if defined( __ANDROID__ )
+	memset(rects, 0, sizeof(stbrp_rect)*textureList.Count());
+#else
 	memset(rects, 0, sizeof(stbrp_node)*textureList.Count());
+#endif
 
 	if( touchTextureID )
 		vgui::surface()->DeleteTextureByID( touchTextureID );
+#if defined( __ANDROID__ )
+	touchTextureID = 0;
+#endif
 
 	int rectCount = 0;
 
 	for( int i = 0; i < textureList.Count(); i++ )
 	{
 		CTouchTexture *t = textureList[i];
+#if defined( __ANDROID__ )
+		if ( IsTouchPNG( t->szName ) )
+			continue;
+		if ( t->textureID )
+			vgui::surface()->DestroyTextureID( t->textureID );
+		t->textureID = 0;
+		t->isInAtlas = false;
+#endif
 		Q_snprintf(fullFileName, MAX_PATH, "materials/%s.vtf", t->szName);
 
 		FileHandle_t fp;
@@ -538,6 +643,10 @@ void CTouchControls::CreateAtlasTexture()
 	for( int i = 0; i < textureList.Count(); i++ )
 	{
 		CTouchTexture *t = textureList[i];
+#if defined( __ANDROID__ )
+		if ( !t->isInAtlas )
+			continue;
+#endif
 		if( t->textureID )
 			continue;
 
@@ -569,6 +678,16 @@ void CTouchControls::CreateAtlasTexture()
 
 void CTouchControls::Shutdown( )
 {
+#if defined( __ANDROID__ )
+	for ( int i = 0; i < textureList.Count(); ++i )
+	{
+		if ( textureList[i]->textureID > 0 )
+			vgui::surface()->DestroyTextureID( textureList[i]->textureID );
+	}
+	if ( touchTextureID )
+		vgui::surface()->DestroyTextureID( touchTextureID );
+	touchTextureID = 0;
+#endif
 	textureList.PurgeAndDeleteElements();
 	btns.PurgeAndDeleteElements();
 }
@@ -696,6 +815,21 @@ void CTouchControls::Paint()
 	CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
 	int meshCount = 0;
 
+#if defined( __ANDROID__ )
+	// Resolve VTF atlas membership before counting quads for the shared draw.
+	for ( it = btns.begin(); it != btns.end(); it++ )
+	{
+		CTouchButton *button = *it;
+		CTouchTexture *texture = button->texture;
+		if ( !(button->flags & TOUCH_FL_HIDE) && texture && !texture->textureID &&
+			 !texture->isInAtlas && !IsTouchPNG( texture->szName ) )
+		{
+			CreateAtlasTexture();
+			break;
+		}
+	}
+#endif
+
 	// Draw non-atlas touch textures
 	for( it = btns.begin(); it != btns.end(); it++ )
 	{
@@ -704,6 +838,25 @@ void CTouchControls::Paint()
 		if( btn->texture != NULL && !(btn->flags & TOUCH_FL_HIDE) )
 		{
 			CTouchTexture *t = btn->texture;
+#if defined( __ANDROID__ )
+			if ( IsTouchPNG( t->szName ) )
+			{
+				if ( !t->textureID )
+				{
+					t->textureID = LoadTouchPNG( t->szName );
+					if ( t->textureID == -1 )
+						Warning( "Could not load touch PNG '%s'\n", t->szName );
+				}
+				if ( t->textureID > 0 )
+				{
+					int alpha = (btn->color.a > MIN_ALPHA_IN_CUTSCENE) ? max(MIN_ALPHA_IN_CUTSCENE, btn->color.a-m_AlphaDiff) : btn->color.a;
+					vgui::surface()->DrawSetColor( btn->color.r, btn->color.g, btn->color.b, alpha );
+					vgui::surface()->DrawSetTexture( t->textureID );
+					vgui::surface()->DrawTexturedRect( btn->x1*screen_w, btn->y1*screen_h, btn->x2*screen_w, btn->y2*screen_h );
+				}
+				continue;
+			}
+#endif
 
 			if( t->textureID )
 			{
@@ -738,52 +891,65 @@ void CTouchControls::Paint()
 
 				m_pMesh->Draw();
 			}
+#if defined( __ANDROID__ )
+			if( t->isInAtlas && !t->textureID )
+#else
 			else if( !btn->texture->isInAtlas )
 				CreateAtlasTexture();
 
 			if( !t->textureID )
+#endif
 				meshCount++;
 		}
 	}
 
-	m_pMesh = pRenderContext->GetDynamicMesh( true, NULL, NULL, g_pMatSystemSurface->DrawGetTextureMaterial(touchTextureID) );
-	meshBuilder.Begin( m_pMesh, MATERIAL_QUADS, meshCount );
-
-	for( it = btns.begin(); it != btns.end(); it++ )
+#if defined( __ANDROID__ )
+	if ( meshCount > 0 && touchTextureID )
+#endif
 	{
-		CTouchButton *btn = *it;
+		m_pMesh = pRenderContext->GetDynamicMesh( true, NULL, NULL, g_pMatSystemSurface->DrawGetTextureMaterial(touchTextureID) );
+		meshBuilder.Begin( m_pMesh, MATERIAL_QUADS, meshCount );
 
-		if( btn->texture != NULL && !(btn->flags & TOUCH_FL_HIDE) && !btn->texture->textureID )
+		for( it = btns.begin(); it != btns.end(); it++ )
 		{
-			CTouchTexture *t = btn->texture;
+			CTouchButton *btn = *it;
 
-			int alpha = (btn->color.a > MIN_ALPHA_IN_CUTSCENE) ? max(MIN_ALPHA_IN_CUTSCENE, btn->color.a-m_AlphaDiff) : btn->color.a;
-			rgba_t color(btn->color.r, btn->color.g, btn->color.b, alpha);
+#if defined( __ANDROID__ )
+			if( btn->texture != NULL && !(btn->flags & TOUCH_FL_HIDE) && btn->texture->isInAtlas && !btn->texture->textureID )
+#else
+			if( btn->texture != NULL && !(btn->flags & TOUCH_FL_HIDE) && !btn->texture->textureID )
+#endif
+			{
+				CTouchTexture *t = btn->texture;
 
-			meshBuilder.Position3f( btn->x1*screen_w, btn->y1*screen_h, 0 );
-			meshBuilder.Color4ubv( color );
-			meshBuilder.TexCoord2f( 0, t->X0, t->Y0 );
-			meshBuilder.AdvanceVertexF<VTX_HAVEPOS | VTX_HAVECOLOR, 1>();
+				int alpha = (btn->color.a > MIN_ALPHA_IN_CUTSCENE) ? max(MIN_ALPHA_IN_CUTSCENE, btn->color.a-m_AlphaDiff) : btn->color.a;
+				rgba_t color(btn->color.r, btn->color.g, btn->color.b, alpha);
 
-			meshBuilder.Position3f( btn->x2*screen_w, btn->y1*screen_h, 0 );
-			meshBuilder.Color4ubv( color );
-			meshBuilder.TexCoord2f( 0, t->X1, t->Y0 );
-			meshBuilder.AdvanceVertexF<VTX_HAVEPOS | VTX_HAVECOLOR, 1>();
+				meshBuilder.Position3f( btn->x1*screen_w, btn->y1*screen_h, 0 );
+				meshBuilder.Color4ubv( color );
+				meshBuilder.TexCoord2f( 0, t->X0, t->Y0 );
+				meshBuilder.AdvanceVertexF<VTX_HAVEPOS | VTX_HAVECOLOR, 1>();
 
-			meshBuilder.Position3f( btn->x2*screen_w, btn->y2*screen_h, 0 );
-			meshBuilder.Color4ubv( color );
-			meshBuilder.TexCoord2f( 0, t->X1, t->Y1 );
-			meshBuilder.AdvanceVertexF<VTX_HAVEPOS | VTX_HAVECOLOR, 1>();
+				meshBuilder.Position3f( btn->x2*screen_w, btn->y1*screen_h, 0 );
+				meshBuilder.Color4ubv( color );
+				meshBuilder.TexCoord2f( 0, t->X1, t->Y0 );
+				meshBuilder.AdvanceVertexF<VTX_HAVEPOS | VTX_HAVECOLOR, 1>();
 
-			meshBuilder.Position3f( btn->x1*screen_w, btn->y2*screen_h, 0 );
-			meshBuilder.Color4ubv( color );
-			meshBuilder.TexCoord2f( 0, t->X0, t->Y1 );
-			meshBuilder.AdvanceVertexF<VTX_HAVEPOS | VTX_HAVECOLOR, 1>();
+				meshBuilder.Position3f( btn->x2*screen_w, btn->y2*screen_h, 0 );
+				meshBuilder.Color4ubv( color );
+				meshBuilder.TexCoord2f( 0, t->X1, t->Y1 );
+				meshBuilder.AdvanceVertexF<VTX_HAVEPOS | VTX_HAVECOLOR, 1>();
+
+				meshBuilder.Position3f( btn->x1*screen_w, btn->y2*screen_h, 0 );
+				meshBuilder.Color4ubv( color );
+				meshBuilder.TexCoord2f( 0, t->X0, t->Y1 );
+				meshBuilder.AdvanceVertexF<VTX_HAVEPOS | VTX_HAVECOLOR, 1>();
+			}
 		}
-	}
 
-	meshBuilder.End();
-	m_pMesh->Draw();
+		meshBuilder.End();
+		m_pMesh->Draw();
+	}
 
 
 	if( m_flHideTouch < gpGlobals->curtime )
@@ -829,31 +995,7 @@ void CTouchControls::AddButton( const char *name, const char *texturefile, const
 	btn->type = type;
 	btn->finger = -1;
 
-	if( btn->texturefile[0] == 0 )
-	{
-		btn->texture = NULL;
-		btns.AddToTail(btn);
-		return;
-	}
-
-	for( int i = 0; i < textureList.Count(); i++ )
-	{
-		if( strcmp( textureList[i]->szName, btn->texturefile) == 0 )
-		{
-			btn->texture = textureList[i];
-			btns.AddToTail(btn);
-			return;
-		}
-	}
-
-	CTouchTexture *texture = new CTouchTexture;
-	btn->texture = texture;
-	texture->isInAtlas = false;
-	texture->textureID = 0;
-	texture->X0 = 0; texture->X1 = 0; texture->Y0 = 0; texture->Y1 = 0;
-	Q_strncpy( texture->szName, btn->texturefile, sizeof(btn->texturefile) );
-	textureList.AddToTail(texture);
-
+	btn->texture = FindOrAddTouchTexture( textureList, btn->texturefile );
 	btns.AddToTail(btn);
 }
 
@@ -878,9 +1020,10 @@ void CTouchControls::SetTexture(const char *name, const char *file)
 	if( btn )
 	{
 		Q_strncpy( btn->texturefile, file, sizeof(btn->texturefile) );
-
-//		btn->textureID = vgui::surface()->CreateNewTextureID();
-//		vgui::surface()->DrawSetTextureFile( btn->textureID, file, true, false);
+#if defined( __ANDROID__ )
+		btn->texture = FindOrAddTouchTexture( textureList, btn->texturefile );
+		configchanged = true;
+#endif
 	}
 }
 
