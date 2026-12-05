@@ -408,7 +408,11 @@ void PackEntities_Normal(
 	Assert( snapshot->m_nValidEntities >= 0 && snapshot->m_nValidEntities <= MAX_EDICTS );
 	tmZoneFiltered( TELEMETRY_LEVEL0, 50, TMZF_NONE, "%s %d", __FUNCTION__, snapshot->m_nValidEntities );
 
-	CUtlVectorFixed< PackWork_t, MAX_EDICTS > workItems;
+	// HL2SB: heap-allocated instead of CUtlVectorFixed<PackWork_t, MAX_EDICTS>.
+	// With 13-bit edicts that fixed array is 8192 * sizeof(PackWork_t) (~192 KB)
+	// of stack for a single call; the vector is sized once per frame instead.
+	CUtlVector< PackWork_t > workItems;
+	workItems.EnsureCapacity( snapshot->m_nValidEntities );
 
 	// check for all active entities, if they are seen by at least on client, if
 	// so, bit pack them 

@@ -12,8 +12,11 @@
 #endif
 
 // The current network protocol version.  Changing this makes clients and servers incompatible
-#define PROTOCOL_VERSION    26
-#define PROTOCOL_VERSION_LUA_DATAPACK 26
+// HL2SB: 27 -- MAX_EDICT_BITS went from 11 to 13 (8192 edicts), which changes the
+// width of every entity index/count on the wire. Old clients, demos and saves are
+// not compatible with this build any more.
+#define PROTOCOL_VERSION    27
+#define PROTOCOL_VERSION_LUA_DATAPACK 27
 
 #define DEMO_BACKWARDCOMPATABILITY
 

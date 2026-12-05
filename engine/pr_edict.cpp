@@ -22,6 +22,7 @@
 #include "sv_log.h"
 #include "tier1/utlmap.h"
 #include "tier1/utlvector.h"
+#include "tier1/strtools.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -42,9 +43,27 @@
 static ConVar		sv_useexplicitdelete( "sv_useexplicitdelete", "1", FCVAR_DEVELOPMENTONLY, "Explicitly delete dormant client entities caused by AllowImmediateReuse()." );
 static ConVar		sv_lowedict_threshold( "sv_lowedict_threshold", "8", FCVAR_NONE, "When only this many edicts are free, take the action specified by sv_lowedict_action.", true, 0, true, MAX_EDICTS );
 static ConVar		sv_lowedict_action( "sv_lowedict_action", "0", FCVAR_NONE, "0 - no action, 1 - warn to log file, 2 - attempt to restart the game, if applicable, 3 - restart the map, 4 - go to the next map in the map cycle, 5 - spew all edicts.", true, 0, true, 5 );
+// HL2SB: last-resort protection against spawn/remove churn. EDICT_FREETIME keeps a
+// freed slot unusable for a second, so a sandbox script that creates and deletes a
+// few thousand entities in one burst can run the pool dry while almost nothing is
+// alive. The engine already re-creates a reused slot correctly (a changed serial
+// makes SV_NeedsExplicitCreate() send an EnterPVS and the client destroys the old
+// entity), so reuse the oldest cooled-down slot instead of taking the server down.
+static ConVar		sv_edict_force_reuse( "sv_edict_force_reuse", "1", FCVAR_NONE, "1 - when every edict is allocated and the freed ones are still in their reuse cooldown, force-reuse the oldest one instead of crashing with 'ED_Alloc: no free edicts'. 0 - keep the stock behavior." );
 
 // Bitmask of free edicts.
 static CBitVec< MAX_EDICTS > g_FreeEdicts;
+
+// Filled in by SpewEdicts() so ED_Alloc() can name the culprit in the fatal error box.
+static char			g_szEdictSpewSummary[1536];
+
+static bool ED_IsInReuseCooldown( const edict_t *e )
+{
+	// freetime values below 2 mean "reusable right away" (the server just started,
+	// or ED_AllowImmediateReuse() was called). Otherwise freetime is the server
+	// time the edict was freed and it has to cool down for EDICT_FREETIME.
+	return ( e->freetime >= 2.0f ) && ( ( sv.GetTime() - e->freetime ) < EDICT_FREETIME );
+}
 
 /*
 =================
@@ -83,16 +102,28 @@ static void SpewEdicts()
 	CUtlMap< const char*, int > mapEnts;
 	mapEnts.SetLessFunc( StringLessThan );
 
-	// Tally up each class
-	int nEdictNum = 1;
+	// Tally up each class. Only live edicts are counted: a freed edict keeps the
+	// classname it had, so counting those blamed classes that were already gone.
+	int nLiveEdicts = 0;
+	int nFreeEdicts = 0;
+	int nCooldownEdicts = 0;
 	for( int i=0; i<sv.num_edicts; ++i )
 	{
 		edict_t *e = &sv.edicts[i];
-		++nEdictNum;
-		unsigned short nIndex = mapEnts.Find( e->GetClassName() );
+		if ( e->IsFree() )
+		{
+			++nFreeEdicts;
+			if ( ED_IsInReuseCooldown( e ) )
+				++nCooldownEdicts;
+			continue;
+		}
+
+		++nLiveEdicts;
+		const char *pszClassName = e->GetClassName();
+		unsigned short nIndex = mapEnts.Find( pszClassName );
 		if ( nIndex == mapEnts.InvalidIndex() )
 		{
-			nIndex = mapEnts.Insert( e->GetClassName() );
+			nIndex = mapEnts.Insert( pszClassName );
 			mapEnts[ nIndex ] = 0;
 		}
 		mapEnts[ nIndex ] = mapEnts[ nIndex ] + 1;
@@ -121,18 +152,44 @@ static void SpewEdicts()
 	{
 		static int SortEdicts( EdictCount_t* const *p1, EdictCount_t* const *p2 )
 		{
-			return (*p1)->m_nCount - (*p2)->m_nCount;
+			// Biggest offender first: this is the class that has to be fixed.
+			return (*p2)->m_nCount - (*p1)->m_nCount;
 		}
 	};
 
 	vecEnts.Sort( &EdictSorter_t::SortEdicts );
 
-	g_Log.Printf( "Spewing edict counts:\n" );
+	ConMsg( "Spewing edict counts (%d used of %d max, %d free, %d still in reuse cooldown):\n",
+		nLiveEdicts, sv.max_edicts, nFreeEdicts, nCooldownEdicts );
+	g_Log.Printf( "Spewing edict counts (%d used of %d max, %d free, %d still in reuse cooldown):\n",
+		nLiveEdicts, sv.max_edicts, nFreeEdicts, nCooldownEdicts );
+
 	FOR_EACH_VEC( vecEnts, i )
 	{
-		g_Log.Printf( "(%3.2f%%) %d\t%s\n", vecEnts[i]->m_nCount/(float)nEdictNum * 100.f, vecEnts[i]->m_nCount, vecEnts[i]->m_pszClassName );
+		const int nPercent = ( nLiveEdicts > 0 ) ? ( vecEnts[i]->m_nCount * 100 ) / nLiveEdicts : 0;
+		// Echo to the server console as well: g_Log only writes while 'log on' is
+		// set, which is exactly the state a crashing listen server is NOT in.
+		ConMsg( "(%3d%%) %5d\t%s\n", nPercent, vecEnts[i]->m_nCount, vecEnts[i]->m_pszClassName );
+		g_Log.Printf( "(%3d%%) %5d\t%s\n", nPercent, vecEnts[i]->m_nCount, vecEnts[i]->m_pszClassName );
 	}
-	g_Log.Printf( "Total edicts: %d\n", nEdictNum );
+	ConMsg( "Total edicts: %d used, %d free\n", nLiveEdicts, nFreeEdicts );
+	g_Log.Printf( "Total edicts: %d used, %d free\n", nLiveEdicts, nFreeEdicts );
+
+	// Compact version for the fatal error box: Sys_Error()'s message is all the
+	// Windows dialog shows, and that is where this information is needed most.
+	Q_snprintf( g_szEdictSpewSummary, sizeof( g_szEdictSpewSummary ),
+		"%d used of %d max, %d free (%d still in reuse cooldown). Top classes:",
+		nLiveEdicts, sv.max_edicts, nFreeEdicts, nCooldownEdicts );
+	FOR_EACH_VEC( vecEnts, i )
+	{
+		if ( i >= 6 )
+			break;
+		const int nLen = Q_strlen( g_szEdictSpewSummary );
+		if ( nLen >= (int)sizeof( g_szEdictSpewSummary ) - 96 )
+			break;
+		Q_snprintf( g_szEdictSpewSummary + nLen, sizeof( g_szEdictSpewSummary ) - nLen,
+			"\n  %5d  %s", vecEnts[i]->m_nCount, vecEnts[i]->m_pszClassName );
+	}
 
 	vecEnts.PurgeAndDeleteElements();
 }
@@ -209,13 +266,70 @@ edict_t *ED_Alloc( int iForceEdictIndex )
 	// Allocate a new edict.
 	if ( sv.num_edicts >= sv.max_edicts )
 	{
+		// Every slot is allocated. If the free list above found nothing only because
+		// the freed slots are still inside their EDICT_FREETIME cooldown, this is
+		// spawn/remove churn (a script recreating entities every think), not a leak:
+		// reuse the slot that has been free the longest. ED_ClearEdict() resets the
+		// serial, so SV_NeedsExplicitCreate() sends an EnterPVS and clients destroy
+		// the old entity instead of morphing it into the new one.
+		if ( sv_edict_force_reuse.GetBool() )
+		{
+			int iOldestFree = -1;
+			float flOldestFreeTime = 0.0f;
+			for ( int i = 0; i < sv.num_edicts; ++i )
+			{
+				const edict_t *pFree = &sv.edicts[i];
+				if ( !pFree->IsFree() || !ED_IsInReuseCooldown( pFree ) )
+					continue;
+				if ( iOldestFree < 0 || pFree->freetime < flOldestFreeTime )
+				{
+					iOldestFree = i;
+					flOldestFreeTime = pFree->freetime;
+				}
+			}
+
+			if ( iOldestFree >= 0 )
+			{
+				static float s_flLastChurnWarnTime = -1000.0f;
+				static int s_nChurnReuseCount = 0;
+
+				++s_nChurnReuseCount;
+
+				// Same bookkeeping as the free list path above.
+				if ( sv_useexplicitdelete.GetBool() )
+				{
+					framesnapshotmanager->AddExplicitDelete( iOldestFree );
+				}
+
+				--sv.free_edicts;
+				g_FreeEdicts.Clear( sv.edicts[ iOldestFree ].m_EdictIndex );
+
+				edict_t *pReused = &sv.edicts[ iOldestFree ];
+				ED_ClearEdict( pReused );
+
+				// Warn at most once a second: the histogram walks every edict, and a
+				// churn loop would otherwise flood the console.
+				if ( sv.GetTime() - s_flLastChurnWarnTime >= 1.0f )
+				{
+					s_flLastChurnWarnTime = sv.GetTime();
+					Warning( "ED_Alloc: no edict eligible for reuse, force-reused slot %d (freed %.2fs ago, %d time%s so far). "
+						"This is spawn/remove churn - see the edict report below. Set sv_edict_force_reuse 0 for the stock crash.\n",
+						iOldestFree, sv.GetTime() - flOldestFreeTime, s_nChurnReuseCount, s_nChurnReuseCount == 1 ? "" : "s" );
+					SpewEdicts();
+				}
+
+				return pReused;
+			}
+		}
+
+		// Real exhaustion: every edict is in use, nothing can be reused.
 		AssertMsg( 0, "Can't allocate edict" );
 
 		SpewEdicts(); // Log the entities we have before we die
 
 		if ( sv.max_edicts == 0 )
 			Sys_Error( "ED_Alloc: No edicts yet" );
-		Sys_Error ("ED_Alloc: no free edicts");
+		Sys_Error ( "ED_Alloc: no free edicts\n%s", g_szEdictSpewSummary );
 	}
 
 	// Do this before clearing since clear now needs to call back into the edict to deduce the index so can get the changeinfo data in the parallel structure

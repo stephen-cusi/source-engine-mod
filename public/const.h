@@ -62,7 +62,12 @@
 #define SP_MODEL_INDEX_BITS			13
 
 // How many bits to use to encode an edict.
-#define	MAX_EDICT_BITS				11			// # of bits needed to represent max edicts
+// HL2SB: raised from 11 to 13 so the server can carry 8192 edicts like Garry's Mod
+// does (GMod's absolute limit is 8192). This is a network protocol change: entity
+// indices, packet-entities counts, ehandles and usercmds all encode MAX_EDICT_BITS,
+// so clients, servers and game DLLs must be rebuilt together (PROTOCOL_VERSION was
+// bumped for that).
+#define	MAX_EDICT_BITS				13			// # of bits needed to represent max edicts
 // Max # of edicts in a level
 #define	MAX_EDICTS					(1<<MAX_EDICT_BITS)
 

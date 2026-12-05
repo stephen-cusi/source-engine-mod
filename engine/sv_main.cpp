@@ -2526,7 +2526,14 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 	g_pMDLCache->InitPreloadData( false );
 
 	// Allocate server memory
-	max_edicts = MAX_EDICTS;
+	// HL2SB: keep one slot spare. The packet-entities header encodes the entity
+	// COUNT in MAX_EDICT_BITS bits (sv_ents_write.cpp writes both m_nNumEntities
+	// and the header count that way, and SVC_PacketEntities does the same), and
+	// 8192 itself does not fit in 13 bits -- only 0..8191 does. num_edicts can
+	// reach max_edicts, so the usable cap has to be 2^MAX_EDICT_BITS-1. The
+	// engine still reserves MAX_EDICTS-sized arrays everywhere else.
+	COMPILE_TIME_ASSERT( MAX_EDICTS - 1 == ( 1 << MAX_EDICT_BITS ) - 1 );
+	max_edicts = MAX_EDICTS - 1;
 
 
 	g_ServerGlobalVariables.maxEntities = max_edicts;

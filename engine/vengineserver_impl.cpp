@@ -661,7 +661,7 @@ public:
 		}
 		
 		int index = (int) ( pEdict - sv.edicts );
-		if ( index < 0 || index > sv.max_edicts )
+		if ( index < 0 || index >= sv.max_edicts )
 		{
 			Sys_Error( "Bad entity in IndexOfEdict() index %i pEdict %p sv.edicts %p\n",
 				index, pEdict, sv.edicts );
