@@ -4493,6 +4493,152 @@ void C_OP_RemapCPtoScalar::Operate( CParticleCollection *pParticles, float flStr
 }
 
 //-----------------------------------------------------------------------------
+// Remap a control point's coordinates onto a particle vector attribute.
+//-----------------------------------------------------------------------------
+class C_OP_RemapCPtoVector : public CParticleOperatorInstance
+{
+	DECLARE_PARTICLE_OPERATOR( C_OP_RemapCPtoVector );
+
+	uint32 GetWrittenAttributes() const override
+	{
+		return m_nFieldOutput < 0 ? 0 : ( 1U << m_nFieldOutput ) | PARTICLE_ATTRIBUTE_PREV_XYZ_MASK;
+	}
+
+	uint32 GetReadAttributes() const override
+	{
+		return PARTICLE_ATTRIBUTE_CREATION_TIME_MASK;
+	}
+
+	uint32 GetReadInitialAttributes() const override
+	{
+		return m_bScaleInitialRange && m_nFieldOutput >= 0 ? 1U << m_nFieldOutput : 0;
+	}
+
+	uint64 GetReadControlPointMask() const override
+	{
+		const uint64 mask = 1ULL << m_nCPInput;
+		return m_nLocalSpaceCP >= 0 ? mask | ( 1ULL << m_nLocalSpaceCP ) : mask;
+	}
+
+	void InitParams( CParticleSystemDefinition *, CDmxElement * ) override
+	{
+		m_nCPInput = clamp( m_nCPInput, 0, MAX_PARTICLE_CONTROL_POINTS - 1 );
+		m_nLocalSpaceCP = clamp( m_nLocalSpaceCP, -1, MAX_PARTICLE_CONTROL_POINTS - 1 );
+		// The DMX output field selects a vector. A scalar does not have three lanes.
+		if ( m_nFieldOutput < 0 || m_nFieldOutput > PARTICLE_ATTRIBUTE_NORMAL ||
+			!( ATTRIBUTES_WHICH_ARE_VEC3S_MASK & ( 1U << m_nFieldOutput ) ) )
+		{
+			m_nFieldOutput = -1;
+		}
+	}
+
+	void Operate( CParticleCollection *pParticles, float flStrength, void *pContext ) const override;
+
+	int m_nCPInput;
+	int m_nFieldOutput;
+	int m_nLocalSpaceCP;
+	Vector m_vInputMin;
+	Vector m_vInputMax;
+	Vector m_vOutputMin;
+	Vector m_vOutputMax;
+	float m_flStartTime;
+	float m_flEndTime;
+	bool m_bScaleInitialRange;
+	bool m_bScaleCurrentValue;
+	bool m_bOffset;
+	bool m_bAccelerate;
+};
+
+DEFINE_PARTICLE_OPERATOR( C_OP_RemapCPtoVector, "Remap Control Point to Vector", OPERATOR_GENERIC );
+
+BEGIN_PARTICLE_OPERATOR_UNPACK( C_OP_RemapCPtoVector )
+DMXELEMENT_UNPACK_FIELD( "emitter lifetime start time (seconds)", "-1", float, m_flStartTime )
+DMXELEMENT_UNPACK_FIELD( "emitter lifetime end time (seconds)", "-1", float, m_flEndTime )
+DMXELEMENT_UNPACK_FIELD( "input control point number", "0", int, m_nCPInput )
+DMXELEMENT_UNPACK_FIELD( "input minimum", "0 0 0", Vector, m_vInputMin )
+DMXELEMENT_UNPACK_FIELD( "input maximum", "0 0 0", Vector, m_vInputMax )
+DMXELEMENT_UNPACK_FIELD_USERDATA( "output field", "0", int, m_nFieldOutput, "intchoice particlefield_vector" )
+DMXELEMENT_UNPACK_FIELD( "output minimum", "0 0 0", Vector, m_vOutputMin )
+DMXELEMENT_UNPACK_FIELD( "output maximum", "0 0 0", Vector, m_vOutputMax )
+DMXELEMENT_UNPACK_FIELD( "output is scalar of initial random range", "0", bool, m_bScaleInitialRange )
+DMXELEMENT_UNPACK_FIELD( "output is scalar of current value", "0", bool, m_bScaleCurrentValue )
+DMXELEMENT_UNPACK_FIELD( "offset position", "0", bool, m_bOffset )
+DMXELEMENT_UNPACK_FIELD( "accelerate position", "0", bool, m_bAccelerate )
+DMXELEMENT_UNPACK_FIELD( "local space CP", "-1", int, m_nLocalSpaceCP )
+END_PARTICLE_OPERATOR_UNPACK( C_OP_RemapCPtoVector )
+
+void C_OP_RemapCPtoVector::Operate( CParticleCollection *pParticles, float, void * ) const
+{
+	if ( m_nFieldOutput < 0 )
+		return;
+
+	Vector input;
+	pParticles->GetControlPointAtTime( m_nCPInput, pParticles->m_flCurTime, &input );
+	Vector outputMin = m_vOutputMin;
+	Vector outputMax = m_vOutputMax;
+	if ( m_nLocalSpaceCP >= 0 )
+	{
+		matrix3x4_t transform;
+		pParticles->GetControlPointTransformAtTime( m_nLocalSpaceCP, pParticles->m_flCurTime, &transform );
+		VectorRotate( m_vOutputMin, transform, outputMin );
+		VectorRotate( m_vOutputMax, transform, outputMax );
+	}
+
+	const Vector mapped(
+		RemapValClamped( input.x, m_vInputMin.x, m_vInputMax.x, outputMin.x, outputMax.x ),
+		RemapValClamped( input.y, m_vInputMin.y, m_vInputMax.y, outputMin.y, outputMax.y ),
+		RemapValClamped( input.z, m_vInputMin.z, m_vInputMax.z, outputMin.z, outputMax.z ) );
+	const bool limitTime = m_flStartTime != -1.0f && m_flEndTime != -1.0f;
+
+	for ( int i = 0; i < pParticles->m_nActiveParticles; ++i )
+	{
+		const float creationTime = *pParticles->GetFloatAttributePtr( PARTICLE_ATTRIBUTE_CREATION_TIME, i );
+		if ( limitTime && ( creationTime < m_flStartTime || creationTime >= m_flEndTime ) )
+			continue;
+
+		float *output = pParticles->GetFloatAttributePtrForWrite( m_nFieldOutput, i );
+		Vector value = mapped;
+		if ( m_bScaleInitialRange )
+		{
+			Vector initial;
+			SetVectorFromAttribute( initial, pParticles->GetInitialFloatAttributePtr( m_nFieldOutput, i ) );
+			value *= initial;
+		}
+		if ( m_bScaleCurrentValue )
+			value *= output[0];
+
+		if ( m_nFieldOutput == PARTICLE_ATTRIBUTE_TINT_RGB )
+		{
+			SetVectorAttribute( output, clamp( value.x, 0.0f, 1.0f ),
+				clamp( value.y, 0.0f, 1.0f ), clamp( value.z, 0.0f, 1.0f ) );
+			continue;
+		}
+
+		if ( m_bAccelerate && !m_bOffset )
+		{
+			SetVectorAttribute( output, value * pParticles->m_flDt );
+			continue;
+		}
+
+		float *previous = pParticles->GetFloatAttributePtrForWrite( PARTICLE_ATTRIBUTE_PREV_XYZ, i );
+		Vector previousValue = value;
+		if ( m_bOffset )
+		{
+			Vector current;
+			SetVectorFromAttribute( current, output );
+			SetVectorFromAttribute( previousValue, previous );
+			value += current;
+			previousValue += value;
+			if ( m_bAccelerate )
+				value += value * pParticles->m_flDt;
+		}
+
+		SetVectorAttribute( output, value );
+		SetVectorAttribute( previous, previousValue );
+	}
+}
+
+//-----------------------------------------------------------------------------
 // Rotate Particle around axis
 //-----------------------------------------------------------------------------
 class C_OP_MovementRotateParticleAroundAxis : public CParticleOperatorInstance
@@ -4703,6 +4849,7 @@ void AddBuiltInParticleOperators( void )
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_MaintainSequentialPath );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_RemapDotProductToScalar );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_RemapCPtoScalar );		
+	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_RemapCPtoVector );
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_MovementRotateParticleAroundAxis );		
 	REGISTER_PARTICLE_OPERATOR( FUNCTION_OPERATOR, C_OP_RemapSpeedtoCP );		
 }
