@@ -1632,6 +1632,10 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 		menu->AddMenuItem(name, label, cmd, this, dat);
 	}
 
+	const char *gameName = ModInfo().GetGameName();
+	if ( !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" ) )
+		menu->AddMenuItem( "LuaErrors", "#HL2SB_MainMenu_LuaErrors", "engine hl2sb_lua_errors", this );
+
 	return menu;
 }
 

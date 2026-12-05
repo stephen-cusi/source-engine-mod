@@ -52,8 +52,9 @@ extern "C" __declspec( dllimport ) unsigned short __stdcall
 #include "../../client/lua/lgmodaudio.h"
 #endif
 #include "luamanager.h"
-
 #include "lua_prepare.h"
+#include "hl2sb_lua_errors.h"
+#include "../../../lua/luajit/src/hl2sb/hl2sb_lua_error_report.h"
 #include "mountaddons.h"
 
 // HL2SB: defined in mountaddons.cpp but deliberately kept out of its header --
@@ -102,11 +103,20 @@ LUA_API void HL2SB_TimerResetForNewState( lua_State *pL );
 // HL2SB (2026-09-21): the process-wide Lua error collector feeding the main-menu
 // error viewer (lua/gameui/luaerrorsdialog.lua).  Local prototypes on purpose --
 // same rule as above, no header churn.
-void HL2SB_CollectLuaError( const char *pszError, const char *pszTraceback );
 void HL2SB_LuaRegisterErrorCollector( lua_State *L );
 // Defined further down; declared here because HL2SB_LuaReportError (the Lua-side
 // report path) dispatches through it before its definition.
-static void HL2SB_DispatchLuaErrorHooks( lua_State *L, const char *pszError, const char *pszTraceback );
+static void HL2SB_PushTracebackHandler( lua_State *state );
+
+int HL2SB_CallLuaChunk( lua_State *state, int results )
+{
+	HL2SB_PushTracebackHandler( state );
+	lua_insert( state, -2 );
+	const int handler = lua_gettop( state ) - 1;
+	const int status = lua_pcall( state, 0, results, handler );
+	lua_remove( state, handler );
+	return status;
+}
 
 // HL2SB: the collector's copy-to-clipboard binding uses the same vgui ISystem
 // accessors as lsystem.cpp's system.SetClipboardText (which links in BOTH dlls,
@@ -1977,15 +1987,15 @@ static bool g_bReportingLuaError = false;
 //   hl2sb_luaerrorcount()  -> number   (total errors seen, for cheap polling)
 //   hl2sb_setclipboardtext( text )     (the menu realm has no system library)
 //
-// Scope note: this is per-DLL static storage.  The menu window therefore sees
-// client- and menu-realm errors; server-realm errors keep going to the console
-// and hl2sb_lua.log only.
+// The client folds listen-server diagnostics into its own history through a
+// process-local queue in lua_shared. Dedicated servers keep their local logs.
 // ============================================================================
 
 struct HL2SB_LuaErrorItem_t
 {
 	CUtlString m_msg;        // first line of the error message (the list text)
 	CUtlString m_traceback;  // full traceback of the FIRST occurrence
+	HL2SBLuaErrorRealm m_realm;
 	int        m_count;      // how many times this exact message repeated
 };
 
@@ -2003,33 +2013,79 @@ static CUtlVector<HL2SB_LuaErrorGroup_t> g_HL2SBLuaErrors;
 static const int HL2SB_LUAERR_MAX_GROUPS      = 32;
 static const int HL2SB_LUAERR_MAX_ITEMS_GROUP = 16;
 static const int HL2SB_LUAERR_MAX_MSG         = 512;
-static const int HL2SB_LUAERR_MAX_TRACEBACK   = 1536;
+static const int HL2SB_LUAERR_MAX_TRACEBACK   = 2048;
 
-// Which addon raised this?  GMod's answer comes from the traceback's chunk
-// names: the first addons/<name>/ entry wins.  Everything else is "Other".
+static const char *HL2SB_ErrorRealmName( HL2SBLuaErrorRealm realm )
+{
+	switch ( realm )
+	{
+	case HL2SB_LUA_ERROR_MENU: return "menu";
+	case HL2SB_LUA_ERROR_SERVER: return "server";
+	default: return "client";
+	}
+}
+
+#ifdef CLIENT_DLL
+static char s_MenuErrorRegistryKey;
+
+static bool HL2SB_IsMenuErrorState( lua_State *state )
+{
+	if ( state == LGameUI )
+		return true;
+	if ( state == L || !lua_checkstack( state, 1 ) )
+		return false;
+	lua_pushlightuserdata( state, &s_MenuErrorRegistryKey );
+	lua_rawget( state, LUA_REGISTRYINDEX );
+	const bool menu = lua_toboolean( state, -1 ) != 0;
+	lua_pop( state, 1 );
+	return menu;
+}
+#endif
+
+static HL2SBLuaErrorRealm HL2SB_GetErrorRealm( lua_State *state )
+{
+#ifdef CLIENT_DLL
+	if ( HL2SB_IsMenuErrorState( state ) )
+		return HL2SB_LUA_ERROR_MENU;
+	return HL2SB_LUA_ERROR_CLIENT;
+#else
+	return HL2SB_LUA_ERROR_SERVER;
+#endif
+}
+
+// Attribute the first identifiable script frame without changing the stack
+// names delivered to Lua. Virtual paths resolve through the active MOD mount.
 static void HL2SB_ErrorAddonFromTraceback( const char *pszTraceback, char *pszOut, size_t outLen )
 {
 	Q_strncpy( pszOut, "Other", outLen );
 	if ( !pszTraceback )
 		return;
 
-	const char *p = pszTraceback;
-	while ( ( p = Q_stristr( p, "addons/" ) ) != NULL )
+	for ( const char *line = pszTraceback; line && *line; )
 	{
-		const char *pszName = p + 7;
-		const char *pszEnd  = strchr( pszName, '/' );
-		if ( pszEnd && pszEnd > pszName && (size_t)( pszEnd - pszName ) < outLen )
+		while ( *line == '\t' || *line == ' ' || *line == '@' )
+			++line;
+		const char *newline = strchr( line, '\n' );
+		const char *addon = line;
+		while ( ( addon = Q_stristr( addon, "addons" ) ) && ( !newline || addon < newline ) )
 		{
-			size_t n = (size_t)( pszEnd - pszName );
-			Q_strncpy( pszOut, pszName, n + 1 );
-			pszOut[ n ] = '\0';
-			return;
+			addon += 6;
+			if ( *addon != '/' && *addon != '\\' )
+				continue;
+			++addon;
+			const size_t length = strcspn( addon, "/\\\r\n\t" );
+			if ( length > 0 && length < outLen && ( addon[length] == '/' || addon[length] == '\\' ) )
+			{
+				V_strncpy( pszOut, addon, length + 1 );
+				return;
+			}
 		}
-		p = pszName;
+
+		line = newline ? newline + 1 : NULL;
 	}
 }
 
-void HL2SB_CollectLuaError( const char *pszError, const char *pszTraceback )
+static bool HL2SB_StoreLuaError( HL2SBLuaErrorRealm realm, const char *pszError, const char *pszTraceback )
 {
 	if ( !pszError )
 		pszError = "(no error message)";
@@ -2061,7 +2117,7 @@ void HL2SB_CollectLuaError( const char *pszError, const char *pszTraceback )
 	if ( !pGroup )
 	{
 		if ( g_HL2SBLuaErrors.Count() >= HL2SB_LUAERR_MAX_GROUPS )
-			return;  // way past triage capacity; the console still has it all
+			return false;
 		int idx = g_HL2SBLuaErrors.AddToTail();
 		g_HL2SBLuaErrors[idx].m_addon = szAddon;
 		g_HL2SBLuaErrors[idx].m_total = 0;
@@ -2072,20 +2128,36 @@ void HL2SB_CollectLuaError( const char *pszError, const char *pszTraceback )
 
 	for ( int i = 0; i < pGroup->m_items.Count(); ++i )
 	{
-		if ( Q_stricmp( pGroup->m_items[i].m_msg, szMsg ) == 0 )
+		auto &item = pGroup->m_items[i];
+		if ( item.m_realm == realm && !Q_strcmp( item.m_msg, szMsg ) && !Q_strcmp( item.m_traceback, szTrace ) )
 		{
-			pGroup->m_items[i].m_count++;
-			return;
+			++item.m_count;
+			return true;
 		}
 	}
 
 	if ( pGroup->m_items.Count() >= HL2SB_LUAERR_MAX_ITEMS_GROUP )
-		return;
+		return false;
 
 	int idx = pGroup->m_items.AddToTail();
 	pGroup->m_items[idx].m_msg = szMsg;
 	pGroup->m_items[idx].m_traceback = szTrace;
+	pGroup->m_items[idx].m_realm = realm;
 	pGroup->m_items[idx].m_count = 1;
+	return true;
+}
+
+static void HL2SB_RecordLuaError( lua_State *state, const char *error, const char *traceback )
+{
+	const HL2SBLuaErrorRealm realm = HL2SB_GetErrorRealm( state );
+	const char *message = error ? error : "(no error message)";
+	if ( !HL2SB_StoreLuaError( realm, message, traceback ) )
+		return;
+#ifndef CLIENT_DLL
+	if ( !engine || engine->IsDedicatedServer() )
+		return;
+#endif
+	HL2SB_QueueLocalLuaError( realm, message, traceback );
 }
 
 static int HL2SB_LuaGetErrors( lua_State *L )
@@ -2113,6 +2185,8 @@ static int HL2SB_LuaGetErrors( lua_State *L )
 			lua_setfield( L, -2, "traceback" );
 			lua_pushinteger( L, grp.m_items[i].m_count );
 			lua_setfield( L, -2, "count" );
+			lua_pushstring( L, HL2SB_ErrorRealmName( grp.m_items[i].m_realm ) );
+			lua_setfield( L, -2, "realm" );
 			lua_rawseti( L, -2, i + 1 );
 		}
 		lua_setfield( L, -2, "items" );
@@ -2181,7 +2255,7 @@ static void HL2SB_PushErrorStackLua( lua_State *L, const char *pszTraceback )
 
 	int iFrame = 0;
 	const char *p = pszTraceback;
-	while ( p && *p && iFrame < 32 )
+	while ( p && *p && iFrame < 16 )
 	{
 		const char *pEol = strchr( p, '\n' );
 		size_t nLen = pEol ? (size_t)( pEol - p ) : strlen( p );
@@ -2201,12 +2275,12 @@ static void HL2SB_PushErrorStackLua( lua_State *L, const char *pszTraceback )
 
 		char szFile[256] = { 0 };
 		char szFunc[256] = { 0 };
-		int  iLineNo = 0;
+		int  iLineNo = -1;
 
 		// "location: in function 'name'" -- the tail after ": in " is the
 		// function label; the part before it is "<chunk>:<line>".
 		const char *pIn = Q_stristr( pLine, ": in " );
-		if ( pIn && pIn >= pEnd )
+		if ( pIn && pIn + 5 > pEnd )
 			pIn = NULL;
 		const char *pLocEnd = pIn ? pIn : pEnd;
 
@@ -2220,7 +2294,10 @@ static void HL2SB_PushErrorStackLua( lua_State *L, const char *pszTraceback )
 		char *pColon = strrchr( szLoc, ':' );
 		if ( pColon )
 		{
-			iLineNo = atoi( pColon + 1 );
+			char *lineEnd = NULL;
+			const long line = strtol( pColon + 1, &lineEnd, 10 );
+			if ( lineEnd != pColon + 1 && *lineEnd == '\0' )
+				iLineNo = static_cast<int>( line );
 			*pColon = '\0';
 		}
 		Q_strncpy( szFile, szLoc, sizeof( szFile ) );
@@ -2228,11 +2305,15 @@ static void HL2SB_PushErrorStackLua( lua_State *L, const char *pszTraceback )
 		if ( pIn )
 		{
 			const char *pFunc = pIn + 5;
-			size_t nFunc = (size_t)( pEnd - pFunc );
-			if ( nFunc >= sizeof( szFunc ) )
-				nFunc = sizeof( szFunc ) - 1;
-			memcpy( szFunc, pFunc, nFunc );
-			szFunc[ nFunc ] = '\0';
+			static const char prefix[] = "function '";
+			if ( pEnd - pFunc >= sizeof( prefix ) && !strncmp( pFunc, prefix, sizeof( prefix ) - 1 ) &&
+				pEnd[-1] == '\'' )
+			{
+				pFunc += sizeof( prefix ) - 1;
+				const size_t nFunc = MIN( (size_t)( pEnd - pFunc - 1 ), sizeof( szFunc ) - 1 );
+				memcpy( szFunc, pFunc, nFunc );
+				szFunc[nFunc] = '\0';
+			}
 		}
 
 		lua_newtable( L );
@@ -2255,6 +2336,14 @@ void HL2SB_LuaRegisterErrorCollector( lua_State *L )
 	if ( L == NULL )
 		return;
 
+#ifdef CLIENT_DLL
+	if ( L == LGameUI )
+	{
+		lua_pushlightuserdata( L, &s_MenuErrorRegistryKey );
+		lua_pushboolean( L, 1 );
+		lua_rawset( L, LUA_REGISTRYINDEX );
+	}
+#endif
 	lua_pushcfunction( L, HL2SB_LuaGetErrors );
 	lua_setglobal( L, "hl2sb_getluaerrors" );
 
@@ -2293,17 +2382,30 @@ void HL2SB_LuaRegisterErrorCollector( lua_State *L )
 //
 // g_bReportingLuaError makes this non-reentrant: a consumer of OnLuaError that
 // itself errors would otherwise recurse forever.
-static void HL2SB_DispatchLuaErrorHooks( lua_State *L, const char *pszError, const char *pszTraceback )
+void HL2SB_DispatchLuaErrorHooks( lua_State *L, const char *pszError, const char *pszTraceback )
 {
 	if ( g_bReportingLuaError )
 		return;
 	g_bReportingLuaError = true;
+	if ( !pszError )
+		pszError = "(no error message)";
 
 	// We need a traceback for the stack table.  The caller may have one (the
 	// Lua-side path passes what it captured); if not, build it here -- level 0,
 	// because this runs from C, which is not a CallInfo frame, so level 1 would
 	// drop the very frame that raised the error.
 	char szTraceback[2048];
+	char szMessage[HL2SB_LUAERR_MAX_MSG];
+	const char *pStack = pszError ? strstr( pszError, "\nstack traceback:" ) : NULL;
+	if ( pStack )
+	{
+		if ( !pszTraceback )
+			pszTraceback = pszError;
+		const size_t size = MIN( (size_t)( pStack - pszError ), sizeof( szMessage ) - 1 );
+		memcpy( szMessage, pszError, size );
+		szMessage[size] = '\0';
+		pszError = szMessage;
+	}
 	szTraceback[0] = '\0';
 	if ( pszTraceback != NULL )
 	{
@@ -2319,17 +2421,22 @@ static void HL2SB_DispatchLuaErrorHooks( lua_State *L, const char *pszError, con
 
 	// Feed the process-wide collector BEFORE the hooks -- a hook may error
 	// itself (the guard above only stops recursion of THIS function).
-	HL2SB_CollectLuaError( pszError, szTraceback );
+	HL2SB_RecordLuaError( L, pszError, szTraceback );
+
+#ifdef CLIENT_DLL
+	// The menu callback is delivered from the UI frame, after its scripts have
+	// initialized and outside any active menu render or Lua call.
+	if ( HL2SB_IsMenuErrorState( L ) )
+	{
+		g_bReportingLuaError = false;
+		return;
+	}
+#endif
 
 	char szErrAddon[128];
 	HL2SB_ErrorAddonFromTraceback(szTraceback, szErrAddon, sizeof(szErrAddon));
 
-	const char *pszRealm =
-#ifdef CLIENT_DLL
-		"client";
-#else
-		"server";
-#endif
+	const char *pszRealm = HL2SB_ErrorRealmName( HL2SB_GetErrorRealm( L ) );
 
 	// GMod's error hook:
 	//     hook.Run( "OnLuaError", error, realm, stack, name, id )
@@ -2349,6 +2456,56 @@ static void HL2SB_DispatchLuaErrorHooks( lua_State *L, const char *pszError, con
 
 	g_bReportingLuaError = false;
 }
+
+bool HL2SB_ReportLuaStrictIssue( lua_State *state, const char *format, ... )
+{
+	static ConVarRef strict( "lua_strict" );
+	if ( !strict.IsValid() || !strict.GetBool() )
+		return false;
+
+	char message[256];
+	va_list args;
+	va_start( args, format );
+	V_vsnprintf( message, sizeof( message ), format, args );
+	va_end( args );
+	luasrc_LuaConsoleMsg( state, message, 'W', true );
+	HL2SB_DispatchLuaErrorHooks( state, message, NULL );
+	return true;
+}
+
+#ifdef CLIENT_DLL
+void HL2SB_FlushMenuLuaErrors()
+{
+	lua_State *menu = LGameUI;
+	if ( !menu || g_bReportingLuaError )
+		return;
+
+	for ( int i = 0; i < 32; ++i )
+	{
+		HL2SBLocalLuaError error;
+		if ( !HL2SB_DequeueLocalLuaError( &error ) )
+			break;
+		if ( error.realm == HL2SB_LUA_ERROR_SERVER &&
+			!HL2SB_StoreLuaError( error.realm, error.message, error.traceback ) )
+			continue;
+
+		char addon[128];
+		HL2SB_ErrorAddonFromTraceback( error.traceback, addon, sizeof( addon ) );
+		g_bReportingLuaError = true;
+		LUA_CALL_HOOK_FOR_STATE_BEGIN( menu, "OnLuaError" );
+			lua_pushstring( menu, error.message );
+			lua_pushstring( menu, HL2SB_ErrorRealmName( error.realm ) );
+			HL2SB_PushErrorStackLua( menu, error.traceback );
+			if ( !Q_strcmp( addon, "Other" ) )
+				lua_pushnil( menu );
+			else
+				lua_pushstring( menu, addon );
+			lua_pushnil( menu );
+		LUA_CALL_HOOK_FOR_STATE_END( menu, 5, 0 );
+		g_bReportingLuaError = false;
+	}
+}
+#endif
 
 LUA_API void luasrc_report_error (lua_State *L, const char *pszError) {
   if (!pszError)
@@ -2600,7 +2757,7 @@ static int HL2SB_RunStringCore( lua_State *L, const char *pszCode, const char *p
 	free( pOut );
 
 	if ( iError == 0 )
-		iError = lua_pcall( L, 0, 0, 0 );
+		iError = bReportError ? HL2SB_CallLuaChunk( L, 0 ) : lua_pcall( L, 0, 0, 0 );
 
 	if ( iError != 0 )
 	{
@@ -2636,7 +2793,9 @@ static int HL2SB_LuaRunString( lua_State *L )
 }
 
 LUA_API int luasrc_dostring (lua_State *L, const char *string) {
-  int iError = luaL_dostring(L, string);
+  int iError = luaL_loadstring(L, string);
+  if (iError == 0)
+    iError = HL2SB_CallLuaChunk(L, LUA_MULTRET);
   if (iError != 0) {
     luasrc_report_error(L, lua_tostring(L, -1));
     lua_pop(L, 1);
@@ -2872,6 +3031,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 			// (100+ files) has to be triageable from the log alone, so every
 			// load failure names its own file.
 			luasrc_LuaErrorMsgF( "[Lua] FAILED %s: %s", filename, lua_tostring(L, -1) );
+			HL2SB_DispatchLuaErrorHooks( L, lua_tostring( L, -1 ), NULL );
 			lua_pop(L, 1);
 		}
 		return iFallback;
@@ -2972,6 +3132,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 	}
 	if ( iError != 0 ) {
 		luasrc_LuaErrorMsgF( "[Lua] FAILED %s: %s", filename, lua_tostring(L, -1) );
+		HL2SB_DispatchLuaErrorHooks( L, lua_tostring( L, -1 ), NULL );
 		lua_pop(L, 1);
 	}
 	free( pOut );
@@ -3591,7 +3752,7 @@ static int HL2SB_ProtectedLuaCall (lua_State *L, int nargs, int nresults, int er
     HL2SB_AbortLuaMesh();
     HL2SB_UnwindLuaCameraScopes( L, cameraDepth );
 #endif
-    luasrc_LuaErrorMsg( lua_tostring(L, -1) );
+    luasrc_report_error( L, lua_tostring( L, -1 ) );
     lua_pop(L, 1);
     /* HL2SB (2026-10-04): leave ONE nil behind when results were requested.
     ** The old "errors leave nothing" convention made the stack one slot
@@ -5502,8 +5663,8 @@ static void HL2SB_LuaDoFile_Impl( const CCommand &args, bool bClient, const char
 
 static ConVar sv_kickerrornum( "sv_kickerrornum", "0", FCVAR_REPLICATED,
 	"Kick a client after this many Lua errors (0 = never). HL2SB registers this for addon compatibility; the count is not enforced yet" );
-static ConVar lua_strict( "lua_strict", "0", FCVAR_REPLICATED,
-	"Strict Lua mode: raise non-fatal errors on unsupported behaviour. Registered for addon compatibility" );
+static ConVar lua_strict( "lua_strict", "0", FCVAR_REPLICATED | FCVAR_NOTIFY,
+	"Show optional Lua compatibility diagnostics without stopping scripts." );
 static ConVar lua_networkvar_bytespertick( "lua_networkvar_bytespertick", "256", FCVAR_REPLICATED,
 	"Bytes per tick available for NW variable replication. HL2SB NW variables are local-only, so this is advisory" );
 static ConVar lua_matproxy( "lua_matproxy", "1", FCVAR_REPLICATED,

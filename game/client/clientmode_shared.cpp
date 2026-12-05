@@ -853,6 +853,8 @@ protected:
   virtual void Paint()
   {
 #if defined(LUA_SDK)
+    extern void HL2SB_PaintMenuLuaOverlay();
+    HL2SB_PaintMenuLuaOverlay();
     BEGIN_LUA_CALL_HOOK("DrawOverlay");
     END_LUA_CALL_HOOK(0, 0);
 #endif

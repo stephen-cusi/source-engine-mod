@@ -42,6 +42,9 @@ extern "C" {
 }
 #endif
 
+#include <atomic>
+#include <cstring>
+
 /* Data-export spelling per toolchain (same rule as hl2sb_lua51.c): the
  * DECLARATION carries the attribute, the definition stays clean -- an
  * initialized extern warns on gcc, and MSVC needs dllexport on a
@@ -53,6 +56,9 @@ extern "C" {
 #else
 #define HL2SB_DATAEXPORT
 #endif
+
+#define HL2SB_LOCAL_LUA_ERROR_API HL2SB_DATAEXPORT
+#include "hl2sb_lua_error_report.h"
 
 class IFileSystem;
 extern HL2SB_DATAEXPORT IFileSystem *g_pFullFileSystem;
@@ -88,3 +94,52 @@ typedef int hl2sb_glue_cpp_tu_not_empty;
 /* The decorated data export itself: C++ linkage here (MSVC decorates the
  * name; gcc leaves globals plain), clean definition per the split above. */
 IFileSystem *g_pFullFileSystem = NULL;
+
+namespace
+{
+constexpr unsigned kMaxLocalErrors = 128;
+HL2SBLocalLuaError s_localErrors[kMaxLocalErrors];
+unsigned s_localErrorHead = 0;
+unsigned s_localErrorCount = 0;
+std::atomic_flag s_localErrorLock = ATOMIC_FLAG_INIT;
+
+class LocalErrorLock
+{
+public:
+	LocalErrorLock()
+	{
+		while ( s_localErrorLock.test_and_set( std::memory_order_acquire ) ) {}
+	}
+	~LocalErrorLock() { s_localErrorLock.clear( std::memory_order_release ); }
+};
+
+template <size_t N>
+void CopyErrorText( char (&buffer)[N], const char *text )
+{
+	std::strncpy( buffer, text ? text : "", N - 1 );
+	buffer[N - 1] = '\0';
+}
+}
+
+extern "C" HL2SB_DATAEXPORT void HL2SB_QueueLocalLuaError( HL2SBLuaErrorRealm realm, const char *message, const char *traceback )
+{
+	LocalErrorLock lock;
+	if ( s_localErrorCount == kMaxLocalErrors )
+		return;
+	HL2SBLocalLuaError &error = s_localErrors[( s_localErrorHead + s_localErrorCount ) % kMaxLocalErrors];
+	error.realm = realm;
+	CopyErrorText( error.message, message );
+	CopyErrorText( error.traceback, traceback );
+	++s_localErrorCount;
+}
+
+extern "C" HL2SB_DATAEXPORT bool HL2SB_DequeueLocalLuaError( HL2SBLocalLuaError *error )
+{
+	LocalErrorLock lock;
+	if ( !s_localErrorCount )
+		return false;
+	*error = s_localErrors[s_localErrorHead];
+	s_localErrorHead = ( s_localErrorHead + 1 ) % kMaxLocalErrors;
+	--s_localErrorCount;
+	return true;
+}

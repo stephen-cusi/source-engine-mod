@@ -921,6 +921,13 @@ static void HL2SB_MenuCallHook( const char *name )
 	lua_settop( LGameUI, top );
 }
 
+void HL2SB_PaintMenuLuaOverlay()
+{
+	HL2SB_MenuCallHook( "DrawOverlay" );
+}
+
+void HL2SB_FlushMenuLuaErrors();
+
 class CHL2SBMenuTick : public vgui::Panel
 {
 public:
@@ -956,6 +963,7 @@ public:
 				HL2SB_BindStockMenuDocumentCallback( LGameUI );
 		}
 		HL2SB_MenuCallHook( "Think" );
+		HL2SB_FlushMenuLuaErrors();
 		m_bInTick = false;
 	}
 private:
@@ -967,8 +975,22 @@ void HL2SB_MenuRuntimeStart()
 	if ( !LGameUI || s_pMenuTick ) return;
 	s_pMenuTick = new CHL2SBMenuTick();
 	s_StockMenuBootPending = HL2SB_LoadStockMainMenu( LGameUI );
-	if ( !s_StockMenuBootPending && luasrc_dofile( LGameUI, LUA_ROOT "/menu/crosshair_setup.lua" ) != 0 )
-		luasrc_LuaWarnMsgF( "HL2SB: menu realm: crosshair setup failed to load\n" );
+	if ( !s_StockMenuBootPending )
+	{
+		// The Source menu and Android still use the shipped native Problems
+		// controls. These files do not create an HTML panel.
+		lua_getglobal( LGameUI, "OpenProblemsPanel" );
+		const bool hasProblems = lua_isfunction( LGameUI, -1 );
+		lua_pop( LGameUI, 1 );
+		if ( !hasProblems )
+		{
+			luasrc_dofile( LGameUI, LUA_PATH_MODULES "/markup.lua" );
+			luasrc_dofile( LGameUI, LUA_ROOT "/menu/errors.lua" );
+			luasrc_dofile( LGameUI, LUA_ROOT "/menu/problems/problems.lua" );
+		}
+		if ( luasrc_dofile( LGameUI, LUA_ROOT "/menu/crosshair_setup.lua" ) != 0 )
+			luasrc_LuaWarnMsgF( "HL2SB: menu realm: crosshair setup failed to load\n" );
+	}
 	HL2SB_MenuCallHook( "MenuStart" );
 }
 
@@ -1291,6 +1313,21 @@ CON_COMMAND( crosshair_setup, "Open the crosshair editor (menu realm)" )
 	s_OpeningCrosshairSetup = true;
 	HL2SB_MenuDispatchCommand( "crosshair_setup" );
 	s_OpeningCrosshairSetup = false;
+}
+
+CON_COMMAND( hl2sb_lua_errors, "Open the native Problems panel" )
+{
+	if ( !LGameUI || engine->IsDrawingLoadingImage() )
+		return;
+	lua_getglobal( LGameUI, "OpenProblemsPanel" );
+	if ( !lua_isfunction( LGameUI, -1 ) )
+	{
+		lua_pop( LGameUI, 1 );
+		return;
+	}
+	HL2SB_MenuGuiActivate( LGameUI );
+	HL2SB_FlushMenuLuaErrors();
+	luasrc_pcall( LGameUI, 0, 0, 0 );
 }
 
 #endif // LUA_SDK

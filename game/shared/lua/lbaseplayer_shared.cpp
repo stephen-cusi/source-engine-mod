@@ -23,6 +23,7 @@ class CViewSetup;
 extern bool HL2SB_GetWorldClickDirection( Vector &direction, const CViewSetup *setup );
 #endif
 #include "luamanager.h"
+#include "hl2sb_lua_errors.h"
 #include "luasrclib.h"
 #include "lbaseplayer_shared.h"
 // HL2SB: Player:SteamID / SteamID64 - CSteamID is not in this file's usual include chain
@@ -1063,10 +1064,16 @@ static int CBasePlayer_GetPreviouslyPredictedOrigin (lua_State *L) {
   return 1;
 }
 
-static int CBasePlayer_GetPunchAngle (lua_State *L) {
+static int CBasePlayer_GetViewPunchAngles (lua_State *L) {
   QAngle v = luaL_checkplayer(L, 1)->GetPunchAngle();
   lua_pushangle(L, v);
   return 1;
+}
+
+static int CBasePlayer_GetPunchAngle (lua_State *L) {
+  const int results = CBasePlayer_GetViewPunchAngles( L );
+  HL2SB_ReportLuaStrictIssue( L, "Player:GetPunchAngle is deprecated! Use Player:GetViewPunchAngles" );
+  return results;
 }
 
 static int CBasePlayer_GetStepSoundCache (lua_State *L) {
@@ -3703,7 +3710,7 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"AddFrags", CBasePlayer_AddFrags},
   {"AddDeaths", CBasePlayer_AddDeaths},
 #endif
-  {"GetViewPunchAngles", CBasePlayer_GetPunchAngle},
+  {"GetViewPunchAngles", CBasePlayer_GetViewPunchAngles},
   {"SetViewPunchAngles", CBasePlayer_SetPunchAngle},
   {"SetCanZoom", CBasePlayer_SetCanZoom},
   {"GetCanZoom", CBasePlayer_GetCanZoom},

@@ -37,6 +37,7 @@ extern CSteamGameServerAPIContext *steamgameserverapicontext;
 // a Vector-declared variable, a 0..255 Color otherwise) and the vector/color
 // accessors it and sent_ball need.
 #include "luamanager.h"
+#include "hl2sb_lua_errors.h"
 #ifndef CLIENT_DLL
 #include "lua_saverestore.h"
 #include "multiplay_gamerules.h"
@@ -693,25 +694,25 @@ static int luasrc_resource_AddSingleFile (lua_State *L)
 	return 0;
 }
 
-// GMod's workshop variant: reference just queues "<id>.gma" into the same
-// downloadables table (multiplayer gate, and ids shorter than 3 characters
-// raise "Invalid input to resource.AddWorkshop").  Whether the receiving
+// GMod's workshop variant queues "<id>.gma" into the downloadables table.
+// Short IDs are ignored, with a diagnostic in strict Lua mode. Whether the receiving
 // client can mount the archive afterwards is that client's business -- here
 // it matters for local-listen play only, where the workshop copy is already
 // mounted from disk.
 static int luasrc_resource_AddWorkshop (lua_State *L)
 {
-	const char *pszId = luaL_checkstring( L, 1 );
-
-	if ( pszId == NULL || gpGlobals->maxClients <= 1 )
+	if ( gpGlobals->maxClients <= 1 )
 		return 0;
-
-	if ( strlen( pszId ) < 3 )
-		luaL_error( L, "Invalid input to resource.AddWorkshop" );
-
 	INetworkStringTable *pTable = networkstringtable->FindTable( "downloadables" );
 	if ( pTable == NULL )
 		return 0;
+
+	const char *pszId = luaL_checkstring( L, 1 );
+	if ( strlen( pszId ) < 3 )
+	{
+		HL2SB_ReportLuaStrictIssue( L, "Invalid input to resource.AddWorkshop" );
+		return 0;
+	}
 
 	char szPath[260];
 	Q_snprintf( szPath, sizeof( szPath ), "%s.gma", pszId );
@@ -1827,9 +1828,6 @@ static int lua_Warning (lua_State *L) {
   return 0;
 }
 
-// HL2SB (2026-09-21): local prototype on purpose (no header churn) -- the
-// collector lives in luamanager.cpp; ErrorNoHalt feeds it from here.
-void HL2SB_CollectLuaError( const char *pszError, const char *pszTraceback );
 
 //-----------------------------------------------------------------------------
 // HL2SB GMod compat: ErrorNoHalt( ... ) and ErrorNoHaltWithStack( ... ).
@@ -1861,7 +1859,7 @@ static int lua_ErrorNoHalt (lua_State *L) {
   // a traceback so the entry names its origin.
   luaL_traceback( L, L, szText, 1 );
   const char *pszReport = lua_tostring( L, -1 );
-  HL2SB_CollectLuaError( szText, pszReport );
+  HL2SB_DispatchLuaErrorHooks( L, szText, pszReport );
   lua_pop( L, 1 );
   return 0;
 }
