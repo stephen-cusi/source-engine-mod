@@ -2789,7 +2789,7 @@ static void HL2SB_CountLuaLoadFile( void )
 		HL2SB_ReportLuaLoadStats();
 }
 
-static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) {
+static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMode mode) {
 
 	// HL2SB: an ABSOLUTE path cannot be opened with pathID "MOD" (see
 	// LuaMakeRelative) -- several loaders hand us RelativePathToFullPath output,
@@ -2813,7 +2813,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 		luasrc_LuaInfoMsgF( "[Lua] %s: addon is DISABLED - skipped\n", filename );
 		if ( mode == LUA_FILE_REQUIRE )
 			return HL2SB_LUA_FILE_SKIPPED;
-		if ( !execute )
+		if ( mode == LUA_FILE_COMPILE )
 			luaL_loadstring( L, "" );
 		return 0;
 	}
@@ -2863,7 +2863,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 		LuaAutoRefreshTrack( filename );
 		const double flFallbackStart = Plat_FloatTime();
 		int iFallback = luaL_loadfile(L, filename);
-		if ( iFallback == 0 && execute )
+		if ( iFallback == 0 && mode == LUA_FILE_EXECUTE )
 			iFallback = lua_pcall( L, 0, LUA_MULTRET, 0 );
 		s_flLuaLoadCompile += Plat_FloatTime() - flFallbackStart;
 		HL2SB_CountLuaLoadFile();
@@ -2964,10 +2964,12 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, bool execute) 
 	const double flCompileStart = Plat_FloatTime();
 	int iError = luaL_loadbuffer( L, pOut, o, chunkname );
 	s_flLuaLoadCompile += Plat_FloatTime() - flCompileStart;
-	if ( iError == 0 && execute )
+	if ( iError == 0 && mode == LUA_FILE_EXECUTE )
 	{
 		const double flExecStart = Plat_FloatTime();
 		iError = lua_pcall( L, 0, LUA_MULTRET, 0 );
+		s_flLuaLoadExec += Plat_FloatTime() - flExecStart;
+	}
 	if ( iError != 0 ) {
 		luasrc_LuaErrorMsgF( "[Lua] FAILED %s: %s", filename, lua_tostring(L, -1) );
 		lua_pop(L, 1);
