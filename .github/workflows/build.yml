@@ -541,13 +541,28 @@ jobs:
           submodules: recursive
 
       - name: Install build dependencies
-        run: brew install curl fontconfig freetype jpeg-turbo libpng opus pkgconf sdl2 zlib
+        run: brew install curl fontconfig freetype jpeg-turbo libpng pkgconf sdl2 zlib
+
+      - name: Build Opus with Custom Modes
+        run: |
+          deps="$RUNNER_TEMP/hl2sb-opus"
+          mkdir -p "$deps"
+          archive="$deps/opus-1.6.1.tar.gz"
+          curl --fail --location --retry 3 https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz -o "$archive"
+          printf '%s  %s\n' 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1 "$archive" | shasum -a 256 -c -
+          tar -xf "$archive" -C "$deps"
+          cmake -S "$deps/opus-1.6.1" -B "$deps/build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$deps/install" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF -DOPUS_CUSTOM_MODES=ON
+          cmake --build "$deps/build" --parallel 3
+          cmake --install "$deps/build"
+          nm -gU "$deps/install/lib/libopus.a" | grep ' T _opus_custom_encoder_create$'
 
       - name: Configure
         run: |
           test "$(uname -m)" = arm64
           test "$(python3 -c 'import platform; print(platform.machine())')" = arm64
-          export PKG_CONFIG_PATH="$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix zlib)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/hl2sb-opus/install/lib/pkgconfig:$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix zlib)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
           if ! python3 ./waf configure -T release --disable-warns --build-games=hl2sb --prefix="$PWD/macos" --enable-opus; then
             tail -n 180 build/config.log
             exit 1
@@ -559,7 +574,12 @@ jobs:
           python3 ./waf install -j3
 
       - name: Package macOS build
-        run: tar -czf source-engine-macos-arm64.tar.gz -C macos .
+        run: |
+          for file in macos/hl2_launcher macos/bin/liblua_shared.dylib macos/bin/libvaudio_opus.dylib; do
+            test "$(lipo -archs "$file")" = arm64
+          done
+          cp "$RUNNER_TEMP/hl2sb-opus/opus-1.6.1/COPYING" macos/bin/opus-license.txt
+          tar -czf source-engine-macos-arm64.tar.gz -C macos .
 
       - name: Upload macOS build
         uses: actions/upload-artifact@v7
