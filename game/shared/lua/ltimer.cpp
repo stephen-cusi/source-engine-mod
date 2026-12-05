@@ -49,14 +49,11 @@
 
 #include "cbase.h"
 #include "luamanager.h"
+#include "hl2sb_lua_errors.h"
 #include "luasrclib.h"
 #include "tier1/utlstring.h"
 #include "tier1/utlhashtable.h"
 #include "tier1/utlvector.h"
-
-// HL2SB (2026-09-21): local prototype on purpose (no header churn) -- failed
-// timer callbacks go to the process error collector, not just the console.
-void HL2SB_CollectLuaError( const char *pszError, const char *pszTraceback );
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -511,6 +508,7 @@ static int timer_RepsLeft (lua_State *L) {
 
 // timer.Check() -- deprecated GMod no-op.
 static int timer_Check (lua_State *L) {
+	HL2SB_ReportLuaStrictIssue( L, "timer.Check is deprecated and does nothing. Do not use it." );
 	return 0;
 }
 
@@ -590,7 +588,7 @@ LUA_API void HL2SB_TimerTick ( void )
 		HL2SB_TimerClearCallback( L, iRef );
 		++nSimpleCallbacks;
 		s_pRunningSimpleFunction = pFunction;
-		if ( lua_pcall( L, 0, 0, 0 ) != 0 )
+		if ( HL2SB_CallLuaChunk( L, 0 ) != 0 )
 		{
 			const char *pszErr = lua_tostring( L, -1 );
 			// HL2SB (sbrust): GMod prints the real error next to the "Timer Failed!"
@@ -598,11 +596,8 @@ LUA_API void HL2SB_TimerTick ( void )
 			// carried neither the message nor hl2sb_lua.log.
 			luasrc_LuaErrorMsgF( "Timer Failed! [Simple][%s]\n%s", sLoc.Get(),
 				pszErr ? pszErr : "(no error message)" );
-			luaL_traceback( L, L, pszErr, 0 );
-			if ( lua_isstring( L, -1 ) )
-				luasrc_LuaErrorMsg( lua_tostring( L, -1 ) );
-			HL2SB_CollectLuaError( pszErr, lua_tostring( L, -1 ) );
-			lua_pop( L, 2 );
+			HL2SB_DispatchLuaErrorHooks( L, pszErr, NULL );
+			lua_pop( L, 1 );
 		}
 		s_pRunningSimpleFunction = NULL;
 	}
@@ -663,7 +658,7 @@ LUA_API void HL2SB_TimerTick ( void )
 				sKey.Get(), sLoc.Get(), iRef );
 			bFailed = true;
 		}
-		else if ( lua_pcall( L, 0, 0, 0 ) != 0 )
+		else if ( HL2SB_CallLuaChunk( L, 0 ) != 0 )
 		{
 			bFailed = true;
 			const char *pszErr = lua_tostring( L, -1 );
@@ -671,11 +666,8 @@ LUA_API void HL2SB_TimerTick ( void )
 			// the real error both go to the console and to hl2sb_lua.log.
 			luasrc_LuaErrorMsgF( "Timer Failed! [%s][%s]\n%s", sKey.Get(), sLoc.Get(),
 				pszErr ? pszErr : "(no error message)" );
-			luaL_traceback( L, L, pszErr, 0 );
-			if ( lua_isstring( L, -1 ) )
-				luasrc_LuaErrorMsg( lua_tostring( L, -1 ) );
-			HL2SB_CollectLuaError( pszErr, lua_tostring( L, -1 ) );
-			lua_pop( L, 2 );
+			HL2SB_DispatchLuaErrorHooks( L, pszErr, NULL );
+			lua_pop( L, 1 );
 		}
 
 		// GMod retires a timer when its repetitions are used up OR its callback

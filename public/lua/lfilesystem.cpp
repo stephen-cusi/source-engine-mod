@@ -10,6 +10,8 @@
 #include "cbase.h"
 #include "filesystem.h"
 #include "luamanager.h"
+#include "hl2sb_lua_errors.h"
+#include <climits>
 #include "luasrclib.h"
 #include "lfilesystem.h"
 #include "tier1/utlvector.h"
@@ -451,28 +453,27 @@ static int FileHandle_Flush (lua_State *L) {
   return 0;
 }
 
-// f:Read( [bytes] ) -> string  (the rest of the file by default)
+// f:Read( [bytes] ) defaults to the remaining bytes.
 static int FileHandle_Read (lua_State *L) {
-  FileHandle_t hFile = luaL_checkfilehandle(L, 1);
-  int nBytes = luaL_optint(L, 2, filesystem->Size(hFile));
-
-  if (nBytes <= 0) {
-    lua_pushstring(L, "");
-    return 1;
+  const FileHandle_t hFile = luaL_checkfilehandle( L, 1 );
+  const unsigned size = filesystem->Size( hFile );
+  const unsigned position = filesystem->Tell( hFile );
+  const int remaining = size > position ? static_cast<int>( MIN( size - position, static_cast<unsigned>( INT_MAX ) ) ) : 0;
+  int nBytes = luaL_optint( L, 2, remaining );
+  if ( nBytes <= 0 || nBytes > remaining ) {
+    if ( HL2SB_ReportLuaStrictIssue( L, "File:Read() - Invalid requested size %i\n", nBytes ) )
+      return 0;
+    nBytes = MIN( nBytes, remaining );
+    if ( nBytes <= 0 )
+      return 0;
   }
 
-  byte *pBuffer = new byte[nBytes + 1];
-  int nRead = filesystem->Read(pBuffer, nBytes, hFile);
-
-  if (nRead <= 0) {
-    delete[] pBuffer;
-    lua_pushstring(L, "");
-    return 1;
-  }
-
-  pBuffer[nRead] = 0;
-  lua_pushlstring(L, (const char *)pBuffer, nRead);
-  delete[] pBuffer;
+  CUtlVector<char> buffer;
+  buffer.SetCount( nBytes );
+  const int nRead = filesystem->Read( buffer.Base(), nBytes, hFile );
+  if ( nRead <= 0 )
+    return 0;
+  lua_pushlstring( L, buffer.Base(), nRead );
   return 1;
 }
 
@@ -513,12 +514,16 @@ static int FileHandle_Tell (lua_State *L) {
 }
 
 static int FileHandle_Write (lua_State *L) {
+  const FileHandle_t hFile = luaL_checkfilehandle( L, 1 );
   size_t nLength = 0;
-  const char *pData = luaL_checklstring(L, 2, &nLength);
+  const char *pData = luaL_checklstring( L, 2, &nLength );
+  if ( !nLength ) {
+    HL2SB_ReportLuaStrictIssue( L, "File:Write() - Invalid write size %i\n", 0 );
+    return 0;
+  }
 
-  // IFileSystem::Write returns void in this fork; report what we handed it.
-  filesystem->Write(pData, (int)nLength, luaL_checkfilehandle(L, 1));
-  lua_pushinteger(L, (lua_Integer)nLength);
+  filesystem->Write( pData, (int)nLength, hFile );
+  lua_pushinteger( L, (lua_Integer)nLength );
   return 1;
 }
 
