@@ -133,14 +133,17 @@ static CUtlVector<LocalBoneManip> s_LocalBoneManips;
 
 static LocalBoneManip *LocalBone(CBaseEntity *entity, int bone, bool create = false)
 {
+    if (!entity) return NULL;
     for (int i = s_LocalBoneManips.Count() - 1; i >= 0; --i)
     {
-        if (!s_LocalBoneManips[i].entity.Get())
+        CBaseEntity *target = s_LocalBoneManips[i].entity.Get();
+        // Bone setup can read this list from several worker threads.
+        if (create && !target)
             s_LocalBoneManips.FastRemove(i);
-        else if (s_LocalBoneManips[i].entity.Get() == entity && s_LocalBoneManips[i].bone == bone)
+        else if (target == entity && s_LocalBoneManips[i].bone == bone)
             return &s_LocalBoneManips[i];
     }
-    if (!create || !entity) return NULL;
+    if (!create) return NULL;
     LocalBoneManip state;
     state.entity = entity;
     state.bone = bone;
@@ -318,8 +321,7 @@ void HL2SB_ApplyBonePoseManipulations(C_BaseAnimating *entity, CStudioHdr *hdr, 
     for (int i = s_LocalBoneManips.Count() - 1; i >= 0; --i)
     {
         const LocalBoneManip &state = s_LocalBoneManips[i];
-        if (!state.entity.Get()) s_LocalBoneManips.FastRemove(i);
-        else if (state.entity.Get() == entity && state.bone >= 0 && state.bone < count)
+        if (state.entity.Get() == entity && state.bone >= 0 && state.bone < count)
             ApplyPoseOffset(state.bone, state.position, state.angles, pos, q);
     }
 }

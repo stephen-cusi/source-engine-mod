@@ -77,6 +77,12 @@ static HL2SB_EntityCallbackList_t *HL2SB_FindCallbackList( C_BaseAnimating *pEnt
 	return pList;
 }
 
+bool HL2SB_HasBoneSetupCallbacks( C_BaseAnimating *pEntity )
+{
+	const HL2SB_EntityCallbackList_t *pList = HL2SB_FindCallbackList( pEntity, false );
+	return pList && pList->items.Count() != 0;
+}
+
 // Stale lists (entity destroyed since) are dropped the next time an addon
 // registers a callback and the registry grew past this watermark.
 static void HL2SB_PurgeDeadCallbackLists()
@@ -122,7 +128,7 @@ void HL2SB_RunEntityCallbacks( C_BaseAnimating *pEntity, const char *pszName )
 	// frames repeating 4x).  One level only, same rule as GMod's own dispatch.
 	// HL2SB (2026-10-03): hoisted to file scope - the bone-manipulation
 	// immediate write consults it to recognise callback context.
-	if ( s_bInEntityCallbacks || L == NULL || pEntity == NULL || s_EntityCallbacks.Count() == 0 )
+	if ( !ThreadInMainThread() || s_bInEntityCallbacks || L == NULL || pEntity == NULL || s_EntityCallbacks.Count() == 0 )
 		return;
 
 	HL2SB_EntityCallbackList_t *pList = HL2SB_FindCallbackList( pEntity, false );
