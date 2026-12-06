@@ -632,8 +632,9 @@ public:
 			return;
 		int textWidth, textHeight;
 		surface->GetTextSize( font, m_status, textWidth, textHeight );
+		const int nTextRgb = clamp( static_cast<int>( 225.0f * HL2SB_GetStartupBrightnessScale() + 0.5f ), 0, 255 );
 		surface->DrawSetTextFont( font );
-		surface->DrawSetTextColor( 225, 225, 225, 255 );
+		surface->DrawSetTextColor( nTextRgb, nTextRgb, nTextRgb, 255 );
 		surface->DrawSetTextPos( layout.centerX - textWidth / 2, layout.statusY - textHeight / 2 );
 		surface->DrawPrintText( m_status, wcslen( m_status ) );
 	}
