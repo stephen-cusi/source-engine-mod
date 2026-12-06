@@ -1751,23 +1751,22 @@ bool HL2SB_LuaPanelGeometryWrite(lua_State *L) {
 
 static int Panel___index (lua_State *L) {
   Panel *p = lua_topanel(L, 1);
-  if (!p) {
-    const char *key = lua_tostring(L, 2);
-    if (key && !Q_strcmp(key, "Remove")) lua_pushcfunction(L, Panel_Remove);
-    else if (key && !Q_strcmp(key, "IsVisible")) lua_pushcfunction(L, Panel_IsVisible);
-    else if (key && !Q_strcmp(key, "IsEnabled")) lua_pushcfunction(L, Panel_IsEnabled);
-    else lua_pushnil(L);
-    return 1;
-  }
-  if (HL2SB_LuaPanelGeometryIndex(L)) return 1;
-  Panel_GetRefTable(L);
-  if (lua_istable(L, -1)) {
-    lua_pushvalue(L, 2); lua_rawget(L, -2);
-    if (!lua_isnil(L, -1)) return 1;
+  if (p) {
+    if (HL2SB_LuaPanelGeometryIndex(L)) return 1;
+    Panel_GetRefTable(L);
+    if (lua_istable(L, -1)) {
+      lua_pushvalue(L, 2); lua_rawget(L, -2);
+      if (!lua_isnil(L, -1)) return 1;
+      lua_pop(L, 1);
+    }
     lua_pop(L, 1);
   }
-  lua_pop(L, 1);
-  lua_getmetatable(L, 1);
+  // GMod still resolves metatable methods on a deleted panel. The methods
+  // themselves decide whether they need a live native panel.
+  if (!lua_getmetatable(L, 1)) {
+    lua_pushnil(L);
+    return 1;
+  }
   lua_pushvalue(L, 2); lua_rawget(L, -2);
   if (!lua_isnil(L, -1)) return 1;
   lua_pop(L, 2);
