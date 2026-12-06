@@ -2728,7 +2728,11 @@ void CEntitySaveRestoreBlockHandler::Restore( IRestore *pRestore, bool createPla
 			if ( pEntInfo->classname != NULL_STRING )
 			{
 				pent = CreateEntityByName( STRING(pEntInfo->classname) );
-				pent->InitializeAsClientEntity( NULL, RENDER_GROUP_OPAQUE_ENTITY );
+				if ( pent && !pent->InitializeAsClientEntity( NULL, RENDER_GROUP_OPAQUE_ENTITY ) )
+				{
+					delete pent;
+					pent = NULL;
+				}
 				
 				pRestore->SetReadPos( pEntInfo->location );
 

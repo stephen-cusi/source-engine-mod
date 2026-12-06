@@ -1081,7 +1081,11 @@ C_RopeKeyframe* C_RopeKeyframe::Create(
 {
 	C_RopeKeyframe *pRope = new C_RopeKeyframe;
 
-	pRope->InitializeAsClientEntity( NULL, RENDER_GROUP_OPAQUE_ENTITY );
+	if ( !pRope->InitializeAsClientEntity( NULL, RENDER_GROUP_OPAQUE_ENTITY ) )
+	{
+		delete pRope;
+		return NULL;
+	}
 	
 	if ( pStartEnt )
 	{

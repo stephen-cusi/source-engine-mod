@@ -184,8 +184,13 @@ CBaseHandle CBaseEntityList::AddNonNetworkableEntity( IHandleEntity *pEnt )
 	CEntInfo *pSlot = m_freeNonNetworkableList.Head();
 	if ( !pSlot )
 	{
-		Warning( "CBaseEntityList::AddNonNetworkableEntity: no free slots!\n" );
-		AssertMsg( 0, ( "CBaseEntityList::AddNonNetworkableEntity: no free slots!\n" ) );
+		static double s_flNextWarning = 0.0;
+		const double flNow = Plat_FloatTime();
+		if ( flNow >= s_flNextWarning )
+		{
+			Warning( "CBaseEntityList::AddNonNetworkableEntity: no free slots!\n" );
+			s_flNextWarning = flNow + 5.0;
+		}
 		return CBaseHandle();
 	}
 

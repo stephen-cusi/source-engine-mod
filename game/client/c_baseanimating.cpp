@@ -1316,7 +1316,8 @@ void C_BaseAnimating::DelayedInitModelEffects( void )
 			for ( KeyValues *pSingleCable = pkvAllCables->GetFirstSubKey(); pSingleCable; pSingleCable = pSingleCable->GetNextKey() )
 			{
 				C_RopeKeyframe *pRope = C_RopeKeyframe::CreateFromKeyValues( this, pSingleCable );
-				m_Ropes.AddToTail( pRope );
+				if ( pRope )
+					m_Ropes.AddToTail( pRope );
 			}
 		}
 

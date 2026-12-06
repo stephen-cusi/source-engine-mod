@@ -1310,8 +1310,8 @@ bool C_BaseEntity::InitializeAsClientEntityByIndex( int iIndex, RenderGroup_t re
 	SetModelByIndex( iIndex );
 
 	// Add the client entity to the master entity list.
-	cl_entitylist->AddNonNetworkableEntity( GetIClientUnknown() );
-	Assert( GetClientHandle() != ClientEntityList().InvalidHandle() );
+	if ( !cl_entitylist->AddNonNetworkableEntity( GetIClientUnknown() ).IsValid() )
+		return false;
 
 	// Add the client entity to the renderable "leaf system." (Renderable)
 	AddToLeafSystem( renderGroup );
