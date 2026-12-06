@@ -864,6 +864,113 @@ namespace
 	IMaterial *s_pStartupMaterial;
 	ITexture *s_pStartupAtlas;
 
+	byte ScaleStartupByte( byte baseValue, float scale )
+	{
+		const int scaled = static_cast<int>( baseValue * scale + 0.5f );
+		return static_cast<byte>( clamp( scaled, 0, 255 ) );
+	}
+
+	float QueryDisplayHdrScale()
+	{
+#if defined( _WIN32 ) && !defined( _X360 )
+		struct Hl2sbDisplayLuid
+		{
+			unsigned long lowPart;
+			long highPart;
+		};
+		struct Hl2sbDisplayDeviceInfoHeader
+		{
+			unsigned int type;
+			unsigned int size;
+			Hl2sbDisplayLuid adapterId;
+			unsigned int id;
+		};
+		struct Hl2sbAdvancedColorInfo
+		{
+			Hl2sbDisplayDeviceInfoHeader header;
+			unsigned int value;
+			int colorEncoding;
+			unsigned int bitsPerColorChannel;
+		};
+		struct Hl2sbSdrWhiteLevel
+		{
+			Hl2sbDisplayDeviceInfoHeader header;
+			unsigned int sdrWhiteLevel;
+		};
+		struct Hl2sbDisplayPathInfo
+		{
+			unsigned char raw[72];
+		};
+		struct Hl2sbDisplayModeInfo
+		{
+			unsigned char raw[64];
+		};
+
+		typedef long ( WINAPI *GetDisplayConfigBufferSizesFn )( unsigned int, unsigned int *, unsigned int * );
+		typedef long ( WINAPI *QueryDisplayConfigFn )( unsigned int, unsigned int *, Hl2sbDisplayPathInfo *, unsigned int *, Hl2sbDisplayModeInfo *, void * );
+		typedef long ( WINAPI *DisplayConfigGetDeviceInfoFn )( Hl2sbDisplayDeviceInfoHeader * );
+
+		HMODULE hUser32 = GetModuleHandleA( "user32.dll" );
+		if ( !hUser32 )
+			return 1.0f;
+
+		GetDisplayConfigBufferSizesFn pfnGetSizes = reinterpret_cast<GetDisplayConfigBufferSizesFn>(
+			GetProcAddress( hUser32, "GetDisplayConfigBufferSizes" ) );
+		QueryDisplayConfigFn pfnQuery = reinterpret_cast<QueryDisplayConfigFn>(
+			GetProcAddress( hUser32, "QueryDisplayConfig" ) );
+		DisplayConfigGetDeviceInfoFn pfnGetInfo = reinterpret_cast<DisplayConfigGetDeviceInfoFn>(
+			GetProcAddress( hUser32, "DisplayConfigGetDeviceInfo" ) );
+		if ( !pfnGetSizes || !pfnQuery || !pfnGetInfo )
+			return 1.0f;
+
+		const unsigned int kQdcOnlyActivePaths = 2u;
+		unsigned int nPaths = 0;
+		unsigned int nModes = 0;
+		if ( pfnGetSizes( kQdcOnlyActivePaths, &nPaths, &nModes ) != 0 || nPaths == 0 || nModes == 0 )
+			return 1.0f;
+
+		CUtlVector<Hl2sbDisplayPathInfo> paths;
+		CUtlVector<Hl2sbDisplayModeInfo> modes;
+		paths.SetCount( nPaths );
+		modes.SetCount( nModes );
+		if ( pfnQuery( kQdcOnlyActivePaths, &nPaths, paths.Base(), &nModes, modes.Base(), NULL ) != 0 )
+			return 1.0f;
+
+		for ( unsigned int i = 0; i < nPaths; ++i )
+		{
+			Hl2sbDisplayLuid adapterId;
+			unsigned int targetId = 0;
+			V_memcpy( &adapterId, paths[i].raw + 20, sizeof( adapterId ) );
+			V_memcpy( &targetId, paths[i].raw + 28, sizeof( targetId ) );
+
+			Hl2sbAdvancedColorInfo advInfo = {};
+			advInfo.header.type = 9u;
+			advInfo.header.size = sizeof( advInfo );
+			advInfo.header.adapterId = adapterId;
+			advInfo.header.id = targetId;
+			if ( pfnGetInfo( &advInfo.header ) != 0 )
+				continue;
+
+			const bool bHdrEnabled = ( advInfo.value & 0x2u ) != 0;
+			if ( !bHdrEnabled )
+				continue;
+
+			unsigned int nSdrWhite = 1000u;
+			Hl2sbSdrWhiteLevel whiteLevel = {};
+			whiteLevel.header.type = 11u;
+			whiteLevel.header.size = sizeof( whiteLevel );
+			whiteLevel.header.adapterId = adapterId;
+			whiteLevel.header.id = targetId;
+			if ( pfnGetInfo( &whiteLevel.header ) == 0 && whiteLevel.sdrWhiteLevel >= 1000u )
+				nSdrWhite = whiteLevel.sdrWhiteLevel;
+
+			const float flRatio = 1000.0f / static_cast<float>( nSdrWhite );
+			return clamp( 1.0f + 0.38f * flRatio, 1.0f, 1.45f );
+		}
+#endif
+		return 1.0f;
+	}
+
 	bool IsStartupMarkSample( float x, float y )
 	{
 		const float radiusSquared = x * x + y * y;
@@ -879,6 +986,8 @@ namespace
 
 	void CreateStartupBackdrop()
 	{
+		const float flScale = HL2SB_GetStartupBrightnessScale();
+		const byte markRgb = ScaleStartupByte( 185, flScale );
 		CUtlVector<byte> rgba;
 		rgba.SetCount( STARTUP_ATLAS_SIZE * STARTUP_ATLAS_SIZE * 4 );
 		V_memset( rgba.Base(), 0, rgba.Count() );
@@ -893,13 +1002,17 @@ namespace
 							( x + 0.25f + 0.5f * sampleX ) / STARTUP_MARK_SIZE - 0.5f,
 							( y + 0.25f + 0.5f * sampleY ) / STARTUP_MARK_SIZE - 0.5f );
 				byte *pixel = &rgba[( y * STARTUP_ATLAS_SIZE + x ) * 4];
-				pixel[0] = pixel[1] = pixel[2] = 185;
+				pixel[0] = pixel[1] = pixel[2] = markRgb;
 				pixel[3] = coverage * 255 / 4;
 			}
 		}
 
 		// Solid palette samples sit below the logo in the same texture.
-		const byte colors[][4] = { { 50, 95, 142, 255 }, { 152, 159, 171, 255 }, { 32, 145, 40, 255 } };
+		const byte colors[][4] = {
+			{ ScaleStartupByte( 50, flScale ), ScaleStartupByte( 95, flScale ), ScaleStartupByte( 142, flScale ), 255 },
+			{ ScaleStartupByte( 152, flScale ), ScaleStartupByte( 159, flScale ), ScaleStartupByte( 171, flScale ), 255 },
+			{ ScaleStartupByte( 32, flScale ), ScaleStartupByte( 145, flScale ), ScaleStartupByte( 40, flScale ), 255 }
+		};
 		for ( int index = 0; index < ARRAYSIZE( colors ); ++index )
 			V_memcpy( &rgba[( 252 * STARTUP_ATLAS_SIZE + 4 + index ) * 4], colors[index], 4 );
 
@@ -931,14 +1044,26 @@ namespace
 	}
 }
 
+float HL2SB_GetStartupBrightnessScale()
+{
+	static float s_flScale = -1.0f;
+	if ( s_flScale < 0.0f )
+		s_flScale = QueryDisplayHdrScale();
+	return s_flScale;
+}
+
 void HL2SB_DrawStartupBackdrop( IMatRenderContext *renderContext, int width, int height, int percent )
 {
 	if ( !s_pStartupMaterial && !s_pStartupAtlas )
 		CreateStartupBackdrop();
 
+	const float flScale = HL2SB_GetStartupBrightnessScale();
 	renderContext->DepthRange( 0, 1 );
 	renderContext->SetToneMappingScaleLinear( Vector( 1, 1, 1 ) );
-	renderContext->ClearColor3ub( 50, 95, 142 );
+	renderContext->ClearColor3ub(
+		ScaleStartupByte( 50, flScale ),
+		ScaleStartupByte( 95, flScale ),
+		ScaleStartupByte( 142, flScale ) );
 	renderContext->ClearBuffers( true, true, true );
 	if ( IsErrorMaterial( s_pStartupMaterial ) )
 		return;

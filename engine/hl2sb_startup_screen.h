@@ -31,5 +31,6 @@ struct HL2SBStartupLayout
 
 void HL2SB_DrawStartupBackdrop( IMatRenderContext *renderContext, int width, int height, int percent );
 void HL2SB_ReleaseStartupBackdrop();
+float HL2SB_GetStartupBrightnessScale();
 
 #endif
