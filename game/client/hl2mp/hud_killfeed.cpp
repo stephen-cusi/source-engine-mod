@@ -1,67 +1,89 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
-// Native pickup delivery for the original gamemode HUD. Death notices are
-// produced by the gamemode's server net protocol and drawn by its Lua panel.
+// Native pickup hook delivery for gamemode HUDs. Death notices are produced
+// by the gamemode's server net protocol and drawn by its Lua panel.
 #include "cbase.h"
-#include "hudelement.h"
-#include "hud_macros.h"
+#include "igamesystem.h"
+#include "GameEventListener.h"
 #include "c_baseplayer.h"
 #include "c_basecombatweapon.h"
-#include "clientmode_hl2mpnormal.h"
-#include <vgui_controls/Panel.h>
 #ifdef LUA_SDK
 #include "luamanager.h"
 #include "lbaseentity_shared.h"
 #endif
 #include "tier0/memdbgon.h"
 
-class CHudGModPickups : public CHudElement, public vgui::Panel
+// Non-visual pickup event dispatcher: listens for item_pickup and delivers
+// GM:HUDWeaponPickedUp / GM:HUDAmmoPickedUp / GM:HUDItemPickedUp without
+// registering a dummy VGUI HUD panel in HudLayout.res.
+class CGModPickupDispatcher : public CAutoGameSystemPerFrame, public CGameEventListener
 {
-    DECLARE_CLASS_SIMPLE( CHudGModPickups, vgui::Panel );
 public:
-    CHudGModPickups( const char *name ) : CHudElement( name ), BaseClass( NULL, "HudGModPickups" )
-    {
-        SetParent( g_pClientMode->GetViewport() );
-        SetHiddenBits( 0 );
-        SetPaintBackgroundEnabled( false );
-    }
-    void Init() { ListenForGameEvent( "item_pickup" ); }
-    void VidInit() { m_PendingPickups.Purge(); }
-    bool ShouldDraw()
-    {
+	CGModPickupDispatcher() : CAutoGameSystemPerFrame( "CGModPickupDispatcher" ) {}
+
+	virtual void PostInit() OVERRIDE
+	{
+		ListenForGameEvent( "item_pickup" );
+	}
+
+	virtual void Shutdown() OVERRIDE
+	{
+		StopListeningForAllEvents();
+		m_PendingPickups.Purge();
+	}
+
+	virtual void LevelInitPreEntity() OVERRIDE
+	{
+		m_PendingPickups.Purge();
+	}
+
+	virtual void LevelShutdownPostEntity() OVERRIDE
+	{
+		m_PendingPickups.Purge();
+	}
+
+	virtual void Update( float frametime ) OVERRIDE
+	{
+		(void)frametime;
 #ifdef LUA_SDK
-        FlushPickups();
+		FlushPickups();
 #endif
-        return false;
-    }
-    void FireGameEvent( IGameEvent *event )
-    {
+	}
+
+	virtual void FireGameEvent( IGameEvent *event ) OVERRIDE
+	{
 #ifdef LUA_SDK
-        if ( !Q_stricmp( event->GetName(), "item_pickup" ) )
-            DispatchPickup( event->GetInt( "userid", 0 ), event->GetString( "item", "" ),
-                            event->GetInt( "amount", 0 ), event->GetBool( "weapon", false ) );
+		if ( event != NULL && !Q_stricmp( event->GetName(), "item_pickup" ) )
+		{
+			DispatchPickup( event->GetInt( "userid", 0 ), event->GetString( "item", "" ),
+							event->GetInt( "amount", 0 ), event->GetBool( "weapon", false ) );
+		}
 #endif
-    }
+	}
+
 private:
-    struct PendingPickup_t
-    {
-        int iUserID;
-        char szItem[64];
-        int iAmount;
-        bool bWeapon;
-        float flExpire;
-    };
-    CUtlVector<PendingPickup_t> m_PendingPickups;
-#ifdef LUA_SDK
-    void DispatchPickup( int iUserID, const char *pszItem, int iAmount, bool bWeapon );
-    void FlushPickups();
-    void PushPickupHook( int iUserID, const char *pszItem, int iAmount, bool bWeapon, C_BaseCombatWeapon *pPickupWeapon );
-    C_BaseCombatWeapon *FindPickupWeapon( const char *pszItem );
-#endif
-};
-DECLARE_HUDELEMENT( CHudGModPickups );
+	struct PendingPickup_t
+	{
+		int iUserID;
+		char szItem[64];
+		int iAmount;
+		bool bWeapon;
+		float flExpire;
+	};
+
+	CUtlVector<PendingPickup_t> m_PendingPickups;
 
 #ifdef LUA_SDK
-C_BaseCombatWeapon *CHudGModPickups::FindPickupWeapon( const char *pszItem )
+	void DispatchPickup( int iUserID, const char *pszItem, int iAmount, bool bWeapon );
+	void FlushPickups();
+	void PushPickupHook( int iUserID, const char *pszItem, int iAmount, bool bWeapon, C_BaseCombatWeapon *pPickupWeapon );
+	C_BaseCombatWeapon *FindPickupWeapon( const char *pszItem );
+#endif
+};
+
+static CGModPickupDispatcher g_GModPickupDispatcher;
+
+#ifdef LUA_SDK
+C_BaseCombatWeapon *CGModPickupDispatcher::FindPickupWeapon( const char *pszItem )
 {
 	C_BasePlayer *pLocal = C_BasePlayer::GetLocalPlayer();
 	if ( pLocal == NULL || pszItem == NULL || pszItem[0] == '\0' )
@@ -84,7 +106,7 @@ C_BaseCombatWeapon *CHudGModPickups::FindPickupWeapon( const char *pszItem )
 //			otherwise (local player missing/dead, or the weapon entity is not
 //			networked yet).  Duplicate queue entries keep the EARLIEST expiry.
 //-----------------------------------------------------------------------------
-void CHudGModPickups::DispatchPickup( int iUserID, const char *pszItem, int iAmount, bool bWeapon )
+void CGModPickupDispatcher::DispatchPickup( int iUserID, const char *pszItem, int iAmount, bool bWeapon )
 {
 	if ( pszItem == NULL )
 		pszItem = "";
@@ -109,7 +131,7 @@ void CHudGModPickups::DispatchPickup( int iUserID, const char *pszItem, int iAmo
 			Q_strncpy( p.szItem, pszItem, sizeof( p.szItem ) );
 			p.iAmount = iAmount;
 			p.bWeapon = bWeapon;
-			p.flExpire = gpGlobals->curtime + 5.0f;	// GMod's own window
+			p.flExpire = gpGlobals->curtime + 5.0f;
 			m_PendingPickups.AddToTail( p );
 		}
 		return;
@@ -119,11 +141,11 @@ void CHudGModPickups::DispatchPickup( int iUserID, const char *pszItem, int iAmo
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Flush queued pickups - called from ShouldDraw (every frame).  A
-//			weapon entry waits for its entity (GMod's EHANDLE retry) until the
-//			5s expiry; a ready local player flushes everything else at once.
+// Purpose: Flush queued pickups - called from Update (every frame). A
+//			weapon entry waits for its entity until the 5s expiry; a ready
+//			local player flushes everything else at once.
 //-----------------------------------------------------------------------------
-void CHudGModPickups::FlushPickups( void )
+void CGModPickupDispatcher::FlushPickups( void )
 {
 	if ( m_PendingPickups.Count() == 0 )
 		return;
@@ -139,8 +161,6 @@ void CHudGModPickups::FlushPickups( void )
 
 		if ( !bReady )
 		{
-			// Not even a local player after the whole window - GMod's queued
-			// weapon handle expires the same way: give up rather than pile up.
 			if ( bExpired )
 				m_PendingPickups.Remove( i );
 			else
@@ -166,7 +186,7 @@ void CHudGModPickups::FlushPickups( void )
 //-----------------------------------------------------------------------------
 // Purpose: Deliver the original pickup hooks with their native arguments.
 //-----------------------------------------------------------------------------
-void CHudGModPickups::PushPickupHook( int iUserID, const char *pszItem, int iAmount, bool bWeapon, C_BaseCombatWeapon *pPickupWeapon )
+void CGModPickupDispatcher::PushPickupHook( int iUserID, const char *pszItem, int iAmount, bool bWeapon, C_BaseCombatWeapon *pPickupWeapon )
 {
 	C_BasePlayer *pLocal = C_BasePlayer::GetLocalPlayer();
 	if ( pLocal == NULL || engine->GetPlayerForUserID( iUserID ) != pLocal->entindex() )
