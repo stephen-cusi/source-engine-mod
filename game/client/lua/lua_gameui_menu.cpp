@@ -633,6 +633,10 @@ static int HL2SB_RunGameUICommand( lua_State *state )
 static std::thread s_ManifestThread;
 static std::mutex s_ManifestMutex;
 static std::atomic<bool> s_ManifestFinished( false );
+static std::atomic<bool> s_ManifestStopping( false );
+#ifdef _WIN32
+static HINTERNET s_ManifestSession = NULL;
+#endif
 static std::string s_ManifestResponse;
 static std::vector<int> s_ManifestCallbacks;
 static bool s_ManifestRunning = false;
@@ -646,33 +650,56 @@ static void HL2SB_FetchManifest()
 		WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0 );
 	if ( session )
 	{
-		WinHttpSetTimeouts( session, 5000, 5000, 5000, 5000 );
-		HINTERNET connection = WinHttpConnect( session, L"api.facepunch.com", INTERNET_DEFAULT_HTTPS_PORT, 0 );
-		if ( connection )
+		bool bAborted = false;
 		{
-			HINTERNET request = WinHttpOpenRequest( connection, L"GET",
-				L"/api/public/manifest?public_key=RWsOQQrO860EaGY3qPsSsBQSev3gNO0KrcF3kv4Rl5frjE9OuUKQgAsRutxMZ4aU",
-				NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE );
-			if ( request )
-			{
-				DWORD status = 0, statusSize = sizeof( status );
-				if ( WinHttpSendRequest( request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0 ) &&
-					 WinHttpReceiveResponse( request, NULL ) &&
-					 WinHttpQueryHeaders( request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-						WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX ) && status == 200 )
-				{
-					char buffer[8192]; DWORD count = 0; bool ok = true;
-					do {
-						if ( !WinHttpReadData( request, buffer, sizeof( buffer ), &count ) || body.size() + count > 2 * 1024 * 1024 ) { ok = false; break; }
-						body.append( buffer, count );
-					} while ( count );
-					if ( !ok ) body.clear();
-				}
-				WinHttpCloseHandle( request );
-			}
-			WinHttpCloseHandle( connection );
+			std::lock_guard<std::mutex> lock( s_ManifestMutex );
+			if ( s_ManifestStopping.load() )
+				bAborted = true;
+			else
+				s_ManifestSession = session;
 		}
-		WinHttpCloseHandle( session );
+		if ( bAborted )
+		{
+			WinHttpCloseHandle( session );
+		}
+		else
+		{
+			WinHttpSetTimeouts( session, 5000, 5000, 5000, 5000 );
+			HINTERNET connection = WinHttpConnect( session, L"api.facepunch.com", INTERNET_DEFAULT_HTTPS_PORT, 0 );
+			if ( connection )
+			{
+				HINTERNET request = WinHttpOpenRequest( connection, L"GET",
+					L"/api/public/manifest?public_key=RWsOQQrO860EaGY3qPsSsBQSev3gNO0KrcF3kv4Rl5frjE9OuUKQgAsRutxMZ4aU",
+					NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE );
+				if ( request )
+				{
+					DWORD status = 0, statusSize = sizeof( status );
+					if ( !s_ManifestStopping.load() &&
+						 WinHttpSendRequest( request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0 ) &&
+						 WinHttpReceiveResponse( request, NULL ) &&
+						 WinHttpQueryHeaders( request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+							WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX ) && status == 200 )
+					{
+						char buffer[8192]; DWORD count = 0; bool ok = true;
+						do {
+							if ( s_ManifestStopping.load() || !WinHttpReadData( request, buffer, sizeof( buffer ), &count ) || body.size() + count > 2 * 1024 * 1024 ) { ok = false; break; }
+							body.append( buffer, count );
+						} while ( count );
+						if ( !ok ) body.clear();
+					}
+					WinHttpCloseHandle( request );
+				}
+				WinHttpCloseHandle( connection );
+			}
+			HINTERNET toClose = NULL;
+			{
+				std::lock_guard<std::mutex> lock( s_ManifestMutex );
+				toClose = s_ManifestSession;
+				s_ManifestSession = NULL;
+			}
+			if ( toClose )
+				WinHttpCloseHandle( toClose );
+		}
 	}
 #endif
 	{ std::lock_guard<std::mutex> lock( s_ManifestMutex ); s_ManifestResponse.swap( body ); }
@@ -1011,7 +1038,21 @@ void HL2SB_MenuRuntimeStop()
 {
 	HL2SB_CloseCrosshairSetup();
 	HL2SB_MenuStopWorkshop( LGameUI );
+	s_ManifestStopping.store( true );
+#ifdef _WIN32
+	{
+		HINTERNET active = NULL;
+		{
+			std::lock_guard<std::mutex> lock( s_ManifestMutex );
+			active = s_ManifestSession;
+			s_ManifestSession = NULL;
+		}
+		if ( active )
+			WinHttpCloseHandle( active );
+	}
+#endif
 	if ( s_ManifestThread.joinable() ) s_ManifestThread.join();
+	s_ManifestStopping.store( false );
 	if ( LGameUI ) for ( size_t i = 0; i < s_ManifestCallbacks.size(); ++i )
 		luaL_unref( LGameUI, LUA_REGISTRYINDEX, s_ManifestCallbacks[i] );
 	s_ManifestCallbacks.clear();
