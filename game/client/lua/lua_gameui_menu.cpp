@@ -1244,14 +1244,11 @@ static const luaL_Reg gameui_menu_funcs[] =
 	lua_pushcfunction( L, HL2SB_MotionSensorUnavailable );
 	lua_setfield( L, -2, "IsAvailable" );
 	lua_setglobal( L, "motionsensor" );
-	lua_pushstring( L, engine->GetProductVersionString() );
-	lua_setglobal( L, "VERSIONSTR" );
+	HL2SB_RegisterVersionGlobals( L );
 	char protocol[32];
 	Q_snprintf( protocol, sizeof(protocol), "%u", engine->GetProtocolVersion() );
 	lua_pushstring( L, protocol );
 	lua_setglobal( L, "NETVERSIONSTR" );
-	lua_pushliteral( L, "unknown" );
-	lua_setglobal( L, "BRANCH" );
 	// Publish as plain globals: the menu scripts are plain Lua files, not modules, and
 	// GMod's own menu helpers are globals too.  luaL_register( L, NULL, ... )
 	// registers into the table ON TOP OF THE STACK -- with nothing pushed, that
