@@ -1485,8 +1485,10 @@ public:
 		if ( r_RainHack.GetInt() )
 		{
 			CClient_Precipitation *pPrecipHackEnt = new CClient_Precipitation;
-			pPrecipHackEnt->InitializeAsClientEntity( NULL, RENDER_GROUP_TRANSLUCENT_ENTITY );
-			g_pPrecipHackEnt = pPrecipHackEnt;
+			if ( pPrecipHackEnt->InitializeAsClientEntity( NULL, RENDER_GROUP_TRANSLUCENT_ENTITY ) )
+				g_pPrecipHackEnt = pPrecipHackEnt;
+			else
+				delete pPrecipHackEnt;
 		}
 		m_bLevelInitted = true;
 	}
@@ -2555,13 +2557,16 @@ void CSnowFallManager::CreateSnowFallParticle( const Vector &vecParticleSpawn, i
 bool SnowFallManagerCreate( CClient_Precipitation *pSnowEntity )
 {
 	if ( !s_pSnowFallMgr )
+	{
+		CSnowFallManager *pSnowFallMgr = new CSnowFallManager();
+		pSnowFallMgr->CreateEmitter();
+		if ( !pSnowFallMgr->InitializeAsClientEntity( NULL, RENDER_GROUP_OTHER ) )
 		{
-		s_pSnowFallMgr = new CSnowFallManager();
-		s_pSnowFallMgr->CreateEmitter();
-		s_pSnowFallMgr->InitializeAsClientEntity( NULL, RENDER_GROUP_OTHER );
-		if ( !s_pSnowFallMgr )
+			delete pSnowFallMgr;
 			return false;
 		}
+		s_pSnowFallMgr = pSnowFallMgr;
+	}
 
 	s_pSnowFallMgr->AddSnowFallEntity( pSnowEntity );
 	return true;

@@ -24,6 +24,7 @@
 #include "positionwatcher.h"
 #include "vphysics/constraints.h"
 #ifdef LUA_SDK
+#include "client_thinklist.h"
 #include "lua/lua_effects.h"
 extern bool HL2SB_CustomCollisionAllows( C_BaseEntity *, C_BaseEntity * );
 #endif
@@ -468,14 +469,32 @@ void CPhysicsSystem::PhysicsSimulate()
 
 			for ( int i = 0; i < activeCount; i++ )
 			{
-				C_BaseEntity *pEntity = reinterpret_cast<C_BaseEntity *>(pActiveList[i]->GetGameData());
+				IPhysicsObject *pObject = pActiveList[i];
+				C_BaseEntity *pEntity = reinterpret_cast<C_BaseEntity *>( pObject->GetGameData() );
 				if ( pEntity )
 				{
+#ifdef LUA_SDK
+					if ( pEntity->entindex() == -1 && pEntity->GetClientHandle().IsValid() &&
+						 pEntity->GetMoveType() == MOVETYPE_VPHYSICS )
+					{
+						Vector origin;
+						pObject->GetPosition( &origin, NULL );
+						if ( !IsEntityPositionReasonable( origin ) )
+						{
+							// Stop escaped debris and release its entity after simulation.
+							pObject->SetVelocityInstantaneous( &vec3_origin, &vec3_origin );
+							pObject->EnableCollisions( false );
+							pObject->EnableMotion( false );
+							ClientThinkList()->AddToDeleteList( pEntity->GetClientHandle() );
+							continue;
+						}
+					}
+#endif
 					if ( pEntity->CollisionProp()->DoesVPhysicsInvalidateSurroundingBox() )
 					{
 						pEntity->CollisionProp()->MarkSurroundingBoundsDirty();
 					}
-					pEntity->VPhysicsUpdate( pActiveList[i] );
+					pEntity->VPhysicsUpdate( pObject );
 				}
 			}
 		}

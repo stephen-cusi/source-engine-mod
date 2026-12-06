@@ -89,7 +89,7 @@ lua_CBaseFlex *CClientSideEntityManager::CreateClientSideEntity( const char *psz
 
     if ( pClientSideEntity->InitializeAsClientEntity( pszModelName, renderGroup ) == false )
     {
-        pClientSideEntity->Remove();
+        delete pClientSideEntity;
         DevWarning( "Failed to initialize clientside entity for model %s\n", pszModelName );
         return NULL;
     }
