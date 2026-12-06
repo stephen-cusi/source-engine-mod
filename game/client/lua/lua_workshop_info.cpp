@@ -20,6 +20,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,6 +51,10 @@ std::map<std::string, time_t> s_RetryAfter;
 std::deque<std::string> s_Queue;
 std::thread s_Worker;
 std::atomic<bool> s_Complete( false ), s_Stopping( false );
+std::mutex s_WorkshopSessionMutex;
+#ifdef _WIN32
+HINTERNET s_WorkshopSession = NULL;
+#endif
 std::string s_ActiveId, s_Response;
 WorkshopInfo s_ActiveInfo;
 bool s_DownloadingPreview = false;
@@ -398,10 +403,51 @@ private:
 	HINTERNET m_Handle;
 };
 
+class WorkshopActiveSession
+{
+public:
+	explicit WorkshopActiveSession( HINTERNET handle ) : m_Handle( NULL )
+	{
+		if ( !handle ) return;
+		bool aborted = false;
+		{
+			std::lock_guard<std::mutex> lock( s_WorkshopSessionMutex );
+			if ( s_Stopping.load() )
+				aborted = true;
+			else
+			{
+				s_WorkshopSession = handle;
+				m_Handle = handle;
+			}
+		}
+		if ( aborted )
+			WinHttpCloseHandle( handle );
+	}
+	~WorkshopActiveSession()
+	{
+		HINTERNET toClose = NULL;
+		{
+			std::lock_guard<std::mutex> lock( s_WorkshopSessionMutex );
+			if ( s_WorkshopSession == m_Handle && m_Handle != NULL )
+			{
+				toClose = m_Handle;
+				s_WorkshopSession = NULL;
+			}
+		}
+		if ( toClose )
+			WinHttpCloseHandle( toClose );
+	}
+	operator HINTERNET() const { return m_Handle; }
+	WorkshopActiveSession( const WorkshopActiveSession & ) = delete;
+	WorkshopActiveSession &operator=( const WorkshopActiveSession & ) = delete;
+private:
+	HINTERNET m_Handle;
+};
+
 std::string RequestWorkshopHTTPS( const wchar_t *host, const wchar_t *path, std::string &post, size_t limit )
 {
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds( 8 );
-	WorkshopHttpHandle session( WinHttpOpen( L"HL2SB Workshop", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+	WorkshopActiveSession session( WinHttpOpen( L"HL2SB Workshop", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 		WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0 ) );
 	if ( !session || !WinHttpSetTimeouts( session, 2500, 2500, 2500, 2500 ) ) return {};
 	WorkshopHttpHandle connection( WinHttpConnect( session, host, INTERNET_DEFAULT_HTTPS_PORT, 0 ) );
@@ -658,6 +704,18 @@ void HL2SB_MenuPumpWorkshop( lua_State *state )
 void HL2SB_MenuStopWorkshop( lua_State *state )
 {
 	s_Stopping.store( true );
+#ifdef _WIN32
+	{
+		HINTERNET active = NULL;
+		{
+			std::lock_guard<std::mutex> lock( s_WorkshopSessionMutex );
+			active = s_WorkshopSession;
+			s_WorkshopSession = NULL;
+		}
+		if ( active )
+			WinHttpCloseHandle( active );
+	}
+#endif
 	if ( s_Worker.joinable() ) s_Worker.join();
 	if ( state )
 	{

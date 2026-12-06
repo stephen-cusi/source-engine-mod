@@ -5370,6 +5370,14 @@ void Host_Shutdown(void)
 	Host_Disconnect(true);
 
 #ifndef SWDS
+	// Hide the desktop window as soon as config and disconnect finish so
+	// CEF/DXVK/audio teardown never leaves a black frame lingering on screen.
+	if ( !sv.IsDedicated() && eng && eng->GetState() != IEngine::DLL_RESTART )
+	{
+		extern void Sys_HideMainWindow();
+		Sys_HideMainWindow();
+	}
+
 	// keep ConMsg from trying to update the screen
 	scr_disabled_for_loading = true;
 #endif
