@@ -559,6 +559,102 @@ static void base_open (lua_State *L) {
   lua_pushboolean(L, 0);
   lua_setglobal(L, "CLIENT");
 #endif
+  HL2SB_RegisterVersionGlobals( L );
+}
+
+static bool HL2SB_ParseCompileDate( int &nYearOut, int &nMonthOut, int &nDayOut )
+{
+  static const char *const kMonths[12] = {
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+  };
+  const char *pszDate = __DATE__;
+  if ( pszDate == NULL || Q_strlen( pszDate ) < 11 )
+    return false;
+
+  int nMonth = 0;
+  for ( int i = 0; i < 12; ++i )
+  {
+    if ( Q_strncmp( pszDate, kMonths[i], 3 ) == 0 )
+    {
+      nMonth = i + 1;
+      break;
+    }
+  }
+  if ( nMonth <= 0 )
+    return false;
+
+  int nDay = atoi( pszDate + 4 );
+  int nYear = atoi( pszDate + 7 );
+  if ( nYear < 2000 || nYear > 2099 || nMonth < 1 || nMonth > 12 || nDay < 1 || nDay > 31 )
+    return false;
+
+  nYearOut = nYear;
+  nMonthOut = nMonth;
+  nDayOut = nDay;
+  return true;
+}
+
+static bool HL2SB_ReadModuleBuildDate( int &nYearOut, int &nMonthOut, int &nDayOut )
+{
+#ifdef _WIN32
+  const unsigned char *pBase = &__ImageBase;
+  if ( pBase[0] == 'M' && pBase[1] == 'Z' )
+  {
+    unsigned int nPeOffset = *reinterpret_cast<const unsigned int *>( pBase + 0x3C );
+    if ( nPeOffset >= 0x40u && nPeOffset < 0x1000u &&
+         pBase[nPeOffset] == 'P' && pBase[nPeOffset + 1] == 'E' &&
+         pBase[nPeOffset + 2] == 0 && pBase[nPeOffset + 3] == 0 )
+    {
+      unsigned int nStamp = *reinterpret_cast<const unsigned int *>( pBase + nPeOffset + 8 );
+      if ( nStamp != 0u )
+      {
+        time_t tBuild = static_cast<time_t>( nStamp );
+        struct tm tmLocal;
+        if ( localtime_s( &tmLocal, &tBuild ) == 0 )
+        {
+          int nYear = tmLocal.tm_year + 1900;
+          int nMonth = tmLocal.tm_mon + 1;
+          int nDay = tmLocal.tm_mday;
+          if ( nYear >= 2020 && nYear <= 2099 && nMonth >= 1 && nMonth <= 12 && nDay >= 1 && nDay <= 31 )
+          {
+            nYearOut = nYear;
+            nMonthOut = nMonth;
+            nDayOut = nDay;
+            return true;
+          }
+        }
+      }
+    }
+  }
+#endif
+  return HL2SB_ParseCompileDate( nYearOut, nMonthOut, nDayOut );
+}
+
+void HL2SB_RegisterVersionGlobals( lua_State *L )
+{
+  if ( L == NULL )
+    return;
+
+  int nYear = 2026;
+  int nMonth = 1;
+  int nDay = 1;
+  HL2SB_ReadModuleBuildDate( nYear, nMonth, nDay );
+
+  const int nVersion = ( nYear % 100 ) * 10000 + nMonth * 100 + nDay;
+  char szVersionStr[32];
+  Q_snprintf( szVersionStr, sizeof( szVersionStr ), "%04d.%02d.%02d", nYear, nMonth, nDay );
+
+  const char *pszBranch = ( CommandLine() != NULL ) ? CommandLine()->ParmValue( "-branch", "dev" ) : "dev";
+  if ( pszBranch == NULL || pszBranch[0] == '\0' )
+    pszBranch = "dev";
+
+  lua_pushinteger( L, nVersion );
+  lua_setglobal( L, "VERSION" );
+  lua_pushstring( L, szVersionStr );
+  lua_setglobal( L, "VERSIONSTR" );
+  lua_pushstring( L, pszBranch );
+  lua_setglobal( L, "BRANCH" );
 }
 
 

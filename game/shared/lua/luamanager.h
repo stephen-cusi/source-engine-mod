@@ -930,4 +930,9 @@ void       HL2SB_PrecacheOnceFlushForNewLevel (void);
 // the next crash log names the live path instead of a bare access violation.
 void       HL2SB_WarnOnce (const char *pszKey, const char *pszFormat, ...);
 
+// HL2SB: register GMod-compatible VERSION (YYMMDD number), VERSIONSTR
+// ("YYYY.MM.DD" string), and BRANCH ("dev" by default, -branch override)
+// globals on Client, Server, and Menu Lua states from this module's build date.
+void       HL2SB_RegisterVersionGlobals (lua_State *L);
+
 #endif // LUAMANAGER_H
