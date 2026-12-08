@@ -1273,7 +1273,10 @@ void CGame::PlayStartupVideos( void )
 	
 	// Wait for the mode to change and stabilized
 	// FIXME: There's really no way to know when this is completed, so we have to guess a time that will mostly be correct
-	if ( videomode->IsWindowedMode() == false )
+	// HL2SB: borderless fullscreen never touches the display mode, so there is no
+	// mode change to wait for -- keep the old second-long guess for exclusive.
+	extern bool VideoMode_UseBorderlessFullscreen( void );
+	if ( videomode->IsWindowedMode() == false && !VideoMode_UseBorderlessFullscreen() )
 	{
 		Sys_Sleep( 1000 );
 	}

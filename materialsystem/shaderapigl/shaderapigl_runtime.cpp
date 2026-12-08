@@ -512,6 +512,14 @@ static void ApplyPendingStateChanges()
 	else
 		glDisable(GL_STENCIL_TEST);
 }
+static bool SameRenderBinding(const RenderBinding_t &a, const RenderBinding_t &b)
+{
+	return RenderHandle_Equals(a.m_Handle, b.m_Handle) && a.m_nOffset == b.m_nOffset && a.m_nSize == b.m_nSize &&
+		a.m_nSlot == b.m_nSlot && a.m_StageMask == b.m_StageMask && a.m_Type == b.m_Type &&
+		a.m_nFilter == b.m_nFilter && a.m_nWrapU == b.m_nWrapU && a.m_nWrapV == b.m_nWrapV &&
+		a.m_nWrapW == b.m_nWrapW && a.m_nAniso == b.m_nAniso && a.m_flLodBias == b.m_flLodBias &&
+		memcmp(a.m_flBorderColor, b.m_flBorderColor, sizeof(a.m_flBorderColor)) == 0;
+}
 static bool SamePassTarget(const RenderPassDesc_t &a, const RenderPassDesc_t &b)
 {
 	if (a.m_nColorTargetCount != b.m_nColorTargetCount || a.m_nPassFlags != b.m_nPassFlags ||
@@ -931,6 +939,7 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	draw.m_nFirstIndex = (uint32)indexBase;
 	draw.m_nBaseVertex = (uint32)vertexBase;
 	draw.m_nVertexStreamCount = 1;
+	draw.m_nFirstVertexStream = 0;
 	draw.m_nFirstBinding = s_batchBindings.size();
 	draw.m_nBindingCount = 2;
 	const size_t constantOffset =
@@ -956,8 +965,53 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 			target[index] = (unsigned short)(source[index] - firstVertex);
 	}
 	s_batchBindings.insert(s_batchBindings.end(), bindings, bindings + 2);
-	s_batchDraws.push_back(draw);
-	++s_windowDraws;
+	bool mergedWithPrevious = false;
+	if (!s_batchDraws.empty() && !s_batchPasses.empty() &&
+		SamePassTarget(s_batchPasses.back(), pass) &&
+		s_batchPasses.back().m_nFirstDraw + s_batchPasses.back().m_nDrawCount == s_batchDraws.size())
+	{
+		RenderDrawItem_t &previous = s_batchDraws.back();
+		const size_t mergedVertexSpan = (size_t)draw.m_nBaseVertex + (size_t)vertexCount - (size_t)previous.m_nBaseVertex;
+		const bool safeTriangleBatch = draw.m_PrimitiveType == RENDER_PRIM_TRIANGLES &&
+			previous.m_PrimitiveType == RENDER_PRIM_TRIANGLES &&
+			!draw.m_Pipeline.m_bBlendEnable && !draw.m_Pipeline.m_bStencilEnable &&
+			!draw.m_Pipeline.m_bDepthBias && !draw.m_Pipeline.m_bAlphaTest &&
+			!previous.m_Pipeline.m_bBlendEnable && !previous.m_Pipeline.m_bStencilEnable &&
+			!previous.m_Pipeline.m_bDepthBias && !previous.m_Pipeline.m_bAlphaTest &&
+			RenderHandle_Equals(draw.m_IndexBuffer, previous.m_IndexBuffer) &&
+			draw.m_nBindingCount == previous.m_nBindingCount &&
+			draw.m_nVertexStreamCount == 1 && previous.m_nVertexStreamCount == 1 &&
+			(uint64)previous.m_nIndexCount + draw.m_nIndexCount <= s_maxIndices &&
+			(uint64)previous.m_nBaseVertex + mergedVertexSpan <= s_maxVertices && mergedVertexSpan <= 65536;
+		const bool sameStreams = draw.m_nFirstVertexStream == previous.m_nFirstVertexStream &&
+			draw.m_nVertexStreamCount == previous.m_nVertexStreamCount;
+		const bool sameDrawState = safeTriangleBatch && sameStreams &&
+			memcmp(&draw.m_Pipeline, &previous.m_Pipeline, sizeof(draw.m_Pipeline)) == 0 &&
+			SameRenderBinding(bindings[0], s_batchBindings[previous.m_nFirstBinding]) &&
+			SameRenderBinding(bindings[1], s_batchBindings[previous.m_nFirstBinding + 1]) &&
+			draw.m_nFirstVertexStream == previous.m_nFirstVertexStream &&
+			draw.m_nVertexStreamCount == previous.m_nVertexStreamCount &&
+			draw.m_nPushConstantBytes == previous.m_nPushConstantBytes &&
+			memcmp(s_batchConstants.data() + draw.m_nFirstPushConstant,
+				   s_batchConstants.data() + previous.m_nFirstPushConstant, draw.m_nPushConstantBytes) == 0;
+		if (sameDrawState)
+		{
+			const size_t baseDelta = (size_t)draw.m_nBaseVertex - (size_t)previous.m_nBaseVertex;
+			unsigned short *combinedIndices = &s_batchIndices[indexBase];
+			for (int index = 0; index < mesh.m_nDrawIndexCount; ++index)
+				combinedIndices[index] = (unsigned short)(combinedIndices[index] + baseDelta);
+			previous.m_nIndexCount += draw.m_nIndexCount;
+			--s_batchPasses.back().m_nDrawCount;
+			s_batchBindings.resize(draw.m_nFirstBinding);
+			s_batchConstants.resize(draw.m_nFirstPushConstant);
+			mergedWithPrevious = true;
+		}
+	}
+	if (!mergedWithPrevious)
+	{
+		s_batchDraws.push_back(draw);
+		++s_windowDraws;
+	}
 	s_windowVerts += (uint64)vertexCount;
 	s_drawCpu += (Plat_FloatTime() - flDrawStart) - (s_flushCpu - flFlushBefore);
 }

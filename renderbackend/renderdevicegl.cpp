@@ -31,6 +31,7 @@
 #include "tier0/dbg.h"
 #include "tier0/platform.h"
 #include "tier1/strtools.h"
+#include <vector>
 
 // glad was generated with an empty extension list, so the S3TC format enums are
 // not declared.  S3TC is an EXT (not core) feature even in 4.6, but every
@@ -411,6 +412,7 @@ private:
 	void			ApplyVertexStreams( const RenderFrame_t &frame, const RenderDrawItem_t &draw );
 	void			ApplyBindings( const RenderFrame_t &frame, const RenderDrawItem_t &draw );
 	void			ExecuteDraw( const RenderFrame_t &frame, const RenderDrawItem_t &draw );
+	uint32			ExecuteDrawBatch( const RenderFrame_t &frame, const RenderPassDesc_t &pass, uint32 nFirstDraw );
 	void			ResetStateCache( void );
 
 	// Dirty-checked state setters
@@ -1585,13 +1587,20 @@ void CGLOpenGLDevice::RenderFrame( const RenderFrame_t &frame )
 		if ( pass.m_bNoDraw )
 			continue;
 
-		for ( uint32 nDraw = 0; nDraw < pass.m_nDrawCount; nDraw++ )
+		for ( uint32 nDraw = 0; nDraw < pass.m_nDrawCount; )
 		{
 			const uint32 nIndex = pass.m_nFirstDraw + nDraw;
 			if ( nIndex >= frame.m_nDrawCount )
 				break;
 
-			ExecuteDraw( frame, frame.m_pDraws[nIndex] );
+			const uint32 batchCount = ExecuteDrawBatch( frame, pass, nIndex );
+			if ( batchCount > 1 )
+				nDraw += batchCount;
+			else
+			{
+				ExecuteDraw( frame, frame.m_pDraws[nIndex] );
+				++nDraw;
+			}
 		}
 	}
 
@@ -1936,6 +1945,78 @@ void CGLOpenGLDevice::ApplyBindings( const RenderFrame_t &frame, const RenderDra
 			break;
 		}
 	}
+}
+
+uint32 CGLOpenGLDevice::ExecuteDrawBatch( const RenderFrame_t &frame, const RenderPassDesc_t &pass, uint32 nFirstDraw )
+{
+	const RenderDrawItem_t &first = frame.m_pDraws[nFirstDraw];
+	if (!glMultiDrawElementsBaseVertex || first.m_PrimitiveType != RENDER_PRIM_TRIANGLES ||
+		!RenderHandle_IsValid(first.m_IndexBuffer) || first.m_Pipeline.m_bBlendEnable ||
+		first.m_Pipeline.m_bStencilEnable || first.m_Pipeline.m_bDepthBias || first.m_Pipeline.m_bAlphaTest ||
+		first.m_nPushConstantBytes == 0 || first.m_nVertexStreamCount != 1)
+		return 0;
+	const GLBuffer_t *index = m_Buffers.Get(first.m_IndexBuffer);
+	if (!index || index->m_nStride != 2)
+		return 0;
+	uint32 count = 1;
+	while (count < 256 && nFirstDraw + count < pass.m_nFirstDraw + pass.m_nDrawCount &&
+		   nFirstDraw + count < frame.m_nDrawCount)
+	{
+		const RenderDrawItem_t &candidate = frame.m_pDraws[nFirstDraw + count];
+		if (candidate.m_PrimitiveType != RENDER_PRIM_TRIANGLES || !RenderHandle_Equals(candidate.m_IndexBuffer, first.m_IndexBuffer) ||
+			candidate.m_nVertexStreamCount != 1 || candidate.m_nBindingCount != first.m_nBindingCount ||
+			candidate.m_Pipeline.m_bBlendEnable || candidate.m_Pipeline.m_bStencilEnable ||
+			candidate.m_Pipeline.m_bDepthBias || candidate.m_Pipeline.m_bAlphaTest ||
+			memcmp(&candidate.m_Pipeline, &first.m_Pipeline, sizeof(first.m_Pipeline)) != 0 ||
+			candidate.m_nPushConstantBytes != first.m_nPushConstantBytes ||
+			memcmp(frame.m_pPushConstants + candidate.m_nFirstPushConstant,
+				   frame.m_pPushConstants + first.m_nFirstPushConstant, first.m_nPushConstantBytes) != 0)
+			break;
+		bool sameBindings = true;
+		for (uint32 binding = 0; binding < first.m_nBindingCount; ++binding)
+		{
+			const RenderBinding_t &a = frame.m_pBindings[first.m_nFirstBinding + binding];
+			const RenderBinding_t &b = frame.m_pBindings[candidate.m_nFirstBinding + binding];
+			if (!RenderHandle_Equals(a.m_Handle, b.m_Handle) || a.m_nOffset != b.m_nOffset || a.m_nSize != b.m_nSize ||
+				a.m_nSlot != b.m_nSlot || a.m_StageMask != b.m_StageMask || a.m_Type != b.m_Type ||
+				a.m_nFilter != b.m_nFilter || a.m_nWrapU != b.m_nWrapU || a.m_nWrapV != b.m_nWrapV ||
+				a.m_nWrapW != b.m_nWrapW || a.m_nAniso != b.m_nAniso || a.m_flLodBias != b.m_flLodBias ||
+				memcmp(a.m_flBorderColor, b.m_flBorderColor, sizeof(a.m_flBorderColor)) != 0)
+			{
+				sameBindings = false;
+				break;
+			}
+		}
+		if (!sameBindings)
+			break;
+		const RenderVertexStream_t &a = frame.m_pVertexStreams[first.m_nFirstVertexStream];
+		const RenderVertexStream_t &b = frame.m_pVertexStreams[candidate.m_nFirstVertexStream];
+		if (!RenderHandle_Equals(a.m_Handle, b.m_Handle) || a.m_nOffset != b.m_nOffset || a.m_nStride != b.m_nStride ||
+			candidate.m_nIndexCount > INT_MAX)
+			break;
+		++count;
+	}
+	if (count < 2)
+		return 0;
+	std::vector<GLsizei> counts(count);
+	std::vector<const void *> offsets(count);
+	std::vector<GLint> baseVertices(count);
+	for (uint32 i = 0; i < count; ++i)
+	{
+		const RenderDrawItem_t &draw = frame.m_pDraws[nFirstDraw + i];
+		counts[i] = (GLsizei)draw.m_nIndexCount;
+		offsets[i] = (const void *)(uintp)(draw.m_nFirstIndex * 2u + index->m_nFrameOffset);
+		baseVertices[i] = draw.m_nBaseVertex;
+	}
+	ApplyPipeline(first.m_Pipeline);
+	ApplyVertexStreams(frame, first);
+	ApplyBindings(frame, first);
+	glBindBufferRange(GL_UNIFORM_BUFFER, GL_PUSHCONST_SLOT, m_nStreamUBO,
+		(GLintptr)(m_nStreamUBOFrameOffset + first.m_nFirstPushConstant), (GLsizeiptr)first.m_nPushConstantBytes);
+	glMultiDrawElementsBaseVertex(GL_TRIANGLES, counts.data(), GL_UNSIGNED_SHORT, offsets.data(),
+		(GLsizei)count, baseVertices.data());
+	m_Stats.m_nDraws += count;
+	return count;
 }
 
 void CGLOpenGLDevice::ExecuteDraw( const RenderFrame_t &frame, const RenderDrawItem_t &draw )

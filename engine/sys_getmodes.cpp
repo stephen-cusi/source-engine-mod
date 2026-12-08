@@ -514,11 +514,21 @@ int CVideoMode_Common::FindVideoMode( int nDesiredWidth, int nDesiredHeight, boo
 }
 
 
+// Defined with the borderless-fullscreen helpers below; forward declared here
+// because the mode reset runs long before that point in the file.
+static void VideoMode_ClampToDesktopIfBorderless( int &nWidth, int &nHeight, bool bWindowed );
+
 //-----------------------------------------------------------------------------
 // Choose the actual video mode based on the available modes
 //-----------------------------------------------------------------------------
 void CVideoMode_Common::ResetCurrentModeForNewResolution( int nWidth, int nHeight, bool bWindowed )
 {
+	// HL2SB: the mode the engine records here feeds GetModeWidth()/Height(), the
+	// UI size, the stereo size and the render viewport.  For a borderless
+	// fullscreen window all of them must be the desktop size, otherwise the
+	// viewport is larger than the window and the picture is drawn off-screen.
+	VideoMode_ClampToDesktopIfBorderless( nWidth, nHeight, bWindowed );
+
     // Fill in vid structure for the mode
     int nGameMode = FindVideoMode( nWidth, nHeight, bWindowed );
     vmode_t *pMode = GetMode( nGameMode );
@@ -1466,6 +1476,51 @@ void CVideoMode_Common::UpdateWindowPosition( void )
     // esp. in Resizing window mode.
 }
 
+//-----------------------------------------------------------------------------
+// HL2SB: borderless fullscreen.
+//
+// In stock Source, fullscreen means "switch the desktop to this display mode,
+// then put a WS_POPUP window on top of it".  The mode switch is the expensive
+// part: it resets every monitor on the adapter (the classic black flash), drops
+// HDR, takes a moment to come back after alt-tab, and on a multi-monitor desktop
+// it drags the other screens down to the game's resolution while it runs.
+//
+// The native GL 4.6 renderer gains nothing from it -- OpenGL just draws into the
+// window's client area -- so fullscreen is a borderless window that covers the
+// desktop and the desktop mode is left alone.  Window and back buffer are both
+// the desktop resolution (see CVideoMode_MaterialSystem::SetMode), which is what
+// makes the picture actually fill the screen.
+//
+// -exclusivefullscreen restores the old ChangeDisplaySettings() path for the
+// cases that want the mode switch (custom refresh rate, VR, flip-model timing).
+//-----------------------------------------------------------------------------
+bool VideoMode_UseBorderlessFullscreen()
+{
+#ifdef RENDERBACKEND_OPENGL46
+	return !CommandLine()->FindParm( "-exclusivefullscreen" );
+#else
+	return false;
+#endif
+}
+
+// HL2SB: every path that sizes the window or fills in the mode has to agree, or
+// the GL viewport ends up bigger than the window (a black window with the scene
+// drawn outside it).  Both the material system config and the global config are
+// clamped through here.
+static void VideoMode_ClampToDesktopIfBorderless( int &nWidth, int &nHeight, bool bWindowed )
+{
+	if ( bWindowed || !VideoMode_UseBorderlessFullscreen() )
+		return;
+
+	int nDesktopWidth = 0, nDesktopHeight = 0, nDesktopRefresh = 0;
+	game->GetDesktopInfo( nDesktopWidth, nDesktopHeight, nDesktopRefresh );
+	if ( nDesktopWidth >= 640 && nDesktopHeight >= 480 )
+	{
+		nWidth = nDesktopWidth;
+		nHeight = nDesktopHeight;
+	}
+}
+
 void CVideoMode_Common::ChangeDisplaySettingsToFullscreen( int nWidth, int nHeight, int nBPP )
 {
 }
@@ -1501,6 +1556,11 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 {
 	if ( g_bTextMode )
 		return;
+
+	// HL2SB: a borderless fullscreen window is the size of the desktop no matter
+	// which caller asked -- the mode was clamped the same way, so the client area
+	// and the GL viewport stay in lockstep.
+	VideoMode_ClampToDesktopIfBorderless( nWidth, nHeight, bWindowed );
 
 	// Use Change Display Settings to go full screen
 	ChangeDisplaySettingsToFullscreen( nWidth, nHeight, nBPP );
@@ -1573,6 +1633,17 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 		0, 0, WindowRect.right - WindowRect.left,
 		WindowRect.bottom - WindowRect.top,
 		SWP_NOREDRAW | dwSwpFlags );
+
+#ifndef _X360
+	{
+		RECT wr = { 0, 0, 0, 0 }, cr = { 0, 0, 0, 0 };
+		::GetWindowRect( (HWND)game->GetMainWindow(), &wr );
+		::GetClientRect( (HWND)game->GetMainWindow(), &cr );
+		Msg( "[HL2SB-video] AdjustWindow %dx%d windowed=%d borderless=%d style=0x%08X -> window %dx%d at %d,%d client %dx%d\n",
+			nWidth, nHeight, (int)bWindowed, (int)VideoMode_UseBorderlessFullscreen(), (unsigned)style,
+			wr.right - wr.left, wr.bottom - wr.top, wr.left, wr.top, cr.right, cr.bottom );
+	}
+#endif // !_X360
 #endif // !USE_SDL
 
 	// Now center
@@ -2559,9 +2630,19 @@ void CVideoMode_MaterialSystem::Shutdown()
 //-----------------------------------------------------------------------------
 bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed )
 {
+	// HL2SB: a borderless fullscreen window covers the whole desktop, so the
+	// desktop resolution is also what the renderer draws at -- the GL backend
+	// sizes its back buffer from the mode, not from the window.
+	const int nRequestedWidth = nWidth, nRequestedHeight = nHeight;
+	VideoMode_ClampToDesktopIfBorderless( nWidth, nHeight, bWindowed );
+
     // Necessary for mode selection to work
     int nFoundMode = FindVideoMode( nWidth, nHeight, bWindowed );
     vmode_t *pMode = GetMode( nFoundMode );
+
+	Msg( "[HL2SB-video] SetMode: requested %dx%d windowed=%d borderless=%d -> mode %dx%d\n",
+		nRequestedWidth, nRequestedHeight, (int)bWindowed,
+		(int)VideoMode_UseBorderlessFullscreen(), pMode->width, pMode->height );
 
     // update current video state
     MaterialSystem_Config_t config = *g_pMaterialSystemConfig;
@@ -2694,6 +2775,16 @@ void CVideoMode_MaterialSystem::ReleaseVideo( void )
     if ( IsWindowedMode() )
         return;
 
+	// HL2SB: a borderless fullscreen window is topmost so it covers the taskbar,
+	// but that also means it would sit on top of whatever the user alt-tabbed to.
+	// Give up the z-order here and take it back in RestoreVideo().
+	if ( VideoMode_UseBorderlessFullscreen() )
+	{
+		SetWindowPos( (HWND)game->GetMainWindow(), HWND_NOTOPMOST, 0, 0, 0, 0,
+			SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
+		Msg( "[HL2SB-video] deactivate: borderless window dropped to NOTOPMOST\n" );
+	}
+
 	ReleaseFullScreen();
 }
 
@@ -2713,6 +2804,12 @@ void CVideoMode_MaterialSystem::RestoreVideo( void )
 	SDL_ShowWindow( (SDL_Window*)game->GetMainWindow() );
 #else
 	ShowWindow( (HWND)game->GetMainWindow(), SW_SHOWNORMAL );
+	if ( VideoMode_UseBorderlessFullscreen() )
+	{
+		SetWindowPos( (HWND)game->GetMainWindow(), HWND_TOPMOST, 0, 0, 0, 0,
+			SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
+		Msg( "[HL2SB-video] activate: borderless window back to TOPMOST\n" );
+	}
 #endif
     AdjustWindow( GetModeWidth(), GetModeHeight(), GetModeBPP(), IsWindowedMode() );
 }
@@ -2733,7 +2830,11 @@ void CVideoMode_MaterialSystem::ReleaseFullScreen( void )
     // Hide the main window
 	if ( m_nLastCDSWidth != 0 )
 		ChangeDisplaySettings( NULL, 0 );
-	ShowWindow( (HWND)game->GetMainWindow(), SW_MINIMIZE );
+	// HL2SB: a borderless fullscreen window is an ordinary window.  Leaving it on
+	// screen when the game loses focus is what makes alt-tab feel normal; the
+	// exclusive path still has to minimize, because it stole the display mode.
+	if ( !VideoMode_UseBorderlessFullscreen() )
+		ShowWindow( (HWND)game->GetMainWindow(), SW_MINIMIZE );
 	m_nLastCDSWidth = 0;
 	m_nLastCDSHeight = 0;
 	m_nLastCDSBPP = 0;
@@ -2752,6 +2853,14 @@ void CVideoMode_MaterialSystem::ChangeDisplaySettingsToFullscreen( int nWidth, i
 
     if ( IsWindowedMode() )
         return;
+
+    // HL2SB: borderless fullscreen keeps the desktop's display mode; there is
+    // nothing to switch (and nothing to restore later, see ReleaseFullScreen).
+    if ( VideoMode_UseBorderlessFullscreen() )
+    {
+        Msg( "[HL2SB-video] fullscreen %dx%d: desktop mode kept (borderless)\n", nWidth, nHeight );
+        return;
+    }
 
 #if defined( WIN32 ) && !defined( USE_SDL )
 	DEVMODE dm;
