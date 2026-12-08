@@ -459,6 +459,8 @@ ConVar snd_pitchquality( "snd_pitchquality", "1", FCVAR_ARCHIVE );		// 1) use hi
 
 // master volume
 static ConVar volume( "volume", "1.0", FCVAR_ARCHIVE | FCVAR_ARCHIVE_XBOX, "Sound volume", true, 0.0f, true, 1.0f );
+// user configurable sfx volume
+ConVar volume_sfx( "volume_sfx", "1.0", FCVAR_ARCHIVE, "SFX volume", true, 0.0f, true, 1.0f );
 // user configurable music volume
 ConVar snd_musicvolume( "snd_musicvolume", "1.0", FCVAR_ARCHIVE | FCVAR_ARCHIVE_XBOX, "Music volume", true, 0.0f, true, 1.0f );	
 
@@ -2042,6 +2044,10 @@ float SND_GetGain( channel_t *ch, bool fplayersound, bool fmusicsound, bool floo
 		{
 			gain = gain * snd_musicvolume.GetFloat();
 			gain = gain * g_DashboardMusicMixValue;
+		}
+		else
+		{
+			gain = gain * volume_sfx.GetFloat();
 		}
 
 		if ( ch->dist_mult )

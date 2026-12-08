@@ -39,6 +39,7 @@ enum SoundQuality_e
 //-----------------------------------------------------------------------------
 COptionsSubAudio::COptionsSubAudio(vgui::Panel *parent) : PropertyPage(parent, NULL)
 {
+	m_pGModSFXSlider = new CCvarSlider( this, "GModSFXSlider", "#GameUI_SoundFXVolume", 0.0f, 1.0f, "volume_sfx" );
 	m_pSFXSlider = new CCvarSlider( this, "SFXSlider", "#GameUI_SoundEffectVolume", 0.0f, 1.0f, "volume" );
 	m_pMusicSlider = new CCvarSlider( this, "MusicSlider", "#GameUI_MusicVolume", 0.0f, 1.0f, "Snd_MusicVolume" );
 	
@@ -65,6 +66,7 @@ COptionsSubAudio::COptionsSubAudio(vgui::Panel *parent) : PropertyPage(parent, N
    m_pSpokenLanguageCombo = new ComboBox (this, "AudioSpokenLanguage", 6, false );
 
    m_pSoundMuteLoseFocusCheckButton = new CCvarToggleCheckButton( this, "snd_mute_losefocus", "#GameUI_SndMuteLoseFocus", "snd_mute_losefocus" );
+   m_pDspEnhanceStereoCheckBox = new CCvarToggleCheckButton( this, "dsp_enhance_stereo", "#GameUI_DspEnhanceStereo", "dsp_enhance_stereo" );
 
 	LoadControlSettings("Resource\\OptionsSubAudio.res");
 }
@@ -82,6 +84,7 @@ COptionsSubAudio::~COptionsSubAudio()
 void COptionsSubAudio::OnResetData()
 {
 	m_bRequireRestart = false;
+	m_pGModSFXSlider->Reset();
 	m_pSFXSlider->Reset();
 	m_pMusicSlider->Reset();
 
@@ -210,6 +213,7 @@ void COptionsSubAudio::OnResetData()
    }}
 
    m_pSoundMuteLoseFocusCheckButton->Reset();
+   m_pDspEnhanceStereoCheckBox->Reset();
 }
 
 //-----------------------------------------------------------------------------
@@ -217,6 +221,7 @@ void COptionsSubAudio::OnResetData()
 //-----------------------------------------------------------------------------
 void COptionsSubAudio::OnApplyChanges()
 {
+	m_pGModSFXSlider->ApplyChanges();
 	m_pSFXSlider->ApplyChanges();
 	m_pMusicSlider->ApplyChanges();
 
@@ -311,6 +316,7 @@ void COptionsSubAudio::OnApplyChanges()
    }
 
    m_pSoundMuteLoseFocusCheckButton->ApplyChanges();
+   m_pDspEnhanceStereoCheckBox->ApplyChanges();
 }
 
 //-----------------------------------------------------------------------------

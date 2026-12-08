@@ -1089,24 +1089,9 @@ COptionsSubMultiplayer::COptionsSubMultiplayer(vgui::Panel *parent) : vgui::Prop
 
 	m_hImportSprayDialog = NULL;
 
-	m_pPrimaryColorSlider = new CCvarSlider( this, "Primary Color Slider", "#GameUI_PrimaryColor",
-		0.0f, 255.0f, "topcolor" );
-
-	m_pSecondaryColorSlider = new CCvarSlider( this, "Secondary Color Slider", "#GameUI_SecondaryColor",
-		0.0f, 255.0f, "bottomcolor" );
-
-	m_pHighQualityModelCheckBox = new CCvarToggleCheckButton( this, "High Quality Models", "#GameUI_HighModels", "cl_himodels" );
-
-	m_pModelList = new CLabeledCommandComboBox( this, "Player model" );
-	m_ModelName[0] = 0;
-	InitModelList( m_pModelList );
-
 	m_pLogoList = new CLabeledCommandComboBox( this, "SpraypaintList" );
     m_LogoName[0] = 0;
 	InitLogoList( m_pLogoList );
-
-	m_pModelImage = new CBitmapImagePanel( this, "ModelImage", NULL );
-	m_pModelImage->AddActionSignalTarget( this );
 
 	m_pLogoImage = new ImagePanel( this, "LogoImage" );
 	m_pLogoImage->AddActionSignalTarget( this );
@@ -1116,90 +1101,20 @@ COptionsSubMultiplayer::COptionsSubMultiplayer(vgui::Panel *parent) : vgui::Prop
 	m_nLogoB = 255;
 
 	m_pCrosshairImage = NULL;
-	switch ( ModInfo().AdvCrosshairLevel() )
-	{
-	case 0:
-		if ( !ModInfo().NoCrosshair() )
-			m_pCrosshairImage = new CrosshairImagePanelSimple( this, "CrosshairImage", this );
-		break;
 
-	case 1:	// TF
-	case 2:	// DOD
-		m_pCrosshairImage = new CrosshairImagePanelAdvanced( this, "AdvCrosshairImage", this );
-		break;
-
-	case 3:	// Counter-Strike
-		m_pCrosshairImage = new CrosshairImagePanelCS( this, "CrosshairImage", this );
-		break;
-
-	}
-
-	m_pLockRadarRotationCheckbox = new CCvarToggleCheckButton( this, "LockRadarRotationCheckbox", "#Cstrike_RadarLocked", "cl_radar_locked" );
-
-	m_pDownloadFilterCombo = new ComboBox( this, "DownloadFilterCheck", 4, false );
+	m_pDownloadFilterCombo = new ComboBox( this, "DownloadFilterCheck", 8, false );
 	m_pDownloadFilterCombo->AddItem( "#GameUI_DownloadFilter_ALL", NULL );
 	m_pDownloadFilterCombo->AddItem( "#GameUI_DownloadFilter_NoSounds", NULL );
 	m_pDownloadFilterCombo->AddItem( "#GameUI_DownloadFilter_MapsOnly", NULL );
+	m_pDownloadFilterCombo->AddItem( "#GameUI_DownloadFilter_NoWorkshop", NULL );
 	m_pDownloadFilterCombo->AddItem( "#GameUI_DownloadFilter_None", NULL );
+
+	m_pHTMLLoadingScreen = new CCvarToggleCheckButton( this, "HTMLLoadingScreen", "#GameUI_HTMLLoadingScreen", "cl_enable_loadingurl" );
+	m_pDisableSprays = new CCvarToggleCheckButton( this, "DisableSprays", "#GameUI_DisableSprays", "cl_playerspraydisable" );
 
 	//=========
 
 	LoadControlSettings("Resource/OptionsSubMultiplayer.res");
-
-	// this is necessary because some of the game .res files don't have visiblity flags set up correctly for their controls
-	if ( m_pCrosshairImage )
-		m_pCrosshairImage->UpdateVisibility();
-
-	// turn off model selection stuff if the mod specifies "nomodels" in the gameinfo.txt file
-	if ( ModInfo().NoModels() )
-	{
-		Panel *pTempPanel = NULL;
-
-		if ( m_pModelImage )
-		{
-			m_pModelImage->SetVisible( false );
-		}
-
-		if ( m_pModelList )
-		{
-			m_pModelList->SetVisible( false );
-		}
-
-		if ( m_pPrimaryColorSlider )
-		{
-			m_pPrimaryColorSlider->SetVisible( false );
-		}
-
-		if ( m_pSecondaryColorSlider )
-		{
-			m_pSecondaryColorSlider->SetVisible( false );
-		}
-
-		// #GameUI_PlayerModel (from "Resource/OptionsSubMultiplayer.res")
-		pTempPanel = FindChildByName( "Label1" );
-
-		if ( pTempPanel )
-		{
-			pTempPanel->SetVisible( false );
-		}
-
-		// #GameUI_ColorSliders (from "Resource/OptionsSubMultiplayer.res")
-		pTempPanel = FindChildByName( "Colors" );
-
-		if ( pTempPanel )
-		{
-			pTempPanel->SetVisible( false );
-		}
-	}
-
-	// turn off the himodel stuff if the mod specifies "nohimodel" in the gameinfo.txt file
-	if ( ModInfo().NoHiModel() )
-	{
-		if ( m_pHighQualityModelCheckBox )
-		{
-			m_pHighQualityModelCheckBox->SetVisible( false );
-		}
-	}
 }
 
 //-----------------------------------------------------------------------------
@@ -1216,13 +1131,6 @@ void COptionsSubMultiplayer::OnCommand( const char *command )
 {
 	if ( !stricmp( command, "Advanced" ) )
 	{
-#ifndef _XBOX
-		if (!m_hMultiplayerAdvancedDialog.Get())
-		{
-			m_hMultiplayerAdvancedDialog = new CMultiplayerAdvancedDialog( this );
-		}
-		m_hMultiplayerAdvancedDialog->Activate();
-#endif
 	}
 	else if (!stricmp( command, "ImportSprayImage" ) )
 	{
@@ -1564,19 +1472,6 @@ void FindVMTFilesInFolder( const char *pFolder, const char *pFolderName, CLabele
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Builds model list
-//-----------------------------------------------------------------------------
-void COptionsSubMultiplayer::InitModelList( CLabeledCommandComboBox *cb )
-{
-	// Find out images
-	int i = 0, initialItem = 0;
-
-	cb->DeleteAllItems();
-	FindVMTFilesInFolder( MODEL_MATERIAL_BASE_FOLDER, "", cb, i, initialItem );
-	cb->SetInitialItem( initialItem );
-}
-
-//-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
 void COptionsSubMultiplayer::RemapLogo()
@@ -1619,30 +1514,8 @@ void COptionsSubMultiplayer::RemapLogo()
 	m_pLogoImage->SetImage( fullLogoName );
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: 
-//-----------------------------------------------------------------------------
-void COptionsSubMultiplayer::RemapModel()
-{
-	const char *pModelName = m_pModelList->GetActiveItemCommand();
-	
-	if( pModelName == NULL )
-		return;
-
-	char texture[ 256 ];
-	Q_snprintf ( texture, sizeof( texture ), "vgui/playermodels/%s", pModelName );
-	texture[ strlen( texture ) - 4 ] = 0;
-
-	m_pModelImage->setTexture( texture );
-}
-
-
-//-----------------------------------------------------------------------------
-// Purpose: Called whenever model name changes
-//-----------------------------------------------------------------------------
 void COptionsSubMultiplayer::OnTextChanged(vgui::Panel *panel)
 {
-	RemapModel();
 	RemapLogo();
 }
 
@@ -1779,7 +1652,7 @@ void COptionsSubMultiplayer::OnResetData()
 
 		if ( Q_stricmp( cl_downloadfilter.GetString(), "none" ) == 0 )
 		{
-			m_pDownloadFilterCombo->ActivateItem( 3 );
+			m_pDownloadFilterCombo->ActivateItem( 4 );
 		}
 		else if ( Q_stricmp( cl_downloadfilter.GetString(), "nosounds" ) == 0 )
 		{
@@ -1789,14 +1662,20 @@ void COptionsSubMultiplayer::OnResetData()
 		{
 			m_pDownloadFilterCombo->ActivateItem( 2 );
 		}
+		else if ( Q_stricmp( cl_downloadfilter.GetString(), "noworkshop" ) == 0 )
+		{
+			m_pDownloadFilterCombo->ActivateItem( 3 );
+		}
 		else
 		{
 			m_pDownloadFilterCombo->ActivateItem( 0 );
 		}
 	}
 
-	if ( m_pCrosshairImage )
-		m_pCrosshairImage->ResetData();
+	if ( m_pHTMLLoadingScreen )
+		m_pHTMLLoadingScreen->Reset();
+	if ( m_pDisableSprays )
+		m_pDisableSprays->Reset();
 }
 
 //-----------------------------------------------------------------------------
@@ -1804,12 +1683,8 @@ void COptionsSubMultiplayer::OnResetData()
 //-----------------------------------------------------------------------------
 void COptionsSubMultiplayer::OnApplyChanges()
 {
-	m_pPrimaryColorSlider->ApplyChanges();
-	m_pSecondaryColorSlider->ApplyChanges();
-//	m_pModelList->ApplyChanges();
 	m_pLogoList->ApplyChanges();
     m_pLogoList->GetText(m_LogoName, sizeof(m_LogoName));
-	m_pHighQualityModelCheckBox->ApplyChanges();
 
 	for ( int i=0; i<m_cvarToggleCheckButtons.GetCount(); ++i )
 	{
@@ -1820,13 +1695,10 @@ void COptionsSubMultiplayer::OnApplyChanges()
 		}
 	}
 
-	if ( m_pLockRadarRotationCheckbox != NULL )
-	{
-		m_pLockRadarRotationCheckbox->ApplyChanges();
-	}
-
-	if ( m_pCrosshairImage != NULL )
-		m_pCrosshairImage->ApplyChanges();
+	if ( m_pHTMLLoadingScreen )
+		m_pHTMLLoadingScreen->ApplyChanges();
+	if ( m_pDisableSprays )
+		m_pDisableSprays->ApplyChanges();
 
 	// save the logo name
 	char cmd[512];
@@ -1839,20 +1711,6 @@ void COptionsSubMultiplayer::OnApplyChanges()
 		Q_strncpy( cmd, "cl_logofile \"\"\n", sizeof( cmd ) );
 	}
 	engine->ClientCmd_Unrestricted(cmd);
-
-	if ( m_pModelList && m_pModelList->IsVisible() && m_pModelList->GetActiveItemCommand() )
-	{
-		Q_strncpy( m_ModelName, m_pModelList->GetActiveItemCommand(), sizeof( m_ModelName ) );
-		Q_StripExtension( m_ModelName, m_ModelName, sizeof ( m_ModelName ) );
-		
-		// save the player model name
-		Q_snprintf(cmd, sizeof(cmd), "cl_playermodel models/%s.mdl\n", m_ModelName );
-		engine->ClientCmd_Unrestricted(cmd);
-	}
-	else
-	{
-		m_ModelName[0] = 0;
-	}
 
 	// set the DownloadFilter cvar
 	if ( m_pDownloadFilterCombo )
@@ -1872,6 +1730,9 @@ void COptionsSubMultiplayer::OnApplyChanges()
 			cl_downloadfilter.SetValue( "mapsonly" );
 			break;
 		case 3:
+			cl_downloadfilter.SetValue( "noworkshop" );
+			break;
+		case 4:
 			cl_downloadfilter.SetValue( "none" );
 			break;
 		}

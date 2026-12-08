@@ -60,10 +60,8 @@ protected:
 	virtual void OnCommand( const char *command );
 
 private:
-	void InitModelList(CLabeledCommandComboBox *cb);
 	void InitLogoList(CLabeledCommandComboBox *cb);
 
-	void RemapModel();
 	void RemapLogo();
 
 	void ConversionError( ConversionErrorType nError );
@@ -73,22 +71,15 @@ private:
 
 	void ColorForName(char const *pszColorName, int &r, int &g, int &b);
 
-	CBitmapImagePanel *m_pModelImage;
-	CLabeledCommandComboBox *m_pModelList;
-	char m_ModelName[128];
-
 	vgui::ImagePanel *m_pLogoImage;
 	CLabeledCommandComboBox *m_pLogoList;
     char m_LogoName[128];
 
-    CCvarSlider *m_pPrimaryColorSlider;
-    CCvarSlider *m_pSecondaryColorSlider;
-	CCvarToggleCheckButton *m_pHighQualityModelCheckBox;
-
 	// Mod specific general checkboxes
 	vgui::Dar< CCvarToggleCheckButton * > m_cvarToggleCheckButtons;
 
-	CCvarToggleCheckButton *m_pLockRadarRotationCheckbox;
+	CCvarToggleCheckButton *m_pHTMLLoadingScreen;
+	CCvarToggleCheckButton *m_pDisableSprays;
 
 	CrosshairImagePanelBase *m_pCrosshairImage;
 

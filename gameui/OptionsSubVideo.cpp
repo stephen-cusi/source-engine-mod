@@ -18,6 +18,7 @@
 #include "vgui_controls/ComboBox.h"
 #include "vgui_controls/Frame.h"
 #include "vgui_controls/QueryBox.h"
+#include "vgui_controls/TextEntry.h"
 #include "CvarToggleCheckButton.h"
 #include "tier1/KeyValues.h"
 #include "vgui/IInput.h"
@@ -426,6 +427,12 @@ public:
 		m_pMotionBlur->AddItem("#gameui_disabled", NULL);
 		m_pMotionBlur->AddItem("#gameui_enabled", NULL);
 
+		ConVarRef mat_supports_d3d9ex( "mat_supports_d3d9ex" );
+		m_pD3D9Ex = new ComboBox( this, "D3D9Ex", 2, false );
+		m_pD3D9Ex->AddItem("#gameui_disabled", NULL);
+		m_pD3D9Ex->AddItem("#gameui_enabled", NULL);
+		m_pD3D9Ex->SetEnabled( mat_supports_d3d9ex.IsValid() && mat_supports_d3d9ex.GetBool() );
+
 		LoadControlSettings( "resource/OptionsSubVideoAdvancedDlg.res" );
 		MoveToCenterOfScreen();
 		SetSizeable( false );
@@ -663,6 +670,11 @@ public:
 
 		SetComboItemAsRecommended( m_pMotionBlur, nMotionBlur );
 
+		if ( m_pD3D9Ex && m_pD3D9Ex->IsEnabled() )
+		{
+			SetComboItemAsRecommended( m_pD3D9Ex, 1 );
+		}
+
 		pKeyValues->deleteThis();
 	}
 
@@ -777,6 +789,11 @@ public:
 		ApplyChangesToConVar( "mat_colorcorrection", m_pColorCorrection->GetActiveItem() );
 
 		ApplyChangesToConVar( "mat_motion_blur_enabled", m_pMotionBlur->GetActiveItem() );
+
+		if ( m_pD3D9Ex && m_pD3D9Ex->IsEnabled() && cvar->FindVar( "mat_disable_d3d9ex" ) )
+		{
+			ApplyChangesToConVar( "mat_disable_d3d9ex", ( m_pD3D9Ex->GetActiveItem() == 0 ) ? 1 : 0 );
+		}
 		
 		CCvarSlider *pFOV = (CCvarSlider *)FindChildByName( "FOVSlider" );
 		if ( pFOV ) 
@@ -897,6 +914,12 @@ public:
 
 		m_pMotionBlur->ActivateItem( mat_motion_blur_enabled.GetInt() );
 
+		if ( m_pD3D9Ex )
+		{
+			ConVarRef mat_disable_d3d9ex( "mat_disable_d3d9ex" );
+			m_pD3D9Ex->ActivateItem( ( mat_disable_d3d9ex.IsValid() && mat_disable_d3d9ex.GetBool() ) ? 0 : 1 );
+		}
+
 		// get current hardware dx support level
 		char dxVer[64];
 		GetNameForDXLevel( mat_dxlevel.GetInt(), dxVer, sizeof( dxVer ) );
@@ -985,6 +1008,7 @@ private:
 	vgui::ComboBox *m_pShadowDetail, *m_pHDR, *m_pWaterDetail, *m_pVSync, *m_pMulticore, *m_pShaderDetail;
 	vgui::ComboBox *m_pColorCorrection;
 	vgui::ComboBox *m_pMotionBlur;
+	vgui::ComboBox *m_pD3D9Ex;
 	vgui::ComboBox *m_pDXLevel;
 
 	int m_nNumAAModes;
@@ -1024,13 +1048,10 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 {
 	m_bRequireRestart = false;
 
-	m_bDisplayedVRModeMessage = false;
-
 	m_pGammaButton = new Button( this, "GammaButton", "#GameUI_AdjustGamma" );
 	m_pGammaButton->SetCommand(new KeyValues("OpenGammaDialog"));
 	m_pMode = new ComboBox(this, "Resolution", 8, false);
 	m_pAspectRatio = new ComboBox( this, "AspectRatio", 6, false );
-	m_pVRMode = new ComboBox( this, "VRMode", 2, false );
 	m_pAdvanced = new Button( this, "AdvancedButton", "#GameUI_AdvancedEllipsis" );
 	m_pAdvanced->SetCommand(new KeyValues("OpenAdvanced"));
 	m_pBenchmark = new Button( this, "BenchmarkButton", "#GameUI_LaunchBenchmark" );
@@ -1038,52 +1059,29 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 	m_pThirdPartyCredits = new URLButton(this, "ThirdPartyVideoCredits", "#GameUI_ThirdPartyTechCredits");
 //	m_pThirdPartyCredits->SetCommand(new KeyValues("OpenThirdPartyVideoCreditsDialog"));
 	m_pThirdPartyCredits->SetVisible(false);
-	m_pHDContent = new CheckButton( this, "HDContentButton", "#GameUI_HDContent" );
 
-	char pszAspectName[3][64];
+	char pszAspectName[4][64];
 	const wchar_t *unicodeText = g_pVGuiLocalize->Find("#GameUI_AspectNormal");
 	g_pVGuiLocalize->ConvertUnicodeToANSI(unicodeText, pszAspectName[0], 32);
 	unicodeText = g_pVGuiLocalize->Find("#GameUI_AspectWide16x9");
 	g_pVGuiLocalize->ConvertUnicodeToANSI(unicodeText, pszAspectName[1], 32);
 	unicodeText = g_pVGuiLocalize->Find("#GameUI_AspectWide16x10");
 	g_pVGuiLocalize->ConvertUnicodeToANSI(unicodeText, pszAspectName[2], 32);
+	unicodeText = g_pVGuiLocalize->Find("#GameUI_AspectAllAny");
+	g_pVGuiLocalize->ConvertUnicodeToANSI(unicodeText ? unicodeText : L"All", pszAspectName[3], 32);
 
 #ifndef ANDROID
-	int iNormalItemID = m_pAspectRatio->AddItem( pszAspectName[0], NULL );
-	int i16x9ItemID = m_pAspectRatio->AddItem( pszAspectName[1], NULL );
-	int i16x10ItemID = m_pAspectRatio->AddItem( pszAspectName[2], NULL );
-
-	const MaterialSystem_Config_t &config = materials->GetCurrentConfigForVideoCard();
-
-	int iAspectMode = GetScreenAspectMode( config.m_VideoMode.m_Width, config.m_VideoMode.m_Height );
-	switch ( iAspectMode )
-	{
-	default:
-	case 0:
-		m_pAspectRatio->ActivateItem( iNormalItemID );
-		break;
-	case 1:
-		m_pAspectRatio->ActivateItem( i16x9ItemID );
-		break;
-	case 2:
-		m_pAspectRatio->ActivateItem( i16x10ItemID );
-		break;
-	}
+	m_pAspectRatio->AddItem( pszAspectName[0], NULL );
+	m_pAspectRatio->AddItem( pszAspectName[1], NULL );
+	m_pAspectRatio->AddItem( pszAspectName[2], NULL );
+	int iAllAspectItemID = m_pAspectRatio->AddItem( pszAspectName[3], NULL );
+	m_pAspectRatio->ActivateItem( iAllAspectItemID );
 #else
 	int iNormalItemID = m_pAspectRatio->AddItem( "lemonparty.org", NULL );
 	m_pAspectRatio->ActivateItem( iNormalItemID );
 
 	m_pGammaButton->SetEnabled(false);
 #endif
-
-	char pszVRModeName[2][64];
-	unicodeText = g_pVGuiLocalize->Find("#GameUI_Disabled");
-	g_pVGuiLocalize->ConvertUnicodeToANSI(unicodeText, pszVRModeName[0], 32);
-	unicodeText = g_pVGuiLocalize->Find("#GameUI_Enabled");
-	g_pVGuiLocalize->ConvertUnicodeToANSI(unicodeText, pszVRModeName[1], 32);
-
-	m_pVRMode->AddItem( pszVRModeName[0], NULL );
-	m_pVRMode->AddItem( pszVRModeName[1], NULL );
 
 	// Multimonitor under Direct3D requires you to destroy and recreate the device, 
 	// which is an operation we don't support as it currently stands. The user can 
@@ -1096,6 +1094,7 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 	if ( numVideoDisplays <= 1 )
 	{
 		m_pWindowed->AddItem( "#GameUI_Fullscreen", NULL );
+		m_pWindowed->AddItem( "#GameUI_WindowedNoBorder", NULL );
 		m_pWindowed->AddItem( "#GameUI_Windowed", NULL );
 	}
 	else
@@ -1103,6 +1102,7 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 		// Add something like this:
 		//   Full Screen (0)
 		//   Full Screen (1)
+		//   Windowed (No Border)
 		//   Windowed
 		wchar_t *fullscreenText = g_pVGuiLocalize->Find( "#GameUI_Fullscreen" );
 
@@ -1114,6 +1114,7 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 			m_pWindowed->AddItem( ItemText, NULL );
 		}
 
+		m_pWindowed->AddItem( "#GameUI_WindowedNoBorder", NULL );
 		m_pWindowed->AddItem( "#GameUI_Windowed", NULL );
 	}
 
@@ -1121,12 +1122,18 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 	m_pWindowed = new vgui::ComboBox( this, "DisplayModeCombo", 6, false );
 
 	m_pWindowed->AddItem( "#GameUI_Fullscreen", NULL );
+	m_pWindowed->AddItem( "#GameUI_WindowedNoBorder", NULL );
 	m_pWindowed->AddItem( "#GameUI_Windowed", NULL );
 #endif
 
 #ifdef ANDROID
 	m_pWindowed->SetEnabled( false );
 #endif
+
+	m_pFPSLimitSlider = new CCvarSlider( this, "FPSLimitSlider", "#GameUI_FPS", 30.0f, 300.0f, "fps_max", true );
+	m_pFPSLimitLabel = new TextEntry( this, "FPSLimitLabel" );
+	m_pFPSLimitLabel->AddActionSignalTarget( this );
+	UpdateFPSLimitLabel();
 
 	LoadControlSettings("Resource\\OptionsSubVideo.res");
 
@@ -1138,30 +1145,6 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 	if ( !g_pFullFileSystem->FileExists("maps/test_hardware.bsp") )
 	{
 		m_pBenchmark->SetVisible( false );
-	}
-
-	if ( ModInfo().HasHDContent() )
-	{
-		m_pHDContent->SetVisible( true );
-	}
-	
-	// if VR mode isn't available, disable the dropdown
-	if( !g_pSourceVR )
-	{
-		// if sourcevr.dll is missing entirely that means VR mode is not
-		// supported in this game. Hide the mode dropdown and its label 
-		m_pVRMode->SetVisible( false );
-
-		Panel *label = FindChildByName( "VRModeLabel" );
-		if( label )
-			label->SetVisible( false );
-	}
-	else if( !g_pSourceVR->IsHmdConnected() )
-	{
-		m_pVRMode->ActivateItem( 0 );
-		m_pVRMode->SetEnabled( false );
-		m_pVRMode->GetTooltip()->SetText( "#GameUI_NoVRTooltip" );
-		EnableOrDisableWindowedForVR();
 	}
 }
 
@@ -1189,8 +1172,8 @@ void COptionsSubVideo::PrepareResolutionList()
 
 	const MaterialSystem_Config_t &config = materials->GetCurrentConfigForVideoCard();
 
-	// Windowed is the last item in the combobox.
-	bool bWindowed = ( m_pWindowed->GetActiveItem() >= ( m_pWindowed->GetItemCount() - 1 ) );
+	// Windowed / WindowedNoBorder are the last two items in the combobox.
+	bool bWindowed = ( m_pWindowed->GetActiveItem() >= ( m_pWindowed->GetItemCount() - 2 ) );
 	int desktopWidth, desktopHeight;
 	gameuifuncs->GetDesktopResolution( desktopWidth, desktopHeight );
 
@@ -1253,8 +1236,8 @@ void COptionsSubVideo::PrepareResolutionList()
 			bFoundWidescreen = true;
 		}
 
-		// filter the list for those matching the current aspect
-		if ( iAspectMode == m_pAspectRatio->GetActiveItem() )
+		// filter the list for those matching the current aspect (or All)
+		if ( iAspectMode == m_pAspectRatio->GetActiveItem() || m_pAspectRatio->GetActiveItem() == 3 )
 		{
 			itemID = m_pMode->AddItem( sz, NULL);
 		}
@@ -1320,57 +1303,6 @@ COptionsSubVideo::~COptionsSubVideo()
 }
 
 
-FILE *FOpenGameHDFile( const char *pchMode )
-{
-	const char *pGameDir = engine->GetGameDirectory();
-	char szModSteamInfPath[ 1024 ];
-	V_ComposeFileName( pGameDir, "game_hd.txt", szModSteamInfPath, sizeof( szModSteamInfPath ) );
-
-	FILE *fp = fopen( szModSteamInfPath, pchMode );
-	return fp;
-}
-
-
-//-----------------------------------------------------------------------------
-// Purpose: 
-//-----------------------------------------------------------------------------
-bool COptionsSubVideo::BUseHDContent()
-{
-	FILE *fp = FOpenGameHDFile( "rb" );
-	if ( fp )
-	{
-		fclose(fp);
-		return true;
-	}
-	return false;
-
-}
-
-
-//-----------------------------------------------------------------------------
-// Purpose: hint the engine to load HD content if possible, logic must match with engine/common.cpp BLoadHDContent
-//-----------------------------------------------------------------------------
-void COptionsSubVideo::SetUseHDContent( bool bUse )
-{
-	if ( bUse )
-	{
-		FILE *fp = FOpenGameHDFile( "wb+" );
-		if ( fp )
-		{
-			fprintf( fp, "If this file exists on disk HD content will be loaded.\n" );
-			fclose( fp );
-		}
-	}
-	else
-	{
-		const char *pGameDir = engine->GetGameDirectory();
-		char szModSteamInfPath[ 1024 ];
-		V_ComposeFileName( pGameDir, "game_hd.txt", szModSteamInfPath, sizeof( szModSteamInfPath ) );
-		_unlink( szModSteamInfPath );
-	}
-}
-
-
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
@@ -1386,15 +1318,16 @@ void COptionsSubVideo::OnResetData()
 
 	if ( config.Windowed() )
 	{
-		// Last item in the combobox is Windowed.
-		ItemIndex = ( m_pWindowed->GetItemCount() - 1 );
+		ItemIndex = CommandLine()->FindParm( "-noborder" )
+			? ( m_pWindowed->GetItemCount() - 2 )
+			: ( m_pWindowed->GetItemCount() - 1 );
 	}
 	else
 	{
 		// Check which fullscreen displayindex is currently selected, and pick it.
 		ItemIndex = getSDLDisplayIndex();
 
-		if ( ( ItemIndex < 0 ) || ItemIndex >= ( m_pWindowed->GetItemCount() - 1 ) )
+		if ( ( ItemIndex < 0 ) || ItemIndex >= ( m_pWindowed->GetItemCount() - 2 ) )
 		{
 			Assert( 0 );
 			ItemIndex = 0;
@@ -1403,7 +1336,14 @@ void COptionsSubVideo::OnResetData()
 
     m_pWindowed->ActivateItem( ItemIndex );
 #else
-    m_pWindowed->ActivateItem( config.Windowed() ? 1 : 0 );
+	if ( config.Windowed() )
+	{
+		m_pWindowed->ActivateItem( CommandLine()->FindParm( "-noborder" ) ? 1 : 2 );
+	}
+	else
+	{
+		m_pWindowed->ActivateItem( 0 );
+	}
 #endif
 
 	// reset gamma control
@@ -1413,14 +1353,13 @@ void COptionsSubVideo::OnResetData()
 	m_pGammaButton->SetEnabled( !config.Windowed() );
 #endif
 
-	m_pHDContent->SetSelected( BUseHDContent() );
+	if ( m_pFPSLimitSlider )
+	{
+		m_pFPSLimitSlider->Reset();
+		UpdateFPSLimitLabel();
+	}
 
     SetCurrentResolutionComboItem();
-
-	bool bVREnabled = config.m_nVRModeAdapter != -1;
-	m_pVRMode->ActivateItem( bVREnabled ? 1 : 0 );
-	EnableOrDisableWindowedForVR();
-
 }
 
 //-----------------------------------------------------------------------------
@@ -1520,20 +1459,10 @@ void COptionsSubVideo::OnApplyChanges()
 
 	// windowed
 	bool bConfigChanged = false;
-	bool windowed = ( m_pWindowed->GetActiveItem() == ( m_pWindowed->GetItemCount() - 1 ) ) ? true : false;
+	int nWindowedCount = m_pWindowed->GetItemCount();
+	int nWindowedItem = m_pWindowed->GetActiveItem();
+	bool windowed = ( nWindowedItem >= ( nWindowedCount - 2 ) );
 	const MaterialSystem_Config_t &config = materials->GetCurrentConfigForVideoCard();
-
-	bool bVRMode = m_pVRMode->GetActiveItem() != 0;
-	if( ( -1 != config.m_nVRModeAdapter ) != bVRMode )
-	{
-		// let engine fill in mat_vrmode_adapter 
-		char szCmd[256];
-		Q_snprintf( szCmd, sizeof(szCmd), "mat_enable_vrmode %d\n", bVRMode ? 1 : 0 );
-		engine->ClientCmd_Unrestricted( szCmd );
-
-		// force windowed. VR mode ignores this flag and desktop mode needs to be in a window always
-		windowed = bVRMode;
-	}
 
 
 	// make sure there is a change
@@ -1542,6 +1471,11 @@ void COptionsSubVideo::OnApplyChanges()
 		|| config.Windowed() != windowed )
 	{
 		bConfigChanged = true;
+	}
+
+	if ( m_pFPSLimitSlider )
+	{
+		m_pFPSLimitSlider->ApplyChanges();
 	}
 
 #if defined( USE_SDL )
@@ -1583,18 +1517,6 @@ void COptionsSubVideo::OnApplyChanges()
 		char szCmd[ 256 ];
 		Q_snprintf( szCmd, sizeof( szCmd ), "mat_setvideomode %i %i %i\n", width, height, windowed ? 1 : 0 );
 		engine->ClientCmd_Unrestricted( szCmd );
-	}
-
-	if ( ModInfo().HasHDContent() )
-	{
-		if ( BUseHDContent() != m_pHDContent->IsSelected() )
-		{
-			SetUseHDContent( m_pHDContent->IsSelected() );
-			// Bring up the confirmation dialog
-			MessageBox *box = new MessageBox("#GameUI_OptionsRestartRequired_Title", "#GameUI_HDRestartRequired_Info");
-			box->DoModal();
-			box->MoveToFront();
-		}
 	}
 
 	// apply changes
@@ -1649,55 +1571,40 @@ void COptionsSubVideo::OnTextChanged(Panel *pPanel, const char *pszText)
 		PrepareResolutionList();
 		OnDataChanged();
 	}
-	else if ( pPanel == m_pVRMode )
+	else if (pPanel == m_pFPSLimitLabel && m_pFPSLimitSlider)
 	{
-		if ( !m_bDisplayedVRModeMessage )
+		float fValue = (float)atof( pszText );
+		if ( fValue >= 0.0f )
 		{
-			bool bVRNowEnabled = m_pVRMode->GetActiveItem() == 1;
-			bool bVRWasEnabled = materials->GetCurrentConfigForVideoCard().m_nVRModeAdapter != -1;
-			if( bVRWasEnabled != bVRNowEnabled )
-			{
-				m_bDisplayedVRModeMessage = true;
-				MessageBox *box = new MessageBox( "#GameUI_VRMode", "#GameUI_VRModeRelaunchMsg", this );
-				box->MoveToFront();
-				box->DoModal();
-			}
+			m_pFPSLimitSlider->SetSliderValue( fValue );
+			OnDataChanged();
 		}
-
-		EnableOrDisableWindowedForVR();
 	}
-}
-
-
-//-----------------------------------------------------------------------------
-// Purpose: enables windowed combo box
-//-----------------------------------------------------------------------------
-void		COptionsSubVideo::EnableOrDisableWindowedForVR()
-{
-	bool bCanBeEnabled = g_pSourceVR && g_pSourceVR->IsHmdConnected();
-	bool bVRNowEnabled = m_pVRMode->GetActiveItem() == 1;
-	bool bVRWasEnabled = materials->GetCurrentConfigForVideoCard().m_nVRModeAdapter != -1;
-	if( bCanBeEnabled && ( bVRNowEnabled || bVRWasEnabled ) )
-	{
-		m_pWindowed->SetEnabled( false );
-		m_pWindowed->ActivateItem( m_pWindowed->GetItemCount() - 1 );
-		m_pWindowed->GetTooltip()->SetText( "#GameUI_WindowedTooltip" );
-	}
-	else
-	{
-#ifdef ANDROID
-		m_pWindowed->SetEnabled( false );
-#else
-		m_pWindowed->SetEnabled( true );
-#endif
-	}
-
 }
 
 
 //-----------------------------------------------------------------------------
 // Purpose: enables apply button
 //-----------------------------------------------------------------------------
+void COptionsSubVideo::OnControlModified(Panel *panel)
+{
+	OnDataChanged();
+	if ( panel == m_pFPSLimitSlider && m_pFPSLimitSlider && m_pFPSLimitSlider->HasBeenModified() )
+	{
+		UpdateFPSLimitLabel();
+	}
+}
+
+void COptionsSubVideo::UpdateFPSLimitLabel()
+{
+	if ( !m_pFPSLimitSlider || !m_pFPSLimitLabel )
+		return;
+
+	char buf[64];
+	Q_snprintf( buf, sizeof(buf), "%.0f", m_pFPSLimitSlider->GetSliderValue() );
+	m_pFPSLimitLabel->SetText( buf );
+}
+
 void COptionsSubVideo::OnDataChanged()
 {
 	PostActionSignal(new KeyValues("ApplyButtonEnable"));
