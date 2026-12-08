@@ -12,11 +12,54 @@
 #include <stddef.h>
 #include <math.h>
 #include <vector>
+#include "shaderapigl_shaderpack.h"
 
 extern IShaderUtil *g_pShaderUtil;
 static IRenderDevice *s_device;
 static int s_width = 1024, s_height = 768;
 static RenderHandle_t s_vs, s_ps, s_layout, s_vb, s_ib, s_white;
+// Shader packs: <game>/addons/<pack>/ may replace the material program.  These
+// handles stay invalid when no pack is active or a pack stage failed to build,
+// and GL46_SelectShaderProgram falls back to the built-in pair per stage.
+static RenderHandle_t s_packVs, s_packPs;
+static bool s_bShaderPackActive = false;
+// Per-material-shader programs, keyed by IMaterial::GetShaderName().  A failed
+// entry is cached too, so a broken pack does not retry a compile every draw.
+struct ShaderPackProgram_t
+{
+	char m_Name[128];
+	RenderHandle_t m_Vertex;
+	RenderHandle_t m_Fragment;
+	bool m_bResolved;
+};
+static std::vector<ShaderPackProgram_t> s_packMaterialPrograms;
+// Every stage actually compiled from a pack, de-duplicated by source text.  A
+// pack typically ships one identical pair per material shader as a template, so
+// without this the renderer would link one GL program per shader name and lose
+// the draw batching that identical pipelines would otherwise allow.
+struct ShaderPackSource_t
+{
+	RenderShaderStage_t m_Stage;
+	const char *m_pSource;
+	RenderHandle_t m_Handle;
+};
+static std::vector<ShaderPackSource_t> s_packSourceShaders;
+
+static ConVar mat_shaderpack(
+	"mat_shaderpack", "", FCVAR_ARCHIVE,
+	"Shader pack folder under <game>/addons to use. Empty picks the first installed pack; \"off\" disables packs.");
+static ConVar mat_shaderpack_autoreload(
+	"mat_shaderpack_autoreload", "1", 0,
+	"Reload the addon shader pack automatically when its GLSL files change on disk.");
+static void GL46_ReloadShaderPack_f();
+static void GL46_PollShaderPackHotReload();
+static ConCommand mat_shaderpack_reload(
+	"mat_shaderpack_reload", GL46_ReloadShaderPack_f, "Reload the addons shader pack from disk.");
+// Pack name applied by the last load, so an edit to mat_shaderpack triggers one
+// reload instead of one per poll.  A pack that fails to load is still recorded,
+// which keeps a bad name from retrying forever.
+static char s_lastRequestedPack[128] = {};
+static double s_lastShaderPackPoll = 0;
 static float s_clear[4] = {0, 0, 0, 1};
 static const unsigned s_maxVertices = 131072, s_maxIndices = 524288;
 struct NativeVertex
@@ -119,6 +162,7 @@ void GL46_PresentFrame()
 	GL46_FlushDraws();
 	if (glFlush)
 		glFlush();
+	GL46_PollShaderPackHotReload();
 	++s_reportFrames;
 	const double now = flPresent;
 	if (now - s_lastReport > 5.0)
@@ -185,6 +229,182 @@ static RenderHandle_t MakeShader(const char *code, RenderShaderStage_t stage)
 	d.m_Language = RENDER_SHADER_LANG_GLSL_SOURCE;
 	d.m_Stage = stage;
 	return s_device->CreateShader(d);
+}
+
+//-----------------------------------------------------------------------------
+// Shader packs
+//-----------------------------------------------------------------------------
+static RenderHandle_t MakeShaderNamed(const char *code, RenderShaderStage_t stage, const char *pDebugName)
+{
+	RenderShaderDesc_t d = {};
+	d.m_pDebugName = pDebugName;
+	d.m_pCode = code;
+	d.m_nCodeSize = (uint32)strlen(code);
+	d.m_Language = RENDER_SHADER_LANG_GLSL_SOURCE;
+	d.m_Stage = stage;
+	return s_device->CreateShader(d);
+}
+
+static void GL46_DestroyShaderPackPrograms()
+{
+	if (s_device)
+	{
+		// Handles are de-duplicated by source text, so each one is released once
+		// here rather than once per material entry that points at it.
+		for (size_t i = 0; i < s_packSourceShaders.size(); ++i)
+			if (RenderHandle_IsValid(s_packSourceShaders[i].m_Handle))
+				s_device->Destroy(s_packSourceShaders[i].m_Handle);
+	}
+	s_packVs = s_packPs = RenderHandle_Invalid();
+	s_packSourceShaders.clear();
+	s_packMaterialPrograms.clear();
+}
+
+// Compiles a pack stage once per distinct source text.  Identical files (the
+// usual case for an example pack that mirrors the built-in program under every
+// material name) therefore share one shader handle, one GL program and one
+// pipeline, which keeps batching intact.
+static RenderHandle_t GL46_GetOrCreatePackShader(RenderShaderStage_t stage, const char *pSource,
+												 const char *pDebugName)
+{
+	for (size_t i = 0; i < s_packSourceShaders.size(); ++i)
+	{
+		if (s_packSourceShaders[i].m_Stage == stage && !strcmp(s_packSourceShaders[i].m_pSource, pSource))
+			return s_packSourceShaders[i].m_Handle;
+	}
+	ShaderPackSource_t entry = {};
+	entry.m_Stage = stage;
+	entry.m_pSource = pSource;
+	entry.m_Handle = MakeShaderNamed(pSource, stage, pDebugName);
+	s_packSourceShaders.push_back(entry);
+	return entry.m_Handle;
+}
+
+static int GL46_FindShaderPackProgram(const char *pShaderName);
+
+// Loads the pack from disk and builds whatever programs it provides.  A stage
+// that fails to compile is simply left invalid, which keeps the built-in stage.
+static void GL46_BuildShaderPackPrograms()
+{
+	GL46_DestroyShaderPackPrograms();
+	s_bShaderPackActive = false;
+	if (!s_device)
+		return;
+	if (!GL46_ShaderPack_Load(mat_shaderpack.GetString()))
+		return;
+	s_bShaderPackActive = true;
+	GL46ShaderPackProgram_t program;
+	if (GL46_ShaderPack_GetGlobalProgram(program))
+	{
+		if (program.m_pVertex)
+			s_packVs = GL46_GetOrCreatePackShader(RENDER_SHADER_STAGE_VERTEX, program.m_pVertex,
+												 "addon shader pack vs");
+		if (program.m_pFragment)
+			s_packPs = GL46_GetOrCreatePackShader(RENDER_SHADER_STAGE_PIXEL, program.m_pFragment,
+												 "addon shader pack ps");
+		if (RenderHandle_IsValid(s_packVs) || RenderHandle_IsValid(s_packPs))
+		{
+			Msg("[shaderapigl] shader pack '%s': material.vert %s, material.frag %s\n", GL46_ShaderPack_GetName(),
+				RenderHandle_IsValid(s_packVs) ? "ok" : "built-in", RenderHandle_IsValid(s_packPs) ? "ok" : "built-in");
+		}
+		else
+			Warning("[shaderapigl] shader pack '%s' failed to compile; using built-in shaders\n",
+					GL46_ShaderPack_GetName());
+	}
+	// Resolve every per-material entry now.  An example pack mirrors the built-in
+	// program under each shader name, so this is where identical sources collapse
+	// onto a single program before any draw depends on it.
+	const int materialCount = GL46_ShaderPack_GetMaterialCount();
+	for (int i = 0; i < materialCount; ++i)
+	{
+		const char *pName = GL46_ShaderPack_GetMaterialName(i);
+		if (pName)
+			GL46_FindShaderPackProgram(pName);
+	}
+	if (materialCount > 0)
+		Msg("[shaderapigl] shader pack '%s': %d material override(s) resolved into %u distinct stage source(s)\n",
+			GL46_ShaderPack_GetName(), materialCount, (unsigned)s_packSourceShaders.size());
+}
+
+static int GL46_FindShaderPackProgram(const char *pShaderName)
+{
+	if (!s_bShaderPackActive || !pShaderName || !pShaderName[0])
+		return -1;
+	for (size_t i = 0; i < s_packMaterialPrograms.size(); ++i)
+		if (!V_stricmp(s_packMaterialPrograms[i].m_Name, pShaderName))
+			return (int)i;
+
+	GL46ShaderPackProgram_t program;
+	if (!GL46_ShaderPack_GetMaterialProgram(pShaderName, program))
+		return -1;
+
+	ShaderPackProgram_t entry = {};
+	V_strncpy(entry.m_Name, pShaderName, sizeof(entry.m_Name));
+	entry.m_bResolved = true;
+	if (program.m_pVertex)
+		entry.m_Vertex = GL46_GetOrCreatePackShader(RENDER_SHADER_STAGE_VERTEX, program.m_pVertex, "addon material vs");
+	if (program.m_pFragment)
+		entry.m_Fragment = GL46_GetOrCreatePackShader(RENDER_SHADER_STAGE_PIXEL, program.m_pFragment,
+													  "addon material ps");
+	s_packMaterialPrograms.push_back(entry);
+	return (int)s_packMaterialPrograms.size() - 1;
+}
+
+static void GL46_SelectShaderProgram(IMaterial *pMaterial, RenderHandle_t &vertexShader, RenderHandle_t &pixelShader)
+{
+	if (!s_bShaderPackActive)
+		return;
+	const int index = GL46_FindShaderPackProgram(pMaterial ? pMaterial->GetShaderName() : NULL);
+	if (index >= 0)
+	{
+		if (RenderHandle_IsValid(s_packMaterialPrograms[index].m_Vertex))
+			vertexShader = s_packMaterialPrograms[index].m_Vertex;
+		if (RenderHandle_IsValid(s_packMaterialPrograms[index].m_Fragment))
+			pixelShader = s_packMaterialPrograms[index].m_Fragment;
+		return;
+	}
+	// No per-material entry: fall back to the pack's whole-program override.
+	if (RenderHandle_IsValid(s_packVs))
+		vertexShader = s_packVs;
+	if (RenderHandle_IsValid(s_packPs))
+		pixelShader = s_packPs;
+}
+
+static void GL46_ReloadShaderPack_f()
+{
+	if (!s_device)
+		return;
+	// Programs are part of the pipeline key, so nothing may be in flight.
+	GL46_FlushDraws();
+	GL46_BuildShaderPackPrograms();
+	if (!s_bShaderPackActive)
+		Msg("[shaderapigl] no shader pack active; built-in shaders in use\n");
+}
+
+// Called once per presented frame: notices edits to the pack's GLSL files (or a
+// change to mat_shaderpack) and rebuilds at this frame boundary, where no batch
+// is in flight.  Content is hashed at ~2 Hz, which is far cheaper than the
+// frame itself and immune to same-second saves of identical size.
+static void GL46_PollShaderPackHotReload()
+{
+	if (!s_device)
+		return;
+	const double now = Plat_FloatTime();
+	if (now - s_lastShaderPackPoll < 0.5)
+		return;
+	s_lastShaderPackPoll = now;
+
+	const char *requested = mat_shaderpack.GetString();
+	bool changed = V_stricmp(requested, s_lastRequestedPack) != 0;
+	if (!changed && mat_shaderpack_autoreload.GetInt() && GL46_ShaderPack_PollChanged())
+		changed = true;
+	if (!changed)
+		return;
+
+	V_strncpy(s_lastRequestedPack, requested, sizeof(s_lastRequestedPack));
+	GL46_ReloadShaderPack_f();
+	if (s_bShaderPackActive)
+		Msg("[shaderapigl] shader pack '%s' hot-reloaded from disk\n", GL46_ShaderPack_GetName());
 }
 bool GL46_InitRenderer(int w, int h)
 {
@@ -302,6 +522,9 @@ void main(){ vec2 baseUV=texUV; if(lighting.z>0.5)baseUV.y=1.0-baseUV.y; vec4 c=
 	t.m_pInitialData = white;
 	t.m_nInitialDataSize = 4;
 	s_white = s_device->CreateTexture(t);
+	// Optional addon shader pack: replaces the material program when present.
+	GL46_BuildShaderPackPrograms();
+	V_strncpy(s_lastRequestedPack, mat_shaderpack.GetString(), sizeof(s_lastRequestedPack));
 	return RenderHandle_IsValid(s_vs) && RenderHandle_IsValid(s_ps) && RenderHandle_IsValid(s_layout) &&
 		   RenderHandle_IsValid(s_vb) && RenderHandle_IsValid(s_ib) && RenderHandle_IsValid(s_white);
 }
@@ -310,6 +533,9 @@ void GL46_ShutdownRenderer()
 	if (s_device)
 	{
 		GL46_FlushDraws();
+		GL46_DestroyShaderPackPrograms();
+		GL46_ShaderPack_Shutdown();
+		s_bShaderPackActive = false;
 		GL46_ShutdownTextures();
 		s_device->Shutdown();
 		s_device = NULL;
@@ -813,6 +1039,7 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	pass.m_nDrawCount = 1;
 	draw.m_Pipeline.m_VertexShader = s_vs;
 	draw.m_Pipeline.m_PixelShader = s_ps;
+	GL46_SelectShaderProgram(mat, draw.m_Pipeline.m_VertexShader, draw.m_Pipeline.m_PixelShader);
 	draw.m_Pipeline.m_VertexLayout = s_layout;
 	RenderPipelineKey_t &p = draw.m_Pipeline;
 	p.m_bDepthTest = s.pipeline.depthTest;

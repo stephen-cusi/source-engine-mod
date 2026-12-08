@@ -21,6 +21,7 @@ def build(bld):
 	source = [
 		'shaderapigl.cpp',
 		'shaderapigl_runtime.cpp',
+		'shaderapigl_shaderpack.cpp',
 		'shaderapigl_state.cpp',
 		'shaderapigl_textures.cpp',
 		'../../public/tier0/memoverride.cpp'
