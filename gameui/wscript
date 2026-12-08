@@ -94,6 +94,7 @@ def build(bld):
 		'OptionsSubPortal.cpp',
 		'OptionsSubVideo.cpp',
 		'OptionsSubVoice.cpp',
+		'OptionsSubGModLegal.cpp',
 		'../public/tier0/memoverride.cpp',
 	]
 

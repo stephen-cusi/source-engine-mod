@@ -46,6 +46,7 @@ private:
 
 	vgui::ComboBox				*m_pSpeakerSetupCombo;
 	vgui::ComboBox				*m_pSoundQualityCombo;
+	CCvarSlider					*m_pGModSFXSlider;
 	CCvarSlider					*m_pSFXSlider;
 	CCvarSlider					*m_pMusicSlider;
 	vgui::ComboBox				*m_pCloseCaptionCombo;
@@ -58,6 +59,7 @@ private:
    static char             *m_pchUpdatedAudioLanguage;
 
    CCvarToggleCheckButton  *m_pSoundMuteLoseFocusCheckButton;
+   CCvarToggleCheckButton  *m_pDspEnhanceStereoCheckBox;
 };
 
 

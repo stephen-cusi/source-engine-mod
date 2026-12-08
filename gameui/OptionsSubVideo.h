@@ -39,9 +39,9 @@ public:
 
 private:
     void        SetCurrentResolutionComboItem();
-	void		EnableOrDisableWindowedForVR();
 
-    MESSAGE_FUNC( OnDataChanged, "ControlModified" );
+    MESSAGE_FUNC_PTR( OnControlModified, "ControlModified", panel );
+	void		OnDataChanged();
 	MESSAGE_FUNC_PTR_CHARPTR( OnTextChanged, "TextChanged", panel, text );
 	MESSAGE_FUNC( OpenAdvanced, "OpenAdvanced" );
 	MESSAGE_FUNC( LaunchBenchmark, "LaunchBenchmark" );
@@ -49,22 +49,18 @@ private:
 
    
 	void		PrepareResolutionList();
-
-	bool		BUseHDContent();
-	void		SetUseHDContent( bool bUse );
+	void		UpdateFPSLimitLabel();
 
 	int m_nSelectedMode; // -1 if we are running in a nonstandard mode
-
-	bool m_bDisplayedVRModeMessage;
 
 	vgui::ComboBox		*m_pMode;
 	vgui::ComboBox		*m_pWindowed;
 	vgui::ComboBox		*m_pAspectRatio;
-	vgui::ComboBox		*m_pVRMode;
 	vgui::Button		*m_pGammaButton;
 	vgui::Button		*m_pAdvanced;
 	vgui::Button		*m_pBenchmark;
-	vgui::CheckButton	*m_pHDContent;
+	CCvarSlider			*m_pFPSLimitSlider;
+	vgui::TextEntry		*m_pFPSLimitLabel;
 
 	vgui::DHANDLE<class COptionsSubVideoAdvancedDlg> m_hOptionsSubVideoAdvancedDlg;
 	vgui::DHANDLE<class CGammaDialog> m_hGammaDialog;

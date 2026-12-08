@@ -27,12 +27,7 @@
 #include "OptionsSubVideo.h"
 #include "OptionsSubVoice.h"
 #include "OptionsSubMultiplayer.h"
-#include "OptionsSubDifficulty.h"
-#include "OptionsSubPortal.h"
-#ifdef WIN32
-// NVNT haptic configuration dialog
-#include "OptionsSubHaptics.h"
-#endif
+#include "OptionsSubGModLegal.h"
 #include "ModInfo.h"
 
 using namespace vgui;
@@ -68,53 +63,17 @@ COptionsDialog::COptionsDialog(vgui::Panel *parent) : PropertyDialog(parent, "Op
 	// debug timing code, this function takes too long
 //	double s4 = system()->GetCurrentTime();
 
-#if defined( WIN32 ) && !defined( _X360 )
-	// NVNT START see if the user has a haptic device via convar. if so create haptics dialog.
-	ConVarRef checkHap("hap_HasDevice");
-	checkHap.Init("hap_HasDevice",true);
-	if(checkHap.GetBool())
-	{
-		AddPage(new COptionsSubHaptics(this), "#GameUI_Haptics_TabTitle");
-	}
-	// NVNT END
-#endif
-	if (ModInfo().IsSinglePlayerOnly() && !ModInfo().NoDifficulty())
-	{
-		AddPage(new COptionsSubDifficulty(this), "#GameUI_Difficulty");
-	}
-
-	if (ModInfo().HasPortals())
-	{
-		AddPage(new COptionsSubPortal(this), "#GameUI_Portal");
-	}
-
+	// GMod Options tab order: Game, Keyboard, Mouse, Audio, Video, Voice, Legal
+	m_pOptionsSubMultiplayer = new COptionsSubMultiplayer(this);
+	AddPage(m_pOptionsSubMultiplayer, "#GameUI_Game");
 	AddPage(new COptionsSubKeyboard(this), "#GameUI_Keyboard");
 	AddPage(new COptionsSubMouse(this), "#GameUI_Mouse");
-
-#ifdef ANDROID
-	AddPage(new COptionsSubTouch(this), "Touch");
-#endif
-
 	m_pOptionsSubAudio = new COptionsSubAudio(this);
 	AddPage(m_pOptionsSubAudio, "#GameUI_Audio");
 	m_pOptionsSubVideo = new COptionsSubVideo(this);
 	AddPage(m_pOptionsSubVideo, "#GameUI_Video");
-
-	if ( !ModInfo().IsSinglePlayerOnly() ) 
-	{
-		AddPage(new COptionsSubVoice(this), "#GameUI_Voice");
-	}
-
-	// add the multiplay page last, if we're combo single/multi or just multi
-	if ( (ModInfo().IsMultiplayerOnly() && !ModInfo().IsSinglePlayerOnly()) ||
-		 (!ModInfo().IsMultiplayerOnly() && !ModInfo().IsSinglePlayerOnly()) )
-	{
-		m_pOptionsSubMultiplayer = new COptionsSubMultiplayer(this);
-		// GMod presents this page as the general Game tab.  The page itself is
-		// the multiplayer options implementation because it owns the spray,
-		// download, loading-screen, fast-switch, FOV and crosshair controls.
-		AddPage(m_pOptionsSubMultiplayer, "#GameUI_Game");
-	}
+	AddPage(new COptionsSubVoice(this), "#GameUI_Voice");
+	AddPage(new COptionsSubGModLegal(this), "#GameUI_Legal");
 
 //	double s5 = system()->GetCurrentTime();
 //	Msg("COptionsDialog::COptionsDialog(): %.3fms\n", (float)(s5 - s4) * 1000.0f);
