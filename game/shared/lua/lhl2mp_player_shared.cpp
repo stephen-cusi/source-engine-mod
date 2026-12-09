@@ -18,6 +18,8 @@
 #include "voice_status.h"	// HL2SB: Player:IsSpeaking / VoiceVolume
 #else
 #include "lbaseanimating.h"
+#include "basecombatweapon.h"	// HL2SB: Player:DropWeapon
+#include "lbasecombatweapon_shared.h"
 #endif
 #include "mathlib/lvector.h"
 
@@ -761,12 +763,51 @@ static int CHL2MP_Player_ShouldDropWeapon( lua_State *L )
 	lua_pop( L, 1 );
 	return 0;
 }
+
+// HL2SB (2026-12-09): Player:DropWeapon -- reference behavior hands the drop
+// to the engine weapon-drop path, so a scripted weapon still sees itself
+// carried when SWEP:OnDrop fires (CHL2MP_Player::Weapon_Drop).  The weapon
+// argument defaults to the equipped weapon and a missing weapon is a silent
+// no-op; target overrides velocity and both stay optional, with the throw
+// distance limit left to the engine drop.
+static int CHL2MP_Player_DropWeapon( lua_State *L )
+{
+	CHL2MP_Player *pPlayer = luaL_checkhl2mpplayer( L, 1 );
+
+	CBaseCombatWeapon *pWeapon = pPlayer->GetActiveWeapon();
+	if ( !lua_isnoneornil( L, 2 ) )
+		pWeapon = luaL_checkweapon( L, 2 );
+
+	if ( pWeapon == NULL )
+		return 0;
+
+	Vector vecTarget;
+	Vector vecVelocity;
+	const Vector *pvecTarget = NULL;
+	const Vector *pVelocity = NULL;
+
+	if ( !lua_isnoneornil( L, 3 ) )
+	{
+		vecTarget = luaL_checkvector( L, 3 );
+		pvecTarget = &vecTarget;
+	}
+
+	if ( !lua_isnoneornil( L, 4 ) )
+	{
+		vecVelocity = luaL_checkvector( L, 4 );
+		pVelocity = &vecVelocity;
+	}
+
+	pPlayer->Weapon_Drop( pWeapon, pvecTarget, pVelocity );
+	return 0;
+}
 #endif
 
 static const luaL_Reg CHL2MP_PlayerGModmeta[] = {
 #ifndef CLIENT_DLL
   {"CreateRagdoll", CHL2MP_Player_CreateRagdoll},
   {"ShouldDropWeapon", CHL2MP_Player_ShouldDropWeapon},
+  {"DropWeapon", CHL2MP_Player_DropWeapon},
 #endif
   // HL2SB (2026-09-27): GMod Player animation/movement surface.
   {"DoAnimationEvent", CHL2MP_Player_DoAnimationEvent},
