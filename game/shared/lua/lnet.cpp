@@ -77,6 +77,12 @@ static void HL2SB_RegisterNetConstants( lua_State *L )
 int luasrc_UTIL_TableToJSON( lua_State *L );
 int luasrc_UTIL_JSONToTable( lua_State *L );
 
+// HL2SB (2026-12-09): entity userdata test shared with the entity bindings
+// (local extern per the "don't touch headers for one consumer" rule) - the
+// recipient dispatch below has to tell a NULL / stale entity from a real one
+// without dereferencing an unrelated userdata.
+bool HL2SB_IsEntityUserdata( lua_State *L, int index );
+
 #ifdef CLIENT_DLL
 #include "c_baseentity.h"
 #include "networkstringtable_clientdll.h"
@@ -1400,9 +1406,20 @@ static void SendNetMessage( CRecipientFilter &filter )
 	g_netUnreliable = false;
 }
 
-// net.Send( ply|table ) - GMod accepts a single player or a table of players.
+// net.Send( ply|table|filter ) - reference behavior dispatches the recipient
+// argument by type and never raises for an entity that cannot receive:
+//   * no message started   : ignored, no error
+//   * table                : only valid players are added, everything else is
+//                            skipped silently
+//   * NULL / stale entity  : the message is cancelled, no error
+//   * entity, not a player : DevWarning + the message is cancelled
+//   * CRecipientFilter     : its recipients are used
+//   * anything else        : Lua type error
 static int net_Send( lua_State *L )
 {
+	if ( !g_netActive )
+		return 0;		// reference behavior: sending without Start is ignored
+
 	CRecipientFilter filter;
 
 	if ( lua_istable( L, 1 ) )
@@ -1411,14 +1428,46 @@ static int net_Send( lua_State *L )
 		for ( int i = 1; i <= n; i++ )
 		{
 			lua_rawgeti( L, 1, i );
-			if ( !lua_isnil( L, -1 ) )
-				filter.AddRecipient( luaL_checkplayer( L, -1 ) );
+			if ( HL2SB_IsEntityUserdata( L, -1 ) )
+			{
+				CBaseEntity *pEntity = lua_toentity( L, -1 );
+				if ( pEntity != NULL && pEntity->IsPlayer() )
+					filter.AddRecipient( static_cast<CBasePlayer *>( pEntity ) );
+			}
 			lua_pop( L, 1 );
 		}
 	}
+	else if ( luaL_testudata( L, 1, "CRecipientFilter" ) || luaL_testudata( L, 1, "CPASFilter" ) )
+	{
+		filter.CopyFrom( luaL_checkrecipientfilter( L, 1 ) );
+	}
+	else if ( HL2SB_IsEntityUserdata( L, 1 ) )
+	{
+		CBaseEntity *pEntity = lua_toentity( L, 1 );
+
+		if ( pEntity == NULL )
+		{
+			// reference behavior: a dropped / removed entity cancels the
+			// message instead of raising - addons hand net.Send the weapon's
+			// owner right after dropping the weapon.
+			g_netActive = false;
+			g_netUnreliable = false;
+			return 0;
+		}
+
+		if ( !pEntity->IsPlayer() )
+		{
+			DevWarning( "Warning! Trying to net.Send a message '%s' to a non-player!\n", g_netName.Get() );
+			g_netActive = false;
+			g_netUnreliable = false;
+			return 0;
+		}
+
+		filter.AddRecipient( static_cast<CBasePlayer *>( pEntity ) );
+	}
 	else
 	{
-		filter.AddRecipient( luaL_checkplayer( L, 1 ) );
+		return luaL_typerror( L, 1, "Entity" );
 	}
 
 	SendNetMessage( filter );
