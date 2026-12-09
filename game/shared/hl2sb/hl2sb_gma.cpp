@@ -13,6 +13,11 @@
 //   is idempotent (same archive + same path ID = no-op), so calling this from
 //   both realms and again on addon re-enable is safe and cheap.
 //
+//   Workshop downloads that are not stored as a plain archive arrive as
+//   "<ugcid>_legacy.bin"; those are decompressed once into
+//   <gamedir>/cache/workshop/<workshopid>.gma and mounted from there.
+
+//
 //===========================================================================//
 
 #include "cbase.h"
@@ -21,6 +26,8 @@
 #include "utlvector.h"
 #include "tier0/icommandline.h"
 #include "tier1/keyvaluesjson.h"
+#include "tier1/lzmaDecoder.h"
+#include <stdio.h>
 #include "lua.hpp"
 #include <algorithm>
 #include <map>
@@ -92,6 +99,23 @@ bool HL2SB_IsDisabledWorkshopAddonPath( const char *path )
 {
 	if ( !path || !V_stristr( path, ".gma" ) )
 		return false;
+
+	// An extracted legacy Workshop archive lives in <gamedir>/cache/workshop/<id>.gma
+	{
+		std::string cachePath( path );
+		std::replace( cachePath.begin(), cachePath.end(), '\\', '/' );
+
+		const size_t cacheStart = cachePath.rfind( "/cache/workshop/" );
+		if ( cacheStart != std::string::npos )
+		{
+			const std::string archive = cachePath.substr( cacheStart + sizeof( "/cache/workshop/" ) - 1 );
+			if ( archive.find( '/' ) != std::string::npos || !IsGmaName( archive.c_str() ) )
+				return false;
+
+			const std::string id = archive.substr( 0, archive.size() - 4 );
+			return IsWorkshopId( id.c_str() ) && HL2SB_IsAddonDisabled( id.c_str() );
+		}
+	}
 
 	const std::string root = CurrentLocalWorkshopRoot();
 	if ( root.empty() )
@@ -173,11 +197,338 @@ static void CollectGmas( const char *directory, CUtlVector< CUtlString > &archiv
 		filesystem->FindClose( hFind );
 }
 
+//-----------------------------------------------------------------------------
+// HL2SB: Workshop downloads that are not stored as a plain archive.
+//
+// Some Workshop uploads arrive as "<ugcid>_legacy.bin": the addon archive
+// wrapped in a classic LZMA-alone stream (one properties byte, a 32-bit
+// dictionary size, a 64-bit uncompressed size, then the raw LZMA data).
+// Reference behavior: the archive is decompressed once into
+// <gamedir>/cache/workshop/<workshopid>.gma and mounted from there, so the
+// pack file itself never has to know about compression.
+//
+// Everything below goes through the filesystem interface and the engine's own
+// stream decoder, so it behaves the same on every platform.
+//-----------------------------------------------------------------------------
+static bool IsLegacyBinName( const char *name )
+{
+	static const char kSuffix[] = "_legacy.bin";
+	const size_t kSuffixLength = sizeof( kSuffix ) - 1;
+
+	if ( !name )
+		return false;
+
+	const size_t length = strlen( name );
+	return length > kSuffixLength && !V_stricmp( name + length - kSuffixLength, kSuffix );
+}
+
+// LZMA-alone header: properties (1) + dictionary size (4) + size (8).
+static const int kLegacyBinHeaderSize = 13;
+// What the stream decoder expects in front of the properties: two version
+// bytes and a 16-bit properties size.
+static const int kLegacyBinPrefixSize = 9;
+static const int kLegacyBinBufferSize = 64 * 1024;
+
+static bool ParseLegacyBinHeader( const unsigned char *pRaw, int nBytes, unsigned char *pProperties, uint64 *pUncompressedSize )
+{
+	if ( !pRaw || !pProperties || !pUncompressedSize || nBytes < kLegacyBinHeaderSize )
+		return false;
+
+	// lc/lp/pb packed into one byte; anything above this is not LZMA.
+	if ( pRaw[0] >= 9 * 5 * 5 )
+		return false;
+
+	const uint32 nDictionarySize = (uint32)pRaw[1] | ( (uint32)pRaw[2] << 8 ) |
+		( (uint32)pRaw[3] << 16 ) | ( (uint32)pRaw[4] << 24 );
+	if ( nDictionarySize < ( 1u << 12 ) )
+		return false;
+
+	uint64 nSize = 0;
+	for ( int i = 0; i < 8; ++i )
+		nSize |= (uint64)pRaw[5 + i] << ( 8 * i );
+
+	// The stream decoder works on 32-bit sizes; the reference behavior refuses
+	// anything larger than that.
+	if ( nSize == 0 || nSize > 0xFFFFFFFFull )
+		return false;
+
+	memcpy( pProperties, pRaw, 5 );
+	*pUncompressedSize = nSize;
+	return true;
+}
+
+static std::string CurrentGameDirectory()
+{
+	if ( !engine )
+		return std::string();
+
+#ifdef CLIENT_DLL
+	const char *pszDirectory = engine->GetGameDirectory();
+#else
+	char gameDirectory[MAX_PATH] = { 0 };
+	engine->GetGameDir( gameDirectory, sizeof( gameDirectory ) );
+	const char *pszDirectory = gameDirectory;
+#endif
+	if ( !pszDirectory || !pszDirectory[0] )
+		return std::string();
+
+	std::string path( pszDirectory );
+	std::replace( path.begin(), path.end(), '\\', '/' );
+	const size_t last = path.find_last_not_of( '/' );
+	if ( last == std::string::npos )
+		return std::string();
+	path.resize( last + 1 );
+	return path;
+}
+
+static std::string WorkshopCacheArchivePath( const char *pszAddonId )
+{
+	const std::string gameDirectory = CurrentGameDirectory();
+	if ( gameDirectory.empty() || !pszAddonId || !pszAddonId[0] )
+		return std::string();
+
+	return gameDirectory + "/cache/workshop/" + pszAddonId + ".gma";
+}
+
+// A cached archive is only reused when it is complete and really is a GMA.
+static bool IsExtractedWorkshopArchive( const char *pszPath, uint64 nExpectedSize )
+{
+	if ( !filesystem || !pszPath )
+		return false;
+
+	FileHandle_t file = filesystem->Open( pszPath, "rb" );
+	if ( file == FILESYSTEM_INVALID_HANDLE )
+		return false;
+
+	const int64 nSize = filesystem->Size( file );
+	unsigned char magic[4] = { 0, 0, 0, 0 };
+	const int nBytes = filesystem->Read( magic, sizeof( magic ), file );
+	filesystem->Close( file );
+
+	return nSize == (int64)nExpectedSize && nBytes == (int)sizeof( magic ) && !memcmp( magic, "GMAD", 4 );
+}
+
+// Decompresses through a temporary file, so a half written archive is never
+// mounted by the other realm.
+static bool ExtractLegacyWorkshopBin( const char *pszSource, const char *pszDestination,
+	const unsigned char *pProperties, uint64 nUncompressedSize )
+{
+	if ( !filesystem || !pszSource || !pszDestination )
+		return false;
+
+	FileHandle_t hSource = filesystem->Open( pszSource, "rb" );
+	if ( hSource == FILESYSTEM_INVALID_HANDLE )
+		return false;
+
+	const int64 nSourceSize = filesystem->Size( hSource );
+	if ( nSourceSize <= kLegacyBinHeaderSize )
+	{
+		filesystem->Close( hSource );
+		return false;
+	}
+
+	unsigned char rawHeader[kLegacyBinHeaderSize];
+	if ( filesystem->Read( rawHeader, sizeof( rawHeader ), hSource ) != (int)sizeof( rawHeader ) )
+	{
+		filesystem->Close( hSource );
+		return false;
+	}
+
+	char szTemporary[MAX_PATH];
+	if ( V_snprintf( szTemporary, sizeof( szTemporary ), "%s.tmp", pszDestination ) < 0 )
+	{
+		filesystem->Close( hSource );
+		return false;
+	}
+
+	FileHandle_t hDestination = filesystem->Open( szTemporary, "wb" );
+	if ( hDestination == FILESYSTEM_INVALID_HANDLE )
+	{
+		filesystem->Close( hSource );
+		return false;
+	}
+
+	const int64 nStreamSize = nSourceSize - kLegacyBinHeaderSize;
+
+	CLZMAStream stream;
+	stream.InitZIPHeader( (unsigned int)( nStreamSize + kLegacyBinPrefixSize ), (unsigned int)nUncompressedSize );
+
+	unsigned char *pInput = new unsigned char[kLegacyBinBufferSize];
+	unsigned char *pOutput = new unsigned char[kLegacyBinBufferSize];
+
+	bool bResult = true;
+	bool bPrefixPending = true;
+	unsigned int nInputAvailable = 0;
+	int64 nWritten = 0;
+
+	while ( bResult && nWritten < (int64)nUncompressedSize )
+	{
+		if ( bPrefixPending )
+		{
+			// Two version bytes and a 16-bit properties size in front of the
+			// five property bytes; the buffer is empty at this point.
+			pInput[0] = 0;
+			pInput[1] = 0;
+			pInput[2] = 5;
+			pInput[3] = 0;
+			memcpy( pInput + 4, pProperties, 5 );
+			nInputAvailable = kLegacyBinPrefixSize;
+			bPrefixPending = false;
+		}
+
+		if ( nInputAvailable < (unsigned int)kLegacyBinBufferSize )
+		{
+			const int nRead = filesystem->Read( pInput + nInputAvailable,
+				(int)( kLegacyBinBufferSize - nInputAvailable ), hSource );
+			if ( nRead < 0 )
+			{
+				bResult = false;
+				break;
+			}
+			nInputAvailable += (unsigned int)nRead;
+		}
+
+		unsigned int nConsumed = 0;
+		unsigned int nProduced = 0;
+		if ( !stream.Read( pInput, nInputAvailable, pOutput, (unsigned int)kLegacyBinBufferSize, nConsumed, nProduced ) ||
+			nConsumed > nInputAvailable )
+		{
+			bResult = false;
+			break;
+		}
+
+		if ( nConsumed > 0 && nConsumed < nInputAvailable )
+			memmove( pInput, pInput + nConsumed, nInputAvailable - nConsumed );
+		nInputAvailable -= nConsumed;
+
+		if ( nProduced > 0 )
+		{
+			if ( filesystem->Write( pOutput, (int)nProduced, hDestination ) != (int)nProduced )
+			{
+				bResult = false;
+				break;
+			}
+			nWritten += nProduced;
+		}
+
+		// No progress means the stream ended before the declared size.
+		if ( nConsumed == 0 && nProduced == 0 )
+			bResult = false;
+	}
+
+	delete [] pInput;
+	delete [] pOutput;
+
+	filesystem->Close( hDestination );
+	filesystem->Close( hSource );
+
+	if ( !bResult || nWritten != (int64)nUncompressedSize || !IsExtractedWorkshopArchive( szTemporary, nUncompressedSize ) )
+	{
+		filesystem->RemoveFile( szTemporary );
+		return false;
+	}
+
+	// Another realm may have produced the same archive in the meantime.
+	if ( rename( szTemporary, pszDestination ) != 0 )
+	{
+		const bool bAlreadyThere = IsExtractedWorkshopArchive( pszDestination, nUncompressedSize );
+		filesystem->RemoveFile( szTemporary );
+		return bAlreadyThere;
+	}
+
+	return true;
+}
+
+static bool EnsureWorkshopArchive( const char *pszSource, const char *pszDestination )
+{
+	if ( !filesystem || !pszSource || !pszDestination )
+		return false;
+
+	unsigned char properties[5] = { 0, 0, 0, 0, 0 };
+	uint64 nUncompressedSize = 0;
+
+	FileHandle_t hSource = filesystem->Open( pszSource, "rb" );
+	if ( hSource == FILESYSTEM_INVALID_HANDLE )
+		return false;
+
+	unsigned char rawHeader[kLegacyBinHeaderSize];
+	const int nBytes = filesystem->Read( rawHeader, sizeof( rawHeader ), hSource );
+	filesystem->Close( hSource );
+
+	if ( !ParseLegacyBinHeader( rawHeader, nBytes, properties, &nUncompressedSize ) )
+	{
+		Warning( "[HL2SB] workshop: '%s' is not a readable legacy Workshop archive\n", pszSource );
+		return false;
+	}
+
+	// Reuse the cached archive while it still matches the download.
+	if ( IsExtractedWorkshopArchive( pszDestination, nUncompressedSize ) &&
+		filesystem->GetFileTime( pszDestination ) >= filesystem->GetFileTime( pszSource ) )
+	{
+		return true;
+	}
+
+	const std::string destination( pszDestination );
+	const size_t separator = destination.rfind( '/' );
+	if ( separator != std::string::npos )
+		filesystem->CreateDirHierarchy( destination.substr( 0, separator ).c_str() );
+
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] workshop: extracting '%s' (%llu bytes)\n", pszSource, (unsigned long long)nUncompressedSize );
+
+	if ( !ExtractLegacyWorkshopBin( pszSource, pszDestination, properties, nUncompressedSize ) )
+	{
+		Warning( "[HL2SB] workshop: could not extract '%s'\n", pszSource );
+		return false;
+	}
+
+	return true;
+}
+
+static void CollectLegacyWorkshopBins( const char *directory, const char *pszAddonId, CUtlVector< CUtlString > &archives, bool linkedFilesOnly )
+{
+	if ( !filesystem || !pszAddonId || !IsWorkshopId( pszAddonId ) )
+		return;
+
+	char pattern[MAX_PATH];
+	const int length = V_snprintf( pattern, sizeof( pattern ), "%s/*_legacy.bin", directory );
+	if ( length < 0 || length >= (int)sizeof( pattern ) )
+		return;
+
+	const std::string destination = WorkshopCacheArchivePath( pszAddonId );
+	if ( destination.empty() )
+		return;
+
+	bool bAdded = false;
+
+	FileFindHandle_t hFind = FILESYSTEM_INVALID_FIND_HANDLE;
+	const char *pszFound = filesystem->FindFirstEx( pattern, V_IsAbsolutePath( directory ) ? NULL : "MOD", &hFind );
+	while ( pszFound )
+	{
+		if ( pszFound[0] != '.' && !filesystem->FindIsDirectory( hFind ) && IsLegacyBinName( pszFound ) && !bAdded )
+		{
+			char path[MAX_PATH];
+			const int pathLength = V_snprintf( path, sizeof( path ), "%s/%s", directory, pszFound );
+			if ( pathLength >= 0 && pathLength < (int)sizeof( path ) &&
+				( !linkedFilesOnly || IsWorkshopLink( path ) ) &&
+				EnsureWorkshopArchive( path, destination.c_str() ) )
+			{
+				archives.AddToTail( CUtlString( destination.c_str() ) );
+				bAdded = true;
+			}
+		}
+		pszFound = filesystem->FindNext( hFind );
+	}
+	if ( hFind != FILESYSTEM_INVALID_FIND_HANDLE )
+		filesystem->FindClose( hFind );
+}
+
 static void CollectWorkshopAddonGmas( const char *id, CUtlVector< CUtlString > &archives )
 {
 	char directory[sizeof( "addons/" ) + 20];
 	V_snprintf( directory, sizeof( directory ), "addons/%s", id );
 	CollectGmas( directory, archives, false );
+	CollectLegacyWorkshopBins( directory, id, archives, false );
 }
 
 static void CollectLinkedWorkshopGmas( const std::string &root, const char *id, CUtlVector< CUtlString > &archives )
@@ -185,7 +536,9 @@ static void CollectLinkedWorkshopGmas( const std::string &root, const char *id, 
 	if ( !root.empty() )
 	{
 		const std::string directory = root + "/" + id;
-		CollectGmas( directory.c_str(), archives, false, !IsWorkshopLink( directory ) );
+		const bool linkedFilesOnly = !IsWorkshopLink( directory );
+		CollectGmas( directory.c_str(), archives, false, linkedFilesOnly );
+		CollectLegacyWorkshopBins( directory.c_str(), id, archives, linkedFilesOnly );
 	}
 }
 
@@ -359,19 +712,33 @@ static std::vector<MountedWorkshopArchive> GetMountedWorkshopArchives( const cha
 		if ( parentSlash == std::string::npos )
 			continue;
 		size_t fileStart;
-		if ( parentSlash >= 7 && !V_strnicmp( path.c_str() + parentSlash - 7, "/addons", 7 ) )
+		std::string id;
+		if ( parentSlash >= 7 && path.size() >= parentSlash + 9 &&
+			!V_strnicmp( path.c_str() + parentSlash - 7, "/cache/workshop", 16 ) )
+		{
+			// <gamedir>/cache/workshop/<id>.gma - an extracted legacy Workshop archive
+			id = path.substr( archiveSlash + 1, path.size() - archiveSlash - 5 );
 			fileStart = parentSlash - 6;
+		}
+		else if ( parentSlash >= 7 && !V_strnicmp( path.c_str() + parentSlash - 7, "/addons", 7 ) )
+		{
+			id = path.substr( parentSlash + 1, archiveSlash - parentSlash - 1 );
+			fileStart = parentSlash - 6;
+		}
 		else if ( !root.empty() && parentSlash == root.size() && contentPrefixPosition != std::string::npos &&
 #ifdef _WIN32
 			!V_strnicmp( path.c_str(), root.c_str(), root.size() ) )
 #else
 			path.compare( 0, parentSlash, root ) == 0 )
 #endif
+		{
+			id = path.substr( parentSlash + 1, archiveSlash - parentSlash - 1 );
 			fileStart = contentPrefixPosition + 1;
+		}
 		else
 			continue;
 
-		const std::string id = path.substr( parentSlash + 1, archiveSlash - parentSlash - 1 );
+
 		if ( IsWorkshopId( id.c_str() ) )
 			archives.push_back( { path, id, fileStart } );
 	}
@@ -573,7 +940,7 @@ static bool ReadWorkshopItem( const std::string &root, const char *id, LocalWork
 	bool hasArchive = false;
 	for ( const char *name = filesystem->FindFirst( pattern.c_str(), &find ); name; name = filesystem->FindNext( find ) )
 	{
-		if ( name[0] == '.' || !IsGmaName( name ) || filesystem->FindIsDirectory( find ) )
+		if ( name[0] == '.' || filesystem->FindIsDirectory( find ) || ( !IsGmaName( name ) && !IsLegacyBinName( name ) ) )
 			continue;
 
 		const std::string archive = directory + "/" + name;
@@ -583,7 +950,25 @@ static bool ReadWorkshopItem( const std::string &root, const char *id, LocalWork
 		const GmaMetadata metadata = ReadGmaMetadata( archive );
 		if ( !metadata.headerValid )
 			continue;
+
+		FileHandle_t file = filesystem->Open( archive.c_str(), "rb" );
+		if ( file == FILESYSTEM_INVALID_HANDLE )
+			continue;
+
+		unsigned char header[kLegacyBinHeaderSize];
+		const int bytes = filesystem->Read( header, sizeof( header ), file );
+		const unsigned int archiveSize = filesystem->Size( file );
+		filesystem->Close( file );
+
+		unsigned char properties[5] = { 0, 0, 0, 0, 0 };
+		uint64 nUncompressedSize = 0;
+		const bool bPlainArchive = bytes >= 5 && archiveSize >= 22 && !memcmp( header, "GMAD", 4 ) &&
+			header[4] >= 1 && header[4] <= 3;
+		const bool bLegacyArchive = IsLegacyBinName( name ) &&
+			ParseLegacyBinHeader( header, bytes, properties, &nUncompressedSize );
+		if ( !bPlainArchive && !bLegacyArchive )
 		const unsigned int archiveSize = metadata.size;
+
 
 		hasArchive = true;
 		if ( !item )
