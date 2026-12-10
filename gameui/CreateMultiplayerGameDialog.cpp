@@ -1744,9 +1744,15 @@ void CCreateMultiplayerGameDialog::CreateGame()
 	// match the old unconditional "sv_lan 1".
 	bool bLan = ( m_pLanCheck && m_pLanCheck->IsSelected() ) || ( GetMaxPlayers() <= 1 );
 
+	char gameName[MAX_PATH];
+	V_FileBase( engine->GetGameDirectory(), gameName, sizeof( gameName ) );
+	const bool isGarrysMod = !V_stricmp( gameName, "garrysmod" );
+	const char *masterCommand = isGarrysMod && !g_pCVar->FindCommand( "setmaster" ) ? "" : "setmaster enable\n";
+
 	char szMapCommand[1024];
-	Q_snprintf(szMapCommand, sizeof( szMapCommand ), "disconnect\nwait\nwait\nsv_lan %d\nsetmaster enable\ngamemode \"%s\"\nmaxplayers %i\nsv_password \"%s\"\nhostname \"%s\"\nprogress_enable\nmap %s\n",
+	Q_snprintf(szMapCommand, sizeof( szMapCommand ), "disconnect\nwait\nwait\nsv_lan %d\n%sgamemode \"%s\"\nmaxplayers %i\nsv_password \"%s\"\nhostname \"%s\"\nprogress_enable\nmap %s\n",
 		bLan ? 1 : 0,
+		masterCommand,
 		szGamemode,
 		GetMaxPlayers(),
 		szPassword,

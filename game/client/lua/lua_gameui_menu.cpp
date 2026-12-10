@@ -57,6 +57,7 @@
 #include "ienginevgui.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "inetchannelinfo.h"
+#include "icvar.h"
 #include "netadr.h"
 #include "filesystem.h"
 #include "utlbuffer.h"
@@ -82,6 +83,7 @@ extern CSteamAPIContext *steamapicontext;	// cdll_client_int.h
 int HL2SBWorkshopInfo( lua_State *state );
 void HL2SB_MenuPumpWorkshop( lua_State *state );
 void HL2SB_MenuStopWorkshop( lua_State *state );
+bool HL2SB_HasMainMenuBrowser();
 
 // The reference build always runs inside Steam, so its missing-interface
 // Warnings are unreachable there; here the game can start without Steam and
@@ -447,6 +449,9 @@ static bool HL2SB_LoadStockMainMenu( lua_State *state )
 		}
 		scriptsToLoad[i] = path;
 	}
+	if ( !HL2SB_HasMainMenuBrowser() )
+		return false;
+
 	for ( const char *script : scriptsToLoad )
 	{
 		if ( luasrc_dofile( state, script ) != 0 )
@@ -993,11 +998,12 @@ void HL2SB_PaintMenuLuaOverlay()
 
 void HL2SB_FlushMenuLuaErrors();
 void HL2SB_FlushLocalAddonDiagnostics( lua_State *menu );
+static void HL2SB_MenuLoadPresentation();
 
 class CHL2SBMenuTick : public vgui::Panel
 {
 public:
-	CHL2SBMenuTick() : vgui::Panel( VGui_GetGameUIPanel(), "HL2SBMenuTick" ), m_bInTick( false )
+	CHL2SBMenuTick() : vgui::Panel( VGui_GetGameUIPanel(), "HL2SBMenuTick" ), m_bInTick( false ), m_bStarted( false )
 	{
 		SetVisible( false );
 		vgui::ivgui()->AddTickSignal( GetVPanel(), 0 );
@@ -1007,6 +1013,12 @@ public:
 	{
 		if ( !LGameUI || m_bInTick ) return;
 		m_bInTick = true;
+		if ( !m_bStarted )
+		{
+			// The engine reads archived browser settings after starting the client DLL.
+			m_bStarted = true;
+			HL2SB_MenuLoadPresentation();
+		}
 		HL2SB_PumpManifest( LGameUI );
 		HL2SB_MenuPumpWorkshop( LGameUI );
 		size_t remaining = s_MenuSimpleTimers.size();
@@ -1035,12 +1047,11 @@ public:
 	}
 private:
 	bool m_bInTick;
+	bool m_bStarted;
 };
 
-void HL2SB_MenuRuntimeStart()
+static void HL2SB_MenuLoadPresentation()
 {
-	if ( !LGameUI || s_pMenuTick ) return;
-	s_pMenuTick = new CHL2SBMenuTick();
 	s_StockMenuBootPending = HL2SB_LoadStockMainMenu( LGameUI );
 	if ( !s_StockMenuBootPending )
 	{
@@ -1059,6 +1070,12 @@ void HL2SB_MenuRuntimeStart()
 			luasrc_LuaWarnMsgF( "HL2SB: menu realm: crosshair setup failed to load\n" );
 	}
 	HL2SB_MenuCallHook( "MenuStart" );
+}
+
+void HL2SB_MenuRuntimeStart()
+{
+	if ( LGameUI && !s_pMenuTick )
+		s_pMenuTick = new CHL2SBMenuTick();
 }
 
 void HL2SB_MenuShutdownTimers( lua_State *state )
@@ -1391,6 +1408,22 @@ CON_COMMAND( crosshair_setup, "Open the crosshair editor (menu realm)" )
 	s_OpeningCrosshairSetup = true;
 	HL2SB_MenuDispatchCommand( "crosshair_setup" );
 	s_OpeningCrosshairSetup = false;
+}
+
+CON_COMMAND( hl2sb_native_addons, "Open the native Addons dialog" )
+{
+	if ( !LGameUI || engine->IsDrawingLoadingImage() )
+		return;
+
+	HL2SB_MenuGuiActivate( LGameUI );
+	if ( cvar->FindCommand( "OpenAddonsDialog" ) )
+	{
+		engine->ClientCmd_Unrestricted( "OpenAddonsDialog\n" );
+		return;
+	}
+
+	extern void HL2SB_ShowNativeAddonsDialog();
+	HL2SB_ShowNativeAddonsDialog();
 }
 
 CON_COMMAND( hl2sb_lua_errors, "Open the native Problems panel" )

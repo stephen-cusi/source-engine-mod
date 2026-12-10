@@ -10,10 +10,15 @@
 #include "lControls.h"
 #include "lPanel.h"
 #include "luamanager.h"
+#include "luasrclib.h"
+#include "lua/steam_browser_profile.h"
+#include "vgui_avatarimage.h"
 #include "vgui_int.h"
 #include "vgui/IInput.h"
 #include "vgui/IPanel.h"
+#include "vgui/IScheme.h"
 #include "vgui/ISurface.h"
+#include "scripted_controls/lPanel.h"
 #include "vgui_controls/Panel.h"
 #include "vgui_controls/RichText.h"
 
@@ -213,8 +218,86 @@ static int lua_vgui_CreateRichText (lua_State *L) {
   return 1;
 }
 
+class LLuaAvatarImage : public vgui::LPanel {
+public:
+  LLuaAvatarImage(vgui::Panel *parent, const char *name, lua_State *L)
+    : LPanel(parent, name, L), m_Size(k_EAvatarSize32x32), m_bLocalPlayer(false) {
+    SetPaintBackgroundEnabled(false);
+    m_Image.SetDrawFriend(false);
+    m_Image.SetDefaultImage(vgui::scheme()->GetImage("avatar_default", true));
+  }
+
+  void SetSteamID(CSteamID steamID, EAvatarSize size, bool bLocalPlayer = false) {
+    m_bLocalPlayer = bLocalPlayer;
+    if (steamID == m_SteamID && size == m_Size)
+      return;
+    m_SteamID = steamID;
+    m_Size = size;
+    if (steamID.IsValid() && steamID.GetAccountID() != 0)
+      m_Image.SetAvatarSteamID(steamID, size);
+    else
+      m_Image.ClearAvatarSteamID();
+  }
+
+  void Paint() override {
+    if (!m_bLocalPlayer || !HL2SB_PaintLocalSteamBrowserAvatar(GetWide(), GetTall())) {
+      m_Image.SetAvatarSize(GetWide(), GetTall());
+      m_Image.Paint();
+    }
+    LPanel::Paint();
+  }
+
+private:
+  CAvatarImage m_Image;
+  CSteamID m_SteamID;
+  EAvatarSize m_Size;
+  bool m_bLocalPlayer;
+};
+
+static EAvatarSize LuaAvatarSize(lua_State *L) {
+  const lua_Number size = lua_type(L, 3) == LUA_TNUMBER ? lua_tonumber(L, 3) : 32;
+  if (size >= 65)
+    return k_EAvatarSize184x184;
+  return size >= 33 ? k_EAvatarSize64x64 : k_EAvatarSize32x32;
+}
+
+int HL2SB_LuaAvatarSetPlayer(lua_State *L) {
+  LLuaAvatarImage *avatar = dynamic_cast<LLuaAvatarImage *>(luaL_checkpanel(L, 1));
+  if (!avatar)
+    return 0;
+
+  CSteamID steamID;
+  bool bLocalPlayer = false;
+  CBaseHandle *handle = static_cast<CBaseHandle *>(luaL_testudata(L, 2, LUA_BASEPLAYERLIBNAME));
+  if (!handle)
+    handle = static_cast<CBaseHandle *>(luaL_testudata(L, 2, "CHL2MP_Player"));
+  if (handle) {
+    if (C_BasePlayer *player = dynamic_cast<C_BasePlayer *>(handle->Get())) {
+      player->GetSteamID(&steamID);
+      bLocalPlayer = player == C_BasePlayer::GetLocalPlayer();
+    }
+  }
+  avatar->SetSteamID(steamID, LuaAvatarSize(L), bLocalPlayer);
+  return 0;
+}
+
+int HL2SB_LuaAvatarSetSteamID(lua_State *L) {
+  LLuaAvatarImage *avatar = dynamic_cast<LLuaAvatarImage *>(luaL_checkpanel(L, 1));
+  if (avatar)
+    avatar->SetSteamID(CSteamID(Q_atoui64(luaL_checkstring(L, 2))), LuaAvatarSize(L));
+  return 0;
+}
+
+static int lua_vgui_CreateAvatarImage(lua_State *L) {
+  vgui::Panel *root = L == LGameUI ? VGui_GetGameUIPanel() : VGui_GetClientLuaRootPanel();
+  vgui::Panel *parent = luaL_optpanel(L, 1, root);
+  lua_pushpanel(L, new LLuaAvatarImage(parent, luaL_optstring(L, 2, "AvatarImage"), L));
+  return 1;
+}
+
 static const luaL_Reg vgui_funcs[] = {
   {"Create", lua_vgui_Create},
+  {"AvatarImage", lua_vgui_CreateAvatarImage},
   {"RichText", lua_vgui_CreateRichText},
   {"GetAll", lua_vgui_GetAll},
   {"FocusedHasParent", lua_vgui_FocusedHasParent},

@@ -243,8 +243,9 @@ void Con_ShowConsole_f( void )
 	if ( !g_ClientDLL->ShouldAllowConsole() )
 		return;
 
-	// make sure we're allowed to see the console
-	if ( con_enable.GetBool() || developer.GetInt() || CommandLine()->CheckParm("-console") || CommandLine()->CheckParm("-rpt") )
+	// Garry's Mod has no con_enable gate. Keep the setting for other games.
+	if ( !Q_stricmp( COM_GetModDirectory(), "garrysmod" ) || con_enable.GetBool() ||
+		 developer.GetInt() || CommandLine()->CheckParm("-console") || CommandLine()->CheckParm("-rpt") )
 	{
 		// show the console
 		EngineVGui()->ShowConsole();

@@ -29,6 +29,11 @@
 #define	CROWBAR_RANGE	75.0f
 #define	CROWBAR_REFIRE	0.4f
 
+#if defined( HL2SB ) && !defined( CLIENT_DLL )
+extern ConVar sk_plr_dmg_crowbar;
+static ConVar sk_npc_dmg_crowbar( "sk_npc_dmg_crowbar", "0" );
+#endif
+
 
 //-----------------------------------------------------------------------------
 // CWeaponCrowbar
@@ -113,7 +118,11 @@ CWeaponCrowbar::CWeaponCrowbar( void )
 //-----------------------------------------------------------------------------
 float CWeaponCrowbar::GetDamageForActivity( Activity hitActivity )
 {
+#if defined( HL2SB ) && !defined( CLIENT_DLL )
+	return GetGModMeleeDamage( 25.0f, sk_plr_dmg_crowbar, sk_npc_dmg_crowbar );
+#else
 	return 25.0f;
+#endif
 }
 
 //-----------------------------------------------------------------------------

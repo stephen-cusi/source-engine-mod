@@ -530,7 +530,7 @@ void CAI_NetworkManager::LoadNetworkGraph( void )
 
 	if ( !bHaveAIN && !filesystem->ReadFile( szNrpFilename, "game", buf ) )
 	{
-		DevWarning( 2, "Couldn't read %s!\n", szNrpFilename );
+		Warning( "Couldn't read %s!\n", szNrpFilename );
 		return;
 	}
 
@@ -541,7 +541,7 @@ void CAI_NetworkManager::LoadNetworkGraph( void )
 	// ---------------------------
 	if ( buf.GetChar() == 'V' && buf.GetChar() == 'e' && buf.GetChar() == 'r' )
 	{
-		DevMsg( "AI node graph %s is out of date\n", szNrpFilename );
+		Warning( "AI node graph %s is out of date\n", szNrpFilename );
 		return;
 	}
 	
@@ -555,7 +555,7 @@ void CAI_NetworkManager::LoadNetworkGraph( void )
 
 	if ( version != AINET_VERSION_NUMBER)
 	{
-		DevMsg( "AI node graph %s is out of date\n", szNrpFilename );
+		Warning( "AI node graph %s is out of date\n", szNrpFilename );
 		return;
 	}
 
@@ -581,7 +581,8 @@ void CAI_NetworkManager::LoadNetworkGraph( void )
 		
 		if ( !bOK )
 		{
-			DevMsg( "AI node graph %s is out of date (map version changed)\n", szNrpFilename );
+			Warning( "AI node graph %s is out of date (map version %i changed to %i) and ai_norebuildgraph is disabled!\n",
+				szNrpFilename, mapversion, gpGlobals->mapversion );
 			return;
 		}
 	}

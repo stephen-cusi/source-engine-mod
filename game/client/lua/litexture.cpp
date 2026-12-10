@@ -349,6 +349,36 @@ static int HL2SB_IMaterial_IsError( lua_State *L )
 #define STBI_NO_PNM
 #include "../thirdparty/stb/stb_image.h"
 
+bool HL2SB_UploadSteamBrowserAvatar( int texture, const char *path )
+{
+    constexpr int kMaxAvatarBytes = 128 * 1024;
+    FileHandle_t file = g_pFullFileSystem->Open( path, "rb" );
+    if ( !file )
+        return false;
+
+    const unsigned size = g_pFullFileSystem->Size( file );
+    CUtlVector< unsigned char > encoded;
+    if ( size >= 3 && size <= kMaxAvatarBytes )
+        encoded.SetCount( size );
+    const int bytes = encoded.Count() ? g_pFullFileSystem->Read( encoded.Base(), encoded.Count(), file ) : 0;
+    g_pFullFileSystem->Close( file );
+    if ( bytes < 3 || static_cast<unsigned>( bytes ) != size || encoded[0] != 0xff || encoded[1] != 0xd8 || encoded[2] != 0xff )
+        return false;
+
+    int wide, tall, channels;
+    if ( !stbi_info_from_memory( encoded.Base(), bytes, &wide, &tall, &channels ) ||
+        wide <= 0 || tall <= 0 || wide > 256 || tall > 256 )
+        return false;
+
+    unsigned char *rgba = stbi_load_from_memory( encoded.Base(), bytes, &wide, &tall, &channels, 4 );
+    if ( !rgba )
+        return false;
+
+    vgui::surface()->DrawSetTextureRGBA( texture, rgba, wide, tall, true, true );
+    stbi_image_free( rgba );
+    return true;
+}
+
 //-----------------------------------------------------------------------------
 // HL2SB: immediate PNG -> RGBA -> vgui texture upload for the main-menu UI.
 // File-backed vgui textures (DrawSetTextureFile) are owned by the texture

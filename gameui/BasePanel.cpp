@@ -1606,6 +1606,9 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 		menu->AddMenuItem("Console", "CONSOLE", "OpenConsole", this);
 
 	bool bFoundServerBrowser = false;
+	bool bAddedNativeAddons = false;
+	bool bAddedLuaErrors = false;
+	const bool bHasLuaErrors = bGarrysMod || !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" );
 
 	for (KeyValues *dat = datafile->GetFirstSubKey(); dat != NULL; dat = dat->GetNextKey())
 	{
@@ -1632,8 +1635,31 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 			continue;
 
 		if ( bGarrysMod && cmd && ( !Q_stricmp( cmd, "engine menu_achievements" ) ||
-			 !Q_stricmp( cmd, "engine menu_extensions" ) || !Q_stricmp( cmd, "engine SchoolMe" ) ) )
+			 !Q_stricmp( cmd, "engine SchoolMe" ) ) )
 			continue;
+
+		if ( bGarrysMod && cmd && ( !Q_stricmp( cmd, "engine menu_extensions" ) ||
+			 !Q_stricmp( cmd, "engine OpenAddonsDialog" ) ) )
+		{
+			if ( !bAddedNativeAddons )
+				menu->AddMenuItem( "Addons", "#HL2SB_MainMenu_Addons", "engine hl2sb_native_addons", this, dat );
+			bAddedNativeAddons = true;
+			continue;
+		}
+
+		if ( bHasLuaErrors && cmd && !Q_stricmp( cmd, "Quit" ) )
+		{
+			if ( bGarrysMod && !bAddedNativeAddons )
+			{
+				menu->AddMenuItem( "Addons", "#HL2SB_MainMenu_Addons", "engine hl2sb_native_addons", this );
+				bAddedNativeAddons = true;
+			}
+			if ( !bAddedLuaErrors )
+			{
+				menu->AddMenuItem( "LuaErrors", "#HL2SB_MainMenu_LuaErrors", "engine hl2sb_lua_errors", this );
+				bAddedLuaErrors = true;
+			}
+		}
 
 		// Route the original menu command to the native map selector.
 		if ( bGarrysMod && cmd && !Q_stricmp( cmd, "engine menu_startgame" ) )
@@ -1645,8 +1671,9 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 		menu->AddMenuItem(name, label, cmd, this, dat);
 	}
 
-	// HL2SB (2026-12-10): the fork also runs Garry's Mod's own gameinfo.
-	if ( !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" ) || bGarrysMod )
+	if ( bGarrysMod && !bAddedNativeAddons )
+		menu->AddMenuItem( "Addons", "#HL2SB_MainMenu_Addons", "engine hl2sb_native_addons", this );
+	if ( bHasLuaErrors && !bAddedLuaErrors )
 		menu->AddMenuItem( "LuaErrors", "#HL2SB_MainMenu_LuaErrors", "engine hl2sb_lua_errors", this );
 
 	return menu;

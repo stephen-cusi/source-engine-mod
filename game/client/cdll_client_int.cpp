@@ -38,6 +38,7 @@ bool HL2SB_LoadClientDerma( struct lua_State *state );
 #include "c_rope.h"
 #include "engine/ishadowmgr.h"
 #include "engine/IStaticPropMgr.h"
+#include "engine/ihl2sbstartupprogress.h"
 #include "hud_basechat.h"
 #include "hud_crosshair.h"
 #include "view_shared.h"
@@ -1114,6 +1115,11 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 	if ( (filesystem = (IFileSystem *)appSystemFactory(FILESYSTEM_INTERFACE_VERSION, NULL)) == NULL )
 		return false;
 
+	IHL2SBStartupProgress *startupProgress = static_cast<IHL2SBStartupProgress *>(
+		appSystemFactory( HL2SB_STARTUP_PROGRESS_VERSION, NULL ) );
+	if ( startupProgress )
+		startupProgress->ReportPhase( HL2SB_STARTUP_CLIENT_SERVICES );
+
 	// HL2SB: sound.PlayFile runtime. Registers the paint-buffer stream mix
 	// callback with the engine and starts the decode worker thread.
 	HL2SB_AudioConnect( appSystemFactory );
@@ -1179,6 +1185,8 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 #endif
 	engine->ClientCmd( "dumpentitytofile" );
 #ifdef LUA_SDK
+	if ( startupProgress && !( CommandLine()->HasParm( "-noaddons" ) && CommandLine()->HasParm( "-noworkshop" ) ) )
+		startupProgress->ReportPhase( HL2SB_STARTUP_ADDONS );
 	MountAddons();
 #endif
 	// it's ok if this is NULL. That just means the sourcevr.dll wasn't found
@@ -1216,6 +1224,8 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 
 	g_pcv_ThreadMode = g_pCVar->FindVar( "host_thread_mode" );
 
+	if ( startupProgress )
+		startupProgress->ReportPhase( HL2SB_STARTUP_CLIENT_RESOURCES );
 	if (!Initializer::InitializeAllObjects())
 		return false;
 
@@ -1229,6 +1239,8 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 	vgui::VGui_InitMatSysInterfacesList( "ClientDLL", &appSystemFactory, 1 );
 
 #if defined ( LUA_SDK )
+	if ( startupProgress )
+		startupProgress->ReportPhase( HL2SB_STARTUP_MENU_LUA );
 	extern void HL2SB_RegisterMenuGamemodeSettings();
 	HL2SB_RegisterMenuGamemodeSettings();
 	// Initialize the GameUI state
@@ -1272,6 +1284,8 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 	IGameSystem::Add( GetPredictionCopyTester() );
 #endif
 
+	if ( startupProgress )
+		startupProgress->ReportPhase( HL2SB_STARTUP_HUD );
 	modemanager->Init( );
 
 	g_pClientMode->InitViewport();

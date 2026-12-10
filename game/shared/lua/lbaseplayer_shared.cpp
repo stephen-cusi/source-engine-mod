@@ -51,6 +51,7 @@ extern bool HL2SB_GetWorldClickDirection( Vector &direction, const CViewSetup *s
 // list (voice_status / voice_banmgr), the same state GameUI's mute toggle
 // drives through IGameClientExports.
 #include "voice_status.h"
+#include "lua/steam_browser_profile.h"
 #else
 #include "lbaseanimating.h"
 // HL2SB: Player:IsSprinting reads the live CHL2_Player::m_fIsSprinting state
@@ -1054,7 +1055,17 @@ static int CBasePlayer_GetPlayerMins (lua_State *L) {
 }
 
 static int CBasePlayer_GetPlayerName (lua_State *L) {
-  lua_pushstring(L, luaL_checkplayer(L, 1)->GetPlayerName());
+  CBasePlayer *player = luaL_checkplayer(L, 1);
+#ifdef CLIENT_DLL
+  if (player == C_BasePlayer::GetLocalPlayer()) {
+    const char *name = HL2SB_GetLocalSteamBrowserName();
+    if (*name) {
+      lua_pushstring(L, name);
+      return 1;
+    }
+  }
+#endif
+  lua_pushstring(L, player->GetPlayerName());
   return 1;
 }
 

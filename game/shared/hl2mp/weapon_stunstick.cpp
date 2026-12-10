@@ -37,6 +37,11 @@
 
 extern ConVar metropolice_move_and_melee;
 
+#if defined( HL2SB ) && !defined( CLIENT_DLL )
+static ConVar sk_plr_dmg_stunstick( "sk_plr_dmg_stunstick", "0" );
+static ConVar sk_npc_dmg_stunstick( "sk_npc_dmg_stunstick", "0" );
+#endif
+
 #define	STUNSTICK_RANGE				75.0f
 #define	STUNSTICK_REFIRE			0.8f
 #define	STUNSTICK_BEAM_MATERIAL		"sprites/lgtning.vmt"
@@ -249,7 +254,11 @@ void CWeaponStunStick::Precache()
 //-----------------------------------------------------------------------------
 float CWeaponStunStick::GetDamageForActivity( Activity hitActivity )
 {
+#if defined( HL2SB ) && !defined( CLIENT_DLL )
+	return GetGModMeleeDamage( 40.0f, sk_plr_dmg_stunstick, sk_npc_dmg_stunstick );
+#else
 	return 40.0f;
+#endif
 }
 
 //-----------------------------------------------------------------------------

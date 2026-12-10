@@ -4413,6 +4413,13 @@ void Panel::RecurseInternalPerformChildrenLayout( bool bForce )
 	}
 }
 
+static void (*s_pLayoutDebugCallback)( Panel * );
+
+extern "C" void VGUI_SetLayoutDebugCallback( void (*callback)( Panel * ) )
+{
+	s_pLayoutDebugCallback = callback;
+}
+
 void Panel::InternalPerformLayout()
 {
 	// Don't layout if we're still waiting for our scheme to be applied.
@@ -4423,6 +4430,9 @@ void Panel::InternalPerformLayout()
 	_flags.SetFlag( IN_PERFORM_LAYOUT );
 	// make sure the scheme has been applied
 	_flags.ClearFlag( NEEDS_LAYOUT );
+
+	if ( s_pLayoutDebugCallback )
+		s_pLayoutDebugCallback( this );
 
 	// HL2SB: dock the children FIRST.  This runs before the virtual
 	// PerformLayout(), so a Lua PANEL:PerformLayout override cannot skip it --

@@ -3248,6 +3248,7 @@ bool C_BaseAnimating::ShouldDraw()
 }
 
 ConVar r_drawothermodels( "r_drawothermodels", "1", FCVAR_CHEAT, "0=Off, 1=Normal, 2=Wireframe" );
+static ConVar cl_showhitboxes( "cl_showhitboxes", "0", FCVAR_CHEAT, "Draw client hitboxes (1=all, 2=players only)" );
 
 //-----------------------------------------------------------------------------
 // Purpose: Draws the object
@@ -3412,6 +3413,13 @@ int C_BaseAnimating::DrawModel( int flags )
 				modelrender->ForcedMaterialOverride( NULL );
 			}
 		}
+	}
+
+	const int nShowHitboxes = cl_showhitboxes.GetInt();
+	if ( nShowHitboxes && ( nShowHitboxes < 2 || IsPlayer() ) && drawn &&
+		( flags & STUDIO_RENDER ) && !( flags & ( STUDIO_SHADOWDEPTHTEXTURE | STUDIO_SSAODEPTHTEXTURE ) ) )
+	{
+		DrawClientHitboxes();
 	}
 
 	// If we're visualizing our bboxes, draw them

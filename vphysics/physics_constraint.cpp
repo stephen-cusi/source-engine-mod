@@ -576,7 +576,7 @@ CPhysicsConstraint::CPhysicsConstraint( CPhysicsObject *pReferenceObject, CPhysi
 		{
 			m_pObjReference->GetObject()->add_listener_object( this );
 		}
-		if ( !(m_pObjAttached->CallbackFlags() & CALLBACK_NEVER_DELETED) )
+		if ( m_pObjAttached != m_pObjReference && !(m_pObjAttached->CallbackFlags() & CALLBACK_NEVER_DELETED) )
 		{
 			m_pObjAttached->GetObject()->add_listener_object( this );
 		}
@@ -1415,22 +1415,27 @@ void CPhysicsConstraint::WriteBallsocket( constraint_ballsocketparams_t &ballsoc
 
 void CPhysicsConstraint::DetachListener()
 {
-	if ( !(m_pObjReference->CallbackFlags() & CALLBACK_NEVER_DELETED) )
-	{
-		m_pObjReference->GetObject()->remove_listener_object( this );
-	}
-
-	if ( !(m_pObjAttached->CallbackFlags() & CALLBACK_NEVER_DELETED) )
-	{
-		m_pObjAttached->GetObject()->remove_listener_object( this );
-	}
-
+	CPhysicsObject *pReference = m_pObjReference;
+	CPhysicsObject *pAttached = m_pObjAttached;
 	m_pObjReference = NULL;
 	m_pObjAttached = NULL;
+
+	if ( pReference && !(pReference->CallbackFlags() & CALLBACK_NEVER_DELETED) )
+	{
+		pReference->GetObject()->remove_listener_object( this );
+	}
+
+	if ( pAttached && pAttached != pReference && !(pAttached->CallbackFlags() & CALLBACK_NEVER_DELETED) )
+	{
+		pAttached->GetObject()->remove_listener_object( this );
+	}
 }
 
 void CPhysicsConstraint::event_object_deleted( IVP_Event_Object *pEvent )
 {
+	if ( !m_pObjReference )
+		return;
+
 	if ( m_HkLCS && pEvent->real_object->get_core()->physical_unmoveable )
 	{
 		// HACKHACK: This makes the behavior consistent

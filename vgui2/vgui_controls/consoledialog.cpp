@@ -35,6 +35,7 @@
 
 using namespace vgui;
 
+static ConVar con_filter_dupe( "con_filter_dupe", "1", 0, "Set to 1 to remove duplicate messages from client console" );
 
 //-----------------------------------------------------------------------------
 // Used by the autocompletion system
@@ -293,7 +294,7 @@ const char *CConsolePanel::CompletionItem::GetCommand( void ) const
 // Purpose: Constructor, destuctor
 //-----------------------------------------------------------------------------
 CConsolePanel::CConsolePanel( vgui::Panel *pParent, const char *pName, bool bStatusVersion ) : 
-	BaseClass( pParent, pName ), m_bStatusVersion( bStatusVersion )
+	BaseClass( pParent, pName ), m_nLastOutputEnd( 0 ), m_nOutputRepeats( 0 ), m_bStatusVersion( bStatusVersion )
 {
 	SetKeyBoardInputEnabled( true );
 
@@ -306,6 +307,11 @@ CConsolePanel::CConsolePanel( vgui::Panel *pParent, const char *pName, bool bSta
 	m_pHistory = new RichText(this, "ConsoleHistory");
 	m_pHistory->SetAllowKeyBindingChainToParent( false );
 	SETUP_PANEL( m_pHistory );
+	ConVarRef developer( "developer", true );
+	if ( developer.IsValid() && developer.GetInt() > 0 )
+	{
+		m_pHistory->SetMaximumCharCount( 256 * 1024 );
+	}
 	m_pHistory->SetVerticalScrollbar( !m_bStatusVersion );
 	if ( m_bStatusVersion )
 	{
@@ -316,15 +322,6 @@ CConsolePanel::CConsolePanel( vgui::Panel *pParent, const char *pName, bool bSta
 	m_pSubmit = new Button(this, "ConsoleSubmit", "#Console_Submit");
 	m_pSubmit->SetCommand("submit");
 	m_pSubmit->SetVisible( !m_bStatusVersion );
-
-	// HL2SB: the "Clear All" button lives on the TITLE BAR ROW, right-aligned
-	// beside the close button -- the position Garry's Mod puts its console menu
-	// items in, and the reason this exists at all.
-	//
-	// It has to be created as a child of the DIALOG, not of this panel: the title
-	// bar belongs to the Frame, and a child of the panel is clipped to the panel's
-	// own client area, which starts below the caption.  CConsoleDialog creates it
-	// and forwards clicks here via the "ClearAll" command.
 
 	CNonFocusableMenu *pCompletionList = new CNonFocusableMenu( this, "CompletionList" );
 	m_pCompletionList = pCompletionList;
@@ -383,6 +380,8 @@ void CConsolePanel::OnThink()
 //-----------------------------------------------------------------------------
 void CConsolePanel::Clear()
 {
+	m_nLastOutputEnd = 0;
+	m_nOutputRepeats = 0;
 	m_pHistory->SetText("");
 	m_pHistory->GotoTextEnd();
 }
@@ -398,8 +397,43 @@ void CConsolePanel::ColorPrint( const Color& clr, const char *msg )
 		Clear();
 	}
 
+	const int len = V_strlen( msg );
+	const bool foldDuplicates = con_filter_dupe.GetBool() && len > 9;
+	if ( foldDuplicates && m_nOutputRepeats && m_LastOutputColor == clr &&
+		 len == m_LastOutput.Count() && m_pHistory->GetTextLength() >= m_nLastOutputEnd &&
+		 !V_memcmp( m_LastOutput.Base(), msg, len ) )
+	{
+		int textEnd = len;
+		while ( textEnd > 0 && msg[textEnd - 1] == '\n' )
+			--textEnd;
+
+		const int newlines = len - textEnd;
+		if ( ++m_nOutputRepeats == 2 )
+			m_nLastOutputEnd = MAX( 0, m_nLastOutputEnd - newlines );
+
+		m_pHistory->TruncateTail( m_nLastOutputEnd );
+		char suffix[32];
+		V_snprintf( suffix, sizeof( suffix ), " (x%d)", m_nOutputRepeats );
+		m_pHistory->InsertString( suffix );
+		for ( int i = 0; i < newlines; ++i )
+			m_pHistory->InsertChar( L'\n' );
+		return;
+	}
+
 	m_pHistory->InsertColorChange( clr );
 	m_pHistory->InsertString( msg );
+	if ( foldDuplicates )
+	{
+		m_LastOutput.SetCountNonDestructively( len );
+		V_memcpy( m_LastOutput.Base(), msg, len );
+		m_LastOutputColor = clr;
+		m_nLastOutputEnd = m_pHistory->GetTextLength();
+		m_nOutputRepeats = 1;
+	}
+	else
+	{
+		m_nOutputRepeats = 0;
+	}
 }
 
 
@@ -738,15 +772,6 @@ void CConsolePanel::OnTextChanged(Panel *panel)
 //-----------------------------------------------------------------------------
 void CConsolePanel::OnCommand(const char *command)
 {
-	// HL2SB: the "Clear All" button.  Clearing the dialog is a local UI action,
-	// not an engine command, so it must not be posted as one -- and it also must
-	// not fall through to BaseClass::OnCommand, which would try to run it.
-	if ( !Q_stricmp( command, "ClearAll" ) )
-	{
-		Clear();
-		return;
-	}
-
 	if ( !Q_stricmp( command, "Submit" ) )
 	{
 		// submit the entry as a console commmand
@@ -1169,14 +1194,6 @@ CConsoleDialog::CConsoleDialog( vgui::Panel *pParent, const char *pName, bool bS
 	SetTitle( "#Console_Title", true );
 	m_pConsolePanel = new CConsolePanel( this, "ConsolePage", bStatusVersion );
 	m_pConsolePanel->AddActionSignalTarget( this );
-
-	// HL2SB: "Clear All", on the title bar row (see the note in CConsolePanel's
-	// constructor for why it is parented to the dialog rather than the panel).
-	// #Console_Clear is defined in the vgui_*.txt resource files.
-	m_pClear = new Button( this, "ConsoleClear", "#Console_Clear" );
-	m_pClear->SetCommand( "ClearAll" );
-	m_pClear->AddActionSignalTarget( m_pConsolePanel );
-	m_pClear->SetVisible( !bStatusVersion );
 }
 
 void CConsoleDialog::OnScreenSizeChanged( int iOldWide, int iOldTall )
@@ -1215,34 +1232,6 @@ void CConsoleDialog::PerformLayout()
 	int x, y, w, h;
 	GetClientArea( x, y, w, h );
 	m_pConsolePanel->SetBounds( x, y, w, h );
-
-	// HL2SB: place "Clear All" on the caption row, immediately left of the close
-	// button.  Frame::PerformLayout puts the close button's right edge at
-	// (wide - 5*scale) and gives each caption button 20*scale of pitch with
-	// top_border_offset (5+3)*scale, so mirror those numbers to sit flush with it.
-	if ( m_pClear && m_pClear->IsVisible() )
-	{
-		float scale = 1;
-		if ( IsProportional() )
-		{
-			int screenW, screenH, proW, proH;
-			surface()->GetScreenSize( screenW, screenH );
-			surface()->GetProportionalBase( proW, proH );
-			scale = ( (float)screenH / (float)proH );
-		}
-
-		const int sideBorder   = (int)( 5 * scale );
-		const int captionPitch = (int)( 20 * scale );
-		const int captionTop   = (int)( ( 5 + 3 ) * scale );
-		const int captionTall  = GetCaptionHeight() - (int)( 5 * scale );
-
-		// One pitch in from the close button, which occupies the rightmost slot.
-		int clearWide = (int)( 76 * scale );
-		int clearX = ( GetWide() - sideBorder - captionPitch ) - clearWide - (int)( 4 * scale );
-
-		m_pClear->SetPos( clearX, captionTop );
-		m_pClear->SetSize( clearWide, captionTall );
-	}
 }
 
 

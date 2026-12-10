@@ -383,6 +383,7 @@ static void LuaMakeRelative (char *pszPath, int nSize) {
 }
 
 static const int HL2SB_LUA_FILE_SKIPPED = -1;
+static const char *const s_pInitialLuaIncludes = "HL2SB.InitialLuaIncludes";
 enum LuaFileLoadMode
 {
   LUA_FILE_EXECUTE,
@@ -483,6 +484,17 @@ static int HL2SB_IncludeFile (lua_State *L, bool execute) {
     if ( !Q_stricmp( filename, LUA_PATH_INCLUDES "/util.lua" ) ) {
       HL2SB_LoadBootstrapModule( L, filename, "util.lua" );
       return 0;
+    }
+    if ( !Q_stricmp( filename, LUA_PATH_EXTENSIONS "/net.lua" ) ) {
+      // The stock entry point includes net.lua again after the native preload.
+      // Executing it twice clears the receivers that the preloaded modules own.
+      lua_getfield( L, LUA_REGISTRYINDEX, s_pInitialLuaIncludes );
+      const bool initialIncludes = lua_toboolean( L, -1 ) != 0;
+      lua_pop( L, 1 );
+      if ( initialIncludes ) {
+        HL2SB_LoadBootstrapModule( L, filename, "net.lua" );
+        return 0;
+      }
     }
   }
   if ( HL2SB_LoadLuaFile( L, filename, execute ? LUA_FILE_EXECUTE : LUA_FILE_COMPILE ) != 0 ) {
@@ -3269,8 +3281,10 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 
 		if ( hl2sb_dev_msgs.GetBool() )
 		luasrc_LuaInfoMsgF( "[Lua]   %s  (prerequisite)\n", relative );
-		if ( ( moduleFolder ? HL2SB_LoadBootstrapModule( L, loadname, s_pHL2SBFirst[k] )
-		                    : luasrc_dofile( L, loadname ) ) > 0 )
+		const bool bootstrapModule = moduleFolder ||
+			( !Q_stricmp( path, LUA_PATH_EXTENSIONS ) && !Q_stricmp( s_pHL2SBFirst[k], "net.lua" ) );
+		if ( ( bootstrapModule ? HL2SB_LoadBootstrapModule( L, loadname, s_pHL2SBFirst[k] )
+		                       : luasrc_dofile( L, loadname ) ) > 0 )
 			++nFailed;
 		lua_settop( L, nTop );
 
@@ -3441,7 +3455,15 @@ LUA_API int luasrc_dofile_includes (lua_State *L, const char *pszName)
 
 	if ( hl2sb_dev_msgs.GetBool() )
 	Msg( "[Lua]   %s\n", relative );
-	return luasrc_dofile( L, fullpath );
+	if ( Q_stricmp( pszName, "init.lua" ) )
+		return luasrc_dofile( L, fullpath );
+
+	lua_pushboolean( L, true );
+	lua_setfield( L, LUA_REGISTRYINDEX, s_pInitialLuaIncludes );
+	const int status = luasrc_dofile( L, fullpath );
+	lua_pushnil( L );
+	lua_setfield( L, LUA_REGISTRYINDEX, s_pInitialLuaIncludes );
+	return status;
 }
 
 #ifdef CLIENT_DLL

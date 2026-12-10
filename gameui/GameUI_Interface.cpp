@@ -187,10 +187,20 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 	struct
 	{
 		const char *pszToken;
-		wchar_t wszEnglish[16];
-		wchar_t wszSimplifiedChinese[16];
+		wchar_t wszEnglish[64];
+		wchar_t wszSimplifiedChinese[64];
 	} nativeMenuLabels[] = {
+		{ "HL2SB_MainMenu_Addons", L"Addons", L"\u63d2\u4ef6" },
 		{ "HL2SB_MainMenu_LuaErrors", L"Lua Errors", L"Lua \u9519\u8bef" },
+		{ "HL2SB_NativeAddons_Name", L"Addon", L"\u63d2\u4ef6" },
+		{ "HL2SB_NativeAddons_State", L"Status", L"\u72b6\u6001" },
+		{ "HL2SB_NativeAddons_Enabled", L"Enabled", L"\u5df2\u542f\u7528" },
+		{ "HL2SB_NativeAddons_Disabled", L"Disabled", L"\u5df2\u7981\u7528" },
+		{ "HL2SB_NativeAddons_Enable", L"Enable", L"\u542f\u7528" },
+		{ "HL2SB_NativeAddons_Disable", L"Disable", L"\u7981\u7528" },
+		{ "HL2SB_NativeAddons_Empty", L"No local addons found", L"\u6ca1\u6709\u627e\u5230\u672c\u5730\u63d2\u4ef6" },
+		{ "HL2SB_NativeAddons_Deferred", L"Changes made in-game apply after restarting.", L"\u6e38\u620f\u4e2d\u7684\u66f4\u6539\u4f1a\u5728\u91cd\u542f\u540e\u751f\u6548\u3002" },
+		{ "HL2SB_NativeAddons_DisabledAtLaunch", L"Addon mounting was disabled at startup.", L"\u542f\u52a8\u65f6\u5df2\u7981\u7528\u63d2\u4ef6\u6302\u8f7d\u3002" },
 		{ "HL2SB_LAN", L"LAN Server", L"\u672c\u5730\u670d\u52a1\u5668" },
 		{ "HL2SB_SinglePlayer", L"Single Player", L"\u5355\u4eba\u6e38\u620f" },
 	};

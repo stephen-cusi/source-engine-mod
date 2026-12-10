@@ -153,7 +153,7 @@ static ConVar cl_defaultweapon( "cl_defaultweapon", "weapon_physgun", FCVAR_USER
 ** are editor state, not config state, and an unstyled player must wear the
 ** reference defaults on a fresh install.
 */
-static ConVar cl_playerbodygroups( "cl_playerbodygroups", "", FCVAR_USERINFO | FCVAR_ARCHIVE, "Player model bodygroups (space separated)" );
+static ConVar cl_playerbodygroups( "cl_playerbodygroups", "0", FCVAR_USERINFO | FCVAR_ARCHIVE | FCVAR_DONTRECORD, "The bodygroups to use, if the model has any" );
 static ConVar cl_playerskin( "cl_playerskin", "0", FCVAR_USERINFO | FCVAR_ARCHIVE, "Player model skin" );
 static ConVar cl_playercolor( "cl_playercolor", "0.24 0.34 0.41", FCVAR_USERINFO | FCVAR_ARCHIVE | FCVAR_DONTRECORD, "Player model color (r g b, 0-1)" );
 static ConVar cl_weaponcolor( "cl_weaponcolor", "0.30 1.80 2.10", FCVAR_USERINFO | FCVAR_ARCHIVE | FCVAR_DONTRECORD, "Weapon color (r g b, may exceed 1 - the weapon proxy pulses it)" );

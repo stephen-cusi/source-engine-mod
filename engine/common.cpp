@@ -44,6 +44,7 @@
 #include <vgui/ILocalize.h>
 #include "tier1/lzss.h"
 #include "tier1/snappy.h"
+#include "tier1/utlvector.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -863,11 +864,115 @@ bool BLoadHDContent( const char *pchModDir, const char *pchBaseDir )
 
 extern void Host_CheckGore( void );
 
-/*
-================
-COM_InitFilesystem
-================
-*/
+static void COM_AddGModContentPath( const char *path, const char *pathID )
+{
+	g_pFileSystem->AddSearchPath( path, "GAME", PATH_ADD_TO_TAIL );
+	if ( pathID )
+	{
+		g_pFileSystem->MarkPathIDByRequestOnly( pathID, true );
+		g_pFileSystem->AddSearchPath( path, pathID, PATH_ADD_TO_TAIL );
+	}
+}
+
+static void COM_MountGModConfiguredContent( const char *modPath )
+{
+	const char *configName = CommandLine()->ParmValue( "-mountcfgfile", "mount.cfg" );
+	if ( !*configName || configName[0] == '.' || strpbrk( configName, "/\\:" ) )
+	{
+		Warning( "Invalid -mountcfgfile basename '%s', using mount.cfg.\n", configName );
+		configName = "mount.cfg";
+	}
+
+	char configPath[MAX_PATH];
+	const int configLength = V_snprintf( configPath, sizeof( configPath ), "%s/cfg/%s", modPath, configName );
+	if ( configLength < 0 || configLength >= sizeof( configPath ) )
+		return;
+
+	KeyValuesAD config( "mountcfg" );
+	if ( !config->LoadFromFile( g_pFileSystem, configPath ) )
+		return;
+
+	for ( KeyValues *entry = config->GetFirstValue(); entry; entry = entry->GetNextValue() )
+	{
+		const char *name = entry->GetName();
+		const char *location = entry->GetString();
+		if ( !*location || !*name || strpbrk( name, "/\\:;*?" ) )
+			continue;
+
+		char path[MAX_PATH];
+		const int pathLength = V_IsAbsolutePath( location )
+			? V_snprintf( path, sizeof( path ), "%s", location )
+			: V_snprintf( path, sizeof( path ), "%s/%s", GetBaseDirectory(), location );
+		if ( pathLength < 0 || pathLength >= sizeof( path ) || !V_RemoveDotSlashes( path ) )
+			continue;
+		if ( !g_pFileSystem->IsDirectory( path ) )
+		{
+			Warning( "Cannot mount '%s' from %s: directory '%s' does not exist.\n", name, configName, path );
+			continue;
+		}
+
+		// Keep mount.cfg aliases distinct from engine path IDs such as GAME or MOD.
+		char pathID[MAX_PATH];
+		const int pathIDLength = V_snprintf( pathID, sizeof( pathID ), "MOUNT_CFG_%s", name );
+		if ( pathIDLength < 0 || pathIDLength >= sizeof( pathID ) )
+			continue;
+
+		char pattern[MAX_PATH];
+		const int patternLength = V_snprintf( pattern, sizeof( pattern ), "%s/*.vpk", path );
+		if ( patternLength < 0 || patternLength >= sizeof( pattern ) )
+			continue;
+
+		CUtlStringList packs;
+		FileFindHandle_t find = FILESYSTEM_INVALID_FIND_HANDLE;
+		for ( const char *file = g_pFileSystem->FindFirstEx( pattern, NULL, &find ); file; file = g_pFileSystem->FindNext( find ) )
+		{
+			const size_t len = V_strlen( file );
+			// Mount standalone VPKs and directory indexes, leaving numbered
+			// payload volumes to the corresponding directory index.
+			if ( file[0] != '.' && !g_pFileSystem->FindIsDirectory( find ) &&
+				len > 4 && !V_stricmp( file + len - 4, ".vpk" ) &&
+				!( len >= 8 && file[len - 8] == '_' &&
+					V_isdigit( file[len - 7] ) && V_isdigit( file[len - 6] ) && V_isdigit( file[len - 5] ) ) )
+				packs.CopyAndAddToTail( file );
+		}
+		if ( find != FILESYSTEM_INVALID_FIND_HANDLE )
+			g_pFileSystem->FindClose( find );
+
+		packs.Sort( []( char * const *a, char * const *b ) { return V_stricmp( *a, *b ); } );
+		COM_AddGModContentPath( path, pathID );
+		FOR_EACH_VEC( packs, i )
+		{
+			char packedPath[MAX_PATH];
+			const int length = V_snprintf( packedPath, sizeof( packedPath ), "%s/%s", path, packs[i] );
+			if ( length >= 0 && length < sizeof( packedPath ) )
+				COM_AddGModContentPath( packedPath, pathID );
+		}
+	}
+}
+
+static void COM_MountGModContent( const char *modPath )
+{
+	COM_MountGModConfiguredContent( modPath );
+
+	const char * const bundledPacks[] = { "sourceengine/content_hl2_dir.vpk", "sourceengine/content_cstrike_dir.vpk" };
+	for ( int i = 0; i < ARRAYSIZE( bundledPacks ); ++i )
+	{
+		char path[MAX_PATH];
+		V_ComposeFileName( GetBaseDirectory(), bundledPacks[i], path, sizeof( path ) );
+		if ( g_pFileSystem->FileExists( path ) )
+			COM_AddGModContentPath( path, NULL );
+	}
+
+	// Retail mounts this compatibility pack last under both GAME and MOD.
+	char fallbackPath[MAX_PATH];
+	V_ComposeFileName( modPath, "fallbacks_dir.vpk", fallbackPath, sizeof( fallbackPath ) );
+	if ( g_pFileSystem->FileExists( fallbackPath ) )
+	{
+		g_pFileSystem->AddSearchPath( fallbackPath, "GAME", PATH_ADD_TO_TAIL );
+		g_pFileSystem->AddSearchPath( fallbackPath, "MOD", PATH_ADD_TO_TAIL );
+	}
+}
+
 void COM_InitFilesystem( const char *pFullModPath )
 {
 	CFSSearchPathsInit initInfo;
@@ -947,6 +1052,8 @@ void COM_InitFilesystem( const char *pFullModPath )
 			Error( "Could not locate the engine binary directory.\n" );
 		g_pFileSystem->RemoveSearchPaths( "GAMEBIN" );
 		g_pFileSystem->AddSearchPath( szBinPath, "GAMEBIN" );
+
+		COM_MountGModContent( com_gamedir );
 
 		// Retail Garry's Mod uses different combo tables for some built-in shaders.
 		// Expose the engine's bytecode pack only to explicit shader lookups.
