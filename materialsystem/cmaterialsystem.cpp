@@ -1369,6 +1369,7 @@ bool CMaterialSystem::SetMode( void* hwnd, const MaterialSystem_Config_t &config
 	// Copy over that state which isn't stored currently in convars
 	g_config.m_VideoMode = config.m_VideoMode;
 	g_config.SetFlag( MATSYS_VIDCFG_FLAGS_WINDOWED, config.Windowed() );
+	g_config.SetFlag( MATSYS_VIDCFG_FLAGS_NO_WINDOW_BORDER, config.NoWindowBorder() );
 	g_config.SetFlag( MATSYS_VIDCFG_FLAGS_STENCIL, config.Stencil() );
 	g_config.SetFlag( MATSYS_VIDCFG_FLAGS_VR_MODE, config.VRMode() );
 	WriteConfigIntoConVars( config );

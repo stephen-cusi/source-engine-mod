@@ -390,6 +390,7 @@ enum LuaFileLoadMode
   LUA_FILE_REQUIRE,
 };
 static int HL2SB_LoadLuaFile( lua_State *L, const char *filename, LuaFileLoadMode mode );
+static int HL2SB_LoadBootstrapModule( lua_State *state, const char *filename, const char *name );
 
 static int HL2SB_MountedLuaModuleSearcher( lua_State *L )
 {
@@ -475,6 +476,15 @@ static int HL2SB_IncludeFile (lua_State *L, bool execute) {
     }
   }
   if (!found) Q_strncpy(filename, name, sizeof(filename));
+  if ( execute && found ) {
+    Q_FixSlashes( filename, '/' );
+    // The built-in bootstrap also includes util.lua by name. Reusing its
+    // bootstrap entry keeps its Lua predicates bound to the original type().
+    if ( !Q_stricmp( filename, LUA_PATH_INCLUDES "/util.lua" ) ) {
+      HL2SB_LoadBootstrapModule( L, filename, "util.lua" );
+      return 0;
+    }
+  }
   if ( HL2SB_LoadLuaFile( L, filename, execute ? LUA_FILE_EXECUTE : LUA_FILE_COMPILE ) != 0 ) {
     lua_settop( L, nTop );
     return 0;
@@ -896,7 +906,7 @@ void luasrc_init_gameui (void) {
   HL2SB_LuaRegisterErrorCollector(LGameUI);
 
   luasrc_register_metatable_globals( LGameUI );
-  if ( luasrc_dofile( LGameUI, LUA_ROOT "/includes/util.lua" ) != 0 )
+  if ( HL2SB_LoadBootstrapModule( LGameUI, LUA_PATH_INCLUDES "/util.lua", "util.lua" ) != 0 )
     luasrc_LuaWarnMsgF( "HL2SB: menu type helpers failed to load\n" );
   if ( luasrc_dofile( LGameUI, LUA_PATH_MODULES "/utf8.lua" ) != 0 )
     luasrc_LuaWarnMsgF( "HL2SB: menu UTF-8 module failed to load\n" );
@@ -918,31 +928,27 @@ void luasrc_init_gameui (void) {
   if ( luasrc_dofile( LGameUI, LUA_PATH_EXTENSIONS "/client/globals.lua" ) != 0 )
     luasrc_LuaWarnMsgF( "HL2SB: menu client globals failed to load\n" );
 
-  static const char *const menuFiles[] = {
-    LUA_PATH_EXTENSIONS "/table.lua",     // table.merge, used by vgui.register
-    LUA_PATH_EXTENSIONS "/string.lua",
-    LUA_PATH_EXTENSIONS "/math.lua",      // math.Round etc. -- the crosshair editor's preview draws with it
-    LUA_PATH_EXTENSIONS "/vgui.lua",      // vgui.register
-    // HL2SB: the panel extension defines the GMod global ToPanel, which
-    // lua/gameui/basepanel.lua calls (basepanel.lua:29) and the derma controls
-    // rely on.  Without it the Content dialog died on
-    // "attempt to call a nil value (global 'ToPanel')".
-    LUA_PATH_EXTENSIONS "/panel.lua",
-    LUA_PATH_MODULES "/hook.lua",         // hook.add("LuaError", ...)
-    LUA_PATH_MODULES "/concommand.lua",   // concommand.Create
-    LUA_PATH_EXTENSIONS "/util.lua",
-    LUA_ROOT "/includes/util/sql.lua",
-    // HL2SB: the reference menu init requires the draw module; DNumberScratch
-    // (inside every DNumSlider) paints itself with draw.RoundedBoxEx.
-    LUA_PATH_MODULES "/draw.lua",
-    NULL
+  static const struct { const char *path; bool optional; } menuFiles[] = {
+    { LUA_PATH_EXTENSIONS "/table.lua", false },
+    { LUA_PATH_EXTENSIONS "/string.lua", false },
+    { LUA_PATH_EXTENSIONS "/math.lua", false },
+    // Stock GMod registers scripted panels through extensions/client/panel.lua.
+    // Existing HL2SB menus can still ship these shims (including ToPanel).
+    { LUA_PATH_EXTENSIONS "/vgui.lua", true },
+    { LUA_PATH_EXTENSIONS "/panel.lua", true },
+    { LUA_PATH_MODULES "/hook.lua", false },
+    { LUA_PATH_MODULES "/concommand.lua", false },
+    { LUA_PATH_EXTENSIONS "/util.lua", false },
+    { LUA_ROOT "/includes/util/sql.lua", false },
+    { LUA_PATH_MODULES "/draw.lua", false },
   };
 
-  for (int i = 0; menuFiles[i] != NULL; ++i) {
-    // Non-fatal: a missing optional dependency must not take the menu down, and
-    // luasrc_dofile already reports what went wrong.
-    if (luasrc_dofile(LGameUI, menuFiles[i]) != 0)
-      luasrc_LuaWarnMsgF("HL2SB: main menu module failed to load: %s\n", menuFiles[i]);
+  for (int i = 0; i < ARRAYSIZE(menuFiles); ++i) {
+    const char *path = menuFiles[i].path;
+    if (menuFiles[i].optional && !LuaFileExists(path))
+      continue;
+    if (luasrc_dofile(LGameUI, path) != 0)
+      luasrc_LuaWarnMsgF("HL2SB: main menu module failed to load: %s\n", path);
   }
 
 #ifndef _WIN32
@@ -1026,7 +1032,7 @@ void luasrc_init_gameui (void) {
   // ---------------------------------------------------------------------------
   static const char *const s_pMenuSelfCheck =
     "local need = { 'include', 'istable', 'isfunction', 'ispanel', 'AccessorFunc',"
-    " 'ToPanel', 'IsValid', 'Msg', 'MsgN', 'Warning', 'ErrorNoHalt', 'surface',"
+    " 'IsValid', 'Msg', 'MsgN', 'Warning', 'ErrorNoHalt', 'surface',"
     " 'vgui', 'file', 'baseclass', 'ConVar', 'GetConVar_Internal', 'Material', 'C_Material' }\n"
     "local missing = {}\n"
     "for _, n in ipairs( need ) do\n"
@@ -1595,7 +1601,6 @@ static int HL2SB_LuaPanic( lua_State *pL )
 	return 0;
 }
 
-static int HL2SB_LoadBootstrapModule( lua_State *state, const char *filename, const char *name );
 
 void luasrc_init (void) {
   if (g_bLuaInitialized)
@@ -3438,6 +3443,32 @@ LUA_API int luasrc_dofile_includes (lua_State *L, const char *pszName)
 	Msg( "[Lua]   %s\n", relative );
 	return luasrc_dofile( L, fullpath );
 }
+
+#ifdef CLIENT_DLL
+bool HL2SB_LoadClientDerma( lua_State *state )
+{
+	const int top = lua_gettop( state );
+	lua_getglobal( state, "Derma_Hook" );
+	const bool dermaLoaded = lua_isfunction( state, -1 );
+	lua_pop( state, 1 );
+
+	// Stock GMod initializes Derma and notification before the base gamemode.
+	// The bundled HL2SB entry point already does this in Lua.
+	if ( !dermaLoaded )
+	{
+		const int status = luasrc_dofile( state, LUA_ROOT "/derma/init.lua" );
+		lua_settop( state, top );
+		if ( status != 0 )
+			return false;
+	}
+
+	const char notification[] = LUA_PATH_MODULES "/notification.lua";
+	if ( LuaFileExists( notification ) )
+		HL2SB_LoadBootstrapModule( state, notification, "notification.lua" );
+
+	return !dermaLoaded;
+}
+#endif
 
 LUA_API void luasrc_dofolder_sorted (lua_State *L, const char *path, bool bRecurse)
 {

@@ -439,8 +439,9 @@ extern IVEngineClient *engineClient;
 static bool UsesGModLoadingPhases()
 {
 	const char *mod = COM_GetModDirectory();
+	// HL2SB (2026-12-10): the fork also runs Garry's Mod's own game directory.
 	return ( !demoplayer || !demoplayer->IsPlayingBack() ) &&
-		( !Q_strnicmp( mod, "hl2sb", 5 ) || !Q_stricmp( mod, "hl2box" ) );
+		( !Q_strnicmp( mod, "hl2sb", 5 ) || !Q_stricmp( mod, "hl2box" ) || !Q_stricmp( mod, "garrysmod" ) );
 }
 
 //-----------------------------------------------------------------------------

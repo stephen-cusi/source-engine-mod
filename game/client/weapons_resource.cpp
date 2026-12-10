@@ -103,14 +103,9 @@ void WeaponsResource::LoadWeaponSprites( WEAPON_FILE_INFO_HANDLE hWeaponFileInfo
 	pWeaponInfo->iconAutoaim = NULL;
 	pWeaponInfo->iconSmall = NULL;
 
-	char sz[128];
-	Q_snprintf(sz, sizeof( sz ), "scripts/%s", pWeaponInfo->szClassName);
-
-
-
 	CUtlDict< CHudTexture *, int > tempList;
 
-	LoadHudTextures( tempList, sz, g_pGameRules->GetEncryptionKey() );
+	LoadWeaponHudTextures( tempList, pWeaponInfo->szClassName, g_pGameRules->GetEncryptionKey() );
 
 	if ( !tempList.Count() )
 	{

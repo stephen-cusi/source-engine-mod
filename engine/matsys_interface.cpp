@@ -425,6 +425,7 @@ static void ReadMaterialSystemConfigFromRegistry( MaterialSystem_Config_t &confi
 	ReadVideoConfigInt( "ScreenWidth", &config.m_VideoMode.m_Width );
 	ReadVideoConfigInt( "ScreenHeight", &config.m_VideoMode.m_Height );
 	config.SetFlag( MATSYS_VIDCFG_FLAGS_WINDOWED, ReadVideoConfigInt( "ScreenWindowed", 0 ) != 0 );
+	config.SetFlag( MATSYS_VIDCFG_FLAGS_NO_WINDOW_BORDER, ReadVideoConfigInt( "ScreenWindowedNoBorder", 0 ) != 0 );
 #if defined( USE_SDL ) && !defined( SWDS )
 	// Read the ScreenDisplayIndex and set sdl_displayindex if it's there.
 	ConVarRef conVar( "sdl_displayindex" );
@@ -538,7 +539,7 @@ static void ReadMaterialSystemConfigFromRegistry( MaterialSystem_Config_t &confi
 //-----------------------------------------------------------------------------
 // Writes convars into the registry
 //-----------------------------------------------------------------------------
-static void WriteMaterialSystemConfigToRegistry( const MaterialSystem_Config_t &config )
+static void WriteMaterialSystemConfigToRegistry( const MaterialSystem_Config_t &config, bool bWriteWindowBorder = true )
 {
 #ifndef SWDS
 	if ( IsX360() )
@@ -555,6 +556,8 @@ static void WriteMaterialSystemConfigToRegistry( const MaterialSystem_Config_t &
 	WriteVideoConfigInt( "ScreenWidth", config.m_VideoMode.m_Width );
 	WriteVideoConfigInt( "ScreenHeight", config.m_VideoMode.m_Height );
 	WriteVideoConfigInt( "ScreenWindowed", config.Windowed() );
+	if ( bWriteWindowBorder )
+		WriteVideoConfigInt( "ScreenWindowedNoBorder", config.NoWindowBorder() );
 	WriteVideoConfigInt( "ScreenMSAA", config.m_nAASamples );
 	WriteVideoConfigInt( "ScreenMSAAQuality", config.m_nAAQuality );
 	WriteVideoConfigInt( "MotionBlur", config.m_bMotionBlur ? 1 : 0 );
@@ -613,6 +616,10 @@ static void OverrideMaterialSystemConfigFromCommandLine( MaterialSystem_Config_t
 	else if ( CommandLine()->FindParm( "-full" ) ||	CommandLine()->FindParm( "-fullscreen" ) )
 	{
 		config.SetFlag( MATSYS_VIDCFG_FLAGS_WINDOWED, false );
+	}
+	if ( CommandLine()->FindParm( "-noborder" ) )
+	{
+		config.SetFlag( MATSYS_VIDCFG_FLAGS_NO_WINDOW_BORDER, true );
 	}
 
 	// Get width and height
@@ -851,7 +858,7 @@ void InitMaterialSystemConfig( bool bInEditMode )
 	// Don't smack registry if dxlevel is overridden, or if the video config was overridden from the command line.
 	if ( !CommandLine()->FindParm( "-dxlevel" ) && !s_bVideoConfigOverriddenFromCmdLine )
 	{
-		WriteMaterialSystemConfigToRegistry( *g_pMaterialSystemConfig );
+		WriteMaterialSystemConfigToRegistry( *g_pMaterialSystemConfig, !CommandLine()->FindParm( "-noborder" ) );
 	}
 
 	UpdateMaterialSystemConfig();
@@ -976,16 +983,17 @@ CON_COMMAND( mat_configcurrent, "show the current video control panel config for
 }
 
 #if !defined(SWDS) && !defined( _X360 )
-CON_COMMAND( mat_setvideomode, "sets the width, height, windowed state of the material system" )
+CON_COMMAND( mat_setvideomode, "Sets the video mode: <width> <height> <windowed> [no_window_border]" )
 {
-	if ( args.ArgC() != 4 )
+	if ( args.ArgC() != 4 && args.ArgC() != 5 )
 		return;
 
 	int nWidth = Q_atoi( args[1] );
 	int nHeight = Q_atoi( args[2] );
-	bool bWindowed = Q_atoi( args[3] ) > 0 ? true : false;
+	bool bWindowed = Q_atoi( args[3] ) > 0;
+	bool bNoWindowBorder = args.ArgC() == 5 ? Q_atoi( args[4] ) > 0 : g_pMaterialSystemConfig->NoWindowBorder();
 
-	videomode->SetMode( nWidth, nHeight, bWindowed );
+	videomode->SetMode( nWidth, nHeight, bWindowed, bNoWindowBorder );
 }
 #endif
 

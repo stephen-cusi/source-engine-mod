@@ -398,7 +398,8 @@ IconResult LModelImage::Generate(const std::string &path, int width, int height)
         BEGIN_LUA_CALL_HOOK("SpawniconGenerated");
             lua_pushstring(L, m_Model.c_str());
             lua_pushstring(L, path.c_str());
-        END_LUA_CALL_HOOK(2, 0);
+            lua_pushnumber(L, static_cast<lua_Number>(s_Jobs.size()));
+        END_LUA_CALL_HOOK(3, 0);
     }
     return ICON_GENERATED;
 }

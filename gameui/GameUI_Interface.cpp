@@ -180,6 +180,26 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 	// load localization file
 	g_pVGuiLocalize->AddFile( "Resource/gameui_%language%.txt", "GAME", true );
 
+	// The original game packages do not include the fork's native menu labels.
+	char szLanguage[64];
+	engine->GetUILanguage( szLanguage, sizeof( szLanguage ) );
+	const bool bSimplifiedChinese = !Q_stricmp( szLanguage, "schinese" );
+	struct
+	{
+		const char *pszToken;
+		wchar_t wszEnglish[16];
+		wchar_t wszSimplifiedChinese[16];
+	} nativeMenuLabels[] = {
+		{ "HL2SB_MainMenu_LuaErrors", L"Lua Errors", L"Lua \u9519\u8bef" },
+		{ "HL2SB_LAN", L"LAN Server", L"\u672c\u5730\u670d\u52a1\u5668" },
+		{ "HL2SB_SinglePlayer", L"Single Player", L"\u5355\u4eba\u6e38\u620f" },
+	};
+	for ( auto &label : nativeMenuLabels )
+	{
+		if ( !g_pVGuiLocalize->Find( label.pszToken ) )
+			g_pVGuiLocalize->AddString( label.pszToken, bSimplifiedChinese ? label.wszSimplifiedChinese : label.wszEnglish, "" );
+	}
+
 	// load mod info
 	ModInfo().LoadCurrentGameInfo();
 

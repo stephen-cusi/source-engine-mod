@@ -1595,6 +1595,8 @@ void CBasePanel::UpdateGameMenus()
 CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 {
 	CGameMenu *menu = new CGameMenu(this, datafile->GetName());
+	const char *gameName = ModInfo().GetGameName();
+	const bool bGarrysMod = !Q_stricmp( gameName, "Garry's Mod" );
 
 	wchar_t *pString = g_pVGuiLocalize->Find( "#GameUI_Console" );
 
@@ -1629,11 +1631,22 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 			|| !Q_stricmp( cmd, "engine bug" )) )
 			continue;
 
+		if ( bGarrysMod && cmd && ( !Q_stricmp( cmd, "engine menu_achievements" ) ||
+			 !Q_stricmp( cmd, "engine menu_extensions" ) || !Q_stricmp( cmd, "engine SchoolMe" ) ) )
+			continue;
+
+		// Route the original menu command to the native map selector.
+		if ( bGarrysMod && cmd && !Q_stricmp( cmd, "engine menu_startgame" ) )
+		{
+			label = "#GameUI_StartNewGame";
+			cmd = "OpenCreateMultiplayerGameDialog";
+		}
+
 		menu->AddMenuItem(name, label, cmd, this, dat);
 	}
 
-	const char *gameName = ModInfo().GetGameName();
-	if ( !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" ) )
+	// HL2SB (2026-12-10): the fork also runs Garry's Mod's own gameinfo.
+	if ( !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" ) || bGarrysMod )
 		menu->AddMenuItem( "LuaErrors", "#HL2SB_MainMenu_LuaErrors", "engine hl2sb_lua_errors", this );
 
 	return menu;
@@ -2197,7 +2210,9 @@ void CBasePanel::RunMenuCommand(const char *command)
 	else if ( !Q_stricmp( command, "Quit" ) )
 	{
 		const char *gameName = ModInfo().GetGameName();
-		if ( !GameUI().IsConsoleUI() && ( !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" ) ) )
+		// HL2SB (2026-12-10): the fork also runs Garry's Mod's own gameinfo.
+		if ( !GameUI().IsConsoleUI() && ( !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" ) ||
+			 !Q_stricmp( gameName, "Garry's Mod" ) ) )
 			RunMenuCommand( "QuitNoConfirm" );
 		else
 			OnOpenQuitConfirmationDialog();

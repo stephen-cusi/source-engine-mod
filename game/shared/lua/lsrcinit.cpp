@@ -355,7 +355,8 @@ static std::vector<HL2SB_ContentSource> HL2SB_ContentSources() {
     FileFindHandle_t handle;
     const char *name = filesystem->FindFirstEx( (bases[i] + "/*").c_str(), NULL, &handle );
     while ( name ) {
-      if ( name[0] != '.' && filesystem->FindIsDirectory( handle ) && Q_stricmp( name, "hl2sb" ) )
+      if ( name[0] != '.' && filesystem->FindIsDirectory( handle ) && Q_stricmp( name, "hl2sb" ) &&
+           Q_stricmp( name, "garrysmod" ) )
         HL2SB_AddContentSource( sources, 0, name, name, bases[i] );
       name = filesystem->FindNext( handle );
     }

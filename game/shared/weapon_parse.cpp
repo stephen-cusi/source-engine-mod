@@ -10,6 +10,9 @@
 #include "filesystem.h"
 #include "utldict.h"
 #include "ammodef.h"
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+#include "enginecallback.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -260,13 +263,39 @@ KeyValues* ReadEncryptedKVFile( IFileSystem *filesystem, const char *szFilenameW
 	return pKV;
 }
 
+#ifdef LUA_SDK
+static bool UsesGModWeaponScriptDirectory()
+{
+	char gameDirectory[MAX_PATH];
+#ifdef CLIENT_DLL
+	V_strncpy( gameDirectory, engine->GetGameDirectory(), sizeof( gameDirectory ) );
+#else
+	engine->GetGameDir( gameDirectory, sizeof( gameDirectory ) );
+#endif
+	V_StripTrailingSlash( gameDirectory );
+	return !V_stricmp( V_UnqualifiedFileName( gameDirectory ), "garrysmod" );
+}
+#endif
+
+KeyValues *ReadWeaponScript( IFileSystem *filesystem, const char *szWeaponName, const unsigned char *pICEKey, bool forceEncrypted )
+{
+	char sz[128];
+#ifdef LUA_SDK
+	// Garry's Mod's weapon manifest lists scripts in a dedicated subdirectory.
+	if ( UsesGModWeaponScriptDirectory() )
+	{
+		Q_snprintf( sz, sizeof( sz ), "scripts/weapons/%s", szWeaponName );
+		if ( KeyValues *pKV = ReadEncryptedKVFile( filesystem, sz, pICEKey, forceEncrypted ) )
+			return pKV;
+	}
+#endif
+	Q_snprintf( sz, sizeof( sz ), "scripts/%s", szWeaponName );
+	return ReadEncryptedKVFile( filesystem, sz, pICEKey, forceEncrypted );
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: Read data on weapon from script file
-// Output:  true  - if data2 successfully read
-//			false - if data load fails
 //-----------------------------------------------------------------------------
-
 bool ReadWeaponDataFromFileForSlot( IFileSystem* filesystem, const char *szWeaponName, WEAPON_FILE_INFO_HANDLE *phandle, const unsigned char *pICEKey )
 {
 	if ( !phandle )
@@ -274,7 +303,7 @@ bool ReadWeaponDataFromFileForSlot( IFileSystem* filesystem, const char *szWeapo
 		Assert( 0 );
 		return false;
 	}
-	
+
 	*phandle = FindWeaponInfoSlot( szWeaponName );
 	FileWeaponInfo_t *pFileInfo = GetFileWeaponInfoFromHandle( *phandle );
 	Assert( pFileInfo );
@@ -282,17 +311,13 @@ bool ReadWeaponDataFromFileForSlot( IFileSystem* filesystem, const char *szWeapo
 	if ( pFileInfo->bParsedScript )
 		return true;
 
-	char sz[128];
-	Q_snprintf( sz, sizeof( sz ), "scripts/%s", szWeaponName );
-
-	KeyValues *pKV = ReadEncryptedKVFile( filesystem, sz, pICEKey,
+	KeyValues *pKV = ReadWeaponScript( filesystem, szWeaponName, pICEKey,
 #if defined( DOD_DLL )
 		true			// Only read .ctx files!
 #else
 		false
 #endif
 		);
-
 	if ( !pKV )
 		return false;
 

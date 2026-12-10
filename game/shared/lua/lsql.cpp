@@ -8,7 +8,7 @@
 //
 // Reference behavior baked in below:
 //   * the database file lives in the game dir (sv.db server side, cl.db
-//     client side); an unopenable file degrades to an in-memory database
+//     client side, mn.db in the menu); an unopenable file falls back to memory
 //     instead of failing every query forever
 //   * on open: synchronous = OFF, read_uncommitted = 1, temp_store = MEMORY,
 //     and DEFENSIVE mode (ordinary SQL may not write to the schema tables)
@@ -41,14 +41,17 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-// One database handle per realm DLL: server.dll opens <gamedir>/sv.db,
-// client.dll <gamedir>/cl.db.
-static sqlite3 *g_pSQLDatabase = NULL;
+struct LuaSQLDatabase
+{
+	sqlite3 *handle;
+	const char *filename;
+};
 
-// Row counter shared between sql_Query and its exec callback: > 0 after a
-// successful exec means at least one row landed in the result table, which
-// is what decides table-vs-nil.
-static int g_nSQLQueryRows = 0;
+struct LuaSQLQuery
+{
+	lua_State *state;
+	int rows;
+};
 
 static void SQL_SetLuaError( lua_State *L, const char *pszError )
 {
@@ -63,13 +66,13 @@ static void SQL_SetLuaError( lua_State *L, const char *pszError )
 	lua_pop( L, 1 );
 }
 
-static void SQL_OpenDatabase( void )
+static sqlite3 *SQL_GetDatabase( lua_State *L )
 {
-#ifdef CLIENT_DLL
-	const char *pszFile = "cl.db";
-#else
-	const char *pszFile = "sv.db";
-#endif
+	LuaSQLDatabase *pDatabase = static_cast<LuaSQLDatabase *>( lua_touserdata( L, lua_upvalueindex( 1 ) ) );
+	sqlite3 *&handle = pDatabase->handle;
+	if ( handle )
+		return handle;
+
 	char szGameDir[512];
 	char szPath[640];
 
@@ -78,33 +81,48 @@ static void SQL_OpenDatabase( void )
 #else
 	engine->GetGameDir( szGameDir, sizeof( szGameDir ) );
 #endif
-	Q_snprintf( szPath, sizeof( szPath ), "%s/%s", szGameDir, pszFile );
+	Q_snprintf( szPath, sizeof( szPath ), "%s/%s", szGameDir, pDatabase->filename );
 
-	if ( sqlite3_open( szPath, &g_pSQLDatabase ) != SQLITE_OK )
+	if ( sqlite3_open( szPath, &handle ) != SQLITE_OK )
 	{
 		// Reference fallback: in-memory database when the file cannot be
 		// opened, so the API keeps answering (nothing persists).
-		sqlite3_close( g_pSQLDatabase );
-		g_pSQLDatabase = NULL;
-		sqlite3_open( ":memory:", &g_pSQLDatabase );
+		sqlite3_close( handle );
+		handle = NULL;
+		if ( sqlite3_open( ":memory:", &handle ) != SQLITE_OK )
+		{
+			sqlite3_close( handle );
+			handle = NULL;
+			return NULL;
+		}
 	}
 
-	if ( g_pSQLDatabase == NULL )
-		return;
-
-	sqlite3_exec( g_pSQLDatabase,
+	sqlite3_exec( handle,
 		"PRAGMA synchronous = OFF; PRAGMA read_uncommitted = 1; PRAGMA temp_store = MEMORY;",
 		NULL, NULL, NULL );
 
 	// Same hardening as the reference: ordinary SQL must not write to the
 	// schema tables.
 	int iUnused = 0;
-	sqlite3_db_config( g_pSQLDatabase, SQLITE_DBCONFIG_DEFENSIVE, 1, &iUnused );
+	sqlite3_db_config( handle, SQLITE_DBCONFIG_DEFENSIVE, 1, &iUnused );
+	return handle;
+}
+
+static int SQL_CloseDatabase( lua_State *L )
+{
+	LuaSQLDatabase *pDatabase = static_cast<LuaSQLDatabase *>( luaL_checkudata( L, 1, "HL2SB.SQLDatabase" ) );
+	if ( pDatabase->handle )
+	{
+		sqlite3_close( pDatabase->handle );
+		pDatabase->handle = NULL;
+	}
+	return 0;
 }
 
 static int sql_QueryExecCallback( void *pContext, int nColumns, char **ppValues, char **ppNames )
 {
-	lua_State *L = ( lua_State * )pContext;
+	LuaSQLQuery *pQuery = static_cast<LuaSQLQuery *>( pContext );
+	lua_State *L = pQuery->state;
 
 	// The result table sits at stack index 2 for the whole exec.
 	lua_newtable( L );
@@ -115,7 +133,7 @@ static int sql_QueryExecCallback( void *pContext, int nColumns, char **ppValues,
 		lua_pushstring( L, ppValues[i] != NULL ? ppValues[i] : "NULL" );
 		lua_settable( L, -3 );
 	}
-	lua_rawseti( L, 2, ++g_nSQLQueryRows );
+	lua_rawseti( L, 2, ++pQuery->rows );
 	return 0;
 }
 
@@ -123,8 +141,7 @@ static int sql_Query( lua_State *L )
 {
 	const char *pszSQL = luaL_optstring( L, 1, "" );
 
-	if ( g_pSQLDatabase == NULL )
-		SQL_OpenDatabase();
+	sqlite3 *pDatabase = SQL_GetDatabase( L );
 
 	if ( *pszSQL == '\0' )
 	{
@@ -133,11 +150,11 @@ static int sql_Query( lua_State *L )
 		return 1;
 	}
 
-	g_nSQLQueryRows = 0;
+	LuaSQLQuery query = { L, 0 };
 	lua_newtable( L );		// [1] = sql, [2] = result table
 
 	char *pszError = NULL;
-	if ( sqlite3_exec( g_pSQLDatabase, pszSQL, sql_QueryExecCallback, L, &pszError ) != SQLITE_OK )
+	if ( sqlite3_exec( pDatabase, pszSQL, sql_QueryExecCallback, &query, &pszError ) != SQLITE_OK )
 	{
 		if ( pszError != NULL )
 		{
@@ -149,7 +166,7 @@ static int sql_Query( lua_State *L )
 		return 1;
 	}
 
-	if ( g_nSQLQueryRows == 0 )
+	if ( query.rows == 0 )
 	{
 		// Reference returns nothing (nil in Lua) when no rows came back.
 		lua_pop( L, 1 );
@@ -162,13 +179,12 @@ static int sql_QueryTyped( lua_State *L )
 {
 	const char *pszSQL = luaL_optstring( L, 1, "" );
 
-	if ( g_pSQLDatabase == NULL )
-		SQL_OpenDatabase();
+	sqlite3 *pDatabase = SQL_GetDatabase( L );
 
 	sqlite3_stmt *pStmt = NULL;
-	if ( sqlite3_prepare_v2( g_pSQLDatabase, pszSQL, -1, &pStmt, NULL ) != SQLITE_OK )
+	if ( sqlite3_prepare_v2( pDatabase, pszSQL, -1, &pStmt, NULL ) != SQLITE_OK )
 	{
-		SQL_SetLuaError( L, sqlite3_errmsg( g_pSQLDatabase ) );
+		SQL_SetLuaError( L, sqlite3_errmsg( pDatabase ) );
 		lua_pushboolean( L, false );
 		return 1;
 	}
@@ -217,7 +233,7 @@ static int sql_QueryTyped( lua_State *L )
 		if ( rc != SQLITE_OK )
 		{
 			sqlite3_finalize( pStmt );
-			SQL_SetLuaError( L, sqlite3_errmsg( g_pSQLDatabase ) );
+			SQL_SetLuaError( L, sqlite3_errmsg( pDatabase ) );
 			lua_pushboolean( L, false );
 			return 1;
 		}
@@ -295,7 +311,7 @@ static int sql_QueryTyped( lua_State *L )
 	if ( rc == SQLITE_DONE )
 		return 1;		// result table on top
 
-	SQL_SetLuaError( L, sqlite3_errmsg( g_pSQLDatabase ) );
+	SQL_SetLuaError( L, sqlite3_errmsg( pDatabase ) );
 	lua_pop( L, 1 );		// drop the result table
 	lua_pushboolean( L, false );
 	return 1;
@@ -313,7 +329,26 @@ LUALIB_API int luaopen_Sql( lua_State *L )
 	// luasrc_openlibs calls each luaopen with the library name and discards
 	// return values, so this installs the global itself, exactly like
 	// LUA_REGISTRATION_COMMIT_LIBRARY does for the other libraries.
-	luaL_register( L, "sql", s_SqlFuncs );
-	lua_pop( L, 1 );
+	luaL_register( L, "sql", NULL );
+	LuaSQLDatabase *pDatabase = static_cast<LuaSQLDatabase *>( lua_newuserdata( L, sizeof( LuaSQLDatabase ) ) );
+	pDatabase->handle = NULL;
+#ifdef CLIENT_DLL
+	pDatabase->filename = L == LGameUI ? "mn.db" : "cl.db";
+#else
+	pDatabase->filename = "sv.db";
+#endif
+	if ( luaL_newmetatable( L, "HL2SB.SQLDatabase" ) )
+	{
+		lua_pushcfunction( L, SQL_CloseDatabase );
+		lua_setfield( L, -2, "__gc" );
+	}
+	lua_setmetatable( L, -2 );
+	for ( const luaL_Reg *pFunction = s_SqlFuncs; pFunction->name; ++pFunction )
+	{
+		lua_pushvalue( L, -1 );
+		lua_pushcclosure( L, pFunction->func, 1 );
+		lua_setfield( L, -3, pFunction->name );
+	}
+	lua_pop( L, 2 );
 	return 0;
 }

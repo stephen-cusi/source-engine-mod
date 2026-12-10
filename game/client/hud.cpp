@@ -61,11 +61,10 @@ struct HudTextureFileRef
 	HKeySymbol m_fileKeySymbol;
 };
 
-void LoadHudTextures( CUtlDict< CHudTexture *, int >& list, const char *szFilenameWithoutExtension, const unsigned char *pICEKey )
+static void ParseHudTextures( CUtlDict< CHudTexture *, int >& list, KeyValues *pKeyValuesData )
 {
 	KeyValues *pTemp, *pTextureSection;
 
-	KeyValues *pKeyValuesData = ReadEncryptedKVFile( filesystem, szFilenameWithoutExtension, pICEKey );
 	if ( pKeyValuesData )
 	{
 		CUtlVector<HudTextureFileRef> hudTextureFileRefs;
@@ -144,6 +143,16 @@ void LoadHudTextures( CUtlDict< CHudTexture *, int >& list, const char *szFilena
 		// Failed for some reason. Delete the Key data and abort.
 		pKeyValuesData->deleteThis();
 	}
+}
+
+void LoadHudTextures( CUtlDict< CHudTexture *, int >& list, const char *szFilenameWithoutExtension, const unsigned char *pICEKey )
+{
+	ParseHudTextures( list, ReadEncryptedKVFile( filesystem, szFilenameWithoutExtension, pICEKey ) );
+}
+
+void LoadWeaponHudTextures( CUtlDict< CHudTexture *, int >& list, const char *szWeaponName, const unsigned char *pICEKey )
+{
+	ParseHudTextures( list, ReadWeaponScript( filesystem, szWeaponName, pICEKey ) );
 }
 
 //-----------------------------------------------------------------------------
