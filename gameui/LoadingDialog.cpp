@@ -35,7 +35,9 @@ using namespace vgui;
 static bool IsHL2SBLoadingDialog()
 {
 	const char *gameName = ModInfo().GetGameName();
-	return !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" );
+	// HL2SB (2026-12-10): the fork also runs Garry's Mod's own gameinfo.
+	return !Q_stricmp( gameName, "hl2box" ) || !Q_stricmp( gameName, "hl2sb" ) ||
+		!Q_stricmp( gameName, "Garry's Mod" );
 }
 
 //-----------------------------------------------------------------------------

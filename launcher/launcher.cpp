@@ -93,6 +93,27 @@ int MessageBox( HWND hWnd, const char *message, const char *header, unsigned uTy
 
 #define DEFAULT_HL2_GAMEDIR	"hl2"
 
+// Use the Garry's Mod asset folder unless -game selects another mod.
+#define DEFAULT_HL2_MODDIR	"garrysmod"
+
+// HL2SB (2026-12-10): the architecture this launcher was built for.  A DLL
+// built for another one cannot be loaded at all.
+#if defined( _M_ARM64 ) || defined( __aarch64__ )
+#define HL2SB_EXPECTED_MACHINE	0xAA64
+#elif defined( _M_X64 ) || defined( __x86_64__ )
+#define HL2SB_EXPECTED_MACHINE	0x8664
+#elif defined( _M_IX86 ) || defined( __i386__ )
+#define HL2SB_EXPECTED_MACHINE	0x014C
+#else
+#define HL2SB_EXPECTED_MACHINE	0
+#endif
+
+#ifdef WIN32
+#define HL2SB_PATH_SEPARATOR	'\\'
+#else
+#define HL2SB_PATH_SEPARATOR	'/'
+#endif
+
 #if defined( USE_SDL )
 extern void* CreateSDLMgr();
 #endif
@@ -419,7 +440,7 @@ void CLogAllFiles::Init()
 
 	// game directory has not been established yet, must derive ourselves
 	char path[MAX_PATH];
-	Q_snprintf( path, sizeof(path), "%s/%s", GetBaseDirectory(), CommandLine()->ParmValue( "-game", "hl2" ) );
+	Q_snprintf( path, sizeof(path), "%s/%s", GetBaseDirectory(), CommandLine()->ParmValue( "-game", DEFAULT_HL2_MODDIR ) );
 	Q_FixSlashes( path );
 #ifdef WIN32
 	Q_strlower( path );
@@ -818,7 +839,7 @@ bool CSourceAppSystemGroup::PreInit()
 	if ( IsPC() )
 	{
 		// This will get called multiple times due to being here, but only the first one will do anything
-		reslistgenerator->Init( GetBaseDirectory(), CommandLine()->ParmValue( "-game", "hl2" ) );
+		reslistgenerator->Init( GetBaseDirectory(), DetermineDefaultMod() );
 
 		// This will also get called each time, but will actually fix up the command line as needed
 		reslistgenerator->SetupCommandLine();
@@ -885,7 +906,7 @@ const char *CSourceAppSystemGroup::DetermineDefaultMod()
 {
 	if ( !m_bEditMode )
 	{   		 
-		return CommandLine()->ParmValue( "-game", DEFAULT_HL2_GAMEDIR );
+		return CommandLine()->ParmValue( "-game", DEFAULT_HL2_MODDIR );
 	}
 	return g_pHammer->GetDefaultMod();
 }
@@ -946,7 +967,7 @@ bool GrabSourceMutex()
 #elif defined(POSIX)
 
 	// Under OSX use flock in /tmp/source_engine_<game>.lock, create the file if it doesn't exist
-	const char *pchGameParam = CommandLine()->ParmValue( "-game", DEFAULT_HL2_GAMEDIR );
+	const char *pchGameParam = CommandLine()->ParmValue( "-game", DEFAULT_HL2_MODDIR );
 	CRC32_t gameCRC;
 	CRC32_Init(&gameCRC);
 	CRC32_ProcessBuffer( &gameCRC, (void *)pchGameParam, Q_strlen( pchGameParam ) );
@@ -1039,6 +1060,128 @@ void ReleaseSourceMutex()
 	}
 #endif
 }
+
+#if defined( _WIN32 ) && !defined( _X360 )
+
+// Read a PE image's COFF machine type.  False when the file
+// is missing or is not a PE image at all.
+static bool HL2SB_ReadPEMachine( const char *pszPath, unsigned short &nMachine )
+{
+	FILE *pFile = fopen( pszPath, "rb" );
+	if ( !pFile )
+		return false;
+
+	bool bOk = false;
+	unsigned char dos[ 0x40 ];
+	if ( fread( dos, 1, sizeof( dos ), pFile ) == sizeof( dos ) && dos[0] == 'M' && dos[1] == 'Z' )
+	{
+		const long nOffset = (long)( (unsigned int)dos[0x3C] | ( (unsigned int)dos[0x3D] << 8 ) |
+			( (unsigned int)dos[0x3E] << 16 ) | ( (unsigned int)dos[0x3F] << 24 ) );
+		unsigned char coff[ 6 ];
+		if ( nOffset > 0 && fseek( pFile, nOffset, SEEK_SET ) == 0 &&
+			 fread( coff, 1, sizeof( coff ), pFile ) == sizeof( coff ) &&
+			 coff[0] == 'P' && coff[1] == 'E' && coff[2] == 0 && coff[3] == 0 )
+		{
+			nMachine = (unsigned short)( coff[4] | ( coff[5] << 8 ) );
+			bOk = true;
+		}
+	}
+
+	fclose( pFile );
+	return bOk;
+}
+
+static void HL2SB_AppendProblem( char *pszBuffer, size_t nBufferSize, const char *pszFormat, ... )
+{
+	const size_t nLength = strlen( pszBuffer );
+	if ( nLength + 2 >= nBufferSize )
+		return;
+
+	va_list args;
+	va_start( args, pszFormat );
+	Q_vsnprintf( pszBuffer + nLength, nBufferSize - nLength, pszFormat, args );
+	va_end( args );
+}
+
+// Garry's Mod assets run with this fork's native modules.
+static bool HL2SB_ValidateGameDir( const char *pszGameDir )
+{
+	if ( !pszGameDir || !*pszGameDir )
+		return true;
+
+	char szGamePath[ MAX_PATH ];
+	V_MakeAbsolutePath( szGamePath, sizeof( szGamePath ), pszGameDir, GetBaseDirectory() );
+	V_StripTrailingSlash( szGamePath );
+	if ( V_stricmp( V_UnqualifiedFileName( szGamePath ), DEFAULT_HL2_MODDIR ) )
+		return true;
+
+	char szBinPath[ MAX_PATH ];
+	if ( !FileSystem_GetExecutableDir( szBinPath, sizeof( szBinPath ) ) )
+	{
+		::MessageBox( NULL, "Could not locate the engine binary directory.", "HL2SB - game directory", MB_OK | MB_ICONERROR );
+		return false;
+	}
+
+	char szProblems[ 4096 ] = "";
+	char szPath[ MAX_PATH ];
+	V_ComposeFileName( szGamePath, "gameinfo.txt", szPath, sizeof( szPath ) );
+	FILE *pInfo = fopen( szPath, "rb" );
+	if ( !pInfo )
+		HL2SB_AppendProblem( szProblems, sizeof( szProblems ), "Missing gameinfo.txt: %s\n", szPath );
+	else
+		fclose( pInfo );
+
+	const struct
+	{
+		const char *pszModule;
+		bool bRequired;
+	} modules[] =
+	{
+		{ "engine" DLL_EXT_STRING, true },
+		{ "materialsystem" DLL_EXT_STRING, true },
+		{ "client" DLL_EXT_STRING, true },
+		{ "server" DLL_EXT_STRING, true },
+		{ "inputsystem" DLL_EXT_STRING, false },
+		{ "datacache" DLL_EXT_STRING, false },
+		{ "studiorender" DLL_EXT_STRING, false },
+		{ "vphysics" DLL_EXT_STRING, false },
+		{ "vguimatsurface" DLL_EXT_STRING, false },
+		{ "vgui2" DLL_EXT_STRING, false },
+		{ "lua_shared" DLL_EXT_STRING, false },
+	};
+
+	for ( int i = 0; i < ARRAYSIZE( modules ); ++i )
+	{
+		V_ComposeFileName( szBinPath, modules[i].pszModule, szPath, sizeof( szPath ) );
+
+		unsigned short nMachine = 0;
+		if ( !HL2SB_ReadPEMachine( szPath, nMachine ) )
+		{
+			if ( modules[i].bRequired )
+				HL2SB_AppendProblem( szProblems, sizeof( szProblems ), "Missing or unreadable module: %s\n", szPath );
+			continue;
+		}
+
+		if ( HL2SB_EXPECTED_MACHINE && nMachine != HL2SB_EXPECTED_MACHINE )
+			HL2SB_AppendProblem( szProblems, sizeof( szProblems ), "Wrong architecture (0x%04X, this build needs 0x%04X): %s\n",
+				nMachine, HL2SB_EXPECTED_MACHINE, szPath );
+	}
+
+	if ( !szProblems[0] )
+		return true;
+
+	char szMessage[ 4608 ];
+	Q_snprintf( szMessage, sizeof( szMessage ),
+		"This build cannot start from the selected game directory.\n\n%s\n"
+		"Keep this build's client and server modules beside its engine module. "
+		"All binaries must match the launcher architecture.",
+		szProblems );
+
+	::MessageBox( NULL, szMessage, "HL2SB - game directory", MB_OK | MB_ICONERROR );
+	return false;
+}
+
+#endif
 
 // Remove all but the last -game parameter.
 // This is for mods based off something other than Half-Life 2 (like HL2MP mods).
@@ -1373,6 +1516,17 @@ DLL_EXPORT int LauncherMain( int argc, char **argv )
 
 	// See the function for why we do this.
 	RemoveSpuriousGameParameters();
+
+	if ( !CommandLine()->CheckParm( "-edit" ) && !CommandLine()->CheckParm( "-game" ) )
+		CommandLine()->AppendParm( "-game", DEFAULT_HL2_MODDIR );
+
+#if defined( _WIN32 ) && !defined( _X360 )
+	if ( !CommandLine()->CheckParm( "-edit" ) &&
+		 !HL2SB_ValidateGameDir( CommandLine()->ParmValue( "-game", DEFAULT_HL2_MODDIR ) ) )
+	{
+		return -1;
+	}
+#endif
 
 #ifdef WIN32
 	if ( IsPC() )

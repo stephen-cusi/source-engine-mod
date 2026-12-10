@@ -358,8 +358,31 @@ static int HL2SB_StockMenuDocumentLoaded( lua_State *state )
 		lua_setfield( state, -3, "OnRemove" );
 		s_MenuOverrideActive = true;
 		gameUI->SetMainMenuOverride( panel->GetVPanel() );
+		DevMsg( "[HL2SB] HTML main menu loaded from %s\n", url );
 	}
 	return 0;
+}
+
+static int HL2SB_StockMenuCall( lua_State *state )
+{
+	const int argumentCount = lua_gettop( state );
+	static const char newsCall[] = "UpdateNewsList(";
+	const char *script = lua_type( state, 2 ) == LUA_TSTRING ? lua_tostring( state, 2 ) : NULL;
+	if ( script && !Q_strncmp( script, newsCall, sizeof( newsCall ) - 1 ) )
+	{
+		// The manifest can finish before Angular creates the main controller.
+		// The controller requests the cached news itself when its scope is ready.
+		lua_pushliteral( state, "if (typeof scope !== 'undefined' && scope && typeof scope.SetHideNewsList === 'function') { " );
+		lua_pushvalue( state, 2 );
+		lua_pushliteral( state, "; }" );
+		lua_concat( state, 3 );
+		lua_replace( state, 2 );
+	}
+
+	lua_pushvalue( state, lua_upvalueindex( 1 ) );
+	lua_insert( state, 1 );
+	lua_call( state, argumentCount, LUA_MULTRET );
+	return lua_gettop( state );
 }
 
 static void HL2SB_BindStockMenuDocumentCallback( lua_State *state )
@@ -373,6 +396,12 @@ static void HL2SB_BindStockMenuDocumentCallback( lua_State *state )
 		{
 			lua_pushcfunction( state, HL2SB_StockMenuDocumentLoaded );
 			lua_setfield( state, -2, "OnFinishLoadingDocument" );
+			lua_getfield( state, -2, "Call" );
+			if ( lua_isfunction( state, -1 ) )
+			{
+				lua_pushcclosure( state, HL2SB_StockMenuCall, 1 );
+				lua_setfield( state, -3, "Call" );
+			}
 			s_StockMenuBootPending = false;
 		}
 	}
@@ -387,13 +416,15 @@ static bool HL2SB_LoadStockMainMenu( lua_State *state )
 	if ( CommandLine()->HasParm( "-mainmenusource" ) )
 		return false;
 
-	static const char *const scripts[] = {
-		LUA_PATH_MODULES "/markup.lua",
-		LUA_ROOT "/menu/workshop_files.lua",
-		LUA_ROOT "/menu/javascript_util.lua",
-		LUA_ROOT "/menu/tooltips.lua",
-		LUA_ROOT "/menu/derma_icon_browser.lua",
-		LUA_ROOT "/menu/menu.lua",
+	// GMod publishes the shared menu helpers with its includes, while existing
+	// HL2SB game directories may supply their own helpers under lua/menu.
+	static const struct { const char *path; const char *alternate; } scripts[] = {
+		{ LUA_PATH_MODULES "/markup.lua", NULL },
+		{ LUA_ROOT "/menu/workshop_files.lua", LUA_ROOT "/includes/util/workshop_files.lua" },
+		{ LUA_ROOT "/menu/javascript_util.lua", LUA_ROOT "/includes/util/javascript_util.lua" },
+		{ LUA_ROOT "/menu/tooltips.lua", LUA_ROOT "/includes/util/tooltips.lua" },
+		{ LUA_ROOT "/menu/derma_icon_browser.lua", NULL },
+		{ LUA_ROOT "/menu/menu.lua", NULL },
 	};
 
 	if ( !filesystem->FileExists( "html/menu.html", "MOD" ) )
@@ -401,15 +432,22 @@ static bool HL2SB_LoadStockMainMenu( lua_State *state )
 		Warning( "[HL2SB] HTML main menu unavailable: missing html/menu.html. Using the Source menu.\n" );
 		return false;
 	}
-	for ( const char *script : scripts )
+	const char *scriptsToLoad[ ARRAYSIZE( scripts ) ];
+	for ( int i = 0; i < ARRAYSIZE( scripts ); ++i )
 	{
-		if ( !filesystem->FileExists( script, "MOD" ) )
+		const char *path = scripts[i].path;
+		if ( !filesystem->FileExists( path, "MOD" ) )
 		{
-			Warning( "[HL2SB] HTML main menu unavailable: missing %s. Using the Source menu.\n", script );
-			return false;
+			path = scripts[i].alternate;
+			if ( !path || !filesystem->FileExists( path, "MOD" ) )
+			{
+				Warning( "[HL2SB] HTML main menu unavailable: missing %s. Using the Source menu.\n", scripts[i].path );
+				return false;
+			}
 		}
+		scriptsToLoad[i] = path;
 	}
-	for ( const char *script : scripts )
+	for ( const char *script : scriptsToLoad )
 	{
 		if ( luasrc_dofile( state, script ) != 0 )
 			return false;

@@ -1318,7 +1318,7 @@ void COptionsSubVideo::OnResetData()
 
 	if ( config.Windowed() )
 	{
-		ItemIndex = CommandLine()->FindParm( "-noborder" )
+		ItemIndex = config.NoWindowBorder()
 			? ( m_pWindowed->GetItemCount() - 2 )
 			: ( m_pWindowed->GetItemCount() - 1 );
 	}
@@ -1338,7 +1338,7 @@ void COptionsSubVideo::OnResetData()
 #else
 	if ( config.Windowed() )
 	{
-		m_pWindowed->ActivateItem( CommandLine()->FindParm( "-noborder" ) ? 1 : 2 );
+		m_pWindowed->ActivateItem( config.NoWindowBorder() ? 1 : 2 );
 	}
 	else
 	{
@@ -1462,13 +1462,15 @@ void COptionsSubVideo::OnApplyChanges()
 	int nWindowedCount = m_pWindowed->GetItemCount();
 	int nWindowedItem = m_pWindowed->GetActiveItem();
 	bool windowed = ( nWindowedItem >= ( nWindowedCount - 2 ) );
+	bool bNoWindowBorder = ( nWindowedItem == nWindowedCount - 2 );
 	const MaterialSystem_Config_t &config = materials->GetCurrentConfigForVideoCard();
 
 
 	// make sure there is a change
 	if ( config.m_VideoMode.m_Width != width
 		|| config.m_VideoMode.m_Height != height
-		|| config.Windowed() != windowed )
+		|| config.Windowed() != windowed
+		|| ( windowed && config.NoWindowBorder() != bNoWindowBorder ) )
 	{
 		bConfigChanged = true;
 	}
@@ -1515,7 +1517,8 @@ void COptionsSubVideo::OnApplyChanges()
 	{
 		// set mode
 		char szCmd[ 256 ];
-		Q_snprintf( szCmd, sizeof( szCmd ), "mat_setvideomode %i %i %i\n", width, height, windowed ? 1 : 0 );
+		Q_snprintf( szCmd, sizeof( szCmd ), "mat_setvideomode %i %i %i %i\n",
+			width, height, windowed ? 1 : 0, bNoWindowBorder ? 1 : 0 );
 		engine->ClientCmd_Unrestricted( szCmd );
 	}
 

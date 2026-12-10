@@ -114,12 +114,24 @@ void DumpEntityFactories_f()
 
 void DumpEntityToFile()
 {
-	FILE *fp;
-	fp = fopen("hl2sb/addons/menu/entitylist.txt", "w+");
-	
 	if ( !UTIL_IsCommandIssuedByServerAdmin() )
 		return;
 
+	// HL2SB (2026-12-10): the dump belongs to the running game directory, which
+	// is Garry's Mod's own directory now - no hardcoded mod name.
+	char szGameDir[MAX_PATH] = { 0 };
+	engine->GetGameDir( szGameDir, sizeof( szGameDir ) );
+
+	char szDumpPath[MAX_PATH];
+	Q_snprintf( szDumpPath, sizeof( szDumpPath ), "%s/addons/menu/entitylist.txt", szGameDir );
+
+	FILE *fp = fopen( szDumpPath, "w+" );
+	if ( !fp )
+	{
+		Warning( "DumpEntityToFile: cannot open %s for writing\n", szDumpPath );
+		return;
+	}
+	
 	fprintf( fp, "\"EntityList\"\n");
 	fprintf( fp, "{\n"); //for keyvalues, kek
 	

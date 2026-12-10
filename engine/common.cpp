@@ -935,6 +935,31 @@ void COM_InitFilesystem( const char *pFullModPath )
 							  
 	// The mod path becomes com_gamedir.
 	Q_MakeAbsolutePath( com_gamedir, sizeof( com_gamedir ), initInfo.m_ModPath );
+
+	// The Garry's Mod content tree can contain retail binaries which are
+	// incompatible with the fork. Load game modules beside this engine.
+	V_StripTrailingSlash( com_gamedir );
+	g_pFileSystem->RemoveSearchPaths( "ENGINE_SHADER_VCS" );
+	if ( !V_stricmp( V_UnqualifiedFileName( com_gamedir ), "garrysmod" ) )
+	{
+		char szBinPath[ MAX_PATH ];
+		if ( !FileSystem_GetExecutableDir( szBinPath, sizeof( szBinPath ) ) )
+			Error( "Could not locate the engine binary directory.\n" );
+		g_pFileSystem->RemoveSearchPaths( "GAMEBIN" );
+		g_pFileSystem->AddSearchPath( szBinPath, "GAMEBIN" );
+
+		// Retail Garry's Mod uses different combo tables for some built-in shaders.
+		// Expose the engine's bytecode pack only to explicit shader lookups.
+		char szShaderPack[ MAX_PATH ];
+		V_ComposeFileName( GetBaseDirectory(), "sourceengine/hl2_misc_dir.vpk", szShaderPack, sizeof( szShaderPack ) );
+		if ( !g_pFileSystem->FileExists( szShaderPack ) )
+			V_ComposeFileName( GetBaseDirectory(), "hl2/hl2_misc_dir.vpk", szShaderPack, sizeof( szShaderPack ) );
+		if ( g_pFileSystem->FileExists( szShaderPack ) )
+		{
+			g_pFileSystem->MarkPathIDByRequestOnly( "ENGINE_SHADER_VCS", true );
+			g_pFileSystem->AddSearchPath( szShaderPack, "ENGINE_SHADER_VCS" );
+		}
+	}
 							  	
 	// Set com_basedir.
 	Q_strncpy ( com_basedir, GetBaseDirectory(), sizeof( com_basedir ) ); // the "root" directory where hl2.exe is

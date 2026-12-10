@@ -42,6 +42,7 @@
 #include "tier0/icommandline.h"
 #include "ivideomode.h"
 #include "gl_matsysiface.h"
+#include "materialsystem/materialsystem_config.h"
 #include "cdll_engine_int.h"
 #include "vgui_baseui_interface.h"
 #include "iengine.h"
@@ -1011,7 +1012,7 @@ bool CGame::CreateGameWindow( void )
 	// Give it a frame if we want a border
 	if ( videomode->IsWindowedMode() )
 	{
-		if( !CommandLine()->FindParm( "-noborder" ) )
+		if ( !g_pMaterialSystemConfig->NoWindowBorder() )
 		{
 			style |= WS_OVERLAPPEDWINDOW;
 			style &= ~WS_THICKFRAME;

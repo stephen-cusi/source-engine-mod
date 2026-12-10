@@ -640,7 +640,7 @@ bool CVideoMode_Common::CreateGameWindow( int nWidth, int nHeight, bool bWindowe
 
 		COM_TimestampedLog( "SetMode - Start" );
         // Set the mode and let the materialsystem take over
-        if ( !SetMode( GetModeWidth(), GetModeHeight(), IsWindowedMode() ) )
+        if ( !SetMode( GetModeWidth(), GetModeHeight(), IsWindowedMode(), g_pMaterialSystemConfig->NoWindowBorder() ) )
             return false;
 
 #if defined( USE_SDL ) && 0
@@ -1646,7 +1646,7 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 	{
 		// Give it a frame (pretty much WS_OVERLAPPEDWINDOW except for we do not modify the
 		// flags corresponding to resizing-frame and maximize-box)
-		if( !CommandLine()->FindParm( "-noborder" ) && !m_bVROverride )
+		if ( !g_pMaterialSystemConfig->NoWindowBorder() && !m_bVROverride )
 		{
 			style |= WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 		}
@@ -1716,10 +1716,8 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 	if( bWindowed )
 	{
 		SDL_Window* win = (SDL_Window*)g_pLauncherMgr->GetWindowRef();
-		if ( m_bVROverride || CommandLine()->FindParm( "-noborder" ) )
-			SDL_SetWindowBordered( win, SDL_FALSE );
-		else
-			SDL_SetWindowBordered( win, SDL_TRUE );
+		bool bBordered = !m_bVROverride && !g_pMaterialSystemConfig->NoWindowBorder();
+		SDL_SetWindowBordered( win, bBordered ? SDL_TRUE : SDL_FALSE );
 			
 	}
 #endif
@@ -2541,7 +2539,7 @@ public:
     virtual bool        Init( );
     virtual void        Shutdown( void );
     virtual void        SetGameWindow( void *hWnd );
-    virtual bool        SetMode( int nWidth, int nHeight, bool bWindowed );
+    virtual bool        SetMode( int nWidth, int nHeight, bool bWindowed, bool bNoWindowBorder );
     virtual void        ReleaseVideo( void );
     virtual void        RestoreVideo( void );
     virtual void        AdjustForModeChange( void );
@@ -2682,7 +2680,7 @@ void CVideoMode_MaterialSystem::Shutdown()
 //-----------------------------------------------------------------------------
 // Sets the video mode
 //-----------------------------------------------------------------------------
-bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed )
+bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed, bool bNoWindowBorder )
 {
     // Necessary for mode selection to work
     int nFoundMode = FindVideoMode( nWidth, nHeight, bWindowed );
@@ -2690,6 +2688,7 @@ bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed
 
     // update current video state
     MaterialSystem_Config_t config = *g_pMaterialSystemConfig;
+    const bool bWindowBorderChanged = config.NoWindowBorder() != bNoWindowBorder;
     config.m_VideoMode.m_Width = pMode->width;
     config.m_VideoMode.m_Height = pMode->height;
 
@@ -2708,6 +2707,7 @@ bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed
 #endif
     
     config.SetFlag( MATSYS_VIDCFG_FLAGS_WINDOWED, bWindowed );
+    config.SetFlag( MATSYS_VIDCFG_FLAGS_NO_WINDOW_BORDER, bNoWindowBorder );
 
 #if defined( _X360 )
     XVIDEO_MODE videoMode;
@@ -2744,6 +2744,13 @@ bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed
 
     // update the config 
     OverrideMaterialSystemConfig( config );
+
+    // A decoration change alone does not schedule a video mode callback.
+    if ( bWindowBorderChanged && bWindowed && IsWindowedMode() && !InEditMode() &&
+         config.m_VideoMode.m_Width == GetModeWidth() && config.m_VideoMode.m_Height == GetModeHeight() )
+    {
+        AdjustWindow( GetModeWidth(), GetModeHeight(), GetModeBPP(), true );
+    }
     return true;
 }
 
