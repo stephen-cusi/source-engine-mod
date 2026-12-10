@@ -87,6 +87,8 @@ $Project "Client (HL2SB)"
 		$File "lua/lc_recipientfilter.cpp"
 		// HL2SB: ported from Experiment: Source (render.* and ITexture userdata)
 		$File "lua/litexture.cpp"
+		$File "lua/steam_browser_profile.cpp"
+		$File "lua/steam_browser_profile.h"
 		$File "lua/lrender.cpp"
 		$File "lua/lvideo.cpp"
 		// HL2SB: hl2sb_framestats per-second frame profile (hl2sb_framestats 1)

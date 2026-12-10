@@ -50,6 +50,7 @@
 #include "iviewrender.h"
 #include "view_shared.h"
 #include <climits>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <utility>
@@ -643,6 +644,30 @@ static int Panel_HasUserConfigSettings (lua_State *L) {
 static int Panel_InitPropertyConverters (lua_State *L) {
   luaL_checkpanel(L, 1)->InitPropertyConverters();
   return 0;
+}
+
+static ConVar vgui_visualizelayout( "vgui_visualizelayout", "0", FCVAR_NONE,
+    "Highlight panels whose layout has been invalidated" );
+extern "C" void VGUI_SetLayoutDebugCallback( void (*callback)( Panel * ) );
+
+static void Panel_VisualizeLayout( Panel *pPanel ) {
+  static bool bInCallback = false;
+  if (!vgui_visualizelayout.GetBool() || bInCallback) return;
+
+  const VPANEL menuRoot = enginevgui ? enginevgui->GetPanel(PANEL_GAMEUIDLL) : 0;
+  const bool bMenu = menuRoot && (pPanel->GetVPanel() == menuRoot || pPanel->HasParent(menuRoot));
+  lua_State *state = bMenu ? LGameUI : ::L;
+  if (!state || !lua_checkstack(state, 32)) return;
+
+  const int top = lua_gettop(state);
+  lua_getglobal(state, "VisualizeLayout");
+  if (lua_isfunction(state, -1)) {
+    lua_pushpanel(state, pPanel);
+    bInCallback = true;
+    luasrc_pcall(state, 1, 0, 0);
+    bInCallback = false;
+  }
+  lua_settop(state, top);
 }
 
 static int Panel_InvalidateLayout (lua_State *L) {
@@ -1406,11 +1431,24 @@ static int Panel_CheckPixel(lua_State *L, int arg) {
   return Panel_CheckPixel(L, arg, luaL_checknumber(L, arg));
 }
 
+static int Panel_ReadPosition (lua_State *L, int arg) {
+  // GMod uses GetNumber, which converts nil to zero.
+  const double value = lua_tonumber(L, arg);
+  // A stock scrollbar can divide by zero before its canvas has a size.
+  // Test the exponent bits so fast-math builds still recognize NaN and infinity.
+  uint64 bits;
+  static_assert(sizeof(bits) == sizeof(value), "Lua positions use binary64");
+  std::memcpy(&bits, &value, sizeof(bits));
+  const uint64 exponentMask = 0x7ff0000000000000ULL;
+  if ((bits & exponentMask) == exponentMask)
+    return 0;
+  return Panel_CheckPixel(L, arg, value);
+}
+
 static int Panel_SetPos (lua_State *L) {
   Panel *pPanel = luaL_checkpanel(L, 1);
-  // GMod reads both axes through lua_tonumber, which converts nil to zero.
-  const int x = Panel_CheckPixel(L, 2, lua_tonumber(L, 2));
-  const int y = Panel_CheckPixel(L, 3, lua_tonumber(L, 3));
+  const int x = Panel_ReadPosition(L, 2);
+  const int y = Panel_ReadPosition(L, 3);
   pPanel->SetPos(x, y);
   Panel_SyncLuaGeometry(L, pPanel);
   return 0;
@@ -2684,6 +2722,42 @@ static bool HL2SB_UseCEF()
 }
 #endif
 
+#if !defined(_WIN32) && !defined(__ANDROID__)
+static bool HL2SB_InitializeServo()
+{
+  if (s_htmlServoRuntime) return true;
+  char path[MAX_PATH];
+  if (!filesystem->RelativePathToFullPath("bin/libservo_capi.so", "MOD", path, sizeof(path)))
+    return false;
+
+  // Keep origin storage across menu restarts.
+  filesystem->CreateDirHierarchy("servo_config", "MOD");
+  char configDir[MAX_PATH];
+  const char *config = filesystem->RelativePathToFullPath("servo_config", "MOD", configDir, sizeof(configDir))
+    ? configDir : NULL;
+  s_htmlServoRuntime = HLSBServoCreateRuntime(path, config);
+  return s_htmlServoRuntime != NULL;
+}
+#endif
+
+bool HL2SB_HasMainMenuBrowser()
+{
+#if defined(__ANDROID__)
+  return false;
+#else
+#if HL2SB_DESKTOP_CEF
+  if (HL2SB_UseCEF() && HL2SB_InitializeCEF())
+    return true;
+#endif
+#if !defined(_WIN32)
+  if (HL2SB_InitializeServo())
+    return true;
+#endif
+  extern CSteamAPIContext *steamapicontext;
+  return steamapicontext && steamapicontext->SteamHTMLSurface();
+#endif
+}
+
 static bool HL2SB_SuppressSteamHTML(lua_State *state)
 {
 #if defined(__ANDROID__)
@@ -3030,20 +3104,7 @@ public:
     }
 #elif !defined(__ANDROID__)
     if (state == LGameUI || hl2sb_html_servo.GetBool()) {
-      if (!s_htmlServoRuntime) {
-        char path[MAX_PATH];
-        if (filesystem->RelativePathToFullPath("bin/libservo_capi.so", "MOD", path, sizeof(path))) {
-          // Webstorage persistence: Servo partitions its per-origin SQLite
-          // stores under this directory, so the GMod menu's localStorage
-          // survives a restart.
-          filesystem->CreateDirHierarchy("servo_config", "MOD");
-          char configDir[MAX_PATH];
-          const char *config = filesystem->RelativePathToFullPath("servo_config", "MOD", configDir, sizeof(configDir))
-            ? configDir : NULL;
-          s_htmlServoRuntime = HLSBServoCreateRuntime(path, config);
-        }
-      }
-      if (s_htmlServoRuntime) m_servo = HLSBServoCreateView(s_htmlServoRuntime, 1, 1);
+      if (HL2SB_InitializeServo()) m_servo = HLSBServoCreateView(s_htmlServoRuntime, 1, 1);
       if (m_servo) { ++s_htmlServoViews; SetMouseInputEnabled(true); SetKeyBoardInputEnabled(true); }
       else {
         Warning("Servo HTML backend unavailable; using the existing HTML backend.\n");
@@ -4077,7 +4138,12 @@ static int Panel_SelectAll(lua_State *L) {
   return 0;
 }
 
+extern int HL2SB_LuaAvatarSetPlayer(lua_State *L);
+extern int HL2SB_LuaAvatarSetSteamID(lua_State *L);
+
 static const luaL_Reg Panelmeta[] = {
+  {"SetPlayer", HL2SB_LuaAvatarSetPlayer},
+  {"SetSteamID", HL2SB_LuaAvatarSetSteamID},
   {"CopySelected", Panel_CopySelected},
   {"SelectAll", Panel_SelectAll},
   {"SetDrawLanguageID", Panel_SetDrawLanguageID},
@@ -4413,6 +4479,7 @@ static const luaL_Reg Panel_funcs[] = {
 */
 LUALIB_API int luaopen_Panel (lua_State *L) {
   VGUI_SetScreenshotPanelVisibleCallback( Panel_ShouldRenderInScreenshot );
+  VGUI_SetLayoutDebugCallback( Panel_VisualizeLayout );
   luaL_newmetatable(L, "Panel");
   luaL_register(L, NULL, Panelmeta);
   lua_pushstring(L, "panel");

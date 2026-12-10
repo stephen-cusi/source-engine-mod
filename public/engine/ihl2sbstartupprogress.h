@@ -1,0 +1,21 @@
+#ifndef IHL2SBSTARTUPPROGRESS_H
+#define IHL2SBSTARTUPPROGRESS_H
+
+#define HL2SB_STARTUP_PROGRESS_VERSION "HL2SBStartupProgress001"
+
+enum HL2SBStartupPhase
+{
+	HL2SB_STARTUP_CLIENT_SERVICES,
+	HL2SB_STARTUP_ADDONS,
+	HL2SB_STARTUP_CLIENT_RESOURCES,
+	HL2SB_STARTUP_MENU_LUA,
+	HL2SB_STARTUP_HUD
+};
+
+class IHL2SBStartupProgress
+{
+public:
+	virtual void ReportPhase( HL2SBStartupPhase phase ) = 0;
+};
+
+#endif

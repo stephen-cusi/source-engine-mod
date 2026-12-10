@@ -5520,6 +5520,23 @@ void CMaterialSystem::OnRenderingAsyncComplete()
 //-----------------------------------------------------------------------------
 // Material + texture related commands
 //-----------------------------------------------------------------------------
+CON_COMMAND( mat_dumpmaterials, "<skip0refs> Dump all materials for debugging" )
+{
+	const bool bSkipUnreferenced = args.ArgC() > 1 && Q_atoi( args[1] ) != 0;
+	for ( MaterialHandle_t h = g_MaterialSystem.FirstMaterial(); h != g_MaterialSystem.InvalidMaterial(); h = g_MaterialSystem.NextMaterial( h ) )
+	{
+		IMaterialInternal *pMaterial = g_MaterialSystem.GetMaterialInternal( h );
+		const int nReferences = pMaterial->GetReferenceCount();
+		if ( !bSkipUnreferenced || nReferences != 0 )
+			Msg( "Material: '%s' RefCount: %d\n", pMaterial->GetName(), nReferences );
+	}
+}
+
+CON_COMMAND( mat_dumptextures, "Dump all textures for debugging" )
+{
+	g_MaterialSystem.DebugPrintUsedTextures();
+}
+
 void CMaterialSystem::DebugPrintUsedMaterials( const CCommand &args )
 {
 	if( args.ArgC() == 1 )

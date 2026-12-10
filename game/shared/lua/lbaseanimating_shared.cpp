@@ -433,8 +433,13 @@ LUA_BINDING_BEGIN( CBaseAnimating, SetBodygroup, "class", "Sets one bodygroup's 
     if ( pAnimating == NULL )
         return 0;
 
-    pAnimating->SetBodygroup( LUA_BINDING_ARGUMENT( luaL_checkint, 2, "bodyGroup" ),
-                              LUA_BINDING_ARGUMENT( luaL_checkint, 3, "value" ) );
+    // GMod checks the values as Lua numbers, so numeric strings are accepted.
+    // Convert to nonnegative indices after checking the range for int.
+    const double value = LUA_BINDING_ARGUMENT( luaL_checknumber, 3, "value" );
+    const double bodyGroup = LUA_BINDING_ARGUMENT( luaL_checknumber, 2, "bodyGroup" );
+    const int bodyGroupIndex = bodyGroup > 0.0 && bodyGroup < 2147483648.0 ? static_cast<int>( bodyGroup ) : 0;
+    const int subModelIndex = value > 0.0 && value < 2147483648.0 ? static_cast<int>( value ) : 0;
+    pAnimating->SetBodygroup( bodyGroupIndex, subModelIndex );
 
     return 0;
 }

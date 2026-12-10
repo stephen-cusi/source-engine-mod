@@ -75,6 +75,18 @@ void CBaseHL2MPBludgeonWeapon::Precache( void )
 #ifdef HL2SB
 //Andrew; see https://developer.valvesoftware.com/wiki/Talk:Fixing_AI_in_multiplayer#Metropolice_with_stunstick
 #ifndef CLIENT_DLL
+float CBaseHL2MPBludgeonWeapon::GetGModMeleeDamage( float flFallbackDamage, const ConVar &playerDamage, const ConVar &npcDamage )
+{
+	char szGameDir[MAX_PATH];
+	engine->GetGameDir( szGameDir, sizeof( szGameDir ) );
+	V_StripTrailingSlash( szGameDir );
+	if ( V_stricmp( V_UnqualifiedFileName( szGameDir ), "garrysmod" ) )
+		return flFallbackDamage;
+
+	CBaseEntity *pOwner = GetOwner();
+	return pOwner && pOwner->IsPlayer() ? playerDamage.GetFloat() : npcDamage.GetFloat();
+}
+
 int CBaseHL2MPBludgeonWeapon::CapabilitiesGet()
 { 
 	return bits_CAP_WEAPON_MELEE_ATTACK1; 

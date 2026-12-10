@@ -86,6 +86,11 @@ ConVar	ai_shot_bias_min( "ai_shot_bias_min", "-1.0", FCVAR_REPLICATED );
 ConVar	ai_shot_bias_max( "ai_shot_bias_max", "1.0", FCVAR_REPLICATED );
 ConVar	ai_debug_shoot_positions( "ai_debug_shoot_positions", "0", FCVAR_REPLICATED | FCVAR_CHEAT );
 
+#if defined( HL2MP )
+static ConVar sv_showimpacts( "sv_showimpacts", "0", FCVAR_REPLICATED,
+	"Shows client (red) and server (blue) bullet impact point (1=both, 2=client-only, 3=server-only)" );
+#endif
+
 // Utility func to throttle rate at which the "reasonable position" spew goes out
 static double s_LastEntityReasonableEmitTime;
 bool CheckEmitReasonablePhysicsSpew()
@@ -2072,6 +2077,16 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 		// do damage, paint decals
 		if (tr.fraction != 1.0)
 		{
+#if defined( HL2MP )
+			const int nShowImpacts = sv_showimpacts.GetInt();
+#if defined( CLIENT_DLL )
+			if ( nShowImpacts == 1 || nShowImpacts == 2 )
+				NDebugOverlay::Box( tr.endpos, Vector( -2, -2, -2 ), Vector( 2, 2, 2 ), 255, 0, 0, 127, 4.0f );
+#else
+			if ( nShowImpacts == 1 || nShowImpacts == 3 )
+				NDebugOverlay::Box( tr.endpos, Vector( -2, -2, -2 ), Vector( 2, 2, 2 ), 0, 0, 255, 127, 4.0f );
+#endif
+#endif
 #ifdef GAME_DLL
 			UpdateShotStatistics( tr );
 

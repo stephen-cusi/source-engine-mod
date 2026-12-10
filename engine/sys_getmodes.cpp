@@ -2988,24 +2988,3 @@ void VideoMode_Destroy()
         videomode = NULL;
     }
 }
-
-void Sys_HideMainWindow()
-{
-#ifndef SWDS
-	if ( !game )
-		return;
-
-	void *pWindow = game->GetMainWindow();
-	if ( !pWindow )
-		return;
-
-	if ( videomode && !videomode->IsWindowedMode() )
-		videomode->ReleaseVideo();
-
-#if defined( USE_SDL )
-	SDL_HideWindow( (SDL_Window *)pWindow );
-#elif defined( WIN32 ) && !defined( _X360 )
-	ShowWindow( (HWND)pWindow, SW_HIDE );
-#endif
-#endif
-}

@@ -11,7 +11,7 @@
 #pragma once
 #endif
 
-// Mounts local and linked Workshop archives READ-ONLY and IN PLACE. The
+// Mounts local, copied and linked Workshop archives READ-ONLY and IN PLACE. The
 // filesystem treats each .gma as a search path of its
 // own (CGmaPackFile in filesystem_stdio.dll) and reads files on demand straight
 // out of the archive - nothing is extracted to disk.
@@ -30,6 +30,7 @@
 void HL2SB_MountGMAAddons();
 
 // Numeric Workshop directories contain archives mounted directly from disk.
+bool HL2SB_IsWorkshopAddonId( const char *name );
 bool HL2SB_IsWorkshopAddonDirectory( const char *pszName );
 void HL2SB_UnmountWorkshopAddon( const char *pszName );
 
@@ -43,5 +44,6 @@ bool HL2SB_HasLocalWorkshopContent( const char *gameDirectory, const char *id );
 // MountAddons() uses it to skip folders, HL2SB_MountGMAAddons() to skip
 // archives.
 bool HL2SB_IsAddonDisabled( const char *pszAddonName );
+bool HL2SB_IsWorkshopAddonDisabled( const char *id );
 
 #endif // HL2SB_GMA_H

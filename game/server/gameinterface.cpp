@@ -1774,6 +1774,55 @@ static void SMenu_PublishEntityList( void )
 		 g_pStringTableSMenuEntityList->GetNumStrings() );
 }
 
+static void ReportStringTableUsage( INetworkStringTable *pTable, bool bEntries )
+{
+	const int nStrings = pTable->GetNumStrings();
+	int nTotalStringBytes = 0;
+	int nTotalDataBytes = 0;
+	for ( int i = 0; i < nStrings; ++i )
+	{
+		const char *pString = pTable->GetString( i );
+		int nDataBytes = 0;
+		pTable->GetStringUserData( i, &nDataBytes );
+		nTotalStringBytes += V_strlen( pString );
+		nTotalDataBytes += nDataBytes;
+		if ( bEntries )
+			Msg( "%i: %s (%i data bytes)\n", i, pString, nDataBytes );
+	}
+
+	if ( bEntries )
+	{
+		Msg( "%s: %i of %i strings\nTotal String Bytes: %i\nTotal Data Bytes: %i\n",
+			pTable->GetTableName(), nStrings, pTable->GetMaxStrings(), nTotalStringBytes, nTotalDataBytes );
+	}
+	else
+	{
+		Msg( "%i: %s (%i strings, %i strdata, %i databts)\n", pTable->GetTableId(),
+			pTable->GetTableName(), nStrings, nTotalStringBytes, nTotalDataBytes );
+	}
+}
+
+CON_COMMAND( dumpstringtables_new, "Dumps the named string table, or list them if none" )
+{
+	if ( !UTIL_IsCommandIssuedByServerAdmin() || !networkstringtable )
+		return;
+
+	if ( args.ArgC() > 1 )
+	{
+		INetworkStringTable *pTable = networkstringtable->FindTable( args[1] );
+		if ( pTable )
+			ReportStringTableUsage( pTable, true );
+		else
+			Warning( "String table '%s' not found.\n", args[1] );
+		return;
+	}
+
+	const int nTables = networkstringtable->GetNumTables();
+	Msg( "Num Tables: %i\n", nTables );
+	for ( int i = 0; i < nTables; ++i )
+		ReportStringTableUsage( networkstringtable->GetTable( i ), false );
+}
+
 void CServerGameDLL::CreateNetworkStringTables( void )
 {
 	// Create any shared string tables here (and only here!)

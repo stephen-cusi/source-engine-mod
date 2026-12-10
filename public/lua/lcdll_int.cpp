@@ -346,6 +346,8 @@ static int engine_GetDXSupportLevel (lua_State *L) {
 }
 
 // Enumerate mounted local addon content for the original content browser.
+extern bool HL2SB_IsGarrysModGameDirectory();
+
 static int engine_GetAddons (lua_State *L) {
   struct Addon { std::string title, path; int models; };
   static std::string previousPaths;
@@ -407,6 +409,23 @@ static int engine_GetAddons (lua_State *L) {
     lua_rawseti(L, -2, i + 1);
   }
   HL2SB_AppendMountedWorkshopAddons( L, addons.size() + 1 );
+
+  if ( L == LGameUI && HL2SB_IsGarrysModGameDirectory() ) {
+    int next = static_cast<int>( lua_objlen( L, -1 ) ) + 1;
+    HL2SB_PushLocalWorkshopContent( L, engine->GetGameDirectory() );
+    const int count = static_cast<int>( lua_objlen( L, -1 ) );
+    for ( int i = 1; i <= count; ++i ) {
+      lua_rawgeti( L, -1, i );
+      lua_getfield( L, -1, "mounted" );
+      const bool mounted = lua_toboolean( L, -1 );
+      lua_pop( L, 1 );
+      if ( mounted )
+        lua_pop( L, 1 );
+      else
+        lua_rawseti( L, -3, next++ );
+    }
+    lua_pop( L, 1 );
+  }
   return 1;
 }
 
@@ -414,6 +433,7 @@ extern int HL2SB_EngineGetGames( lua_State *L );
 extern int HL2SB_EngineGetContentSources( lua_State *L );
 extern int HL2SB_EngineMountContentSource( lua_State *L );
 extern int HL2SB_EngineSetContentMounted( lua_State *L );
+extern int HL2SB_EngineSetMounted( lua_State *L );
 
 static int engine_GetLocalWorkshopContent (lua_State *L) {
   HL2SB_PushLocalWorkshopContent( L, engine ? engine->GetGameDirectory() : NULL );
@@ -874,6 +894,10 @@ static const luaL_Reg enginelib[] = {
 LUALIB_API int luaopen_engine (lua_State *L) {
   luaL_register(L, LUA_ENGINELIBNAME, enginelib);
   if ( L == LGameUI ) {
+    if ( HL2SB_IsGarrysModGameDirectory() ) {
+      lua_pushcfunction( L, HL2SB_EngineSetMounted );
+      lua_setfield( L, -2, "SetMounted" );
+    }
     lua_pushcfunction( L, engine_GetLocalWorkshopContent );
     lua_setfield( L, -2, "GetLocalWorkshopContent" );
     lua_pushcfunction( L, menu_GetAddonStatus );

@@ -10,6 +10,7 @@
 #include "snd_mp3_source.h"
 #include "utlsymbol.h"
 #include "checksum_crc.h"
+#include "common.h"
 #include "host.h"
 #include "xwvfile.h"
 #include "filesystem/IQueuedLoader.h"
@@ -2293,6 +2294,7 @@ public:
 		m_nServerCount = -1;
 		m_bSndCacheDebug = false;
 		m_pArchiveCache = NULL;
+		m_bUseRelativeCache = false;
 	}
 
 	bool Init( unsigned int memSize );
@@ -2332,6 +2334,7 @@ private:
 
 	int						m_nServerCount;
 	bool					m_bSndCacheDebug;
+	bool					m_bUseRelativeCache;
 };
 
 static CAudioSourceCache	g_ASCache;
@@ -2370,6 +2373,12 @@ bool CAudioSourceCache::Init( unsigned int memSize )
 		// 360 doesn't use audio source caches
 		return true;
 	}
+
+	// Garry's Mod keys the cache by the selected GAME-relative filename.
+	// Directory timestamp caches cannot validate overlapping VPK entries.
+	m_bUseRelativeCache = !V_stricmp( V_UnqualifiedFileName( com_gamedir ), "garrysmod" );
+	if ( m_bUseRelativeCache )
+		return true;
 
 	// Gather up list of search paths
 	CUtlVector< CUtlString > vecSearchPaths;
@@ -2556,6 +2565,9 @@ CAudioSourceCache::SearchPathCache *CAudioSourceCache::LookUpCacheEntry( const c
 	CAudioSourceCachedInfo::s_pSfx = sfx;
 	CAudioSourceCachedInfo::s_bIsPrecacheSound = soundisprecached;
 
+	if ( m_bUseRelativeCache )
+		return GetArchiveCache();
+
 	// Get cleaned up filename
 	char szRelFilename[ 256 ];
 	GetSoundFilename( szRelFilename, sizeof( szRelFilename ), sfx->GetFileName() );
@@ -2577,13 +2589,8 @@ CAudioSourceCache::SearchPathCache *CAudioSourceCache::LookUpCacheEntry( const c
 		}
 	}
 
-	// HL2SB: no cached directory contains this file.  Only directory search
-	// paths get a cache (the enumeration skips pack files), so this is a sound
-	// resolved inside an archive that is mounted from somewhere else, such as a
-	// Workshop addon under content/workshop/.  Refusing it here is what turned
-	// every such sound into "Failed to load sound ... file probably missing from
-	// disk/repository" even though the archive holds it.  Reference behavior: a
-	// sound's header is cached under its relative name, wherever it is hosted.
+	// Workshop archives can be mounted outside every cached search path.
+	// Cache their sound headers by relative filename without a repository.
 	DevMsg( 2, "Sound %s resolves outside every cached search path (%s); using the in-memory cache\n", szRelFilename, szAbsFilename );
 	return GetArchiveCache();
 }
@@ -2631,16 +2638,11 @@ CAudioSourceCachedInfo *CAudioSourceCache::GetInfo( int audiosourcetype, bool so
 
 	info = pCache->Get( fn );
 
-// Is this applicable anymore now that we have a cache per search path?
-//	if ( info && info->Format() == 0 )
-//	{
-//		if ( g_pFullFileSystem->FileExists( fn, "BSP" ) )
-//		{
-//			DevMsg( 1, "Forced rebuild of bsp cache sound '%s'\n", fn );
-//			info = pCache->RebuildItem( fn );
-//			Assert( info->Format() != 0 );
-//		}
-//	}
+	// A failed lookup can predate a content mount. Reparse available sounds
+	// with invalid metadata and leave genuinely missing files as failures.
+	if ( m_bUseRelativeCache && info && !info->Format() &&
+		g_pFullFileSystem->FileExists( fn, "GAME" ) )
+		info = pCache->RebuildItem( fn );
 
 	return info;
 }

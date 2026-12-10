@@ -123,6 +123,10 @@ protected:
 	vgui::Menu *m_pCompletionList;
 	Color m_PrintColor;
 	Color m_DPrintColor;
+	CUtlVector<char> m_LastOutput;
+	Color m_LastOutputColor;
+	int m_nLastOutputEnd;
+	int m_nOutputRepeats;
 
 	int m_iNextCompletion;		// the completion that we'll next go to
 	char m_szPartialText[CONSOLE_TEXT_MAX_LENGTH];
@@ -167,9 +171,6 @@ public:
 
 protected:
 	CConsolePanel *m_pConsolePanel;
-	// HL2SB: "Clear All", drawn on the title bar row (child of the dialog/frame,
-	// not of the panel -- the caption is outside the panel's client area).
-	vgui::Button *m_pClear;
 };
 
 } // end namespace vgui

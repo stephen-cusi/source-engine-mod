@@ -7,14 +7,27 @@
 #include "cbase.h"
 #include "filesystem.h"
 #include "luamanager.h"
+#include "mountaddons.h"
 #include "hl2sb_addonlist.h"
 #include "hl2sb_gma.h"
 #include "filesystem/ihl2sblocaladdondiagnostics.h"
 #include "tier0/icommandline.h"
+#include "tier1/KeyValues.h"
+#include "tier1/utlbuffer.h"
 #ifdef CLIENT_DLL
+#include "vgui_int.h"
+#include "tier3/tier3.h"
+#include "vgui/ILocalize.h"
+#include "vgui/ISurface.h"
+#include "vgui_controls/Button.h"
+#include "vgui_controls/Frame.h"
+#include "vgui_controls/ListPanel.h"
 #include <map>
 #include <set>
 #include <string>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -38,6 +51,14 @@ static CUtlVector< CUtlString > s_DisabledAddons;
 // HL2SB (2026-09-28): mtime of the list file at the last read, for the
 // staleness check below.
 static time_t s_nDisabledAddonsFileTime = 0;
+static const char kWorkshopDisabledFile[] = "cfg/addonnomount.txt";
+static const char kWorkshopDisabledRoot[] = "addonnomount";
+static CUtlVector< CUtlString > s_DisabledWorkshopAddons;
+static bool s_WorkshopDisabledLoaded = false;
+static bool s_WorkshopDisabledValid = true;
+static time_t s_WorkshopDisabledFileTime;
+
+extern bool HL2SB_IsGarrysModGameDirectory();
 
 static void HL2SB_AddonsPath( const char *relativePath, char *path, int pathSize )
 {
@@ -114,6 +135,7 @@ static const ReadonlyPath s_ReadonlyPaths[] = {
 	{ "cfg/client.vdf", "Client settings will not save!" },
 	{ "cfg/server.vdf", "Server settings will not save!" },
 	{ "cfg/mountdepots.txt", "Mounted game settings will not save!" },
+	{ kWorkshopDisabledFile, "Disabled status of Workshop Addons will not save!" },
 	{ "addons_disabled.txt", "Addon enable and disable settings will not save!" },
 	{ "settings/addonpresets.txt", "Addon presets will not save!" },
 	{ "cl.db", "Client data will not save!" },
@@ -319,7 +341,7 @@ void HL2SB_FlushLocalAddonDiagnostics( lua_State *menu )
 }
 #endif
 
-static void HL2SB_LoadDisabledAddons( void )
+static void HL2SB_LoadDisabledAddons( bool force = false )
 {
 	// HL2SB (2026-09-28): "read once per process" was wrong in practice.  The
 	// main-menu Addons dialog / addons page rewrites the file at RUNTIME and
@@ -336,15 +358,15 @@ static void HL2SB_LoadDisabledAddons( void )
 		return;
 
 	time_t fileTime = g_pFullFileSystem->GetFileTime( path, "MOD" );
-	if ( s_bDisabledAddonsLoaded && fileTime == s_nDisabledAddonsFileTime )
+	if ( !force && s_bDisabledAddonsLoaded && fileTime == s_nDisabledAddonsFileTime )
 		return;
 
-	if ( s_bDisabledAddonsLoaded )
+	if ( s_bDisabledAddonsLoaded && fileTime != s_nDisabledAddonsFileTime )
 	{
 		if ( hl2sb_dev_msgs.GetBool() )
-		Msg( "[HL2SB] addons: addons_disabled.txt changed on disk - reloading the disabled list\n" );
-		s_DisabledAddons.RemoveAll();
+			Msg( "[HL2SB] addons: addons_disabled.txt changed on disk - reloading the disabled list\n" );
 	}
+	s_DisabledAddons.RemoveAll();
 	s_bDisabledAddonsLoaded = true;
 	s_nDisabledAddonsFileTime = fileTime;
 
@@ -353,7 +375,7 @@ static void HL2SB_LoadDisabledAddons( void )
 	if ( fhFile == FILESYSTEM_INVALID_HANDLE )
 	{
 		if ( hl2sb_dev_msgs.GetBool() )
-			Msg( "[HL2SB] addons: no addons_disabled.txt found (nothing disabled)\n" );
+			Msg( "[HL2SB] addons: no local addons_disabled.txt found\n" );
 		return;
 	}
 
@@ -374,20 +396,96 @@ static void HL2SB_LoadDisabledAddons( void )
 	g_pFullFileSystem->Close( fhFile );
 }
 
+static int HL2SB_FindDisabledAddon( const CUtlVector< CUtlString > &addons, const char *name )
+{
+	for ( int i = 0; i < addons.Count(); ++i )
+		if ( !V_stricmp( addons[i].String(), name ) )
+			return i;
+	return -1;
+}
+
+static bool HL2SB_ParseWorkshopDisabledFile( const char *path )
+{
+	CUtlBuffer data( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	if ( !filesystem->ReadFile( path, NULL, data ) )
+		return false;
+	data.PutChar( '\0' );
+	const char *position = static_cast<const char *>( data.Base() );
+	if ( !V_strncmp( position, "\xEF\xBB\xBF", 3 ) )
+		position += 3;
+
+	char token[64];
+	position = engine->ParseFile( position, token, sizeof( token ) );
+	if ( !position || V_stricmp( token, kWorkshopDisabledRoot ) )
+		return false;
+	position = engine->ParseFile( position, token, sizeof( token ) );
+	if ( !position || V_strcmp( token, "{" ) )
+		return false;
+
+	// Read the values as tokens. The general KeyValues loader can narrow a
+	// quoted numeric value to a signed int on platforms with 64-bit long.
+	CUtlVector< CUtlString > parsed;
+	while ( ( position = engine->ParseFile( position, token, sizeof( token ) ) ) != NULL )
+	{
+		if ( !V_strcmp( token, "}" ) )
+		{
+			s_DisabledWorkshopAddons.Swap( parsed );
+			return true;
+		}
+		if ( !V_strcmp( token, "{" ) )
+			return false;
+		position = engine->ParseFile( position, token, sizeof( token ) );
+		if ( !position || !V_strcmp( token, "{" ) || !V_strcmp( token, "}" ) )
+			return false;
+		if ( HL2SB_IsWorkshopAddonId( token ) && HL2SB_FindDisabledAddon( parsed, token ) < 0 )
+			parsed.AddToTail( CUtlString( token ) );
+	}
+	return false;
+}
+
+static void HL2SB_LoadDisabledWorkshopAddons( bool force = false )
+{
+	if ( !HL2SB_IsGarrysModGameDirectory() )
+		return;
+
+	char path[MAX_PATH];
+	HL2SB_AddonsPath( kWorkshopDisabledFile, path, sizeof( path ) );
+	const time_t modified = filesystem->GetFileTime( path );
+	if ( !force && s_WorkshopDisabledLoaded && modified == s_WorkshopDisabledFileTime )
+		return;
+	s_WorkshopDisabledLoaded = true;
+	s_WorkshopDisabledFileTime = modified;
+	s_WorkshopDisabledValid = true;
+	s_DisabledWorkshopAddons.RemoveAll();
+	if ( !filesystem->FileExists( path ) )
+		return;
+
+	s_WorkshopDisabledValid = HL2SB_ParseWorkshopDisabledFile( path );
+	if ( !s_WorkshopDisabledValid )
+	{
+		Warning( "[HL2SB] Workshop: could not read %s\n", kWorkshopDisabledFile );
+		return;
+	}
+
+}
+
 bool HL2SB_IsAddonDisabled( const char *pszAddonName )
 {
 	if ( pszAddonName == NULL || pszAddonName[0] == '\0' )
 		return false;
 
 	HL2SB_LoadDisabledAddons();
+	return HL2SB_FindDisabledAddon( s_DisabledAddons, pszAddonName ) >= 0;
+}
 
-	for ( int i = 0; i < s_DisabledAddons.Count(); ++i )
-	{
-		if ( !V_stricmp( s_DisabledAddons[ i ].String(), pszAddonName ) )
-			return true;
-	}
-
-	return false;
+bool HL2SB_IsWorkshopAddonDisabled( const char *id )
+{
+	if ( HL2SB_IsAddonDisabled( id ) )
+		return true;
+	if ( !HL2SB_IsGarrysModGameDirectory() || !HL2SB_IsWorkshopAddonId( id ) )
+		return false;
+	HL2SB_LoadDisabledWorkshopAddons();
+	return HL2SB_FindDisabledAddon( s_DisabledWorkshopAddons, id ) >= 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -415,18 +513,18 @@ static bool HL2SB_AddonsInMap( void )
 }
 
 // Rewrites the list file from s_DisabledAddons (sorted, commented header).
-static void HL2SB_WriteDisabledAddons( void )
+static bool HL2SB_WriteDisabledAddons( const CUtlVector< CUtlString > &addons )
 {
 	char szFull[MAX_PATH];
 	HL2SB_AddonsPath( "addons_disabled.txt", szFull, sizeof( szFull ) );
 	if ( !szFull[0] )
-		return;
+		return false;
 
 	FILE *fp = fopen( szFull, "w" );
 	if ( fp == NULL )
 	{
 		luasrc_LuaWarnMsgF( "[HL2SB] addons: could not write %s\n", szFull );
-		return;
+		return false;
 	}
 
 	fprintf( fp, "# HL2SB: addons switched off in the main menu. One folder name per line.\n" );
@@ -435,8 +533,8 @@ static void HL2SB_WriteDisabledAddons( void )
 
 	// sorted copy: a stable file that diffs cleanly
 	CUtlVector< CUtlString > sorted;
-	for ( int i = 0; i < s_DisabledAddons.Count(); ++i )
-		sorted.AddToTail( s_DisabledAddons[ i ] );
+	for ( int i = 0; i < addons.Count(); ++i )
+		sorted.AddToTail( addons[i] );
 
 	for ( int i = 1; i < sorted.Count(); ++i )
 	{
@@ -451,8 +549,108 @@ static void HL2SB_WriteDisabledAddons( void )
 	for ( int i = 0; i < sorted.Count(); ++i )
 		fprintf( fp, "%s\n", sorted[ i ].String() );
 
-	fclose( fp );
+	const bool written = !ferror( fp );
+	return fclose( fp ) == 0 && written;
 }
+
+#ifdef CLIENT_DLL
+struct WorkshopAddonChoice
+{
+	CUtlString id;
+	bool enable;
+};
+
+static CUtlVector< WorkshopAddonChoice > s_WorkshopAddonChoices;
+
+static void HL2SB_UpdateDisabledList( CUtlVector< CUtlString > &addons, const char *name, bool enable )
+{
+	int found = HL2SB_FindDisabledAddon( addons, name );
+	if ( enable )
+	{
+		while ( found >= 0 )
+		{
+			addons.Remove( found );
+			found = HL2SB_FindDisabledAddon( addons, name );
+		}
+	}
+	else if ( found < 0 )
+		addons.AddToTail( CUtlString( name ) );
+}
+
+static bool HL2SB_SaveWorkshopDisabledAddons( const CUtlVector< CUtlString > &addons )
+{
+	char path[MAX_PATH], temporary[MAX_PATH];
+	HL2SB_AddonsPath( kWorkshopDisabledFile, path, sizeof( path ) );
+	const int length = V_snprintf( temporary, sizeof( temporary ), "%s.tmp", path );
+	if ( !path[0] || length < 0 || length >= (int)sizeof( temporary ) )
+		return false;
+
+	KeyValues::AutoDelete settings( kWorkshopDisabledRoot );
+	for ( int i = 0; i < addons.Count(); ++i )
+	{
+		char key[16];
+		V_snprintf( key, sizeof( key ), "%d", i + 1 );
+		settings->SetString( key, addons[i].String() );
+	}
+	CUtlBuffer buffer( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	settings->RecursiveSaveToFile( buffer, 0 );
+	bool saved = filesystem->WriteFile( temporary, NULL, buffer );
+	if ( saved )
+	{
+#ifdef _WIN32
+		saved = MoveFileExA( temporary, path, MOVEFILE_REPLACE_EXISTING ) != 0;
+#else
+		saved = rename( temporary, path ) == 0;
+#endif
+	}
+	if ( !saved )
+		filesystem->RemoveFile( temporary );
+	return saved;
+}
+
+static bool HL2SB_ApplyWorkshopAddonChoices( const WorkshopAddonChoice *choices, int count )
+{
+	HL2SB_LoadDisabledWorkshopAddons( true );
+	if ( !s_WorkshopDisabledValid )
+		return false;
+	HL2SB_LoadDisabledAddons();
+
+	CUtlVector< CUtlString > workshop, legacy;
+	workshop.CopyArray( s_DisabledWorkshopAddons.Base(), s_DisabledWorkshopAddons.Count() );
+	legacy.CopyArray( s_DisabledAddons.Base(), s_DisabledAddons.Count() );
+	for ( int i = 0; i < count; ++i )
+	{
+		const WorkshopAddonChoice &choice = choices[i];
+		HL2SB_UpdateDisabledList( workshop, choice.id.String(), choice.enable );
+		// Users upgrading from SB may already have Workshop IDs in the local
+		// list. An explicit enable must clear those entries too.
+		if ( choice.enable )
+			HL2SB_UpdateDisabledList( legacy, choice.id.String(), true );
+	}
+	if ( !HL2SB_SaveWorkshopDisabledAddons( workshop ) )
+	{
+		Warning( "[HL2SB] Workshop: could not save %s\n", kWorkshopDisabledFile );
+		return false;
+	}
+	s_DisabledWorkshopAddons.Swap( workshop );
+	if ( legacy.Count() != s_DisabledAddons.Count() )
+	{
+		if ( !HL2SB_WriteDisabledAddons( legacy ) )
+			return false;
+		s_DisabledAddons.Swap( legacy );
+	}
+
+	if ( HL2SB_AddonsApplyLive() )
+	{
+		for ( int i = 0; i < count; ++i )
+			if ( !choices[i].enable )
+				HL2SB_UnmountWorkshopAddon( choices[i].id.String() );
+		HL2SB_MountGMAAddons();
+		s_ScanLocalConflicts = true;
+	}
+	return true;
+}
+#endif
 
 bool HL2SB_AddonsApplyLive( void )
 {
@@ -483,7 +681,12 @@ bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 		s_DisabledAddons.AddToTail( CUtlString( pszAddonName ) );
 
 	// The choice is persisted whatever the realm ends up doing with it.
-	HL2SB_WriteDisabledAddons();
+	if ( !HL2SB_WriteDisabledAddons( s_DisabledAddons ) )
+	{
+		s_bDisabledAddonsLoaded = false;
+		s_DisabledAddons.RemoveAll();
+		return false;
+	}
 
 	if ( !HL2SB_AddonsApplyLive() )
 	{
@@ -492,7 +695,9 @@ bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 		return false;
 	}
 
-	if ( CommandLine()->FindParm( "-noaddons" ) != 0 )
+	const bool skipLegacy = CommandLine()->HasParm( "-noaddons" );
+	if ( skipLegacy && ( CommandLine()->HasParm( "-noworkshop" ) ||
+		!HL2SB_IsWorkshopAddonDirectory( pszAddonName ) ) )
 		return false;
 
 	char relativePath[MAX_PATH];
@@ -506,7 +711,7 @@ bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 	{
 		// Mirror MountAddons() exactly, then let the GMA pass pick up an
 		// archive the user just re-enabled (mounting is idempotent).
-		if ( filesystem->IsDirectory( addonPath ) && !HL2SB_IsWorkshopAddonDirectory( pszAddonName ) )
+		if ( !skipLegacy && filesystem->IsDirectory( addonPath ) && !HL2SB_IsWorkshopAddonDirectory( pszAddonName ) )
 		{
 			filesystem->AddSearchPath( addonPath, "MOD", PATH_ADD_TO_TAIL );
 			filesystem->AddSearchPath( addonPath, "GAME", PATH_ADD_TO_TAIL );
@@ -534,6 +739,195 @@ bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 	return true;
 }
 
+#ifdef CLIENT_DLL
+namespace
+{
+class CHL2SBNativeAddonsDialog : public vgui::Frame
+{
+	DECLARE_CLASS_SIMPLE( CHL2SBNativeAddonsDialog, vgui::Frame );
+
+public:
+	explicit CHL2SBNativeAddonsDialog( vgui::Panel *pParent ) : BaseClass( pParent, "NativeAddonsDialog" )
+	{
+		SetTitle( "#HL2SB_MainMenu_Addons", false );
+		SetSizeable( false );
+		SetMinimizeButtonVisible( false );
+		SetMaximizeButtonVisible( false );
+		SetDeleteSelfOnClose( true );
+
+		int screenWidth, screenHeight;
+		vgui::surface()->GetScreenSize( screenWidth, screenHeight );
+		SetSize( MIN( 600, screenWidth - 16 ), MIN( 480, screenHeight - 16 ) );
+
+		m_pAddons = new vgui::ListPanel( this, "AddonList" );
+		m_pAddons->AddColumnHeader( 0, "addon", "#HL2SB_NativeAddons_Name", GetWide() - 150 );
+		m_pAddons->AddColumnHeader( 1, "state", "#HL2SB_NativeAddons_State", 120 );
+		m_pAddons->SetEmptyListText( "#HL2SB_NativeAddons_Empty" );
+		m_pStatus = new vgui::Label( this, "AddonStatus", "" );
+		m_pEnable = new vgui::Button( this, "Enable", "#HL2SB_NativeAddons_Enable", this, "enable" );
+		m_pDisable = new vgui::Button( this, "Disable", "#HL2SB_NativeAddons_Disable", this, "disable" );
+		m_pClose = new vgui::Button( this, "Close", "#GameUI_Close", this, "Close" );
+	}
+
+	void Refresh()
+	{
+		m_pAddons->RemoveAll();
+		std::set<std::string> seen;
+		char addonPattern[MAX_PATH];
+		HL2SB_AddonsPath( LUA_PATH_ADDONS "/*", addonPattern, sizeof( addonPattern ) );
+		if ( addonPattern[0] )
+		{
+			FileFindHandle_t find = FILESYSTEM_INVALID_FIND_HANDLE;
+			for ( const char *name = filesystem->FindFirst( addonPattern, &find ); name; name = filesystem->FindNext( find ) )
+			{
+				if ( name[0] == '.' )
+					continue;
+				if ( filesystem->FindIsDirectory( find ) )
+				{
+					AddAddon( name, name, HL2SB_IsWorkshopAddonDirectory( name ), seen );
+					continue;
+				}
+				const char *extension = V_GetFileExtension( name );
+				if ( extension && !V_stricmp( extension, "gma" ) )
+				{
+					char id[MAX_PATH];
+					V_StripExtension( name, id, sizeof( id ) );
+					AddAddon( id, name, HL2SB_IsWorkshopAddonId( id ), seen );
+				}
+			}
+			if ( find != FILESYSTEM_INVALID_FIND_HANDLE )
+				filesystem->FindClose( find );
+		}
+
+		// Include installed local Workshop links using the same inventory as the HTML menu.
+		HL2SB_PushLocalWorkshopContent( LGameUI, engine->GetGameDirectory() );
+		const int count = static_cast<int>( lua_objlen( LGameUI, -1 ) );
+		for ( int i = 1; i <= count; ++i )
+		{
+			lua_rawgeti( LGameUI, -1, i );
+			lua_getfield( LGameUI, -1, "installed" );
+			const bool installed = lua_toboolean( LGameUI, -1 );
+			lua_pop( LGameUI, 1 );
+			if ( installed )
+			{
+				lua_getfield( LGameUI, -1, "wsid" );
+				const char *id = lua_tostring( LGameUI, -1 );
+				if ( id )
+					AddAddon( id, id, true, seen );
+				lua_pop( LGameUI, 1 );
+			}
+			lua_pop( LGameUI, 1 );
+		}
+		lua_pop( LGameUI, 1 );
+		m_pAddons->SetSortColumn( 0 );
+		m_pAddons->SortList();
+
+		const bool disabledAtLaunch = CommandLine()->HasParm( "-noaddons" ) && CommandLine()->HasParm( "-noworkshop" );
+		m_pStatus->SetText( disabledAtLaunch ? "#HL2SB_NativeAddons_DisabledAtLaunch" :
+			HL2SB_AddonsApplyLive() ? "" : "#HL2SB_NativeAddons_Deferred" );
+		m_pEnable->SetEnabled( !disabledAtLaunch && m_pAddons->GetItemCount() > 0 );
+		m_pDisable->SetEnabled( !disabledAtLaunch && m_pAddons->GetItemCount() > 0 );
+	}
+
+protected:
+	void PerformLayout() OVERRIDE
+	{
+		BaseClass::PerformLayout();
+#ifdef __ANDROID__
+		const int buttonHeight = 42;
+#else
+		const int buttonHeight = 28;
+#endif
+		const int buttonY = GetTall() - buttonHeight - 12;
+		const int buttonWidth = MIN( 110, ( GetWide() - 48 ) / 3 );
+		m_pAddons->SetBounds( 12, 32, GetWide() - 24, buttonY - 60 );
+		m_pStatus->SetBounds( 12, buttonY - 26, GetWide() - 24, 22 );
+		m_pEnable->SetBounds( 12, buttonY, buttonWidth, buttonHeight );
+		m_pDisable->SetBounds( 20 + buttonWidth, buttonY, buttonWidth, buttonHeight );
+		m_pClose->SetBounds( GetWide() - 12 - buttonWidth, buttonY, buttonWidth, buttonHeight );
+	}
+
+	void OnCommand( const char *command ) OVERRIDE
+	{
+		const bool enable = !Q_stricmp( command, "enable" );
+		if ( !enable && Q_stricmp( command, "disable" ) )
+		{
+			BaseClass::OnCommand( command );
+			return;
+		}
+		for ( int i = 0; i < m_pAddons->GetSelectedItemsCount(); ++i )
+		{
+			const int index = m_pAddons->GetSelectedItem( i );
+			KeyValues *row = m_pAddons->GetItem( index );
+			if ( !row || IsDisabled( row ) != enable )
+				continue;
+			if ( row->GetBool( "workshop" ) && HL2SB_IsGarrysModGameDirectory() )
+			{
+				const WorkshopAddonChoice choice = { CUtlString( row->GetName() ), enable };
+				HL2SB_ApplyWorkshopAddonChoices( &choice, 1 );
+			}
+			else
+				HL2SB_SetAddonEnabled( row->GetName(), enable );
+			SetStatus( row );
+			m_pAddons->ApplyItemChanges( index );
+		}
+	}
+
+private:
+	static bool IsDisabled( KeyValues *row )
+	{
+		return row->GetBool( "workshop" ) ? HL2SB_IsWorkshopAddonDisabled( row->GetName() ) :
+			HL2SB_IsAddonDisabled( row->GetName() );
+	}
+
+	void SetStatus( KeyValues *row )
+	{
+		const bool disabled = IsDisabled( row );
+		const wchar_t *status = g_pVGuiLocalize->Find( disabled ? "#HL2SB_NativeAddons_Disabled" : "#HL2SB_NativeAddons_Enabled" );
+		row->SetWString( "state", status ? status : disabled ? L"Disabled" : L"Enabled" );
+	}
+
+	void AddAddon( const char *id, const char *name, bool workshop, std::set<std::string> &seen )
+	{
+		char key[MAX_PATH];
+		V_strncpy( key, id, sizeof( key ) );
+		V_strlower( key );
+		if ( !seen.insert( key ).second )
+			return;
+		KeyValues::AutoDelete row( id );
+		row->SetBool( "workshop", workshop );
+		wchar_t displayName[MAX_PATH];
+		V_UTF8ToUnicode( name, displayName, sizeof( displayName ), STRINGCONVERT_REPLACE );
+		row->SetWString( "addon", displayName );
+		SetStatus( row );
+		m_pAddons->AddItem( row, 0, false, false );
+	}
+
+	vgui::ListPanel *m_pAddons;
+	vgui::Label *m_pStatus;
+	vgui::Button *m_pEnable;
+	vgui::Button *m_pDisable;
+	vgui::Button *m_pClose;
+};
+
+vgui::DHANDLE<CHL2SBNativeAddonsDialog> s_NativeAddonsDialog;
+}
+
+void HL2SB_ShowNativeAddonsDialog()
+{
+	vgui::Panel *pParent = VGui_GetGameUIPanel();
+	if ( !pParent )
+		return;
+	if ( !s_NativeAddonsDialog.Get() )
+	{
+		s_NativeAddonsDialog = new CHL2SBNativeAddonsDialog( pParent );
+		s_NativeAddonsDialog->MoveToCenterOfScreen();
+	}
+	s_NativeAddonsDialog->Refresh();
+	s_NativeAddonsDialog->Activate();
+}
+#endif
+
 extern void HL2SB_RefreshGameContentPaths();
 extern void HL2SB_MountSelectedGameContent();
 
@@ -541,12 +935,14 @@ void MountAddons()
 {
 	HL2SB_MountSelectedGameContent();
 	HL2SB_RefreshGameContentPaths();
-	// HL2SB: GMod's launch flags.  -noaddons skips addon mounting entirely
-	// (its engine.dll owns the flag; the game side just honours it).
+	HL2SB_LoadDisabledAddons( true );
+	HL2SB_LoadDisabledWorkshopAddons( true );
+	// GMod treats loose/legacy addons and Workshop content as separate groups.
 	if ( CommandLine()->FindParm( "-noaddons" ) != 0 )
 	{
 		if ( hl2sb_dev_msgs.GetBool() )
-		Msg( "[HL2SB] addons: -noaddons on the command line - not mounting any addon\n" );
+			Msg( "[HL2SB] addons: -noaddons on the command line - skipping legacy addons\n" );
+		HL2SB_MountGMAAddons();
 		return;
 	}
 
@@ -644,6 +1040,58 @@ static int HL2SB_LuaAddonsLive( lua_State *L )
 	return 1;
 }
 
+#ifdef CLIENT_DLL
+static int HL2SB_LuaShouldMountAddon( lua_State *L )
+{
+	const char *id = luaL_checkstring( L, 1 );
+	for ( const WorkshopAddonChoice &choice : s_WorkshopAddonChoices )
+	{
+		if ( !V_strcmp( choice.id.String(), id ) )
+		{
+			lua_pushboolean( L, choice.enable );
+			return 1;
+		}
+	}
+	lua_pushboolean( L, HL2SB_IsWorkshopAddonId( id ) && !HL2SB_IsWorkshopAddonDisabled( id ) );
+	return 1;
+}
+
+static int HL2SB_LuaSetShouldMountAddon( lua_State *L )
+{
+	const char *id = luaL_checkstring( L, 1 );
+	luaL_checktype( L, 2, LUA_TBOOLEAN );
+	if ( !HL2SB_IsWorkshopAddonId( id ) )
+		return 0;
+
+	const bool enable = lua_toboolean( L, 2 ) != 0;
+	for ( WorkshopAddonChoice &choice : s_WorkshopAddonChoices )
+	{
+		if ( !V_strcmp( choice.id.String(), id ) )
+		{
+			choice.enable = enable;
+			return 0;
+		}
+	}
+	s_WorkshopAddonChoices.AddToTail( WorkshopAddonChoice{ CUtlString( id ), enable } );
+	return 0;
+}
+
+static int HL2SB_LuaApplyAddons( lua_State *L )
+{
+	if ( !s_WorkshopAddonChoices.IsEmpty() &&
+		HL2SB_ApplyWorkshopAddonChoices( s_WorkshopAddonChoices.Base(), s_WorkshopAddonChoices.Count() ) )
+	{
+		s_WorkshopAddonChoices.RemoveAll();
+		lua_getglobal( L, "UpdateSubscribedAddons" );
+		if ( lua_isfunction( L, -1 ) )
+			luasrc_pcall( L, 0, 0, 0 );
+		else
+			lua_pop( L, 1 );
+	}
+	return 0;
+}
+#endif
+
 void HL2SB_LuaRegisterAddons( lua_State *L )
 {
 	if ( L == NULL )
@@ -654,6 +1102,25 @@ void HL2SB_LuaRegisterAddons( lua_State *L )
 
 	lua_pushcfunction( L, HL2SB_LuaAddonsLive );
 	lua_setglobal( L, "hl2sb_addons_live" );
+#ifdef CLIENT_DLL
+	s_WorkshopAddonChoices.RemoveAll();
+	if ( HL2SB_IsGarrysModGameDirectory() )
+	{
+		lua_getglobal( L, "steamworks" );
+		if ( !lua_istable( L, -1 ) )
+		{
+			lua_pop( L, 1 );
+			lua_newtable( L );
+		}
+		lua_pushcfunction( L, HL2SB_LuaShouldMountAddon );
+		lua_setfield( L, -2, "ShouldMountAddon" );
+		lua_pushcfunction( L, HL2SB_LuaSetShouldMountAddon );
+		lua_setfield( L, -2, "SetShouldMountAddon" );
+		lua_pushcfunction( L, HL2SB_LuaApplyAddons );
+		lua_setfield( L, -2, "ApplyAddons" );
+		lua_setglobal( L, "steamworks" );
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -672,6 +1139,9 @@ CON_COMMAND( hl2sb_addons_dump, "Dump the addon disabled list and mount state" )
 		( s_DisabledAddons.Count() == 1 ) ? "y" : "ies" );
 	for ( int i = 0; i < s_DisabledAddons.Count(); ++i )
 		Msg( "[HL2SB] addons:   disabled: '%s'\n", s_DisabledAddons[ i ].String() );
+	HL2SB_LoadDisabledWorkshopAddons();
+	for ( int i = 0; i < s_DisabledWorkshopAddons.Count(); ++i )
+		Msg( "[HL2SB] Workshop: disabled by %s: '%s'\n", kWorkshopDisabledFile, s_DisabledWorkshopAddons[i].String() );
 
 	FileFindHandle_t fh;
 	char const *fn = g_pFullFileSystem->FindFirstEx( LUA_PATH_ADDONS "/*", "MOD", &fh );

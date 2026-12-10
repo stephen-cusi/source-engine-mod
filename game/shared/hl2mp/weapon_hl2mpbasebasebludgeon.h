@@ -61,6 +61,9 @@ public:
 
 protected:
 	virtual	void	ImpactEffect( trace_t &trace );
+#if defined( HL2SB ) && !defined( CLIENT_DLL )
+	float GetGModMeleeDamage( float flFallbackDamage, const ConVar &playerDamage, const ConVar &npcDamage );
+#endif
 
 private:
 	bool			ImpactWater( const Vector &start, const Vector &end );

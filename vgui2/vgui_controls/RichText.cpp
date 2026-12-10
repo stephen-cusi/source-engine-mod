@@ -2017,6 +2017,32 @@ void RichText::TruncateTextStream()
 }
 
 //-----------------------------------------------------------------------------
+// Purpose: Counts or removes characters at the end without discarding formatting.
+//-----------------------------------------------------------------------------
+int RichText::GetTextLength() const
+{
+	return m_TextStream.Count();
+}
+
+void RichText::TruncateTail( int length )
+{
+	const int size = m_TextStream.Count();
+	if ( length < 0 || length >= size )
+		return;
+
+	m_TextStream.RemoveMultiple( length, size - length );
+	while ( m_FormatStream.Count() > 1 && m_FormatStream.Tail().textStreamIndex > length )
+		m_FormatStream.Remove( m_FormatStream.Count() - 1 );
+
+	_cursorPos = MIN( _cursorPos, length );
+	_select[0] = MIN( _select[0], length );
+	_select[1] = MIN( _select[1], length );
+	InvalidateLineBreakStream();
+	InvalidateLayout();
+	_invalidateVerticalScrollbarSlider = true;
+}
+
+//-----------------------------------------------------------------------------
 // Purpose: Insert a character into the text buffer
 //-----------------------------------------------------------------------------
 void RichText::InsertChar(wchar_t wch)
