@@ -680,7 +680,7 @@ public:
 	{
 	}
 
-	virtual bool AdjustView( float flWaterHeight );
+	virtual bool AdjustView( float flWaterHeight ) { return true; }
 	virtual void PushView( float waterHeight );
 	virtual void PopView( );
 	void Setup( const CViewSetup &view, int nClearFlags, bool bDrawSkybox, const VisibleFogVolumeInfo_t &fogInfo, const WaterRenderInfo_t &waterInfo, const cplane_t &reflectionPlane );
@@ -6549,11 +6549,7 @@ void CReflectiveGlassView::Setup( const CViewSetup &view, int nClearFlags, bool 
 {
 	BaseClass::Setup( view, nClearFlags, bDrawSkybox, fogInfo, waterInfo, NULL );
 	m_ReflectionPlane = reflectionPlane;
-}
 
-
-bool CReflectiveGlassView::AdjustView( float flWaterHeight )
-{
 	ITexture *pTexture = GetWaterReflectionTexture();
 		   
 	// Use the aspect ratio of the main view! So, don't recompute it here
@@ -6575,7 +6571,6 @@ bool CReflectiveGlassView::AdjustView( float flWaterHeight )
 	VectorMA( vecUp, - 2.0f * flDot, m_ReflectionPlane.normal, vecUp );
 
 	VectorAngles( vecForward, vecUp, angles );
-	return true;
 }
 
 void CReflectiveGlassView::PushView( float waterHeight )
@@ -6615,12 +6610,19 @@ void CReflectiveGlassView::Draw()
 	bool bVisOcclusion = r_visocclusion.GetInt();
 	r_visocclusion.SetValue( 0 );
 
-	// HL2SB: force local player model to render in mirror reflection
+	const Vector savedOrigin = CurrentViewOrigin();
+	const QAngle savedAngles = CurrentViewAngles();
+	const view_id_t savedViewID = CurrentViewID();
+	const bool savedRenderingReflection = g_bRenderingReflection;
+
+	// Sprites and beams face the reflected camera while the mirror is drawn.
 	g_bRenderingReflection = true;
+	SetupCurrentView( origin, angles, savedViewID );
 
 	BaseClass::Draw();
 
-	g_bRenderingReflection = false;
+	SetupCurrentView( savedOrigin, savedAngles, savedViewID );
+	g_bRenderingReflection = savedRenderingReflection;
 
 	r_visocclusion.SetValue( bVisOcclusion );
 

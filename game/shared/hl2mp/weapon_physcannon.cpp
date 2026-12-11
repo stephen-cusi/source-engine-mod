@@ -1042,10 +1042,7 @@ void PlayerPickupObject( CBasePlayer *pPlayer, CBaseEntity *pObject )
 class CPhysCannonEffect
 {
 public:
-	CPhysCannonEffect( void ) : m_vecColor( 255, 255, 255 ), m_bVisible( true ), m_nAttachment( -1 ) {};
-
-	void SetAttachment( int attachment ) { m_nAttachment = attachment; }
-	int	GetAttachment( void ) const { return m_nAttachment; }
+	CPhysCannonEffect( void ) : m_vecColor( 255, 255, 255 ), m_bVisible( true ) {};
 
 	void SetVisible( bool visible = true ) { m_bVisible = visible; }
 	int IsVisible( void ) const { return m_bVisible; }
@@ -1070,7 +1067,6 @@ private:
 
 	Vector				m_vecColor;
 	bool				m_bVisible;
-	int					m_nAttachment;
 	CMaterialReference	m_hMaterial;
 };
 
@@ -1328,9 +1324,9 @@ protected:
 #endif
 	
 	void			ManagePredictedObject( void );
-	void			DrawEffects( void );
-	void			GetEffectParameters( EffectType_t effectID, color32 &color, float &scale, IMaterial **pMaterial, Vector &vecAttachment );
-	void			DrawEffectSprite( EffectType_t effectID );
+	void			DrawEffects( C_BaseViewModel *pViewModel );
+	bool			GetEffectParameters( EffectType_t effectID, C_BaseViewModel *pViewModel, color32 &color, float &scale, IMaterial **pMaterial, Vector &vecAttachment );
+	void			DrawEffectSprite( EffectType_t effectID, C_BaseViewModel *pViewModel );
 	void			UpdateHoldingBeams( void );
 	inline bool		IsEffectVisible( EffectType_t effectID );
 	void			UpdateElementPosition( void );
@@ -3370,7 +3366,6 @@ void CWeaponPhysCannon::StartEffects( void )
 	{
 		m_Parameters[PHYSCANNON_CORE].GetScale().Init( 0.0f, 1.0f, 0.1f );
 		m_Parameters[PHYSCANNON_CORE].GetAlpha().Init( 255.0f, 255.0f, 0.1f );
-		m_Parameters[PHYSCANNON_CORE].SetAttachment( 1 );
 		
 		if ( m_Parameters[PHYSCANNON_CORE].SetMaterial( PHYSCANNON_CENTER_GLOW ) == false )
 		{
@@ -3387,7 +3382,6 @@ void CWeaponPhysCannon::StartEffects( void )
 	{
 		m_Parameters[PHYSCANNON_BLAST].GetScale().Init( 0.0f, 1.0f, 0.1f );
 		m_Parameters[PHYSCANNON_BLAST].GetAlpha().Init( 255.0f, 255.0f, 0.1f );
-		m_Parameters[PHYSCANNON_BLAST].SetAttachment( 1 );
 		m_Parameters[PHYSCANNON_BLAST].SetVisible( false );
 		
 		if ( m_Parameters[PHYSCANNON_BLAST].SetMaterial( PHYSCANNON_BLAST_SPRITE ) == false )
@@ -3401,26 +3395,6 @@ void CWeaponPhysCannon::StartEffects( void )
 	// Glows
 	// ------------------------------------------
 
-	const char *attachNamesGlowThirdPerson[NUM_GLOW_SPRITES] = 
-	{
-		"fork1m",
-		"fork1t",
-		"fork2m",
-		"fork2t",
-		"fork3m",
-		"fork3t",
-	};
-
-	const char *attachNamesGlow[NUM_GLOW_SPRITES] = 
-	{
-		"fork1b",
-		"fork1m",
-		"fork1t",
-		"fork2b",
-		"fork2m",
-		"fork2t"
-	};
-
 	//Create the glow sprites
 	for ( int i = PHYSCANNON_GLOW1; i < (PHYSCANNON_GLOW1+NUM_GLOW_SPRITES); i++ )
 	{
@@ -3430,15 +3404,6 @@ void CWeaponPhysCannon::StartEffects( void )
 		m_Parameters[i].GetScale().SetAbsolute( 0.05f * SPRITE_SCALE );
 		m_Parameters[i].GetAlpha().SetAbsolute( 64.0f );
 		
-		// Different for different views
-		if ( ShouldDrawUsingViewModel() )
-		{
-			m_Parameters[i].SetAttachment( LookupAttachment( attachNamesGlow[i-PHYSCANNON_GLOW1] ) );
-		}
-		else
-		{
-			m_Parameters[i].SetAttachment( LookupAttachment( attachNamesGlowThirdPerson[i-PHYSCANNON_GLOW1] ) );
-		}
 		m_Parameters[i].SetColor( Vector( 255, 128, 0 ) );
 		
 		if ( m_Parameters[i].SetMaterial( PHYSCANNON_GLOW_SPRITE ) == false )
@@ -3452,13 +3417,6 @@ void CWeaponPhysCannon::StartEffects( void )
 	// End caps
 	// ------------------------------------------
 
-	const char *attachNamesEndCap[NUM_ENDCAP_SPRITES] = 
-	{
-		"fork1t",
-		"fork2t",
-		"fork3t"
-	};
-	
 	//Create the glow sprites
 	for ( int i = PHYSCANNON_ENDCAP1; i < (PHYSCANNON_ENDCAP1+NUM_ENDCAP_SPRITES); i++ )
 	{
@@ -3467,7 +3425,6 @@ void CWeaponPhysCannon::StartEffects( void )
 
 		m_Parameters[i].GetScale().SetAbsolute( 0.05f * SPRITE_SCALE );
 		m_Parameters[i].GetAlpha().SetAbsolute( 255.0f );
-		m_Parameters[i].SetAttachment( LookupAttachment( attachNamesEndCap[i-PHYSCANNON_ENDCAP1] ) );
 		m_Parameters[i].SetVisible( false );
 		
 		if ( m_Parameters[i].SetMaterial( PHYSCANNON_ENDCAP_SPRITE ) == false )
@@ -3800,8 +3757,37 @@ extern bool g_bRenderingReflection; // HL2SB: mirror reflection flag in viewrend
 // Purpose: Gets the complete list of values needed to render an effect from an
 //			effect parameter
 //-----------------------------------------------------------------------------
-void CWeaponPhysCannon::GetEffectParameters( EffectType_t effectID, color32 &color, float &scale, IMaterial **pMaterial, Vector &vecAttachment )
+bool CWeaponPhysCannon::GetEffectParameters( EffectType_t effectID, C_BaseViewModel *pViewModel, color32 &color, float &scale, IMaterial **pMaterial, Vector &vecAttachment )
 {
+	static const char *const viewModelGlows[NUM_GLOW_SPRITES] = {
+		"fork1b", "fork1m", "fork1t", "fork2b", "fork2m", "fork2t"
+	};
+	static const char *const worldModelGlows[NUM_GLOW_SPRITES] = {
+		"fork1m", "fork1t", "fork2m", "fork2t", "fork3m", "fork3t"
+	};
+	static const char *const endCaps[NUM_ENDCAP_SPRITES] = {
+		"fork1t", "fork2t", "fork3t"
+	};
+
+	// The two models use different attachment layouts, even for the same weapon.
+	C_BaseAnimating *pModel = pViewModel ? static_cast<C_BaseAnimating *>( pViewModel ) : this;
+	int nAttachment = 1; // Core and blast use the first attachment on both models.
+	if ( effectID >= PHYSCANNON_ENDCAP1 )
+	{
+		nAttachment = pModel->LookupAttachment( endCaps[effectID - PHYSCANNON_ENDCAP1] );
+	}
+	else if ( effectID >= PHYSCANNON_GLOW1 )
+	{
+		const char *const *glows = pViewModel ? viewModelGlows : worldModelGlows;
+		nAttachment = pModel->LookupAttachment( glows[effectID - PHYSCANNON_GLOW1] );
+	}
+
+	if ( nAttachment <= 0 || !pModel->GetAttachment( nAttachment, vecAttachment ) )
+		return false;
+
+	if ( pViewModel )
+		::FormatViewModelAttachment( vecAttachment, true );
+
 	const float dt = gpGlobals->curtime;
 
 	// Get alpha
@@ -3839,25 +3825,7 @@ void CWeaponPhysCannon::GetEffectParameters( EffectType_t effectID, color32 &col
 	color.b = (int) m_Parameters[effectID].GetColor().z;
 	color.a = (int) alpha;
 
-	// Setup the attachment
-	int		attachment = m_Parameters[effectID].GetAttachment();
-	QAngle	angles;
-
-	// Format for first-person
-	if ( ShouldDrawUsingViewModel() )
-	{
-		CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
-		
-		if ( pOwner != NULL )
-		{
-			pOwner->GetViewModel()->GetAttachment( attachment, vecAttachment, angles );
-			::FormatViewModelAttachment( vecAttachment, true );
-		}
-	}
-	else
-	{
-		GetAttachment( attachment, vecAttachment, angles );
-	}
+	return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -3871,7 +3839,7 @@ bool CWeaponPhysCannon::IsEffectVisible( EffectType_t effectID )
 //-----------------------------------------------------------------------------
 // Purpose: Draws the effect sprite, given an effect parameter ID
 //-----------------------------------------------------------------------------
-void CWeaponPhysCannon::DrawEffectSprite( EffectType_t effectID )
+void CWeaponPhysCannon::DrawEffectSprite( EffectType_t effectID, C_BaseViewModel *pViewModel )
 {
 	color32 color;
 	float scale;
@@ -3883,7 +3851,8 @@ void CWeaponPhysCannon::DrawEffectSprite( EffectType_t effectID )
 		return;
 
 	// Get all of our parameters
-	GetEffectParameters( effectID, color, scale, &pMaterial, vecAttachment );
+	if ( !GetEffectParameters( effectID, pViewModel, color, scale, &pMaterial, vecAttachment ) )
+		return;
 
 	// Msg( "Scale: %.2f\tAlpha: %.2f\n", scale, alpha );
 
@@ -3900,22 +3869,22 @@ void CWeaponPhysCannon::DrawEffectSprite( EffectType_t effectID )
 //-----------------------------------------------------------------------------
 // Purpose: Render our third-person effects
 //-----------------------------------------------------------------------------
-void CWeaponPhysCannon::DrawEffects( void )
+void CWeaponPhysCannon::DrawEffects( C_BaseViewModel *pViewModel )
 {
 	// Draw the core effects
-	DrawEffectSprite( PHYSCANNON_CORE );
-	DrawEffectSprite( PHYSCANNON_BLAST );
+	DrawEffectSprite( PHYSCANNON_CORE, pViewModel );
+	DrawEffectSprite( PHYSCANNON_BLAST, pViewModel );
 	
 	// Draw the glows
 	for ( int i = PHYSCANNON_GLOW1; i < (PHYSCANNON_GLOW1+NUM_GLOW_SPRITES); i++ )
 	{
-		DrawEffectSprite( (EffectType_t) i );
+		DrawEffectSprite( (EffectType_t) i, pViewModel );
 	}
 
 	// Draw the endcaps
 	for ( int i = PHYSCANNON_ENDCAP1; i < (PHYSCANNON_ENDCAP1+NUM_ENDCAP_SPRITES); i++ )
 	{
-		DrawEffectSprite( (EffectType_t) i );
+		DrawEffectSprite( (EffectType_t) i, pViewModel );
 	}
 }
 
@@ -3950,7 +3919,7 @@ int CWeaponPhysCannon::DrawModel( int flags )
 		if ( IsCarriedByLocalPlayer() && !g_bRenderingReflection && ShouldDrawUsingViewModel() )
 			return 0;
 
-		DrawEffects();
+		DrawEffects( NULL );
 		return 1;
 	}
 
@@ -3964,7 +3933,7 @@ int CWeaponPhysCannon::DrawModel( int flags )
 void CWeaponPhysCannon::ViewModelDrawn( C_BaseViewModel *pBaseViewModel )
 {
 	// Render our effects
-	DrawEffects();
+	DrawEffects( pBaseViewModel );
 
 	// Pass this back up
 	BaseClass::ViewModelDrawn( pBaseViewModel );
