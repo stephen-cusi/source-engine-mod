@@ -1564,7 +1564,10 @@ void CSDLMgr::SizeWindow( int width, int tall )
 	m_nMouseTargetY = m_WindowHeight / 2;
 	m_nWarpDelta = Max( m_WindowHeight / 3, 200 );
 
+	// The Android Surface controls the physical presentation size.
+#if !defined( ANDROID )
 	SDL_SetWindowSize( m_Window, width, tall );
+#endif
 
 #if defined( DX_TO_GL_ABSTRACTION )
 	gGL->glViewport(0, 0, (GLsizei) width, (GLsizei) tall);
