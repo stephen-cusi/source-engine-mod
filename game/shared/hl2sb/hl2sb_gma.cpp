@@ -739,35 +739,12 @@ static std::vector<MountedWorkshopArchive> GetMountedWorkshopArchives( const cha
 		if ( !IsGmaName( path.c_str() ) )
 			continue;
 
+		// Resolves <gamedir>/addons/<id>/*.gma, <gamedir>/cache/workshop/<id>.gma
+		// and both external Workshop layouts through the same code the disabled
+		// addon check uses.
 		size_t fileStart;
-		std::string id;
-		if ( parentSlash >= 7 && path.size() >= parentSlash + 9 &&
-			!V_strnicmp( path.c_str() + parentSlash - 7, "/cache/workshop", 16 ) )
-		{
-			// <gamedir>/cache/workshop/<id>.gma - an extracted legacy Workshop archive
-			id = path.substr( archiveSlash + 1, path.size() - archiveSlash - 5 );
-			fileStart = parentSlash - 6;
-		}
-		else if ( parentSlash >= 7 && !V_strnicmp( path.c_str() + parentSlash - 7, "/addons", 7 ) )
-		{
-			id = path.substr( parentSlash + 1, archiveSlash - parentSlash - 1 );
-			fileStart = parentSlash - 6;
-		}
-		else if ( !root.empty() && parentSlash == root.size() && contentPrefixPosition != std::string::npos &&
-#ifdef _WIN32
-			!V_strnicmp( path.c_str(), root.c_str(), root.size() ) )
-#else
-			path.compare( 0, parentSlash, root ) == 0 )
-#endif
-		{
-			id = path.substr( parentSlash + 1, archiveSlash - parentSlash - 1 );
-			fileStart = contentPrefixPosition + 1;
-		}
-		else
-			continue;
-
-
-		if ( IsWorkshopId( id.c_str() ) )
+		const std::string id = WorkshopIdForPath( path, gameDirectory, roots, fileStart );
+		if ( !id.empty() )
 			archives.push_back( { path, id, fileStart } );
 	}
 	return archives;
@@ -960,65 +937,76 @@ static bool ReadWorkshopArchive( const std::string &archive, size_t fileStart, L
 	if ( archive.size() >= MAX_PATH )
 		return false;
 
-	FileFindHandle_t find = FILESYSTEM_INVALID_FIND_HANDLE;
-	const bool linkedDirectory = item && IsWorkshopLink( directory );
-	bool hasArchive = false;
-	for ( const char *name = filesystem->FindFirst( pattern.c_str(), &find ); name; name = filesystem->FindNext( find ) )
-	{
-		if ( name[0] == '.' || filesystem->FindIsDirectory( find ) || ( !IsGmaName( name ) && !IsLegacyBinName( name ) ) )
-			continue;
-
-		const std::string archive = directory + "/" + name;
-		if ( archive.size() >= MAX_PATH )
-			continue;
-
-		const GmaMetadata metadata = ReadGmaMetadata( archive );
-		if ( !metadata.headerValid )
-			continue;
-
-		FileHandle_t file = filesystem->Open( archive.c_str(), "rb" );
-		if ( file == FILESYSTEM_INVALID_HANDLE )
-			continue;
+	FileHandle_t file = filesystem->Open( archive.c_str(), "rb" );
+	if ( file == FILESYSTEM_INVALID_HANDLE )
+		return false;
 
 	unsigned char header[kLegacyBinHeaderSize];
 	const int bytes = filesystem->Read( header, sizeof( header ), file );
 	const unsigned int archiveSize = filesystem->Size( file );
 	filesystem->Close( file );
 
-		unsigned char properties[5] = { 0, 0, 0, 0, 0 };
-		uint64 nUncompressedSize = 0;
-		const bool bPlainArchive = bytes >= 5 && archiveSize >= 22 && !memcmp( header, "GMAD", 4 ) &&
-			header[4] >= 1 && header[4] <= 3;
-		const bool bLegacyArchive = IsLegacyBinName( name ) &&
-			ParseLegacyBinHeader( header, bytes, properties, &nUncompressedSize );
-		if ( !bPlainArchive && !bLegacyArchive )
-		const unsigned int archiveSize = metadata.size;
+	// Header sanity: a half-downloaded or unrelated file must not be reported as
+	// installed content, and the metadata pass below re-validates the index.
+	unsigned char properties[5] = { 0, 0, 0, 0, 0 };
+	uint64 nUncompressedSize = 0;
+	const bool plain = bytes >= 5 && archiveSize >= 22 && !memcmp( header, "GMAD", 4 ) &&
+		header[4] >= 1 && header[4] <= 3;
+	const bool legacy = IsLegacyBinName( archive.c_str() ) &&
+		ParseLegacyBinHeader( header, bytes, properties, &nUncompressedSize );
+	if ( !plain && !legacy )
+		return false;
 
+	// Existence-only callers stop here; the metadata parse is not free.
+	if ( !item )
+		return true;
 
-		hasArchive = true;
-		if ( !item )
-			break;
-		if ( linkedDirectory || IsWorkshopLink( archive ) )
+	if ( item->file.empty() && archive.size() > fileStart )
+		item->file = archive.substr( fileStart );
+	item->size += archiveSize;
+
+	GmaMetadata metadata = ReadGmaMetadata( archive );
+	if ( !metadata.modified )
+		metadata.modified = filesystem->GetFileTime( archive.c_str() );
+	if ( metadata.valid && ( item->metadataPath.empty() || archive < item->metadataPath ) )
+	{
+		item->metadataPath = archive;
+		item->metadata = metadata;
+	}
+	if ( metadata.modified > item->updated )
+		item->updated = metadata.modified;
+	return true;
+}
+
+static bool ReadWorkshopItem( const WorkshopContentRoot &root, const std::string &id, LocalWorkshopItem *item )
+{
+	const size_t fileStart = root.absolute.size() - root.relative.size();
+	const std::string directory = root.absolute + "/" + id;
+	const std::string pattern = directory + "/*";
+	if ( pattern.size() >= MAX_PATH )
+		return false;
+
+	FileFindHandle_t find = FILESYSTEM_INVALID_FIND_HANDLE;
+	bool hasArchive = false;
+	for ( const char *name = filesystem->FindFirst( pattern.c_str(), &find ); name; name = filesystem->FindNext( find ) )
+	{
+		if ( name[0] == '.' || filesystem->FindIsDirectory( find ) || ( !IsGmaName( name ) && !IsLegacyBinName( name ) ) )
+			continue;
+
+		if ( ReadWorkshopArchive( directory + "/" + name, fileStart, item ) )
 		{
-			if ( !item->installed )
-				item->file = archive.substr( root.rfind( "/content/workshop/" ) + 1 );
-			item->installed = true;
+			hasArchive = true;
+			if ( !item )
+				break;
 		}
-		item->size += archiveSize;
-		if ( metadata.valid && ( item->metadataPath.empty() || archive < item->metadataPath ) )
-		{
-			item->metadataPath = archive;
-			item->metadata = metadata;
-		}
-		const time_t updated = metadata.modified;
-		if ( updated > item->updated )
-			item->updated = updated;
 	}
 	if ( find != FILESYSTEM_INVALID_FIND_HANDLE )
 		filesystem->FindClose( find );
 
 	if ( hasArchive )
 		return true;
+
+	// Flat layout: <workshop root>/<id>.gma instead of <root>/<id>/<file>.gma.
 	const std::string flatArchive = FindFlatWorkshopArchive( root.absolute, id );
 	return !flatArchive.empty() && ReadWorkshopArchive( flatArchive, fileStart, item );
 }
@@ -1054,22 +1042,19 @@ void HL2SB_PushLocalWorkshopContent( lua_State *L, const char *gameDirectory )
 				continue;
 			reportedIds.insert( id );
 
-		lua_newtable( L );
-		lua_pushstring( L, id.c_str() ); lua_setfield( L, -2, "wsid" );
-		PushGmaMetadata( L, item.metadata, id );
-		lua_pushliteral( L, "" ); lua_setfield( L, -2, "tags" );
-		lua_pushnumber( L, static_cast<lua_Number>( item.size ) ); lua_setfield( L, -2, "size" );
-		lua_pushinteger( L, item.updated ); lua_setfield( L, -2, "updated" );
-		lua_pushinteger( L, item.updated ); lua_setfield( L, -2, "timeadded" );
-		lua_pushboolean( L, false ); lua_setfield( L, -2, "mounted" );
-		lua_pushboolean( L, true ); lua_setfield( L, -2, "downloaded" );
-		lua_pushboolean( L, true ); lua_setfield( L, -2, "local_workshop" );
-		lua_pushboolean( L, item.installed ); lua_setfield( L, -2, "installed" );
-		if ( item.installed )
-		{
-			lua_pushstring( L, item.file.c_str() );
-			lua_setfield( L, -2, "file" );
+			lua_newtable( L );
+			lua_pushstring( L, id.c_str() ); lua_setfield( L, -2, "wsid" );
+			PushGmaMetadata( L, item.metadata, id );
+			lua_pushliteral( L, "" ); lua_setfield( L, -2, "tags" );
+			lua_pushnumber( L, static_cast<lua_Number>( item.size ) ); lua_setfield( L, -2, "size" );
+			lua_pushinteger( L, item.updated ); lua_setfield( L, -2, "updated" );
+			lua_pushinteger( L, item.updated ); lua_setfield( L, -2, "timeadded" );
+			lua_pushboolean( L, mountedIds.count( id ) != 0 ); lua_setfield( L, -2, "mounted" );
+			lua_pushboolean( L, true ); lua_setfield( L, -2, "downloaded" );
+			lua_pushboolean( L, true ); lua_setfield( L, -2, "local_workshop" );
+			lua_pushboolean( L, true ); lua_setfield( L, -2, "installed" );
+			lua_pushstring( L, item.file.c_str() ); lua_setfield( L, -2, "file" );
+			lua_rawseti( L, -2, index++ );
 		}
-		lua_rawseti( L, -2, index++ );
 	}
 }

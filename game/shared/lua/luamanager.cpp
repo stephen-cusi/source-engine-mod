@@ -1715,8 +1715,12 @@ void luasrc_shutdown (void) {
   // outlive the Lua state that asked for their buffers.
   LuaPrepare_Shutdown();
 
-#if defined( CLIENT_DLL ) && !defined( NO_STEAM )
-  s_LuaWorkshopRequests.Clear( L );
+#ifdef CLIENT_DLL
+  // HL2SB: the Workshop query callbacks are luaL_ref()s into THIS state, same
+  // hazard as net.Receive below.  Go through the accessor in
+  // luamanager_workshop.cpp -- its request list is file-static
+  // (s_LuaWorkshopRequests) and not visible from here.
+  HL2SB_ClearWorkshopRequests( L );
 #endif
 
   // Reference behavior: GMod raises GM:ShutDown() while the realm is still
