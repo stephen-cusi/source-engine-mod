@@ -395,12 +395,21 @@ scissor 内外像素、动态 stencil reference 切换，以及真实游戏
   实际引用的 min/max 顶点范围，避免每个材质 draw 重复上传整个大静态网格；转换直接写入批次池，
   不经过临时 vector，也不再让 `resize` 对每个顶点清零。目标相同（RT + viewport + depth）的相邻
   draw 合并进同一个 pass，不再一 draw 一 pass。
-- 流式 VBO/IB/常量 UBO 使用 3 槽持久映射环形缓冲（fence 保护）直接 memcpy，代替每批
-  orphan + subdata；提交不再逐个 `glFlush`，present 时统一 flush。
-- scissor、stencil 和 depth range 变化时先提交旧批；clear、纹理修改/销毁、copy/readback、
-  上下文释放和窗口 present 都维持原有执行顺序。状态刷新只发生在 draw 写入批次之前，
-  不会在中途冲掉已经写入的顶点/索引。`SetViewports` / `SetScissorRect` 记录状态，
-  不提前改动待绘制批次的 GL 状态。
+- 流式 VBO/IB/常量 UBO 使用 8 槽持久映射环形缓冲（fence 保护）直接 memcpy，代替每批
+  orphan + subdata；写入前先轮询槽 fence，优先复用 GPU 已完成的槽（非阻塞
+  `glGetSynciv` 探测），只有整圈都在途才阻塞等待——CPU 可以领先 GPU 多个提交，
+  不会被环形回绕锁死帧节奏。提交不再逐个 `glFlush`，present 时统一 flush
+  （SwapBuffers 自带 flush，present 前的显式 `glFlush` 已移除）。
+- scissor 与 stencil 随每个 draw 的管线键下发给设备（`ApplyPipeline` 里脏检查应用，
+  scissor 矩形由后端按 pass 目标高度做 y 翻转），变化不再触发整批提交；
+  只有 depth range 仍是提交边界（每视图一次，与 viewport/clear 同步变化）。
+  clear、纹理修改/销毁、copy/readback、上下文释放和窗口 present 维持提交边界。
+  状态刷新只发生在 draw 写入批次之前，不会在中途冲掉已经写入的顶点/索引。
+  `SetViewports` / `SetScissorRect` 记录状态，不提前改动待绘制批次的 GL 状态。
+- vsync 通过 `wglSwapIntervalEXT` 接线：`SetMode` 按引擎的 `m_bWaitForVSync`
+  （来自 `mat_vsync` 配置）显式设置交换间隔（首次调用必定写入一次，不再依赖驱动
+  默认值），`ChangeVideoMode` 运行时热切换。此前 vsync 从未被配置，帧节奏完全
+  取决于驱动默认。
 - 原生 GL 配置下 VGUI 的默认 pixel offset 为 0，保留旧后端的 0.5 和命令行覆盖能力。
   字体继续 LINEAR 过滤。高频 8×8 glyph 的 1:1 GPU 回读逐字节一致、灰色样本为 0；
   旧 0.5 offset 负控制产生 108 个混合灰色样本。

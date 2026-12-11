@@ -69,7 +69,7 @@ enum
 //-----------------------------------------------------------------------------
 // Streaming buffers rotate through a few persistently mapped slots so a
 // submission never has to copy through the driver or wait for the GPU.
-enum { GL_STREAM_SLOTS = 3 };
+enum { GL_STREAM_SLOTS = 8 };
 
 struct GLBuffer_t
 {
@@ -112,6 +112,15 @@ static void AttachFramebufferTexture( GLuint fbo, GLenum attachment, const GLTex
 		glNamedFramebufferTextureLayer( fbo, attachment, texture.m_nTexture, 0, 0 );
 	else
 		glNamedFramebufferTexture( fbo, attachment, texture.m_nTexture, 0 );
+}
+
+// Non-blocking fence probe for the stream-ring slot search.  An unsignalled
+// fence means the GPU may still be reading that slot's memory.
+static bool GLFenceSignalled( GLsync sync )
+{
+	GLint status = 0;
+	glGetSynciv( sync, GL_SYNC_STATUS, sizeof( status ), NULL, &status );
+	return status == GL_SIGNALED;
 }
 
 struct GLShader_t
@@ -170,6 +179,17 @@ struct GLStateCache_t
 
 	int32				m_nViewport[4];
 	int32				m_nScissor[4];
+	int32				m_nPassHeight;			// target height of the pass in flight (scissor y-flip)
+
+	bool				m_bStencil;
+	uint32				m_nStencilFunc;			// ShaderStencilFunc_t / ShaderStencilOp_t codes
+	uint32				m_nStencilRef;
+	uint32				m_nStencilReadMask;
+	uint32				m_nStencilWriteMask;
+	uint32				m_nStencilFail;
+	uint32				m_nStencilZFail;
+	uint32				m_nStencilPass;
+	uint16				m_nScissorRect[4];		// applied rectangle, already y-flipped
 };
 
 
@@ -423,6 +443,8 @@ private:
 	void			SetBlend( bool bEnable, const RenderPipelineKey_t &key );
 	void			SetFillMode( RenderFillMode_t mode );
 	void			SetScissor( bool bEnable );
+	void			SetScissorRect( const RenderPipelineKey_t &key );
+	void			SetStencil( const RenderPipelineKey_t &key );
 	void			SetSRGBWrite( bool bEnable );
 
 	uint32			FrameUploadConstants( const void *pData, uint32 nBytes );
@@ -1248,6 +1270,9 @@ void CGLOpenGLDevice::ResetStateCache( void )
 
 	m_State.m_nViewport[0] = -1;
 	m_State.m_nScissor[0] = -1;
+	m_State.m_nPassHeight = 0;
+	m_State.m_nScissorRect[0] = 0xFFFF;
+	m_State.m_bStencil = false;
 
 	// Put the driver into the same state we claim to be in.
 	glDisable( GL_DEPTH_TEST );
@@ -1364,16 +1389,83 @@ void CGLOpenGLDevice::SetFillMode( RenderFillMode_t mode )
 	m_State.m_FillMode = mode;
 }
 
-void CGLOpenGLDevice::SetScissor( bool bEnable )
-{
-	if ( m_State.m_bScissor == bEnable )
-		return;
+	void CGLOpenGLDevice::SetScissor( bool bEnable )
+	{
+		if ( m_State.m_bScissor == bEnable )
+			return;
 
-	if ( bEnable )	glEnable( GL_SCISSOR_TEST );
-	else			glDisable( GL_SCISSOR_TEST );
+		if ( bEnable )	glEnable( GL_SCISSOR_TEST );
+		else			glDisable( GL_SCISSOR_TEST );
 
-	m_State.m_bScissor = bEnable;
-}
+		m_State.m_bScissor = bEnable;
+	}
+
+	void CGLOpenGLDevice::SetScissorRect( const RenderPipelineKey_t &key )
+	{
+		// Stored top-left; GL wants bottom-left, flipped against the height of
+		// the pass target this batch draws into (ApplyPass recorded it).
+		const int32 nHeight = m_State.m_nPassHeight;
+		const int32 nX = MAX( 0, (int32)key.m_nScissorX );
+		const int32 nY = MAX( 0, nHeight - (int32)key.m_nScissorY - (int32)key.m_nScissorH );
+		const int32 nW = MAX( 0, (int32)key.m_nScissorW );
+		const int32 nH = MAX( 0, (int32)key.m_nScissorH );
+
+		if ( m_State.m_nScissorRect[0] != (uint16)nX || m_State.m_nScissorRect[1] != (uint16)nY ||
+			 m_State.m_nScissorRect[2] != (uint16)nW || m_State.m_nScissorRect[3] != (uint16)nH )
+		{
+			glScissor( nX, nY, nW, nH );
+			m_State.m_nScissorRect[0] = (uint16)nX;
+			m_State.m_nScissorRect[1] = (uint16)nY;
+			m_State.m_nScissorRect[2] = (uint16)nW;
+			m_State.m_nScissorRect[3] = (uint16)nH;
+		}
+	}
+
+	void CGLOpenGLDevice::SetStencil( const RenderPipelineKey_t &key )
+	{
+		if ( m_State.m_bStencil != (bool)key.m_bStencilEnable )
+		{
+			if ( key.m_bStencilEnable )	glEnable( GL_STENCIL_TEST );
+			else						glDisable( GL_STENCIL_TEST );
+			m_State.m_bStencil = key.m_bStencilEnable;
+		}
+
+		if ( !key.m_bStencilEnable )
+			return;
+
+		// Codes match ShaderStencilFunc_t / ShaderStencilOp_t.
+		static const GLenum funcs[] = { GL_NEVER, GL_LESS,	   GL_EQUAL,  GL_LEQUAL,
+										GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS };
+		static const GLenum ops[]	 = { GL_KEEP, GL_ZERO,	 GL_REPLACE, GL_INCR,
+										 GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP };
+
+		const GLenum nFunc = funcs[clamp( (uint32)key.m_nStencilFunc, 0u, 7u )];
+		if ( m_State.m_nStencilFunc != key.m_nStencilFunc || m_State.m_nStencilRef != key.m_nStencilRef ||
+			 m_State.m_nStencilReadMask != key.m_nStencilReadMask )
+		{
+			glStencilFunc( nFunc, (GLint)key.m_nStencilRef, (GLuint)key.m_nStencilReadMask );
+			m_State.m_nStencilFunc = key.m_nStencilFunc;
+			m_State.m_nStencilRef = key.m_nStencilRef;
+			m_State.m_nStencilReadMask = key.m_nStencilReadMask;
+		}
+
+		if ( m_State.m_nStencilFail != key.m_nStencilFail || m_State.m_nStencilZFail != key.m_nStencilZFail ||
+			 m_State.m_nStencilPass != key.m_nStencilPass )
+		{
+			glStencilOp( ops[clamp( (uint32)key.m_nStencilFail, 0u, 7u )],
+						 ops[clamp( (uint32)key.m_nStencilZFail, 0u, 7u )],
+						 ops[clamp( (uint32)key.m_nStencilPass, 0u, 7u )] );
+			m_State.m_nStencilFail = key.m_nStencilFail;
+			m_State.m_nStencilZFail = key.m_nStencilZFail;
+			m_State.m_nStencilPass = key.m_nStencilPass;
+		}
+
+		if ( m_State.m_nStencilWriteMask != key.m_nStencilWriteMask )
+		{
+			glStencilMask( (GLuint)key.m_nStencilWriteMask );
+			m_State.m_nStencilWriteMask = key.m_nStencilWriteMask;
+		}
+	}
 
 void CGLOpenGLDevice::SetSRGBWrite( bool bEnable )
 {
@@ -1454,11 +1546,27 @@ void CGLOpenGLDevice::ApplyUploads( const RenderFrame_t &frame )
 			if ( pBuffer->m_pMapped && pBuffer->m_Usage == RENDER_BUFFER_USAGE_STREAM &&
 				 upload.m_nOffset == 0 && upload.m_nDataSize <= pBuffer->m_nSize )
 			{
-				const uint32 nSlot = pBuffer->m_nWriteSlot;
+				// Prefer the slot in rotation.  When it is still being read,
+				// steal any slot whose fence the GPU has already signalled
+				// instead of blocking, so the CPU can run several submissions
+				// ahead of the GPU without stalling the frame mid-way.
+				uint32 nSlot = pBuffer->m_nWriteSlot;
+				if ( pBuffer->m_Sync[nSlot] && !GLFenceSignalled( pBuffer->m_Sync[nSlot] ) )
+				{
+					for ( uint32 i = 1; i < GL_STREAM_SLOTS; i++ )
+					{
+						const uint32 nCandidate = ( nSlot + i ) % GL_STREAM_SLOTS;
+						if ( !pBuffer->m_Sync[nCandidate] || GLFenceSignalled( pBuffer->m_Sync[nCandidate] ) )
+						{
+							nSlot = nCandidate;
+							break;
+						}
+					}
+				}
 				if ( pBuffer->m_Sync[nSlot] )
 				{
-					// The GPU may still be reading this slot from an older
-					// submission; wait for its fence before overwriting.
+					// Every slot is still in flight: the GPU is genuinely a
+					// full ring behind, so wait on this slot's fence.
 					glClientWaitSync( pBuffer->m_Sync[nSlot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull );
 					glDeleteSync( pBuffer->m_Sync[nSlot] );
 					pBuffer->m_Sync[nSlot] = NULL;
@@ -1540,7 +1648,20 @@ void CGLOpenGLDevice::BeginFrame( RenderFrame_t &frame )
 		{
 			if ( m_pStreamUBOMapped )
 			{
-				const uint32 nSlot = m_nStreamUBOWriteSlot;
+				// Same slot-stealing policy as the vertex/index stream ring.
+				uint32 nSlot = m_nStreamUBOWriteSlot;
+				if ( m_StreamUBOSync[nSlot] && !GLFenceSignalled( m_StreamUBOSync[nSlot] ) )
+				{
+					for ( uint32 i = 1; i < GL_STREAM_SLOTS; i++ )
+					{
+						const uint32 nCandidate = ( nSlot + i ) % GL_STREAM_SLOTS;
+						if ( !m_StreamUBOSync[nCandidate] || GLFenceSignalled( m_StreamUBOSync[nCandidate] ) )
+						{
+							nSlot = nCandidate;
+							break;
+						}
+					}
+				}
 				if ( m_StreamUBOSync[nSlot] )
 				{
 					glClientWaitSync( m_StreamUBOSync[nSlot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull );
@@ -1733,6 +1854,7 @@ void CGLOpenGLDevice::ApplyPass( const RenderPassDesc_t &pass )
 
 	const int32 nWidth  = ( pass.m_nWidth  > 0 ) ? pass.m_nWidth  : m_nWidth;
 	const int32 nHeight = ( pass.m_nHeight > 0 ) ? pass.m_nHeight : m_nHeight;
+	m_State.m_nPassHeight = nHeight;
 
 	if ( m_State.m_nViewport[0] != pass.m_nX || m_State.m_nViewport[1] != pass.m_nY ||
 		 m_State.m_nViewport[2] != nWidth || m_State.m_nViewport[3] != nHeight )
@@ -1805,6 +1927,8 @@ void CGLOpenGLDevice::ApplyPipeline( const RenderPipelineKey_t &key )
 	SetFillMode( key.m_FillMode );
 	SetSRGBWrite( key.m_bSRGBWrite );
 	SetScissor( key.m_bScissorEnable );
+	SetScissorRect( key );
+	SetStencil( key );
 
 	if ( m_State.m_bColorMask != (bool)key.m_bColorWrite ||
 		m_State.m_bAlphaMask != (bool)key.m_bAlphaWrite )

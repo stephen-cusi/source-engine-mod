@@ -403,6 +403,21 @@ struct RenderPipelineKey_t
 	uint32				m_bMultisampleEnable : 1;
 	uint32				m_bIndependentBlend : 1;
 	uint32				m_nReservedBits : 15;
+
+	// Immediate raster state that travels with the draw so a change never
+	// forces a new submission.  The scissor rectangle is stored top-left and
+	// the backend flips it against the pass target height.  The stencil codes
+	// match ShaderStencilFunc_t / ShaderStencilOp_t; they are only applied
+	// while m_bStencilEnable is set.
+	uint16				m_nScissorX, m_nScissorY, m_nScissorW, m_nScissorH;
+	uint8				m_nStencilFunc;
+	uint8				m_nStencilRef;
+	uint8				m_nStencilReadMask;
+	uint8				m_nStencilWriteMask;
+	uint8				m_nStencilFail;
+	uint8				m_nStencilZFail;
+	uint8				m_nStencilPass;
+	uint8				m_nReserved8;
 };
 
 //-----------------------------------------------------------------------------

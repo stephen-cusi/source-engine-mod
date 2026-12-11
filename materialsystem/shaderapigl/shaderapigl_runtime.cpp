@@ -176,8 +176,8 @@ void GL46_PresentFrame()
 {
 	const double flPresent = Plat_FloatTime();
 	GL46_FlushDraws();
-	if (glFlush)
-		glFlush();
+	// SwapBuffers flushes the command stream itself; an explicit glFlush here
+	// only added a driver round-trip to every frame.
 	GL46_PollShaderPackHotReload();
 	++s_reportFrames;
 	const double now = flPresent;
@@ -753,50 +753,21 @@ static RenderBlendFactor_t BlendFactor(ShaderBlendFactor_t value)
 // would clear the batch and leave the draw's offsets dangling.
 static void ApplyPendingStateChanges()
 {
+	// Scissor and stencil travel with each draw in the pipeline key and are
+	// applied by the device between draw batches, so they never force a
+	// submission here.  Depth range stays a submission boundary: it changes
+	// once per view, together with the viewport/clear around it.
 	GL46State &s = GL46_GetState();
-	int targetW, targetH;
-	GL46_GetRenderTargetSize(targetW, targetH);
-	uint32 stateKey[16] = {(uint32)s.scissorEnabled,
-						   (uint32)s.scissorRect[0],
-						   (uint32)(targetH - s.scissorRect[3]),
-						   (uint32)(s.scissorRect[2] - s.scissorRect[0]),
-						   (uint32)(s.scissorRect[3] - s.scissorRect[1]),
-						   (uint32)s.pipeline.stencil,
-						   (uint32)s.pipeline.stencilFunc,
-						   (uint32)s.pipeline.stencilReference,
-						   s.pipeline.stencilMask,
-						   s.pipeline.stencilWriteMask,
-						   (uint32)s.pipeline.stencilFail,
-						   (uint32)s.pipeline.stencilDepthFail,
-						   (uint32)s.pipeline.stencilPass};
 	float minZ = s.viewportValid ? s.viewport.m_flMinZ : 0.0f, maxZ = s.viewportValid ? s.viewport.m_flMaxZ : 1.0f;
-	memcpy(&stateKey[13], &minZ, sizeof(float));
-	memcpy(&stateKey[14], &maxZ, sizeof(float));
+	uint32 stateKey[2] = {};
+	memcpy(&stateKey[0], &minZ, sizeof(float));
+	memcpy(&stateKey[1], &maxZ, sizeof(float));
 	if (s_batchStateValid && !memcmp(stateKey, s_batchState, sizeof(stateKey)))
 		return;
 	GL46_FlushDraws();
 	memcpy(s_batchState, stateKey, sizeof(stateKey));
 	s_batchStateValid = true;
 	glDepthRange(minZ, maxZ);
-	if (s.scissorEnabled)
-		glScissor(s.scissorRect[0], targetH - s.scissorRect[3], MAX(0, s.scissorRect[2] - s.scissorRect[0]),
-				  MAX(0, s.scissorRect[3] - s.scissorRect[1]));
-	if (s.pipeline.stencil)
-	{
-		static const GLenum funcs[] = {GL_NEVER,   GL_LESS,		GL_EQUAL,  GL_LEQUAL,
-									   GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
-		static const GLenum ops[] = {GL_KEEP, GL_ZERO,	 GL_REPLACE,   GL_INCR,
-									 GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP};
-		glEnable(GL_STENCIL_TEST);
-		glStencilFunc(funcs[clamp((int)s.pipeline.stencilFunc, 0, 7)], s.pipeline.stencilReference,
-					  s.pipeline.stencilMask);
-		glStencilOp(ops[clamp((int)s.pipeline.stencilFail, 0, 7)],
-					ops[clamp((int)s.pipeline.stencilDepthFail, 0, 7)],
-					ops[clamp((int)s.pipeline.stencilPass, 0, 7)]);
-		glStencilMask(s.pipeline.stencilWriteMask);
-	}
-	else
-		glDisable(GL_STENCIL_TEST);
 }
 static bool SameRenderBinding(const RenderBinding_t &a, const RenderBinding_t &b)
 {
@@ -1150,7 +1121,21 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	p.m_CullMode = RENDER_CULL_BACK;
 	p.m_FillMode = RENDER_FILL_SOLID;
 	p.m_bScissorEnable = s.scissorEnabled;
+	// Scissor rectangle and stencil state ride on the draw's pipeline key: the
+	// device applies them between batches, so a HUD clip-region change no
+	// longer forces a whole-batch submission.
+	p.m_nScissorX = (uint16)MAX(0, s.scissorRect[0]);
+	p.m_nScissorY = (uint16)MAX(0, s.scissorRect[1]);
+	p.m_nScissorW = (uint16)MAX(0, s.scissorRect[2] - s.scissorRect[0]);
+	p.m_nScissorH = (uint16)MAX(0, s.scissorRect[3] - s.scissorRect[1]);
 	p.m_bStencilEnable = s.pipeline.stencil;
+	p.m_nStencilFunc = (uint8)clamp((int)s.pipeline.stencilFunc, 0, 7);
+	p.m_nStencilRef = (uint8)s.pipeline.stencilReference;
+	p.m_nStencilReadMask = (uint8)s.pipeline.stencilMask;
+	p.m_nStencilWriteMask = (uint8)s.pipeline.stencilWriteMask;
+	p.m_nStencilFail = (uint8)clamp((int)s.pipeline.stencilFail, 0, 7);
+	p.m_nStencilZFail = (uint8)clamp((int)s.pipeline.stencilDepthFail, 0, 7);
+	p.m_nStencilPass = (uint8)clamp((int)s.pipeline.stencilPass, 0, 7);
 	p.m_SrcBlend = RENDER_BLEND_SRC_ALPHA;
 	p.m_DstBlend = RENDER_BLEND_ONE_MINUS_SRC_ALPHA;
 	p.m_SrcBlendAlpha = RENDER_BLEND_ONE;

@@ -168,7 +168,13 @@ bool RenderFrame_Validate( const RenderFrame_t &frame, char *pErrorBuffer, int n
 
 		if ( draw.m_nFirstBinding > frame.m_nBindingCount ||
 			 draw.m_nFirstBinding + draw.m_nBindingCount > frame.m_nBindingCount )
-			return ValidateError( pErrorBuffer, nErrorBufferSize, "draw binding range is out of bounds" );
+		{
+			char temp[128];
+			snprintf( temp, sizeof( temp ),
+				"draw binding range is out of bounds (first=%u count=%u frame=%u)",
+				(unsigned)draw.m_nFirstBinding, (unsigned)draw.m_nBindingCount, (unsigned)frame.m_nBindingCount );
+			return ValidateError( pErrorBuffer, nErrorBufferSize, temp );
+		}
 
 		if ( draw.m_nFirstVertexStream > frame.m_nVertexStreamCount ||
 			 draw.m_nFirstVertexStream + draw.m_nVertexStreamCount > frame.m_nVertexStreamCount )

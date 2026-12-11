@@ -82,6 +82,28 @@ static bool		s_bMSAAProbed = false;
 typedef BOOL( WINAPI * PFN_WGLCHOOSEPIXELFORMATARB )( HDC, const int *, const FLOAT *, UINT, int *, UINT * );
 static PFN_WGLCHOOSEPIXELFORMATARB s_pfnChoosePixelFormatARB = NULL;
 
+// Swap interval (WGL_EXT_swap_control).  Without it the driver default rules
+// and the engine's mat_vsync flag does nothing.
+typedef BOOL( WINAPI * PFN_WGLSWAPINTERVALEXT )( int );
+static PFN_WGLSWAPINTERVALEXT s_pfnSwapIntervalEXT = NULL;
+static bool	s_bVSync = false;
+static bool	s_bVSyncValid = false;	// never applied yet: always write the interval once
+static void GL46_ApplySwapInterval( bool bEnable, const char *pReason )
+{
+	if ( !s_pfnSwapIntervalEXT && s_hGLRC )
+		s_pfnSwapIntervalEXT = (PFN_WGLSWAPINTERVALEXT)wglGetProcAddress( "wglSwapIntervalEXT" );
+	if ( !s_pfnSwapIntervalEXT )
+		return;
+	if ( s_bVSyncValid && s_bVSync == bEnable )
+		return;
+	s_bVSyncValid = true;
+	s_bVSync = bEnable;
+	if ( s_hGLRC && wglGetCurrentContext() != s_hGLRC && !wglMakeCurrent( s_hGLDC, s_hGLRC ) )
+		return;
+	s_pfnSwapIntervalEXT( bEnable ? 1 : 0 );
+	Msg( "[shaderapigl] vsync %s (%s)\n", bEnable ? "on" : "off", pReason );
+}
+
 static bool GL46_TryChooseMSAAFormat( HDC dc, int nSamples, int *pFormat )
 {
 	const int attribs[] =
@@ -622,6 +644,9 @@ public:
 
 	void ChangeVideoMode( const ShaderDeviceInfo_t &info )
 	{
+		// The swap interval can change without recreating the window/pixel
+		// format; everything else needs a restart and stays with SetMode.
+		GL46_ApplySwapInterval( info.m_bWaitForVSync != 0, "config change" );
 	}
 
 	// Called when the dx support level has changed
@@ -1778,6 +1803,7 @@ CreateInterfaceFn CShaderDeviceMgrGL::SetMode( void *hWnd, int nAdapter, const S
   cleanup();return NULL;
  }
  glClipControl(GL_LOWER_LEFT,GL_ZERO_TO_ONE);
+ GL46_ApplySwapInterval(mode.m_bWaitForVSync!=0,"mode change");
  if(!GL46_InitRenderer(w,h))
  {
   Warning("[shaderapigl] Native renderer resource initialization failed\n");
