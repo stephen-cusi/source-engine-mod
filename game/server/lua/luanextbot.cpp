@@ -113,7 +113,7 @@ static bool LuaNextBot_IsCriticalCallback( const char *pszFunc )
 
 static void LuaNextBot_ReportLookupMiss( const char *pszClassname, const char *pszFunc, bool bErrored )
 {
-	if ( !bErrored && !LuaNextBot_IsCriticalCallback( pszFunc ) )
+	if ( !bErrored && ( !hl2sb_dev_msgs.GetBool() || !LuaNextBot_IsCriticalCallback( pszFunc ) ) )
 		return;
 
 	static CUtlDict< int, int > s_Reported;

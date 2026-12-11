@@ -45,6 +45,7 @@ extern CSteamGameServerAPIContext *steamgameserverapicontext;
 
 // First Person Body reads this setting in its shadow update.
 static ConVar cl_drawownshadow("cl_drawownshadow", "0", FCVAR_ARCHIVE, "Render the local player's shadow");
+extern ConVar hl2sb_dev_msgs;
 #include "lbaseentity_shared.h"
 // HL2SB: lua_toanimating() for the NetworkVar shim's m_nSkin carrier.  Each
 // realm has its own twin (game/*/lua/l[ c_ ]baseanimating.h); its
@@ -4989,15 +4990,12 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
     }, 0 );
     lua_setglobal( L, szName );
 
-    // HL2SB: the gmod_globals.lua probe kept printing DEFINE_BASECLASS=nil
-    // even with this closure in the binary, so record here -- at the exact
-    // registration site -- what the state actually holds.  If this line says
-    // "function" while the Lua probe still says nil, something between
-    // openlibs and the extension scan REMOVES or shadows the global.
-    lua_getglobal( L, szName );
-    luasrc_LuaWarnMsgF( "[HL2SB] openlibs: DEFINE_BASECLASS registered as %s\n",
-             luaL_typename( L, -1 ) );
-    lua_pop( L, 1 );
+    if ( hl2sb_dev_msgs.GetBool() )
+    {
+      lua_getglobal( L, szName );
+      Msg( "[HL2SB] openlibs: DEFINE_BASECLASS registered as %s\n", luaL_typename( L, -1 ) );
+      lua_pop( L, 1 );
+    }
   }
 
 /* Every lib is open now, so the metatables exist and can be aliased. */
