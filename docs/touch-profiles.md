@@ -94,6 +94,9 @@ spawn menu. **Edit** closes the spawn menu before opening the editor.
 The [complete spawn-menu example](touch-spawnmenu-example.json) includes
 the F1 entry and allowlist. Copy it into `garrysmod/touch/` as a separate
 profile, then select it with `touch_config_file touch-spawnmenu-example.json`.
+It also includes touch keys for **C** and **Tab**. These follow the current
+keyboard bindings, normally `+menu_context` and `+showscores`, and release
+when the finger lifts.
 
 PNG filenames are relative to the active game directory. Copy custom images
 to `garrysmod/touch/` and reference them as `touch/name.png`. Images retain

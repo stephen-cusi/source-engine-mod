@@ -20,6 +20,8 @@
     {"name": "undo", "image": "touch/undo.png", "type": "key", "key": "z", "bounds": [0.19, 0.04, 0.248, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
     {"name": "spawnmenu_toggle", "image": "touch/spawnmenu_toggle.png", "type": "key", "key": "F1", "bounds": [0.275, 0.04, 0.333, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": true},
     {"name": "edit", "image": "touch/edit.png", "type": "command", "command": "touch_enableedit", "bounds": [0.355, 0.04, 0.413, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": true},
+    {"name": "key_c", "image": "touch/key_c.png", "type": "key", "key": "c", "bounds": [0.58, 0.04, 0.648, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "scoreboard", "image": "touch/scoreboard.png", "type": "key", "key": "TAB", "bounds": [0.79, 0.04, 0.858, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
     {"name": "flashlight", "image": "touch/flashlight.png", "type": "key", "key": "f", "bounds": [0.9, 0.04, 0.958, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
     {"name": "invprev", "image": "touch/invprev.png", "type": "key", "key": "MWHEELUP", "bounds": [0.825, 0.23, 0.883, 0.333], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
     {"name": "invnext", "image": "touch/invnext.png", "type": "key", "key": "MWHEELDOWN", "bounds": [0.9, 0.23, 0.958, 0.333], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
