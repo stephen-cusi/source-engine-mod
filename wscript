@@ -338,6 +338,8 @@ def options(opt):
 
 	grp.add_option('--enable-cefrium', action = 'store_true', dest = 'CEFRIUM', default = False,
 		help = 'build the experimental Android arm64 Cefrium frame bridge')
+	grp.add_option('--enable-holi', action='store_true', dest='HOLI', default=False,
+		help='require the prebuilt Holi recording module for a Windows x64 or ARM64 HL2SB client')
 
 	grp.add_option('--use-ccache', action = 'store_true', dest = 'CCACHE', default = False,
 		help = 'build using ccache [default: %default]')
@@ -629,6 +631,8 @@ def configure(conf):
 		conf.load('force_32bit')
 
 	define_platform(conf)
+	if conf.options.HOLI:
+		configure_holi(conf)
 
 	conf.env.CEF_ROOT = os.path.abspath(conf.options.CEF_ROOT) if conf.options.CEF_ROOT else ''
 	if conf.env.CEF_ROOT:
@@ -821,19 +825,30 @@ def configure(conf):
 			for tool_projects in qt_tool_projects.values():
 				conf.add_subproject(tool_projects)
 
-def is_arm64_dll(path, allow_arm64x=False):
+def configure_holi(conf):
+	cpu = {'aarch64': 'arm64', 'amd64': 'x64', 'x86_64': 'x64'}.get(conf.env.DEST_CPU, conf.env.DEST_CPU)
+	machine = {'arm64': 0xaa64, 'x64': 0x8664}.get(cpu)
+	if (conf.env.DEST_OS != 'win32' or conf.options.GAMES != 'hl2sb' or not machine
+		or conf.options.DEDICATED or conf.options.TESTS or conf.options.TARGET32):
+		conf.fatal('--enable-holi requires a Windows x64 or ARM64 HL2SB client build')
+
+	package = 'thirdparty/holi/win32-%s' % cpu
+	dll = conf.srcnode.find_resource(package + '/bin/holi.dll')
+	if not dll or not is_windows_dll(dll.abspath(), (machine,)):
+		conf.fatal('--enable-holi requires a matching %s DLL at %s/bin/holi.dll' % (cpu, package))
+	conf.env.HOLI_RUNTIME_DIR = package
+
+def is_windows_dll(path, machines):
 	try:
 		with open(path, 'rb') as dll:
 			if dll.read(2) != b'MZ':
 				return False
 			dll.seek(0x3c)
 			dll.seek(struct.unpack('<I', dll.read(4))[0])
-			# ARM64X contains a native ARM64 image alongside the ARM64EC image.
 			header = dll.read(24)
 			machine, = struct.unpack_from('<H', header, 4)
 			characteristics, = struct.unpack_from('<H', header, 22)
-			return (header[:4] == b'PE\x00\x00' and bool(characteristics & 0x2000) and
-				(machine == 0xaa64 or (allow_arm64x and machine == 0xa64e)))
+			return header[:4] == b'PE\x00\x00' and bool(characteristics & 0x2000) and machine in machines
 	except (OSError, TypeError, struct.error):
 		return False
 
@@ -841,9 +856,10 @@ def install_woa_dependencies(bld):
 	path = bld.env.DXVK_D3D9
 	compiler = bld.env.WOA_D3DCOMPILER
 	if bld.cmd == 'install':
-		if not is_arm64_dll(path):
+		if not is_windows_dll(path, (0xaa64,)):
 			bld.fatal('Expected a native ARM64 DXVK D3D9 DLL at %s. Build DXVK or configure with --dxvk-d3d9.' % path)
-		if not is_arm64_dll(compiler, allow_arm64x=True):
+		# ARM64X contains a native ARM64 image alongside the ARM64EC image.
+		if not is_windows_dll(compiler, (0xaa64, 0xa64e)):
 			bld.fatal('Expected the native ARM64 d3dcompiler_47.dll redistributable. Run waf-woa.bat configure.')
 	bld.install_as(bld.env.LIBDIR + 'd3dcompiler_47.dll', bld.root.make_node(compiler))
 	bld.install_as(bld.env.LIBDIR + 'dxvk_d3d9.dll', bld.root.make_node(path))
