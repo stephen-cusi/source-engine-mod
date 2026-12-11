@@ -2509,6 +2509,15 @@ void CL_CheckToDisplayStartupMenus( const CCommand &args )
 		char szBackgroundName[_MAX_PATH];
 		CL_GetBackgroundLevelName( szBackgroundName, sizeof(szBackgroundName), true );
 
+		// A game can supply menu artwork without a background level.
+		if ( !szBackgroundName[0] || Q_strstr( szBackgroundName, ";" ) )
+			return;
+
+		char szMapFile[_MAX_PATH];
+		Host_DefaultMapFileName( szBackgroundName, szMapFile, sizeof( szMapFile ) );
+		if ( !g_pFileSystem->FileExists( szMapFile, "GAME" ) )
+			return;
+
 		char cmd[_MAX_PATH];
 		Q_snprintf( cmd, sizeof(cmd), "map_background %s\n", szBackgroundName );
 		Cbuf_AddText( cmd );

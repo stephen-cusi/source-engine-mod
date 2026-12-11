@@ -223,8 +223,9 @@ void VGui_CreateGlobalPanels( void )
 	touch_panel->Create( toolParent );
 
 #ifdef HL2SB
-	//toolgun menu
-	toolmenu->Create( gameParent );
+	// The legacy tool menu has no usable controls without its layout.
+	if ( filesystem->FileExists( "resource/ui/toolmenu.res", "GAME" ) )
+		toolmenu->Create( gameParent );
 	maplist->Create(gameParent);
 #endif
 
