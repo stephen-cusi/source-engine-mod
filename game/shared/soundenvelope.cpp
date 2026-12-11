@@ -273,6 +273,7 @@ public:
 	
 	// Returns the ent index
 	int		EntIndex() const;
+	bool	HasSource( const CBaseEntity *pEntity ) const { return m_hEnt.Get() == pEntity; }
 
 private:
 	// SoundPatches take volumes between 0 & 1, and use that to multiply the sounds.txt specified volume.
@@ -727,6 +728,7 @@ public:
 	void RemoveFromList( CSoundPatch *pSound );
 	void SaveSoundPatch( CSoundPatch *pSound, ISave *pSave );
 	void RestoreSoundPatch( CSoundPatch **ppSound, IRestore *pRestore );
+	void StopEntitySounds( const CBaseEntity *pEntity );
 
 	virtual void	OnRestore();
 
@@ -1281,6 +1283,23 @@ static CSoundControllerImp g_Controller;
 CSoundEnvelopeController &CSoundEnvelopeController::GetController( void )
 {
 	return g_Controller;
+}
+
+void CSoundControllerImp::StopEntitySounds( const CBaseEntity *pEntity )
+{
+	// Use the live handle before the slot can be recycled. Stop playback and
+	// clear pending commands while leaving ownership of each patch with its caller.
+	for ( int i = m_soundList.Count() - 1; i >= 0; --i )
+	{
+		CSoundPatch *pSound = m_soundList[i];
+		if ( pSound->HasSource( pEntity ) )
+			Shutdown( pSound );
+	}
+}
+
+void HL2SB_StopEntitySoundPatches( CBaseEntity *pEntity )
+{
+	g_Controller.StopEntitySounds( pEntity );
 }
 
 

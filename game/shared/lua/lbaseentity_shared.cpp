@@ -2632,9 +2632,25 @@ static int CBaseEntity_StopSound (lua_State *L) {
 
   CBaseEntity *pSoundSource = GetLuaEntitySoundSource( pEntity, pEntity->MyCombatWeaponPointer() );
   if ( pSoundSource != pEntity )
+  {
     CBaseEntity::StopSound( pSoundSource->entindex(), CHAN_WEAPON, pszSound );
+  }
+  else if ( Q_stristr( pszSound, ".wav" ) || Q_stristr( pszSound, ".mp3" ) ||
+    Q_stristr( pszSound, ".ogg" ) || pszSound[0] == '!' )
+  {
+    // Raw sounds have no script entry to identify the channel they played on.
+#ifdef CLIENT_DLL
+    const int nSource = pEntity->GetSoundSourceIndex();
+#else
+    const int nSource = pEntity->entindex();
+#endif
+    for ( int nChannel = CHAN_REPLACE; nChannel < CHAN_VOICE_BASE; ++nChannel )
+      CBaseEntity::StopSound( nSource, nChannel, pszSound );
+  }
   else
+  {
     pEntity->StopSound( pszSound );
+  }
 
   return 0;
 }
