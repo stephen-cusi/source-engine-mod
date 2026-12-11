@@ -42,6 +42,9 @@
 #ifdef USE_SDL
 #include "SDL_clipboard.h"
 #include "SDL_error.h"
+#if defined(__ANDROID__)
+#include "SDL_misc.h"
+#endif
 #endif
 
 #define PROTECTED_THINGS_DISABLE
@@ -283,6 +286,13 @@ void CSystem::ShellExecute(const char *command, const char *file)
 		return;
 	}
 
+#if defined(__ANDROID__)
+#if defined(USE_SDL)
+	// Android handles web links with a system intent, not with xdg-open.
+	if ( file && ( !V_strnicmp( file, "https://", 8 ) || !V_strnicmp( file, "http://", 7 ) ) )
+		SDL_OpenURL( file );
+#endif
+#else
 #ifdef OSX
 	const char *szCommand = "open";
 #else
@@ -315,6 +325,7 @@ void CSystem::ShellExecute(const char *command, const char *file)
 		execlp( szCommand, szCommand, file, (char *)0 );
 		Assert( !"execlp failed" );
 	}
+#endif
 }
 
 void CSystem::ShellExecuteEx( const char *command, const char *file, const char *pParams )

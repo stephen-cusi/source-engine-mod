@@ -1066,6 +1066,12 @@ static void HL2SB_MenuLoadPresentation()
 			luasrc_dofile( LGameUI, LUA_ROOT "/menu/errors.lua" );
 			luasrc_dofile( LGameUI, LUA_ROOT "/menu/problems/problems.lua" );
 		}
+
+		// The icon browser uses VGUI, even when the HTML menu is disabled.
+		const char *iconBrowserScript = LUA_ROOT "/menu/derma_icon_browser.lua";
+		if ( !cvar->FindCommand( "derma_icon_browser" ) && filesystem->FileExists( iconBrowserScript, "MOD" ) )
+			luasrc_dofile( LGameUI, iconBrowserScript );
+
 		if ( luasrc_dofile( LGameUI, LUA_ROOT "/menu/crosshair_setup.lua" ) != 0 )
 			luasrc_LuaWarnMsgF( "HL2SB: menu realm: crosshair setup failed to load\n" );
 	}
