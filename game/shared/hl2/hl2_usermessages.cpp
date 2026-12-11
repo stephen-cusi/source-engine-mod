@@ -57,4 +57,7 @@ void RegisterUserMessages( void )
 	// NVNT register haptic user messages
 	RegisterHapticMessages();
 #endif
+#if defined( HL2SB ) && defined( LUA_SDK )
+	usermessages->Register( "WeaponPickup", 4 );
+#endif
 }
