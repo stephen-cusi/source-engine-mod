@@ -41,7 +41,11 @@ typedef void *HDC;
 #include "materialsystem/materialsystem_config.h"
 #include "materialsystem/itexture.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
+#if defined( ANDROID )
+#include "../thirdparty/android/jpeglib/jpeglib.h"
+#else
 #include "jpeglib/jpeglib.h"
+#endif
 #include <setjmp.h>
 #include "vgui/ISurface.h"
 #include "vgui_baseui_interface.h"
