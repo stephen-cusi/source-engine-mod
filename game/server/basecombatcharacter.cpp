@@ -16,7 +16,6 @@
 #include "ammodef.h"
 #include "ndebugoverlay.h"
 #include "player.h"
-#include "igameevents.h"
 #include "physics.h"
 #include "engine/IEngineSound.h"
 #include "tier1/strtools.h"
@@ -58,6 +57,7 @@
 
 #ifdef HL2SB
 #include "hl2mp_gamerules.h"
+#include "hl2sb_pickupnotice.h"
 #endif
 
 // HL2SB GMod compat: WEAPON:EquipAmmo( ply ) dispatch from
@@ -66,7 +66,6 @@
 #include "luamanager.h"
 #include "lbaseentity_shared.h"			// lua_pushentity
 #include "lbasecombatweapon_shared.h"	// lua_pushweapon
-#include "hl2sb_pickupnotice.h"	// SetSuppressPickupNotices gate below
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -2250,30 +2249,20 @@ bool CBaseCombatCharacter::Weapon_EquipAmmoOnly( CBaseCombatWeapon *pWeapon )
 
 #ifdef HL2SB
 			// Pickup names identify the received ammo type, independently of the weapon.
-			if ( this && this->IsPlayer() && ( takenPrimary > 0 || takenSecondary > 0 ) )
+			if ( CBasePlayer *pPlayer = ToBasePlayer( this ) )
 			{
-				CBasePlayer *pPlayer = (CBasePlayer *)this;
-				if ( !HL2SB_IsPickupNoticeSuppressed( pPlayer ) )
+				const int types[2] = { pWeapon->m_iPrimaryAmmoType, pWeapon->m_iSecondaryAmmoType };
+				const int amounts[2] = { takenPrimary, takenSecondary };
+				for ( int ammo = 0; ammo < 2; ++ammo )
 				{
-					const int types[2] = { pWeapon->m_iPrimaryAmmoType, pWeapon->m_iSecondaryAmmoType };
-					const int amounts[2] = { takenPrimary, takenSecondary };
-					for ( int ammo = 0; ammo < 2; ++ammo )
-					{
-						if ( ammo == 1 && types[0] == types[1] ) continue;
-						const int amount = amounts[ammo] +
-							( ammo == 0 && types[0] == types[1] ? amounts[1] : 0 );
-						if ( amount <= 0 || types[ammo] < 0 ) continue;
-						Ammo_t *definition = GetAmmoDef()->GetAmmoOfIndex( types[ammo] );
-						if ( !definition || !definition->pName ) continue;
-						IGameEvent *event = gameeventmanager->CreateEvent( "item_pickup" );
-						if ( event )
-						{
-							event->SetInt( "userid", pPlayer->GetUserID() );
-							event->SetString( "item", UTIL_VarArgs( "%s_ammo", definition->pName ) );
-							event->SetInt( "amount", amount );
-							gameeventmanager->FireEvent( event );
-						}
-					}
+					if ( ammo == 1 && types[0] == types[1] )
+						continue;
+					const int amount = amounts[ammo] + ( ammo == 0 && types[0] == types[1] ? amounts[1] : 0 );
+					if ( amount <= 0 || types[ammo] < 0 )
+						continue;
+					const Ammo_t *pAmmo = GetAmmoDef()->GetAmmoOfIndex( types[ammo] );
+					if ( pAmmo )
+						HL2SB_NotifyAmmoPickup( pPlayer, pAmmo->pName, amount );
 				}
 			}
 #endif

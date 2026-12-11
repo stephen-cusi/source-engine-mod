@@ -7183,6 +7183,34 @@ void HL2SB_NotifyWeaponPickup( CBasePlayer *pPlayer, CBaseCombatWeapon *pWeapon 
 		WRITE_EHANDLE( pWeapon );
 	MessageEnd();
 }
+
+void HL2SB_NotifyAmmoPickup( CBasePlayer *pPlayer, const char *pszAmmoName, int nGiven )
+{
+	if ( !pPlayer || !pszAmmoName || !pszAmmoName[0] || nGiven <= 0 ||
+		 HL2SB_IsPickupNoticeSuppressed( pPlayer ) )
+		return;
+
+	IGameEvent *pEvent = gameeventmanager->CreateEvent( "item_pickup" );
+	if ( pEvent )
+	{
+		pEvent->SetInt( "userid", pPlayer->GetUserID() );
+		pEvent->SetString( "item", UTIL_VarArgs( "%s_ammo", pszAmmoName ) );
+		pEvent->SetInt( "amount", nGiven );
+		gameeventmanager->FireEvent( pEvent );
+		return;
+	}
+
+#ifdef LUA_SDK
+	// Stock GMod resources have no item_pickup event. Reuse the HUD message
+	// already used by Player:GiveAmmo to dispatch HUDAmmoPickedUp.
+	CSingleUserRecipientFilter filter( pPlayer );
+	filter.MakeReliable();
+	UserMessageBegin( filter, "HL2SB_AMMO" );
+		WRITE_STRING( pszAmmoName );
+		WRITE_SHORT( nGiven );
+	MessageEnd();
+#endif
+}
 #endif
 
 //-----------------------------------------------------------------------------
