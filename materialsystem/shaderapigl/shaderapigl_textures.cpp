@@ -194,10 +194,33 @@ bool WidePixelFormat(ImageFormat format, GLenum &components, GLenum &type, int &
 		return false;
 	}
 }
+// Shadow-depth formats are depth resources regardless of the RT depth flag:
+// the engine creates _rt_ShadowDepthTexture_* with MATERIAL_RT_DEPTH_NONE, so
+// the format alone must carry the "this stores depth" semantics (as on DX9).
+bool ShadowDepthPixelFormat(ImageFormat format)
+{
+	switch (format)
+	{
+	case IMAGE_FORMAT_NV_DST16:
+	case IMAGE_FORMAT_NV_DST24:
+	case IMAGE_FORMAT_ATI_DST16:
+	case IMAGE_FORMAT_ATI_DST24:
+		return true;
+	default:
+		return false;
+	}
+}
 RenderFormat_t StorageFormat(ImageFormat format, int flags)
 {
 	if (flags & TEXTURE_CREATE_DEPTHBUFFER)
 		return RENDER_FORMAT_D24S8;
+	if (ShadowDepthPixelFormat(format))
+	{
+		// A shadow-depth format without an explicit depth-buffer flag is an
+		// engine shadow RT: pure depth, so it can be sampled with a plain
+		// float sampler for the manual depth compare.
+		return RENDER_FORMAT_D32F;
+	}
 	GLenum components, type;
 	int bytes;
 	if (WidePixelFormat(format, components, type, bytes))
@@ -258,6 +281,17 @@ ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, Im
 			: ((flags & TEXTURE_CREATE_DYNAMIC) ? RENDER_TEXTURE_USAGE_DYNAMIC : RENDER_TEXTURE_USAGE_STATIC);
 	desc.m_bCubeMap = (flags & TEXTURE_CREATE_CUBEMAP) != 0;
 	desc.m_bSRGB = desc.m_Format == RENDER_FORMAT_RGBA8_SRGB;
+	if (!(flags & TEXTURE_CREATE_DEPTHBUFFER) && ShadowDepthPixelFormat(format))
+	{
+		// Promote to a real depth resource so the flashlight shadow RTs can be
+		// rendered into and sampled afterwards (flag consumers such as the
+		// render-target V-flip exclusion key off TEXTURE_CREATE_DEPTHBUFFER).
+		flags |= TEXTURE_CREATE_DEPTHBUFFER;
+		texture->flags = flags;
+		// Manual depth compares want point samples clamped to the map edges.
+		texture->minFilter = SHADER_TEXFILTERMODE_NEAREST;
+		texture->wrap[0] = texture->wrap[1] = texture->wrap[2] = SHADER_TEXWRAPMODE_CLAMP;
+	}
 	desc.m_bDepthStencil = (flags & TEXTURE_CREATE_DEPTHBUFFER) != 0;
 	desc.m_bRenderTarget = (flags & TEXTURE_CREATE_RENDERTARGET) != 0;
 	// Generate only after level zero has actually been uploaded.

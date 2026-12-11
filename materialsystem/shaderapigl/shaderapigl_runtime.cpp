@@ -69,11 +69,27 @@ struct NativeVertex
 struct DrawConstants
 {
 	float mvp[16], model[16], color[4], parameters[4], uvS[4], uvT[4], lighting[4], extra[4];
+	// Integer-HDR output state: x = linear tone-map scale, y = HDR active flag.
+	float toneMapping[4];
+	// Flashlight: shadow-map projection matrix plus spot/atten constants.
+	float worldToShadow[16];
+	float flashlightPos[4], flashlightColor[4], flashlightAtten[4], flashlightFlags[4], flashlightNoise[4];
 	// Vertex lighting state for the vertex shader: six ambient-cube faces and
 	// four local lights, five vec4 per light.
 	float ambient[6][4];
 	float lights[20][4];
 };
+// Mirrored from CShaderAPIGL (SetHDREnabled / SetToneMappingScaleLinear) so
+// draw recording never reaches back into the shader API object.
+static bool s_bHDREnabled = false;
+static float s_flToneMappingScale = 1.0f;
+void GL46_SetHDRState(bool bEnabled, float toneMappingScale)
+{
+	s_bHDREnabled = bEnabled;
+	s_flToneMappingScale = toneMappingScale > 0.0f ? toneMappingScale : 1.0f;
+}
+static GL46FlashlightState_t s_flashlight;
+void GL46_SetFlashlightState(const GL46FlashlightState_t &state) { s_flashlight = state; }
 // Draws retain their own vertex/index/constant slices until an ordering boundary.
 static std::vector<NativeVertex> s_batchVertices;
 static std::vector<unsigned short> s_batchIndices;
@@ -435,8 +451,8 @@ bool GL46_InitRenderer(int w, int h)
 	const char *vs = R"GLSL(#version 460 core
 layout(location=0) in vec3 position; layout(location=1) in vec3 normal;
 layout(location=2) in vec2 uv; layout(location=3) in vec2 lightUV; layout(location=4) in vec4 color;
-layout(std140,binding=15) uniform DrawData { mat4 mvp; mat4 model; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; vec4 extra; vec4 ambient[6]; vec4 lights[20]; };
-out vec2 texUV; out vec2 lmUV; out vec4 vertexColor;
+layout(std140,binding=15) uniform DrawData { mat4 mvp; mat4 model; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; vec4 extra; vec4 toneMapping; mat4 worldToShadow; vec4 flashlightPos; vec4 flashlightColor; vec4 flashlightAtten; vec4 flashlightFlags; vec4 flashlightNoise; vec4 ambient[6]; vec4 lights[20]; };
+out vec2 texUV; out vec2 lmUV; out vec4 vertexColor; out vec3 worldPosW; out vec3 worldNormalW;
 vec3 ComputeLighting(vec3 normalIn, vec3 vertexRGB)
 {
 	vec3 n = mat3(model) * normalIn;
@@ -482,14 +498,58 @@ vec3 ComputeLighting(vec3 normalIn, vec3 vertexRGB)
 	}
 	return result;
 }
-void main(){ gl_Position=mvp*vec4(position,1); texUV=vec2(dot(vec4(uv,0,1),uvS),dot(vec4(uv,0,1),uvT)); lmUV=lightUV; vec4 c=color; if(extra.x>0.5)c.rgb=ComputeLighting(normal,color.rgb); vertexColor=c; }
+void main(){ gl_Position=mvp*vec4(position,1); texUV=vec2(dot(vec4(uv,0,1),uvS),dot(vec4(uv,0,1),uvT)); lmUV=lightUV; vec4 c=color; if(extra.x>0.5)c.rgb=ComputeLighting(normal,color.rgb); vertexColor=c; worldPosW=(model*vec4(position,1)).xyz; worldNormalW=mat3(model)*normal; }
 )GLSL";
 	const char *ps = R"GLSL(#version 460 core
 layout(binding=0) uniform sampler2D baseTexture; layout(binding=1) uniform sampler2D lightmapTexture;
-layout(std140,binding=15) uniform DrawData { mat4 mvp; mat4 model; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; vec4 extra; vec4 ambient[6]; vec4 lights[20]; };
-in vec2 texUV; in vec2 lmUV; in vec4 vertexColor; layout(location=0) out vec4 fragment;
+layout(binding=2) uniform sampler2D flashlightTexture; layout(binding=3) uniform sampler2D shadowDepthTexture; layout(binding=4) uniform sampler2D shadowNoiseTexture;
+layout(std140,binding=15) uniform DrawData { mat4 mvp; mat4 model; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT; vec4 lighting; vec4 extra; vec4 toneMapping; mat4 worldToShadow; vec4 flashlightPos; vec4 flashlightColor; vec4 flashlightAtten; vec4 flashlightFlags; vec4 flashlightNoise; vec4 ambient[6]; vec4 lights[20]; };
+in vec2 texUV; in vec2 lmUV; in vec4 vertexColor; in vec3 worldPosW; in vec3 worldNormalW; layout(location=0) out vec4 fragment;
 vec3 encodeSRGB(vec3 linearColor){ vec3 x=max(linearColor,vec3(0)); return mix(12.92*x,1.055*pow(x,vec3(1.0/2.4))-0.055,step(vec3(0.0031308),x)); }
-void main(){ vec2 baseUV=texUV; if(lighting.z>0.5)baseUV.y=1.0-baseUV.y; vec4 c=texture(baseTexture,baseUV)*modulation; c.rgb*=mix(vec3(1),vertexColor.rgb,parameters.y); c.a*=mix(1.0,vertexColor.a,parameters.w); if(parameters.z>0.5)c.rgb*=texture(lightmapTexture,lmUV).rgb*lighting.x; if(parameters.x>=0 && c.a<parameters.x)discard; if(lighting.y>0.5)c.rgb=encodeSRGB(c.rgb); fragment=c; }
+// Poisson disc from common_flashlight_fxc.h; the noise texture supplies a per
+// screen-cell rotation so the 8-tap kernel does not band, mirroring the DX9
+// ATI-vanilla (manual compare) path.
+const vec2 poisson[8] = vec2[8](vec2(0.3475,0.0042),vec2(0.8806,0.3430),vec2(-0.0041,-0.6197),vec2(0.0472,0.4964),vec2(-0.3730,0.0874),vec2(-0.9217,-0.3177),vec2(-0.6289,0.7388),vec2(0.5744,-0.7741));
+float FlashlightShadow(vec3 projCoords)
+{
+	float objDepth = min(projCoords.z, 0.99999) - flashlightNoise.z;
+	vec2 noise = texture(shadowNoiseTexture, gl_FragCoord.xy*(1.0/32.0)+flashlightNoise.xy).xy*2.0-vec2(1.0);
+	float scale = flashlightFlags.z;
+	vec2 top = noise*scale;
+	vec2 bottom = vec2(-noise.y,noise.x)*scale;
+	float accum = 0.0;
+	for (int i = 0; i < 8; ++i)
+	{
+		vec2 tap = vec2(dot(top,poisson[i]),dot(bottom,poisson[i])) + projCoords.xy;
+		accum += texture(shadowDepthTexture,tap).r > objDepth ? 1.0 : 0.0;
+	}
+	return accum/8.0;
+}
+vec3 FlashlightLighting(vec3 worldPos, vec3 worldNormal, vec3 albedo)
+{
+	if (flashlightFlags.x < 0.5) return vec3(0.0);
+	vec4 proj = worldToShadow*vec4(worldPos,1.0);
+	vec3 p = proj.xyz/proj.w;
+	if (p.x<0.0||p.x>1.0||p.y<0.0||p.y>1.0||p.z<0.0||p.z>1.0) return vec3(0.0);
+	vec3 spot = texture(flashlightTexture,p.xy).rgb;
+	vec3 delta = flashlightPos.xyz-worldPos;
+	float dist = length(delta);
+	vec3 L = delta/max(dist,1e-5);
+	// RemapValClamped(dist, farZ, 0.6*farZ, 0, 1): fade the light out near the far plane.
+	float endFalloff = clamp((flashlightAtten.w-dist)/(0.4*flashlightAtten.w+1e-6),0.0,1.0);
+	float inv = 1.0/max(dist,1e-5);
+	float atten = clamp(flashlightAtten.x+flashlightAtten.y*inv+flashlightAtten.z*inv*inv,0.0,1.0);
+	float lambert = clamp(dot(L,normalize(worldNormal)),0.0,1.0);
+	float shadow = 1.0;
+	if (flashlightFlags.y > 0.5)
+	{
+		float filtered = FlashlightShadow(p);
+		float blended = mix(filtered,1.0,flashlightFlags.w);
+		shadow = clamp(mix(blended,filtered,atten),0.0,1.0);
+	}
+	return albedo*spot*flashlightColor.rgb*(atten*lambert*endFalloff*shadow);
+}
+void main(){ vec2 baseUV=texUV; if(lighting.z>0.5)baseUV.y=1.0-baseUV.y; vec4 c=texture(baseTexture,baseUV)*modulation; vec3 albedo=c.rgb; c.rgb*=mix(vec3(1),vertexColor.rgb,parameters.y); c.a*=mix(1.0,vertexColor.a,parameters.w); if(parameters.z>0.5)c.rgb*=texture(lightmapTexture,lmUV).rgb*lighting.x; if(parameters.x>=0 && c.a<parameters.x)discard; if(flashlightFlags.x>0.5 && (parameters.z>0.5 || extra.x>0.5)) c.rgb+=FlashlightLighting(worldPosW,worldNormalW,albedo); if(toneMapping.y>0.5)c.rgb*=toneMapping.x; if(lighting.y>0.5)c.rgb=encodeSRGB(c.rgb); fragment=c; }
 )GLSL";
 	s_vs = MakeShader(vs, RENDER_SHADER_STAGE_VERTEX);
 	s_ps = MakeShader(ps, RENDER_SHADER_STAGE_PIXEL);
@@ -1010,9 +1070,12 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	constants.parameters[0] = -1;
 	constants.parameters[1] = hasColor ? 1.f : 0.f;
 	constants.uvS[0] = constants.uvT[1] = 1;
+	constants.toneMapping[0] = s_flToneMappingScale;
+	constants.toneMapping[1] = s_bHDREnabled ? 1.0f : 0.0f;
 	bool baseSRGB = false;
 	ShaderAPITextureHandle_t baseTexture = 0;
-	RenderBinding_t bindings[2] = {MaterialTexture(mat, "$basetexture", 0, &baseSRGB, &baseTexture), WhiteBinding(1)};
+	RenderBinding_t bindings[5] = {MaterialTexture(mat, "$basetexture", 0, &baseSRGB, &baseTexture), WhiteBinding(1),
+								   WhiteBinding(2), WhiteBinding(3), WhiteBinding(4)};
 	// GL renders targets bottom-up; flip V when sampling one so the engine's
 	// top-left texture convention still holds for sub-views and mirror cameras.
 	constants.lighting[2] = GL46_TextureIsRenderTarget(baseTexture) ? 1.0f : 0.0f;
@@ -1030,6 +1093,42 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 			constants.parameters[2] = 1;
 			constants.lighting[0] = GL46_LightmapScaleForSlot(1);
 			constants.lighting[1] = 1.0f;
+		}
+	}
+	// Projected flashlight onto lit surfaces (lightmapped world, vertex-lit
+	// models), with optional depth-compare shadowing.
+	bool flashlightLit = s_flashlight.m_bEnable && (lightmapped || vertexLit);
+	if (flashlightLit)
+	{
+		for (int i = 0; i < 16; ++i)
+			constants.worldToShadow[i] = s_flashlight.m_flWorldToShadow[i];
+		constants.flashlightPos[0] = s_flashlight.m_vecLightOrigin[0];
+		constants.flashlightPos[1] = s_flashlight.m_vecLightOrigin[1];
+		constants.flashlightPos[2] = s_flashlight.m_vecLightOrigin[2];
+		constants.flashlightColor[0] = s_flashlight.m_vecColor[0];
+		constants.flashlightColor[1] = s_flashlight.m_vecColor[1];
+		constants.flashlightColor[2] = s_flashlight.m_vecColor[2];
+		constants.flashlightAtten[0] = s_flashlight.m_flConstantAtten;
+		constants.flashlightAtten[1] = s_flashlight.m_flLinearAtten;
+		constants.flashlightAtten[2] = s_flashlight.m_flQuadraticAtten;
+		constants.flashlightAtten[3] = s_flashlight.m_flFarZ;
+		constants.flashlightFlags[0] = 1.0f;
+		constants.flashlightFlags[1] = (s_flashlight.m_bEnableShadows && s_flashlight.m_hDepthTexture) ? 1.0f : 0.0f;
+		constants.flashlightFlags[2] = s_flashlight.m_flFilterScale * 2.0f;
+		constants.flashlightFlags[3] = s_flashlight.m_flShadowAtten;
+		constants.flashlightNoise[0] = s_flashlight.m_flNoiseU;
+		constants.flashlightNoise[1] = s_flashlight.m_flNoiseV;
+		constants.flashlightNoise[2] = s_flashlight.m_flDepthBias;
+		if (s_flashlight.m_hSpotTexture)
+			bindings[2] = GL46_TextureBinding(s_flashlight.m_hSpotTexture, 2);
+		if (s_flashlight.m_bEnableShadows && s_flashlight.m_hDepthTexture)
+			bindings[3] = GL46_TextureBinding(s_flashlight.m_hDepthTexture, 3);
+		if (g_pShaderUtil)
+		{
+			g_pShaderUtil->BindStandardTexture((Sampler_t)4, TEXTURE_SHADOW_NOISE_2D);
+			RenderBinding_t noise = GL46_GetTextureBinding(4);
+			if (RenderHandle_IsValid(noise.m_Handle))
+				bindings[4] = noise;
 		}
 	}
 	s_bindCpu += Plat_FloatTime() - flBindStart;
@@ -1168,7 +1267,7 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	draw.m_nVertexStreamCount = 1;
 	draw.m_nFirstVertexStream = 0;
 	draw.m_nFirstBinding = s_batchBindings.size();
-	draw.m_nBindingCount = 2;
+	draw.m_nBindingCount = flashlightLit ? 5 : 2;
 	const size_t constantOffset =
 		(s_batchConstants.size() + s_constantAlignment - 1) / s_constantAlignment * s_constantAlignment;
 	s_batchConstants.resize(constantOffset + sizeof(constants));
@@ -1191,7 +1290,7 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 		for (int index = 0; index < mesh.m_nDrawIndexCount; ++index)
 			target[index] = (unsigned short)(source[index] - firstVertex);
 	}
-	s_batchBindings.insert(s_batchBindings.end(), bindings, bindings + 2);
+	s_batchBindings.insert(s_batchBindings.end(), bindings, bindings + (flashlightLit ? 5 : 2));
 	bool mergedWithPrevious = false;
 	if (!s_batchDraws.empty() && !s_batchPasses.empty() &&
 		SamePassTarget(s_batchPasses.back(), pass) &&

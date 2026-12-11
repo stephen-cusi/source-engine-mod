@@ -153,6 +153,31 @@ static void TestTextureUpload(IShaderAPI *api)
 	Check(!api->IsTexture(texture), "deleting a texture invalidates its API handle");
 }
 
+static void TestShadowDepthTextures(IShaderAPI *api, IMaterialSystemHardwareConfig *hardware)
+{
+	Check(hardware->GetShadowFilterMode() == 1,
+		"GL46 advertises the manual-compare depth-shadow filter path");
+	ShaderAPITextureHandle_t depth = api->CreateTexture(64, 64, 1, IMAGE_FORMAT_NV_DST24, 1, 1,
+		TEXTURE_CREATE_RENDERTARGET, "NativeGL46SelfTestShadowDepth", "NativeGL46SelfTest");
+	if (!Check(api->IsTexture(depth), "create an NV_DST24 shadow-depth render target"))
+		return;
+	ShaderAPITextureHandle_t color = api->CreateTexture(64, 64, 1, IMAGE_FORMAT_RGBA8888, 1, 1,
+		TEXTURE_CREATE_RENDERTARGET, "NativeGL46SelfTestShadowColor", "NativeGL46SelfTest");
+	if (!Check(api->IsTexture(color), "create the shadow dummy color target"))
+	{
+		api->DeleteTexture(depth);
+		return;
+	}
+	// The shadow view is a colour + depth combined pass; binding both exercises
+	// the combined-FBO path with a real depth texture attached.
+	api->SetRenderTarget(color, depth);
+	api->ClearBuffers(false, true, false, 64, 64);
+	api->SetRenderTarget(SHADER_RENDERTARGET_BACKBUFFER, SHADER_RENDERTARGET_DEPTHBUFFER);
+	api->DeleteTexture(color);
+	api->DeleteTexture(depth);
+	Check(!api->IsTexture(depth) && !api->IsTexture(color), "shadow-depth resources delete cleanly");
+}
+
 static void TestHighPrecisionTextures(IShaderAPI *api, IShaderDevice *device)
 {
 	const ImageFormat formats[] = {IMAGE_FORMAT_RGBA32323232F, IMAGE_FORMAT_RGBA16161616F, IMAGE_FORMAT_RGBA16161616};
@@ -713,11 +738,11 @@ static void TestMaterialCompatibility(IShaderDeviceMgr *manager, IShaderAPI *api
 	Check(manager->GetRecommendedConfigurationInfo(0, 0, recommended) &&
 		recommended->GetInt("ConVar.mat_dxlevel", -1) == 90,
 		"default native recommendations write material compatibility 90");
-	Check(recommended->GetInt("ConVar.mat_hdr_level", -1) == 0 &&
+	Check(recommended->GetInt("ConVar.mat_hdr_level", -1) == 2 &&
 		recommended->GetInt("ConVar.mat_antialias", -1) == 0 &&
-		recommended->GetInt("ConVar.r_flashlightdepthtexture", -1) == 0 &&
+		recommended->GetInt("ConVar.r_flashlightdepthtexture", -1) == 1 &&
 		recommended->GetInt("ConVar.mat_motion_blur_enabled", -1) == 0,
-		"native recommendations do not enable unsupported HDR, MSAA, depth shadows or motion blur");
+		"native recommendations prefer integer HDR and depth shadows but leave MSAA and motion blur off");
 	for (int level = 80; level <= 81; ++level)
 	{
 		Check(manager->GetRecommendedConfigurationInfo(0, level, recommended) &&
@@ -742,9 +767,21 @@ static void TestMaterialCompatibility(IShaderDeviceMgr *manager, IShaderAPI *api
 	api->GetDXLevelDefaults(maximum, preferred);
 	Check(maximum == 90 && preferred == 90 && !hardware->GetHDREnabled() &&
 		!hardware->SupportsHDR() && hardware->GetHDRType() == HDR_TYPE_NONE &&
-		!hardware->SupportsHDRMode(HDR_TYPE_INTEGER) && !api->SupportsMSAAMode(4) &&
-		!api->SupportsShadowDepthTextures(),
-		"native defaults and optional effect capability queries remain consistent");
+		hardware->SupportsHDRMode(HDR_TYPE_INTEGER) &&
+		!hardware->SupportsHDRMode(HDR_TYPE_FLOAT),
+		"native defaults report integer-HDR capability while remaining disabled");
+	hardware->SetHDREnabled(true);
+	Check(hardware->GetHDREnabled() && hardware->GetHDRType() == HDR_TYPE_INTEGER &&
+		hardware->GetHardwareHDRType() == HDR_TYPE_INTEGER,
+		"enabling HDR switches the active type to integer");
+	hardware->SetHDREnabled(false);
+	Check(!hardware->GetHDREnabled() && hardware->GetHDRType() == HDR_TYPE_NONE,
+		"disabling HDR restores HDR_TYPE_NONE");
+	bool bAA2 = api->SupportsMSAAMode(2), bAA4 = api->SupportsMSAAMode(4), bAA8 = api->SupportsMSAAMode(8);
+	Check((!bAA2 && !bAA4 && !bAA8) || (bAA4 ? bAA2 : !bAA8),
+		"MSAA reports reflect a probed pixel-format ladder (2x under 4x under 8x)");
+	Check(!api->SupportsCSAAMode(4, 2) && !api->SupportsCSAAMode(8, 2),
+		"CSAA stays unreported on the GL46 backend");
 	recommended->deleteThis();
 }
 
@@ -811,6 +848,7 @@ int main(int argc, char **argv)
 	TestMaterialCompatibility(environment.manager, api, hardware, environment.window, mode);
 	TestMeshDrawing(api, device);
 	TestTextureUpload(api);
+	TestShadowDepthTextures(api, hardware);
 	TestHighPrecisionTextures(api, device);
 	TestRenderTargetOrientation(api, device);
 	TestTextureAlpha(api, device);

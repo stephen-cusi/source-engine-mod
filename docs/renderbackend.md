@@ -367,10 +367,21 @@ scissor 内外像素、动态 stencil reference 切换，以及真实游戏
 
 这是原生全画面绘制链路的基础实现，尚未实现所有 stdshader 特效的视觉等价。
 当前原生材质程序支持 base texture、lightmap、顶点颜色/alpha、材质颜色、alpha test、
-透明/加色混合、UV transform 和动画帧；模型支持骨骼、flex position 增量、ambient cube 和局部灯。
-法线贴图、PBR/Phong、反射折射、水面特效、HDR 后处理、完整 fog/clip plane、硬件 morph、
-32 位索引及多 color attachment 的 MRT 仍需后续实现。MSAA 当前降为单采样。
+透明/加色混合、UV transform 和动画帧；模型支持骨骼、flex position 增量、ambient cube 和局部灯；
+世界与模型另有投影手电（含深度阴影比较，见下方"画质能力"表）。
+法线贴图、PBR/Phong、反射折射、水面特效、完整 fog/clip plane、硬件 morph、
+32 位索引及多 color attachment 的 MRT 仍需后续实现。
 纹理 min/mag 过滤分别通过原生 texture 参数设置。不能据此宣称画面与旧渲染器逐像素一致。
+
+### 画质能力（MSAA / 整数 HDR / 深度阴影）
+
+| 特性 | 状态 | 说明 |
+|---|---|---|
+| MSAA | 已实现 | WGL 像素格式路线：启动时用一次性哑窗口探测驱动可提供的 2x/4x/6x/8x，`SupportsMSAAMode` 如实报告；`mat_antialias`（经 `ShaderDeviceInfo_t::m_nAASamples`）在选像素格式时生效。像素格式每窗口只能设一次，**修改抗锯齿需重启**。CSAA 保持不支持。 |
+| 整数 HDR | 已实现 | `GetHardwareHDRType=INTEGER`；启用后 lightmap 走 RGBA16161616（L/16）并按既有的 ×16 解码，引擎每帧的 tonemap scale 经 `DrawData.toneMapping` 进入片元程序。`modelloader` 恢复了上游的 `mat_hdr_level>=2` 门，UI 三档（无/仅 Bloom/Full HDR）真实受控，`mat_hdr_level_Callback` 的 modeswitchsave 流程自动接管运行时切换。 |
+| 深度阴影 | 已实现 | `_rt_ShadowDepthTexture_*`（`MATERIAL_RT_DEPTH_NONE` + NV_DST24 一族）在格式入口处提升为真实深度资源（存储 D32F，NEAREST+CLAMP）；flashlight 状态（投影矩阵/衰减/聚光贴图/深度纹理）存入 `CShaderAPIGL` 并镜像进 `DrawData`，内置 GLSL 按 `common_flashlight_fxc.h` 的 ATI-vanilla 路线做 8-tap Poisson 手工深度比较（比较侧减 `SetShadowDepthBiasFactors` 的 bias）。`GetShadowFilterMode=1`。 |
+| FLOAT HDR / fp16 RT | 未实现 | UI 不出现该档；`SupportsHDRMode(HDR_TYPE_FLOAT)` 保持 false。 |
+| 硬件 morph、CSAA | 未实现 | 维持原状。 |
 
 ### 14.1 场景亮度、批量提交和字体对齐
 
@@ -414,7 +425,8 @@ shaderapigl_selftest.exe I:\MyGames\HL2_SandBox\bin\shaderapigl.dll --benchmark
 原生 GL 将 Source 的材质兼容等级默认为 90；这只是引擎材质/选项兼容标识，
 不表示创建了 D3D 设备，也不意味着所有原 DX9 特效都已实现。首次启动会将旧
 原生 GL 配置中误存的 80/81 一次性迁移为 90，显式 `-dxlevel` 或 `+mat_dxlevel`
-仍有优先权。HDR、MSAA、深度阴影、硬件 morph 等尚未实现的特性继续报告不支持。
+仍有优先权。整数 HDR、像素格式 MSAA 和手电深度阴影已实现（见上文"画质能力"表），
+硬件 morph、CSAA、FLOAT HDR 等其余特性继续如实报告不支持。
 
 ### 14.3 渲染目标方向、透明状态和逐帧开销
 

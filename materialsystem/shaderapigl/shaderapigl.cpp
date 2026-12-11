@@ -38,7 +38,9 @@ extern IShaderUtil* g_pShaderUtil;
 #include "../../renderbackend/glad/glad.h"
 #include "shaderapigl_runtime.h"
 #include "shaderapigl_textures.h"
+#include "itextureinternal.h"
 #include "tier1/KeyValues.h"
+#include "tier1/convar.h"
 
 // This is Source's material-family compatibility level. Rendering remains GL.
 static const int GL46_MAX_MATERIAL_LEVEL = 90;
@@ -53,6 +55,115 @@ static int GL46_MaterialLevel( int requested )
 static HWND		s_hGLWindow = NULL;
 static HDC		s_hGLDC = NULL;
 static HGLRC	s_hGLRC = NULL;
+
+//-----------------------------------------------------------------------------
+// Multisample (WGL_ARB_multisample).  MSAA applies to the default framebuffer,
+// so it is chosen through the window's pixel format, which can only be set
+// once per window.  The driver's offerings are probed once on a throwaway
+// window; SupportsMSAAMode reports from that cache and SetMode requests the
+// user's mat_antialias level while the real window's format is being picked.
+//-----------------------------------------------------------------------------
+#define WGL_DRAW_TO_WINDOW_ARB   0x2001
+#define WGL_SUPPORT_OPENGL_ARB   0x2010
+#define WGL_DOUBLE_BUFFER_ARB    0x2011
+#define WGL_PIXEL_TYPE_ARB       0x2013
+#define WGL_TYPE_RGBA_ARB        0x202B
+#define WGL_COLOR_BITS_ARB       0x2014
+#define WGL_DEPTH_BITS_ARB       0x2022
+#define WGL_STENCIL_BITS_ARB     0x2023
+#define WGL_SAMPLE_BUFFERS_ARB   0x2041
+#define WGL_SAMPLES_ARB          0x2042
+
+// One bit per offered sample count: bit0=2x, bit1=4x, bit2=6x, bit3=8x.
+static unsigned	s_nMSAAModeMask = 0;
+static int		s_nMaxMSAASamples = 0;	// largest offered sample count (0 = none)
+static int		s_nCurrentAASamples = 1;	// samples of the live window's pixel format
+static bool		s_bMSAAProbed = false;
+typedef BOOL( WINAPI * PFN_WGLCHOOSEPIXELFORMATARB )( HDC, const int *, const FLOAT *, UINT, int *, UINT * );
+static PFN_WGLCHOOSEPIXELFORMATARB s_pfnChoosePixelFormatARB = NULL;
+
+static bool GL46_TryChooseMSAAFormat( HDC dc, int nSamples, int *pFormat )
+{
+	const int attribs[] =
+	{
+		WGL_DRAW_TO_WINDOW_ARB, GL_TRUE,
+		WGL_SUPPORT_OPENGL_ARB, GL_TRUE,
+		WGL_DOUBLE_BUFFER_ARB, GL_TRUE,
+		WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB,
+		WGL_COLOR_BITS_ARB, 32,
+		WGL_DEPTH_BITS_ARB, 24,
+		WGL_STENCIL_BITS_ARB, 8,
+		WGL_SAMPLE_BUFFERS_ARB, GL_TRUE,
+		WGL_SAMPLES_ARB, nSamples,
+		0,
+	};
+	const float fAttribs[] = { 0.0f };
+	UINT numFormats = 0;
+	int chosen = 0;
+	if ( !s_pfnChoosePixelFormatARB ||
+		 !s_pfnChoosePixelFormatARB( dc, attribs, fAttribs, 1, &chosen, &numFormats ) ||
+		 numFormats == 0 || !chosen )
+	{
+		return false;
+	}
+	*pFormat = chosen;
+	return true;
+}
+
+static void GL46_ProbeMultisampleFormats()
+{
+	if ( s_bMSAAProbed )
+		return;
+	s_bMSAAProbed = true;
+
+	WNDCLASSA wc = {};
+	wc.style = CS_OWNDC;
+	wc.lpfnWndProc = DefWindowProcA;
+	wc.hInstance = GetModuleHandleA( NULL );
+	wc.lpszClassName = "GL46MSAAProbe";
+	if ( !RegisterClassA( &wc ) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS )
+		return;
+
+	HWND hwnd = CreateWindowExA( 0, wc.lpszClassName, "", WS_POPUP, 0, 0, 8, 8, NULL, NULL, wc.hInstance, NULL );
+	if ( !hwnd )
+		return;
+
+	HDC dc = GetDC( hwnd );
+	PIXELFORMATDESCRIPTOR pfd = {};
+	pfd.nSize = sizeof( pfd );
+	pfd.nVersion = 1;
+	pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+	pfd.iPixelType = PFD_TYPE_RGBA;
+	pfd.cColorBits = 32;
+	pfd.cDepthBits = 24;
+	pfd.cStencilBits = 8;
+	int format = ChoosePixelFormat( dc, &pfd );
+	if ( format && SetPixelFormat( dc, format, &pfd ) )
+	{
+		HGLRC rc = wglCreateContext( dc );
+		if ( rc && wglMakeCurrent( dc, rc ) )
+		{
+			s_pfnChoosePixelFormatARB = (PFN_WGLCHOOSEPIXELFORMATARB)wglGetProcAddress( "wglChoosePixelFormatARB" );
+			if ( s_pfnChoosePixelFormatARB )
+			{
+				const int candidates[] = { 8, 6, 4, 2 };
+				for ( int i = 0; i < ARRAYSIZE( candidates ); ++i )
+				{
+					int chosen = 0;
+					if ( GL46_TryChooseMSAAFormat( dc, candidates[i], &chosen ) )
+					{
+						s_nMSAAModeMask |= 1u << ( candidates[i] >> 1 );
+						s_nMaxMSAASamples = MAX( s_nMaxMSAASamples, candidates[i] );
+					}
+				}
+			}
+			wglMakeCurrent( NULL, NULL );
+			wglDeleteContext( rc );
+		}
+	}
+	ReleaseDC( hwnd, dc );
+	DestroyWindow( hwnd );
+}
 
 
 
@@ -367,7 +478,7 @@ public:
 	virtual ImageFormat GetBackBufferFormat() const { return IMAGE_FORMAT_RGB888; }
 	virtual void GetBackBufferDimensions( int& width, int& height ) const;
 	virtual int  StencilBufferBits() const { return 8; }
-	virtual bool IsAAEnabled() const { return false; }
+	virtual bool IsAAEnabled() const { return s_nCurrentAASamples > 1; }
 	virtual void Present( )
 	{
 		GL46_PresentFrame();
@@ -941,17 +1052,24 @@ public:
 	// Level of anisotropic filtering
 	virtual void SetAnisotropicLevel( int nAnisotropyLevel );
 
+	// The GL46 backend implements integer HDR: UNORM16 lightmaps with the L/16
+	// encoding plus the engine-driven linear tone-map scale.  SupportsHDR is the
+	// deprecated always-false query, mirroring the DX9 backend.
 	bool SupportsHDR() const
 	{
 		return false;
 	}
 	HDRType_t GetHDRType() const
 	{
-		return HDR_TYPE_NONE;
+		static ConVarRef mat_hdr_level( "mat_hdr_level" );
+		bool enabled = ( !mat_hdr_level.IsValid() || mat_hdr_level.GetInt() >= 2 ) && m_bHDREnabled;
+		if ( !enabled || GetDXSupportLevel() < 90 )
+			return HDR_TYPE_NONE;
+		return HDR_TYPE_INTEGER;
 	}
 	HDRType_t GetHardwareHDRType() const
 	{
-		return HDR_TYPE_NONE;
+		return HDR_TYPE_INTEGER;
 	}
 	virtual bool NeedsATICentroidHack() const
 	{
@@ -1016,7 +1134,7 @@ public:
 
 	virtual bool InFlashlightMode() const
 	{
-		return false;
+		return m_bFlashlightActive;
 	}
 
 	virtual bool InEditorMode() const
@@ -1060,22 +1178,60 @@ public:
 
 	virtual void SetFlashlightState( const FlashlightState_t &state, const VMatrix &worldToTexture )
 	{
+		SetFlashlightStateEx( state, worldToTexture, NULL );
 	}
 
 	virtual void SetFlashlightStateEx( const FlashlightState_t &state, const VMatrix &worldToTexture, ITexture *pFlashlightDepthTexture )
 	{
+		m_FlashlightState = state;
+		m_FlashlightWorldToTexture = worldToTexture;
+		m_pFlashlightDepthTexture = pFlashlightDepthTexture;
+		m_bFlashlightActive = true;
+
+		// Mirror the state into the draw recorder: projection matrix in
+		// column-major order plus the constants the built-in GLSL consumes
+		// (same formulas as CBaseVSShader::SetFlashlightVertexShaderConstants
+		// and the common_flashlight_fxc.h shadow path).
+		GL46FlashlightState_t gl;
+		gl.m_bEnable = true;
+		gl.m_bEnableShadows = state.m_bEnableShadows && m_pFlashlightDepthTexture != NULL;
+		for ( int r = 0; r < 4; ++r )
+			for ( int c = 0; c < 4; ++c )
+				gl.m_flWorldToShadow[c * 4 + r] = worldToTexture[r][c];
+		gl.m_vecLightOrigin[0] = state.m_vecLightOrigin[0];
+		gl.m_vecLightOrigin[1] = state.m_vecLightOrigin[1];
+		gl.m_vecLightOrigin[2] = state.m_vecLightOrigin[2];
+		gl.m_vecColor[0] = state.m_Color[0];
+		gl.m_vecColor[1] = state.m_Color[1];
+		gl.m_vecColor[2] = state.m_Color[2];
+		gl.m_flConstantAtten = state.m_fConstantAtten;
+		gl.m_flLinearAtten = state.m_fLinearAtten;
+		gl.m_flQuadraticAtten = state.m_fQuadraticAtten;
+		gl.m_flFarZ = state.m_FarZ;
+		gl.m_flFilterScale = state.m_flShadowFilterSize / MAX( 1.0f, state.m_flShadowMapResolution );
+		gl.m_flShadowAtten = state.m_flShadowAtten;
+		int nSeed = (int)( fmod( state.m_flShadowJitterSeed, 1.0f ) * 32 * 32 );
+		gl.m_flNoiseU = ( nSeed / 32 ) / 32.0f;
+		gl.m_flNoiseV = ( nSeed % 32 ) / 32.0f;
+		gl.m_flDepthBias = m_flShadowDepthBias;
+		if ( state.m_pSpotlightTexture )
+			gl.m_hSpotTexture = static_cast< ITextureInternal * >( state.m_pSpotlightTexture )->GetTextureHandle( state.m_nSpotlightTextureFrame );
+		if ( m_pFlashlightDepthTexture )
+			gl.m_hDepthTexture = static_cast< ITextureInternal * >( m_pFlashlightDepthTexture )->GetTextureHandle( 0 );
+		GL46_SetFlashlightState( gl );
 	}
 
-	virtual const FlashlightState_t &GetFlashlightState( VMatrix &worldToTexture ) const 
+	virtual const FlashlightState_t &GetFlashlightState( VMatrix &worldToTexture ) const
 	{
-		static FlashlightState_t  blah;
-		return blah;
+		worldToTexture = m_FlashlightWorldToTexture;
+		return m_FlashlightState;
 	}
 
-	virtual const FlashlightState_t &GetFlashlightStateEx( VMatrix &worldToTexture, ITexture **pFlashlightDepthTexture ) const 
+	virtual const FlashlightState_t &GetFlashlightStateEx( VMatrix &worldToTexture, ITexture **pFlashlightDepthTexture ) const
 	{
-		static FlashlightState_t  blah;
-		return blah;
+		worldToTexture = m_FlashlightWorldToTexture;
+		*pFlashlightDepthTexture = m_pFlashlightDepthTexture;
+		return m_FlashlightState;
 	}
 
 	virtual void ClearVertexAndPixelShaderRefCounts()
@@ -1088,7 +1244,7 @@ public:
 
 	virtual bool IsAAEnabled() const
 	{
-		return false;
+		return s_nCurrentAASamples > 1;
 	}
 
 	virtual int GetVertexTextureCount() const
@@ -1125,12 +1281,13 @@ public:
 
 	void SetToneMappingScaleLinear( const Vector &scale )
 	{
+		m_ToneMappingScaleLinear = scale;
+		GL46_SetHDRState( m_bHDREnabled, scale.x );
 	}
 
 	const Vector &GetToneMappingScaleLinear( void ) const
 	{
-		static Vector dummy;
-		return dummy;
+		return m_ToneMappingScaleLinear;
 	}
 
 	virtual float GetLightMapScaleFactor( void ) const
@@ -1276,7 +1433,14 @@ public:
 		state.lightCount = 0;
 	}
 
-	virtual bool SupportsMSAAMode( int nMSAAMode ) { return false; }
+	// MSAA is offered through the default framebuffer's pixel format; report the
+	// sample counts the driver actually offered during the one-time probe.
+	virtual bool SupportsMSAAMode( int nMSAAMode )
+	{
+		if ( nMSAAMode < 2 || nMSAAMode > 8 )
+			return false;
+		return ( s_nMSAAModeMask & ( 1u << ( nMSAAMode >> 1 ) ) ) != 0;
+	}
 
 	virtual bool SupportsCSAAMode( int nNumSamples, int nQualityLevel ) { return false; }
 
@@ -1291,7 +1455,10 @@ public:
 		ComputeVertexDesc( pBuffer, vertexFormat, desc );
 	}
 
-	virtual bool SupportsShadowDepthTextures() { return false; }
+	// Depth-compare shadows: the shadow RTs store real depth (see StorageFormat)
+	// and the built-in program does the manual compare, so this backend always
+	// offers the ATI-vanilla filtering path.
+	virtual bool SupportsShadowDepthTextures() { return true; }
 
 	virtual bool SupportsFetch4() { return false; }
 
@@ -1300,7 +1467,11 @@ public:
 
 	virtual bool HasFastVertexTextures() const { return false; }
 
-	virtual void SetShadowDepthBiasFactors( float fShadowSlopeScaleDepthBias, float fShadowDepthBias ) {}
+	virtual void SetShadowDepthBiasFactors( float fShadowSlopeScaleDepthBias, float fShadowDepthBias )
+	{
+		// Applied on the compare side of the built-in shadow filter.
+		m_flShadowDepthBias = fShadowDepthBias;
+	}
 
 	virtual void SetDisallowAccess( bool ) {}
 	virtual void EnableShaderShaderMutex( bool ) {}
@@ -1316,7 +1487,15 @@ public:
 	virtual int  GetVertexBufferCompression( void ) const { return 0; };
 
 	virtual bool ShouldWriteDepthToDestAlpha( void ) const { return false; };
-	virtual bool SupportsHDRMode( HDRType_t nHDRMode ) const { return false; };
+	virtual bool SupportsHDRMode( HDRType_t nHDRMode ) const
+	{
+		switch ( nHDRMode )
+		{
+		case HDR_TYPE_NONE:		return true;
+		case HDR_TYPE_INTEGER:	return GetDXSupportLevel() >= 90;
+		default:				return false;	// floating-point HDR is not implemented
+		}
+	};
 	virtual bool IsDX10Card() const { return false; };
 
 	void PushDeformation( const DeformationBase_t *pDeformation )
@@ -1351,8 +1530,14 @@ public:
 	virtual void ExecuteCommandBuffer( uint8 *pData )
 	{
 	}
-	virtual bool GetHDREnabled( void ) const { return false; }
-	virtual void SetHDREnabled( bool bEnable ) {}
+	virtual bool GetHDREnabled( void ) const { return m_bHDREnabled; }
+	virtual void SetHDREnabled( bool bEnable )
+	{
+		if ( m_bHDREnabled == bEnable )
+			return;
+		m_bHDREnabled = bEnable;
+		GL46_SetHDRState( bEnable, m_ToneMappingScaleLinear.x );
+	}
 
 	virtual void CopyRenderTargetToScratchTexture( ShaderAPITextureHandle_t srcRt, ShaderAPITextureHandle_t dstTex, Rect_t *pSrcRect = NULL, Rect_t *pDstRect = NULL ) 
 	{
@@ -1398,11 +1583,24 @@ private:
 	CGLMesh m_Mesh;
 	GL46BufferBindings m_BufferBindings;
 
+	// Integer-HDR state: enabled comes from the engine's EnableHDR/map load,
+	// the linear tone-map scale from the HDR histogram each frame.
+	bool m_bHDREnabled = false;
+	Vector m_ToneMappingScaleLinear = Vector( 1.0f, 1.0f, 1.0f );
+
+	// Flashlight (projected spot) state; the depth texture is non-NULL only
+	// when depth shadows are enabled and the backend supports them.
+	FlashlightState_t m_FlashlightState;
+	VMatrix m_FlashlightWorldToTexture;
+	ITexture *m_pFlashlightDepthTexture = nullptr;
+	bool m_bFlashlightActive = false;
+	float m_flShadowDepthBias = 0.0005f;
+
 	void EnableAlphaToCoverage() {} ;
 	void DisableAlphaToCoverage() {} ;
 
-	ImageFormat GetShadowDepthTextureFormat() { return IMAGE_FORMAT_UNKNOWN; };
-	ImageFormat GetNullTextureFormat() { return IMAGE_FORMAT_UNKNOWN; };
+	ImageFormat GetShadowDepthTextureFormat() { return IMAGE_FORMAT_NV_DST24; };
+	ImageFormat GetNullTextureFormat() { return IMAGE_FORMAT_ARGB8888; };
 };
 
 
@@ -1535,10 +1733,31 @@ CreateInterfaceFn CShaderDeviceMgrGL::SetMode( void *hWnd, int nAdapter, const S
  s_hGLDC=GetDC(s_hGLWindow);
  if(!s_hGLDC){cleanup();return NULL;}
  PIXELFORMATDESCRIPTOR pfd={};pfd.nSize=sizeof(pfd);pfd.nVersion=1;pfd.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER;pfd.iPixelType=PFD_TYPE_RGBA;pfd.cColorBits=32;pfd.cDepthBits=24;pfd.cStencilBits=8;
+ GL46_ProbeMultisampleFormats();
+ int nAA=MAX(0,MIN(mode.m_nAASamples,s_nMaxMSAASamples));
  if(!GetPixelFormat(s_hGLDC))
  {
-  int format=ChoosePixelFormat(s_hGLDC,&pfd);
-  if(!format || !SetPixelFormat(s_hGLDC,format,&pfd)){cleanup();return NULL;}
+  // A pixel format can only be set once per window, so the AA request must be
+  // folded in here; without it (or on any failure) fall back to the plain
+  // descriptor.  MSAA then applies to the whole default framebuffer.
+  bool bSet=false;
+  if(nAA>1)
+  {
+   int chosen=0;
+   if(GL46_TryChooseMSAAFormat(s_hGLDC,nAA,&chosen) && SetPixelFormat(s_hGLDC,chosen,&pfd))
+   {
+    s_nCurrentAASamples=nAA;
+    Msg("[shaderapigl] MSAA %dx enabled (pixel format %d)\n",nAA,chosen);
+    bSet=true;
+   }
+  }
+  if(!bSet)
+  {
+   s_nCurrentAASamples=1;
+   int format=ChoosePixelFormat(s_hGLDC,&pfd);
+   if(!format || !SetPixelFormat(s_hGLDC,format,&pfd)){cleanup();return NULL;}
+   if(nAA>1) Msg("[shaderapigl] MSAA %dx unavailable on this pixel format; running single-sampled\n",nAA);
+  }
  }
  s_hGLRC=wglCreateContext(s_hGLDC);
  if(!s_hGLRC || !wglMakeCurrent(s_hGLDC,s_hGLRC)){cleanup();return NULL;}
@@ -1581,7 +1800,9 @@ bool CShaderDeviceMgrGL::GetRecommendedConfigurationInfo( int nAdapter, int nDXL
 
 	if ( nAdapter != 0 || !pKeyValues ) return false;
 	// The only material families implemented by this backend are 80/81/90.
-	// In particular do not advertise SM3/95, HDR, MSAA or shadow-depth effects.
+	// MSAA runs through the default framebuffer's pixel format (probed at
+	// startup, user-selected, off by default); integer HDR and flashlight
+	// depth shadows are supported at material family 90.  CSAA is not.
 	if ( nDXLevel != 0 && nDXLevel != 80 && nDXLevel != 81 && nDXLevel != 90 ) return false;
 	pKeyValues->SetInt( "ConVar.mat_dxlevel", GL46_MaterialLevel( nDXLevel ) );
 	pKeyValues->SetInt( "DefaultRes", 1280 );
@@ -1594,14 +1815,14 @@ bool CShaderDeviceMgrGL::GetRecommendedConfigurationInfo( int nAdapter, int nDXL
 	pKeyValues->SetInt( "ConVar.mat_forcehardwaresync", 0 );
 	pKeyValues->SetInt( "ConVar.mat_antialias", 0 );
 	pKeyValues->SetInt( "ConVar.mat_aaquality", 0 );
-	pKeyValues->SetInt( "ConVar.mat_hdr_level", 0 );
+	pKeyValues->SetInt( "ConVar.mat_hdr_level", 2 );
 	pKeyValues->SetInt( "ConVar.mat_bumpmap", 0 );
 	pKeyValues->SetInt( "ConVar.mat_specular", 0 );
 	pKeyValues->SetInt( "ConVar.mat_phong", 0 );
 	pKeyValues->SetInt( "ConVar.mat_parallaxmap", 0 );
 	pKeyValues->SetInt( "ConVar.mat_colorcorrection", 0 );
 	pKeyValues->SetInt( "ConVar.mat_motion_blur_enabled", 0 );
-	pKeyValues->SetInt( "ConVar.r_flashlightdepthtexture", 0 );
+	pKeyValues->SetInt( "ConVar.r_flashlightdepthtexture", 1 );
 	pKeyValues->SetInt( "ConVar.mat_disablehwmorph", 1 );
 	pKeyValues->SetInt( "ConVar.r_waterforceexpensive", 0 );
 	pKeyValues->SetInt( "ConVar.r_waterforcereflectentities", 0 );
@@ -2567,7 +2788,9 @@ int CShaderAPIGL::MaxViewports() const
 
 int CShaderAPIGL::GetShadowFilterMode() const
 {
-	return 0;
+	// ATI_NOPCF: the built-in shadow filter does the compare manually, so the
+	// shader combo selects the non-hardware-PCF tap path.
+	return 1;
 }
 
 int CShaderAPIGL::StencilBufferBits() const

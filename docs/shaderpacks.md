@@ -127,9 +127,18 @@ must match the interface the renderer feeds:
 - `layout(std140, binding = 15) uniform DrawData { ... }` with the exact
   `DrawConstants` layout from `shaderapigl_runtime.cpp`:
   `mat4 mvp; mat4 model; vec4 modulation; vec4 parameters; vec4 uvS; vec4 uvT;
-  vec4 lighting; vec4 extra; vec4 ambient[6]; vec4 lights[20];`
+  vec4 lighting; vec4 extra; vec4 toneMapping; mat4 worldToShadow;
+  vec4 flashlightPos; vec4 flashlightColor; vec4 flashlightAtten;
+  vec4 flashlightFlags; vec4 flashlightNoise; vec4 ambient[6]; vec4 lights[20];`
+  (`toneMapping.x` is the integer-HDR linear tone-map scale and
+  `toneMapping.y > 0.5` means HDR is active; the `flashlight*` fields carry the
+  projected flashlight state — see `shaderapigl_runtime.cpp` for per-field
+  meanings.)
 - `layout(binding = 0) uniform sampler2D baseTexture;`
 - `layout(binding = 1) uniform sampler2D lightmapTexture;`
+- `layout(binding = 2) uniform sampler2D flashlightTexture;` (spot projection)
+- `layout(binding = 3) uniform sampler2D shadowDepthTexture;` (flashlight shadow map)
+- `layout(binding = 4) uniform sampler2D shadowNoiseTexture;` (random-rotation noise)
 
 **Outputs**: the fragment stage writes `layout(location = 0) out vec4`.
 

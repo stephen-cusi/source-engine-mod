@@ -81,6 +81,7 @@ ConVar mat_excludetextures( "mat_excludetextures", "0", FCVAR_CHEAT );
 ConVar r_unloadlightmaps( "r_unloadlightmaps", "0", FCVAR_CHEAT );
 ConVar r_hunkalloclightmaps( "r_hunkalloclightmaps", "1" );
 extern ConVar r_lightcache_zbuffercache;
+extern ConVar mat_hdr_level;
 
 
 static ConVar mod_dynamicunloadtime( "mod_dynamicunloadtime", "150", FCVAR_HIDDEN | FCVAR_DONTRECORD );
@@ -1044,8 +1045,9 @@ bool Map_CheckForHDR( model_t *pModel, const char *pLoadName )
 	
 	bool bEnableHDR = ( IsX360() && bHasHDR ) ||
 		( bHasHDR &&
-		( g_pMaterialSystemHardwareConfig->GetDXSupportLevel() >= 90 ) );
-	
+		( g_pMaterialSystemHardwareConfig->GetDXSupportLevel() >= 90 ) &&
+		( mat_hdr_level.GetInt() >= 2 ) );
+
 	EnableHDR( bEnableHDR );
 
 	// this data really should have been in the header, but it isn't
