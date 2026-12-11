@@ -76,23 +76,48 @@ static const luaL_Reg cvarlib[] = {
 };
 
 
+static bool PushLuaConVarChangeHandler( lua_State *state, const char *library, const char *handler )
+{
+  lua_getglobal( state, library );
+  if ( lua_istable( state, -1 ) ) {
+    lua_getfield( state, -1, handler );
+    if ( lua_isfunction( state, -1 ) ) {
+      lua_remove( state, -2 );
+      return true;
+    }
+    lua_pop( state, 1 );
+  }
+  lua_pop( state, 1 );
+  return false;
+}
+
 void CV_GlobalChange_Lua( IConVar *var, const char *pOldString, float flOldValue )
 {
-  lua_getglobal(L, "cvar");
-  if (lua_istable(L, -1)) {
-	lua_getfield(L, -1, "CallGlobalChangeCallbacks");
-	if (lua_isfunction(L, -1)) {
-	  lua_remove(L, -2);
-	  lua_pushconvar(L, cvar->FindVar(var->GetName()));
-	  lua_pushstring(L, pOldString);
-	  lua_pushnumber(L, flOldValue);
-	  luasrc_pcall(L, 3, 0, 0);
-	}
-	else
-	  lua_pop(L, 2);
+  lua_State *state = L;
+  if ( !state || !var || !cvar || !lua_checkstack( state, 8 ) )
+    return;
+
+  const char *name = var->GetName();
+  ConVar *changed = cvar->FindVar( name );
+  if ( !changed )
+    return;
+
+  if ( PushLuaConVarChangeHandler( state, "cvars", "OnConVarChanged" ) ) {
+    lua_pushstring( state, name );
+    if ( changed->IsFlagSet( FCVAR_NEVER_AS_STRING ) ) {
+      lua_pushnumber( state, flOldValue );
+      lua_pushnumber( state, changed->GetFloat() );
+    } else {
+      lua_pushstring( state, pOldString ? pOldString : "" );
+      lua_pushstring( state, changed->GetString() );
+    }
+    luasrc_pcall( state, 3, 0, 0 );
+  } else if ( PushLuaConVarChangeHandler( state, "cvar", "CallGlobalChangeCallbacks" ) ) {
+    lua_pushconvar( state, changed );
+    lua_pushstring( state, pOldString );
+    lua_pushnumber( state, flOldValue );
+    luasrc_pcall( state, 3, 0, 0 );
   }
-  else
-    lua_pop(L, 1);
 }
 
 void InstallGlobalChangeCallbacks( void )
