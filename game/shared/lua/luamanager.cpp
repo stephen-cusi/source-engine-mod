@@ -383,6 +383,32 @@ static void LuaMakeRelative (char *pszPath, int nSize) {
 
 static const int HL2SB_LUA_FILE_SKIPPED = -1;
 static const char *const s_pInitialLuaIncludes = "HL2SB.InitialLuaIncludes";
+static const char *const s_pPreloadedLuaIncludes = "HL2SB.PreloadedLuaIncludes";
+
+static void HL2SB_RememberPreloadedInclude( lua_State *state, const char *path )
+{
+  char key[MAX_PATH];
+  Q_strncpy( key, path, sizeof( key ) );
+  Q_FixSlashes( key, '/' );
+  luaL_getsubtable( state, LUA_REGISTRYINDEX, s_pPreloadedLuaIncludes );
+  lua_pushboolean( state, true );
+  lua_setfield( state, -2, key );
+  lua_pop( state, 1 );
+}
+
+static bool HL2SB_WasPreloadedInclude( lua_State *state, const char *path )
+{
+  lua_getfield( state, LUA_REGISTRYINDEX, s_pPreloadedLuaIncludes );
+  if ( !lua_istable( state, -1 ) )
+  {
+    lua_pop( state, 1 );
+    return false;
+  }
+  lua_getfield( state, -1, path );
+  const bool preloaded = lua_toboolean( state, -1 ) != 0;
+  lua_pop( state, 2 );
+  return preloaded;
+}
 enum LuaFileLoadMode
 {
   LUA_FILE_EXECUTE,
@@ -484,13 +510,18 @@ static int HL2SB_IncludeFile (lua_State *L, bool execute) {
       HL2SB_LoadBootstrapModule( L, filename, "util.lua" );
       return 0;
     }
-    if ( !Q_stricmp( filename, LUA_PATH_EXTENSIONS "/net.lua" ) ) {
+    lua_getfield( L, LUA_REGISTRYINDEX, s_pInitialLuaIncludes );
+    const bool initialIncludes = lua_toboolean( L, -1 ) != 0;
+    lua_pop( L, 1 );
+    if ( initialIncludes ) {
+      // The native prerequisites and stock init can name the same files.
+      // Running an extension twice can replace the hook that drains state
+      // captured by the first execution, as in Player:ConCommand's queue.
+      if ( HL2SB_WasPreloadedInclude( L, filename ) )
+        return 0;
       // The stock entry point includes net.lua again after the native preload.
       // Executing it twice clears the receivers that the preloaded modules own.
-      lua_getfield( L, LUA_REGISTRYINDEX, s_pInitialLuaIncludes );
-      const bool initialIncludes = lua_toboolean( L, -1 ) != 0;
-      lua_pop( L, 1 );
-      if ( initialIncludes ) {
+      if ( !Q_stricmp( filename, LUA_PATH_EXTENSIONS "/net.lua" ) ) {
         HL2SB_LoadBootstrapModule( L, filename, "net.lua" );
         return 0;
       }
@@ -3136,6 +3167,7 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 	int nFailed = 0;
 	const int nTop = lua_gettop( L );
 	const bool moduleFolder = Q_stristr( path, "/includes/modules" ) != NULL;
+	const bool extensionFolder = !Q_stricmp( path, LUA_PATH_EXTENSIONS );
 #ifdef CLIENT_DLL
 	const bool gameUIMenuFolder = L == LGameUI && !Q_stricmp( path, LUA_PATH_GAMEUI );
 #endif
@@ -3191,11 +3223,13 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 
 		if ( hl2sb_dev_msgs.GetBool() )
 		luasrc_LuaInfoMsgF( "[Lua]   %s  (prerequisite)\n", relative );
-		const bool bootstrapModule = moduleFolder ||
-			( !Q_stricmp( path, LUA_PATH_EXTENSIONS ) && !Q_stricmp( s_pHL2SBFirst[k], "net.lua" ) );
-		if ( ( bootstrapModule ? HL2SB_LoadBootstrapModule( L, loadname, s_pHL2SBFirst[k] )
-		                       : luasrc_dofile( L, loadname ) ) > 0 )
+		const bool bootstrapModule = moduleFolder || ( extensionFolder && !Q_stricmp( s_pHL2SBFirst[k], "net.lua" ) );
+		const int result = bootstrapModule ? HL2SB_LoadBootstrapModule( L, loadname, s_pHL2SBFirst[k] )
+		                                   : luasrc_dofile( L, loadname );
+		if ( result > 0 )
 			++nFailed;
+		if ( extensionFolder && result == 0 && lua_gettop( L ) == nTop )
+			HL2SB_RememberPreloadedInclude( L, relative );
 		lua_settop( L, nTop );
 
 		Q_strncpy( szLoadedFirst[ nLoadedFirst ], s_pHL2SBFirst[ k ], sizeof( szLoadedFirst[ 0 ] ) );
@@ -3246,6 +3280,8 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 				const int result = moduleFolder ? HL2SB_LoadBootstrapModule( L, loadname, fn ) : luasrc_dofile( L, loadname );
 				if ( result > 0 )
 					++nFailed;
+				if ( extensionFolder && result == 0 && lua_gettop( L ) == nTop )
+					HL2SB_RememberPreloadedInclude( L, relative );
 				lua_settop( L, nTop );
 				if ( result != HL2SB_LUA_FILE_SKIPPED )
 					++nLoaded;
@@ -3364,15 +3400,25 @@ LUA_API int luasrc_dofile_includes (lua_State *L, const char *pszName)
 	filesystem->RelativePathToFullPath( relative, "MOD", fullpath, sizeof( fullpath ) );
 
 	if ( hl2sb_dev_msgs.GetBool() )
-	Msg( "[Lua]   %s\n", relative );
+		Msg( "[Lua]   %s\n", relative );
 	if ( Q_stricmp( pszName, "init.lua" ) )
-		return luasrc_dofile( L, fullpath );
+	{
+		const int top = lua_gettop( L );
+		const int status = luasrc_dofile( L, fullpath );
+		if ( status == 0 && lua_gettop( L ) == top &&
+		     ( !Q_strnicmp( pszName, "extensions/", sizeof( "extensions/" ) - 1 ) ||
+		       !Q_stricmp( pszName, "util/client.lua" ) || !Q_stricmp( pszName, "util/sql.lua" ) ) )
+			HL2SB_RememberPreloadedInclude( L, relative );
+		return status;
+	}
 
 	lua_pushboolean( L, true );
 	lua_setfield( L, LUA_REGISTRYINDEX, s_pInitialLuaIncludes );
 	const int status = luasrc_dofile( L, fullpath );
 	lua_pushnil( L );
 	lua_setfield( L, LUA_REGISTRYINDEX, s_pInitialLuaIncludes );
+	lua_pushnil( L );
+	lua_setfield( L, LUA_REGISTRYINDEX, s_pPreloadedLuaIncludes );
 	return status;
 }
 
