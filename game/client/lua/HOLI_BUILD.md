@@ -46,6 +46,32 @@ and static libraries. Keep the SDK outside the source tree and do not commit
 its binaries. Other platforms require an appropriate static SDK and remain
 subject to their own build and runtime verification.
 
+## Android (arm64-v8a)
+
+Place the Android ARM64 module at
+`thirdparty/holi/android-aarch64/bin/libholi.so`. A full Waf install and
+`waf install --targets=client` stage it alongside the client libraries.
+Use `waf install --targets=holi` to install only the recording module.
+Any license notices in the package's `licenses/` directory are installed
+under `holi-licenses/`. Include `libholi.so` in the APK's `lib/arm64-v8a/`
+directory. The codec libraries are already linked into the module, so
+regular builds and installs do not require a codec SDK. If the module is
+absent, the client can still build and run without recording.
+
+To rebuild the module from source, run
+`scripts/prepare_holi_android.sh --output /path/to/sdk` with
+`ANDROID_NDK_HOME` set, then set `HL2SB_HOLI_FFMPEG_ROOT` to that SDK and
+build Waf target `holi`. This explicit setting selects the source build.
+Stage the resulting Android API 29 library and codec notices as the
+prebuilt package. The build-time SDK can stay outside the checkout.
+
+The available combinations are WebM with VP8/Vorbis and Ogg with
+Theora/Vorbis. Both use the existing Lua recording interface for resolution,
+frame rate, frame rate locking, bitrate and game audio capture. The current
+encoder does not use the Lua `quality` setting.
+
+## Licensing
+
 FFmpeg and its codec libraries have their own licenses. Distributors must
 provide applicable notices and satisfy the relevant source and relinking
 requirements for their precise build configuration; a license text alone is
