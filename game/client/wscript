@@ -2,7 +2,9 @@
 # encoding: utf-8
 
 from waflib import Utils
+from waflib.TaskGen import after_method, feature
 import os
+import shutil
 import vpc_parser
 
 top = '.'
@@ -32,11 +34,24 @@ def configure(conf):
 	if game not in games.keys():
 		conf.fatal("Couldn't find game: ", game)
 
+def copy_holi_runtime(task):
+	shutil.copyfile(task.inputs[0].abspath(), task.outputs[0].abspath())
+
+@feature('holi_runtime_notices')
+@after_method('process_rule')
+def install_holi_runtime_notices(taskgen):
+	if taskgen.holi_notices:
+		taskgen.add_install_files(install_to=os.path.join(taskgen.install_path, 'holi-licenses'),
+			install_from=taskgen.holi_notices)
+
 def build(bld):
 	game = vpc_parser.parse_vpcs( bld.env, games[bld.env.GAMES], '../..' )
 	# Optional holi recording module: FFmpeg and its codecs are linked into holi,
 	# leaving the client loadable when the optional module is absent.
-	ffmpeg_root = os.environ.get('HL2SB_HOLI_FFMPEG_ROOT', '') if bld.env.GAMES == 'hl2sb' else ''
+	required_holi = bld.env.HOLI_RUNTIME_DIR
+	ffmpeg_root = ''
+	if bld.env.GAMES == 'hl2sb' and not required_holi:
+		ffmpeg_root = os.environ.get('HL2SB_HOLI_FFMPEG_ROOT', '')
 
 	includes = [
 		'.',
@@ -87,6 +102,19 @@ def build(bld):
 	if bld.env.GAMES == 'hl2sb':
 		if bld.env.DEST_OS == 'win32':
 			libs += ['WININET', 'LUA_HTTP_CURL']
+			if not ffmpeg_root:
+				cpu = {'aarch64': 'arm64', 'amd64': 'x64', 'x86_64': 'x64'}.get(
+					bld.env.DEST_CPU, bld.env.DEST_CPU)
+				prebuilt_path = required_holi or 'thirdparty/holi/win32-%s' % cpu
+				dll = bld.srcnode.find_resource(prebuilt_path + '/bin/holi.dll')
+				if required_holi and not dll:
+					bld.fatal('--enable-holi requires %s/bin/holi.dll' % prebuilt_path)
+				if dll:
+					bld(name='holi', rule=copy_holi_runtime, source=[dll], features='holi_runtime_notices',
+						holi_notices=bld.srcnode.ant_glob(prebuilt_path + '/licenses/*.txt'),
+						target='holi.dll', install_path=bld.env.LIBDIR)
+					# Schedule the copy for client-only installs without linking a runtime-loaded DLL.
+					libs += ['holi']
 		else:
 			libs += ['CURL']
 
