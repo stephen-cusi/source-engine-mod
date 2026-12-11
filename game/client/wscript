@@ -131,6 +131,11 @@ def build(bld):
 	# + the lua_shared import lib (use=['lua_shared'] thunk) is the standard
 	# no-dllimport linking and works for everything.
 
+	if (bld.env.GAMES == 'hl2sb' and bld.env.DEST_OS == 'android' and
+		bld.env.DEST_CPU == 'aarch64' and not ffmpeg_root and stage_android_holi(bld)):
+		# Schedule the runtime copy alongside client without linking it into client.
+		libs += ['holi']
+
 	bld.shlib(
 		source   = source,
 		target   = PROJECT_NAME,
@@ -151,6 +156,7 @@ def build(bld):
 		elif bld.env.DEST_OS == 'darwin':
 			module_env.cxxshlib_PATTERN = '%s.dylib'
 		if ffmpeg_root:
+			holi_env = module_env
 			ffmpeg_libs = ['avformat', 'avcodec', 'avutil', 'swscale', 'swresample']
 			system_libs = []
 			if bld.env.DEST_OS == 'win32':
@@ -160,12 +166,26 @@ def build(bld):
 					module_env[key] = [flag for flag in module_env[key] if flag not in ('/MT', '/MTd', '/MDd')]
 					module_env.append_unique(key, ['/MD'])
 				system_libs = ['user32', 'bcrypt', 'ws2_32', 'ole32', 'strmiids', 'secur32', 'mfuuid']
-			shared_test = os.environ.get('HL2SB_HOLI_SHARED_TEST') == '1'
+			shared_test = bld.env.DEST_OS != 'android' and os.environ.get('HL2SB_HOLI_SHARED_TEST') == '1'
 			if not shared_test:
 				ffmpeg_libs += ['vpx', 'theoraenc', 'theoradec', 'vorbisenc', 'vorbis', 'ogg']
+			if bld.env.DEST_OS == 'android':
+				ffmpeg_libs.remove('avutil')
+				ffmpeg_libs.append('avutil')
+				system_libs = ['m', 'dl']
+				holi_env = module_env.derive()
+				holi_env.append_unique('LINKFLAGS', ['-Wl,--exclude-libs,ALL'])
+				ffmpeg_root = os.path.abspath(ffmpeg_root)
+				sdk_headers = ['libavformat/avformat.h', 'libavcodec/avcodec.h', 'libavutil/avutil.h',
+					'libswscale/swscale.h', 'libswresample/swresample.h']
+				sdk_files = [os.path.join('include', header) for header in sdk_headers]
+				sdk_files += [os.path.join('lib', 'lib%s.a' % lib) for lib in ffmpeg_libs]
+				missing = [name for name in sdk_files if not os.path.isfile(os.path.join(ffmpeg_root, name))]
+				if missing:
+					bld.fatal('Incomplete Android holi SDK at %s: %s' % (ffmpeg_root, ', '.join(missing)))
 			bld.shlib(
 				source = ['lua/holi_video_module.cpp', 'lua/hl2sb_video_backend.cpp'],
-				target = 'holi', name = 'holi', features = 'c cxx', env = module_env,
+				target = 'holi', name = 'holi', features = 'c cxx', env = holi_env,
 				includes = ['../../public', os.path.join(ffmpeg_root, 'include')],
 				defines = ['HL2SB_VIDEO_FFMPEG'],
 				lib = (ffmpeg_libs if shared_test else []) + system_libs,
@@ -188,3 +208,21 @@ def build(bld):
 			idx = bld.get_taskgen_count()
 		)
 
+
+def stage_android_holi(bld):
+	package = 'thirdparty/holi/android-aarch64'
+	library = bld.srcnode.find_resource(package + '/bin/libholi.so')
+	if not library:
+		return False
+	try:
+		with open(library.abspath(), 'rb') as runtime:
+			header = runtime.read(64)
+	except OSError as error:
+		bld.fatal('Could not read Android Holi runtime %s: %s' % (library.abspath(), error))
+	# ELF64, little-endian, ET_DYN, EM_AARCH64.
+	if len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01' or header[16:20] != b'\x03\x00\xb7\x00':
+		bld.fatal('Expected an Android ARM64 shared library at %s' % library.abspath())
+	bld(name='holi', rule=copy_holi_runtime, source=[library], target='libholi.so',
+		features='holi_runtime_notices', holi_notices=bld.srcnode.ant_glob(package + '/licenses/*.txt'),
+		install_path=bld.env.LIBDIR)
+	return True
