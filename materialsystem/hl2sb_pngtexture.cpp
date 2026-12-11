@@ -303,17 +303,15 @@ public:
 			nFillH = Clamp( pSubRect->height, 1, nTexH - nFillY );
 		}
 
-		// Say so when the engine allocated something other than the image's
-		// own size - that is the condition the old code could not survive, and
-		// seeing it named in the next log settles whether picmip / a dimension
-		// limit / the hardware cap is the trigger.
+		// Report successful resizing only when diagnostic messages are enabled.
 		if ( nFillW != m_nWidth || nFillH != m_nHeight )
 		{
 			static int s_nClampReports = 0;
-			if ( s_nClampReports < 16 )
+			const ConVarRef devMsgs( "hl2sb_dev_msgs", true );
+			if ( s_nClampReports < 16 && devMsgs.IsValid() && devMsgs.GetBool() )
 			{
 				++s_nClampReports;
-				Warning( "[HL2SB] image texture clamped %dx%d -> %dx%d (picmip / dimension limit / hw max)\n",
+				Msg( "[HL2SB] image texture clamped %dx%d -> %dx%d (picmip / dimension limit / hw max)\n",
 					m_nWidth, m_nHeight, nFillW, nFillH );
 			}
 		}

@@ -80,6 +80,7 @@
 #include "tier0/memdbgon.h"
 
 extern CSteamAPIContext *steamapicontext;	// cdll_client_int.h
+extern ConVar hl2sb_dev_msgs;
 int HL2SBWorkshopInfo( lua_State *state );
 void HL2SB_MenuPumpWorkshop( lua_State *state );
 void HL2SB_MenuStopWorkshop( lua_State *state );
@@ -431,7 +432,8 @@ static bool HL2SB_LoadStockMainMenu( lua_State *state )
 
 	if ( !filesystem->FileExists( "html/menu.html", "MOD" ) )
 	{
-		Warning( "[HL2SB] HTML main menu unavailable: missing html/menu.html. Using the Source menu.\n" );
+		if ( hl2sb_dev_msgs.GetBool() )
+			Msg( "[HL2SB] HTML main menu unavailable: missing html/menu.html. Using the Source menu.\n" );
 		return false;
 	}
 	const char *scriptsToLoad[ ARRAYSIZE( scripts ) ];
@@ -443,7 +445,8 @@ static bool HL2SB_LoadStockMainMenu( lua_State *state )
 			path = scripts[i].alternate;
 			if ( !path || !filesystem->FileExists( path, "MOD" ) )
 			{
-				Warning( "[HL2SB] HTML main menu unavailable: missing %s. Using the Source menu.\n", scripts[i].path );
+				if ( hl2sb_dev_msgs.GetBool() )
+					Msg( "[HL2SB] HTML main menu unavailable: missing %s. Using the Source menu.\n", scripts[i].path );
 				return false;
 			}
 		}
