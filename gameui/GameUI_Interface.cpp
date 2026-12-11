@@ -28,6 +28,7 @@
 #include "filesystem.h"
 #include "GameUI_Interface.h"
 #include "Sys_Utils.h"
+#include "language.h"
 #include "string.h"
 #include "tier0/icommandline.h"
 
@@ -181,7 +182,7 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 	g_pVGuiLocalize->AddFile( "Resource/gameui_%language%.txt", "GAME", true );
 
 	// The original game packages do not include the fork's native menu labels.
-	char szLanguage[64];
+	char szLanguage[64] = {};
 	engine->GetUILanguage( szLanguage, sizeof( szLanguage ) );
 	const bool bSimplifiedChinese = !Q_stricmp( szLanguage, "schinese" );
 	struct
@@ -190,17 +191,7 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 		wchar_t wszEnglish[64];
 		wchar_t wszSimplifiedChinese[64];
 	} nativeMenuLabels[] = {
-		{ "HL2SB_MainMenu_Addons", L"Addons", L"\u63d2\u4ef6" },
 		{ "HL2SB_MainMenu_LuaErrors", L"Lua Errors", L"Lua \u9519\u8bef" },
-		{ "HL2SB_NativeAddons_Name", L"Addon", L"\u63d2\u4ef6" },
-		{ "HL2SB_NativeAddons_State", L"Status", L"\u72b6\u6001" },
-		{ "HL2SB_NativeAddons_Enabled", L"Enabled", L"\u5df2\u542f\u7528" },
-		{ "HL2SB_NativeAddons_Disabled", L"Disabled", L"\u5df2\u7981\u7528" },
-		{ "HL2SB_NativeAddons_Enable", L"Enable", L"\u542f\u7528" },
-		{ "HL2SB_NativeAddons_Disable", L"Disable", L"\u7981\u7528" },
-		{ "HL2SB_NativeAddons_Empty", L"No local addons found", L"\u6ca1\u6709\u627e\u5230\u672c\u5730\u63d2\u4ef6" },
-		{ "HL2SB_NativeAddons_Deferred", L"Changes made in-game apply after restarting.", L"\u6e38\u620f\u4e2d\u7684\u66f4\u6539\u4f1a\u5728\u91cd\u542f\u540e\u751f\u6548\u3002" },
-		{ "HL2SB_NativeAddons_DisabledAtLaunch", L"Addon mounting was disabled at startup.", L"\u542f\u52a8\u65f6\u5df2\u7981\u7528\u63d2\u4ef6\u6302\u8f7d\u3002" },
 		{ "HL2SB_LAN", L"LAN Server", L"\u672c\u5730\u670d\u52a1\u5668" },
 		{ "HL2SB_SinglePlayer", L"Single Player", L"\u5355\u4eba\u6e38\u620f" },
 	};
@@ -208,6 +199,257 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 	{
 		if ( !g_pVGuiLocalize->Find( label.pszToken ) )
 			g_pVGuiLocalize->AddString( label.pszToken, bSimplifiedChinese ? label.wszSimplifiedChinese : label.wszEnglish, "" );
+	}
+
+	static const ELanguage addonLanguages[] = {
+		k_Lang_English, k_Lang_Simplified_Chinese, k_Lang_Traditional_Chinese, k_Lang_Japanese,
+		k_Lang_Russian, k_Lang_Spanish, k_Lang_French, k_Lang_German
+	};
+	ELanguage uiLanguage = PchLanguageToELanguage( szLanguage, k_Lang_None );
+	if ( uiLanguage == k_Lang_None )
+	{
+		const bool chineseLocale = !Q_strnicmp( szLanguage, "zh", 2 ) &&
+			( szLanguage[2] == '-' || szLanguage[2] == '_' );
+		if ( !Q_stricmp( szLanguage, "latam" ) || !Q_stricmp( szLanguage, "es-419" ) )
+			uiLanguage = k_Lang_Spanish;
+		else if ( chineseLocale )
+		{
+			const char *variant = szLanguage + 3;
+			const size_t variantLength = strcspn( variant, "-_.@" );
+			const bool traditional = ( variantLength == 4 && !Q_strnicmp( variant, "Hant", 4 ) ) ||
+				( variantLength == 2 && ( !Q_strnicmp( variant, "TW", 2 ) ||
+					!Q_strnicmp( variant, "HK", 2 ) || !Q_strnicmp( variant, "MO", 2 ) ) );
+			uiLanguage = traditional ? k_Lang_Traditional_Chinese : k_Lang_Simplified_Chinese;
+		}
+		else
+		{
+			uiLanguage = PchLanguageICUCodeToELanguage( szLanguage, k_Lang_None );
+			if ( uiLanguage == k_Lang_None && strcspn( szLanguage, "-_.@" ) == 2 )
+			{
+				const char family[] = { szLanguage[0], szLanguage[1], '\0' };
+				uiLanguage = PchLanguageICUCodeToELanguage( family, k_Lang_None );
+			}
+		}
+	}
+	int addonLanguage = 0;
+	for ( int i = 1; i < ARRAYSIZE( addonLanguages ); ++i )
+	{
+		if ( uiLanguage == addonLanguages[i] )
+		{
+			addonLanguage = i;
+			break;
+		}
+	}
+	static struct
+	{
+		const char *pszToken;
+		wchar_t wszText[ARRAYSIZE( addonLanguages )][64];
+	} addonLabels[] = {
+		{ "HL2SB_MainMenu_Addons", {
+			L"Addons",
+			L"\u63d2\u4ef6",
+			L"\u63d2\u4ef6",
+			L"\u30a2\u30c9\u30aa\u30f3",
+			L"\u0414\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u044f",
+			L"Complementos",
+			L"Extensions",
+			L"Add-ons"
+		} },
+		{ "HL2SB_NativeAddons_Name", {
+			L"Addon",
+			L"\u63d2\u4ef6",
+			L"\u63d2\u4ef6",
+			L"\u30a2\u30c9\u30aa\u30f3",
+			L"\u0414\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u0435",
+			L"Complemento",
+			L"Extension",
+			L"Add-on"
+		} },
+		{ "HL2SB_NativeAddons_State", {
+			L"Status",
+			L"\u72b6\u6001",
+			L"\u72c0\u614b",
+			L"\u72b6\u614b",
+			L"\u0421\u0442\u0430\u0442\u0443\u0441",
+			L"Estado",
+			L"\u00c9tat",
+			L"Status"
+		} },
+		{ "HL2SB_NativeAddons_Enabled", {
+			L"Enabled",
+			L"\u5df2\u542f\u7528",
+			L"\u5df2\u555f\u7528",
+			L"\u6709\u52b9",
+			L"\u0412\u043a\u043b\u044e\u0447\u0435\u043d\u043e",
+			L"Activado",
+			L"Activ\u00e9e",
+			L"Aktiviert"
+		} },
+		{ "HL2SB_NativeAddons_Disabled", {
+			L"Disabled",
+			L"\u5df2\u7981\u7528",
+			L"\u5df2\u505c\u7528",
+			L"\u7121\u52b9",
+			L"\u041e\u0442\u043a\u043b\u044e\u0447\u0435\u043d\u043e",
+			L"Desactivado",
+			L"D\u00e9sactiv\u00e9e",
+			L"Deaktiviert"
+		} },
+		{ "HL2SB_NativeAddons_Enable", {
+			L"Enable",
+			L"\u542f\u7528",
+			L"\u555f\u7528",
+			L"\u6709\u52b9\u306b\u3059\u308b",
+			L"\u0412\u043a\u043b\u044e\u0447\u0438\u0442\u044c",
+			L"Activar",
+			L"Activer",
+			L"Aktivieren"
+		} },
+		{ "HL2SB_NativeAddons_Disable", {
+			L"Disable",
+			L"\u7981\u7528",
+			L"\u505c\u7528",
+			L"\u7121\u52b9\u306b\u3059\u308b",
+			L"\u041e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u044c",
+			L"Desactivar",
+			L"D\u00e9sactiver",
+			L"Deaktivieren"
+		} },
+		{ "HL2SB_NativeAddons_Empty", {
+			L"No local addons found",
+			L"\u6ca1\u6709\u627e\u5230\u672c\u5730\u63d2\u4ef6",
+			L"\u627e\u4e0d\u5230\u672c\u6a5f\u63d2\u4ef6",
+			L"\u30ed\u30fc\u30ab\u30eb\u306e\u30a2\u30c9\u30aa\u30f3\u304c\u898b\u3064\u304b\u308a\u307e\u305b\u3093",
+			L"\u041b\u043e\u043a\u0430\u043b\u044c\u043d\u044b\u0435 \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u044f \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b",
+			L"No se encontraron complementos locales",
+			L"Aucune extension locale trouv\u00e9e",
+			L"Keine lokalen Add-ons gefunden"
+		} },
+		{ "HL2SB_NativeAddons_Deferred", {
+			L"Changes made in-game apply after restarting.",
+			L"\u6e38\u620f\u4e2d\u7684\u66f4\u6539\u4f1a\u5728\u91cd\u542f\u540e\u751f\u6548\u3002",
+			L"\u904a\u6232\u4e2d\u7684\u8b8a\u66f4\u6703\u5728\u91cd\u65b0\u555f\u52d5\u5f8c\u751f\u6548\u3002",
+			L"\u30b2\u30fc\u30e0\u4e2d\u306e\u5909\u66f4\u306f\u518d\u8d77\u52d5\u5f8c\u306b\u53cd\u6620\u3055\u308c\u307e\u3059\u3002",
+			L"\u0418\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f \u0432 \u0438\u0433\u0440\u0435 \u0432\u0441\u0442\u0443\u043f\u044f\u0442 \u0432 \u0441\u0438\u043b\u0443 \u043f\u043e\u0441\u043b\u0435 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a\u0430.",
+			L"Los cambios durante la partida se aplican al reiniciar.",
+			L"Les changements en jeu s\u2019appliquent apr\u00e8s red\u00e9marrage.",
+			L"\u00c4nderungen im Spiel gelten nach einem Neustart."
+		} },
+		{ "HL2SB_NativeAddons_DisabledAtLaunch", {
+			L"Addon mounting was disabled at startup.",
+			L"\u542f\u52a8\u65f6\u5df2\u7981\u7528\u63d2\u4ef6\u6302\u8f7d\u3002",
+			L"\u555f\u52d5\u6642\u5df2\u505c\u7528\u63d2\u4ef6\u639b\u8f09\u3002",
+			L"\u8d77\u52d5\u6642\u306b\u30a2\u30c9\u30aa\u30f3\u306e\u30de\u30a6\u30f3\u30c8\u304c\u7121\u52b9\u5316\u3055\u308c\u307e\u3057\u305f\u3002",
+			L"\u041f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435 \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u0439 \u043e\u0442\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u043f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435.",
+			L"La carga de complementos se desactiv\u00f3 al iniciar.",
+			L"Le chargement des extensions a \u00e9t\u00e9 d\u00e9sactiv\u00e9 au d\u00e9marrage.",
+			L"Das Laden von Add-ons wurde beim Start deaktiviert."
+		} },
+		{ "HL2SB_NativeAddons_Search", {
+			L"Search",
+			L"\u641c\u7d22",
+			L"\u641c\u5c0b",
+			L"\u691c\u7d22",
+			L"\u041f\u043e\u0438\u0441\u043a",
+			L"Buscar",
+			L"Rechercher",
+			L"Suchen"
+		} },
+		{ "HL2SB_NativeAddons_WorkshopId", {
+			L"Workshop ID",
+			L"\u521b\u610f\u5de5\u574a ID",
+			L"\u5de5\u4f5c\u574a ID",
+			L"\u30ef\u30fc\u30af\u30b7\u30e7\u30c3\u30d7 ID",
+			L"ID \u043c\u0430\u0441\u0442\u0435\u0440\u0441\u043a\u043e\u0439",
+			L"ID de Workshop",
+			L"ID du Workshop",
+			L"Workshop-ID"
+		} },
+		{ "HL2SB_NativeAddons_SelectVisible", {
+			L"Select all shown",
+			L"\u5168\u9009\u5f53\u524d\u7ed3\u679c",
+			L"\u5168\u9078\u76ee\u524d\u7d50\u679c",
+			L"\u8868\u793a\u9805\u76ee\u3092\u5168\u9078\u629e",
+			L"\u0412\u044b\u0431\u0440\u0430\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u044b\u0435",
+			L"Seleccionar visibles",
+			L"S\u00e9lectionner les r\u00e9sultats",
+			L"Sichtbare ausw\u00e4hlen"
+		} },
+		{ "HL2SB_NativeAddons_ClearSelection", {
+			L"Clear selection",
+			L"\u6e05\u9664\u9009\u62e9",
+			L"\u6e05\u9664\u9078\u53d6",
+			L"\u9078\u629e\u3092\u89e3\u9664",
+			L"\u0421\u043d\u044f\u0442\u044c \u0432\u044b\u0434\u0435\u043b\u0435\u043d\u0438\u0435",
+			L"Quitar selecci\u00f3n",
+			L"Effacer la s\u00e9lection",
+			L"Auswahl aufheben"
+		} },
+		{ "HL2SB_NativeAddons_MultiSelect", {
+			L"Multi-select",
+			L"\u591a\u9009",
+			L"\u591a\u9078",
+			L"\u8907\u6570\u9078\u629e",
+			L"\u041c\u043d\u043e\u0436\u0435\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0439 \u0432\u044b\u0431\u043e\u0440",
+			L"Selecci\u00f3n m\u00faltiple",
+			L"S\u00e9lection multiple",
+			L"Mehrfachauswahl"
+		} },
+		{ "HL2SB_NativeAddons_NoMatches", {
+			L"No addons match your search.",
+			L"\u6ca1\u6709\u7b26\u5408\u641c\u7d22\u6761\u4ef6\u7684\u63d2\u4ef6\u3002",
+			L"\u6c92\u6709\u7b26\u5408\u641c\u5c0b\u689d\u4ef6\u7684\u63d2\u4ef6\u3002",
+			L"\u691c\u7d22\u6761\u4ef6\u306b\u4e00\u81f4\u3059\u308b\u30a2\u30c9\u30aa\u30f3\u306f\u3042\u308a\u307e\u305b\u3093\u3002",
+			L"\u0414\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u044f \u043f\u043e \u0437\u0430\u043f\u0440\u043e\u0441\u0443 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b.",
+			L"Ning\u00fan complemento coincide con la b\u00fasqueda.",
+			L"Aucune extension ne correspond \u00e0 la recherche.",
+			L"Keine Add-ons entsprechen der Suche."
+		} },
+		{ "HL2SB_NativeAddons_Type", {
+			L"Type",
+			L"\u7c7b\u578b",
+			L"\u985e\u578b",
+			L"\u7a2e\u985e",
+			L"\u0422\u0438\u043f",
+			L"Tipo",
+			L"Type",
+			L"Typ"
+		} },
+		{ "HL2SB_NativeAddons_Tags", {
+			L"Tags",
+			L"\u6807\u7b7e",
+			L"\u6a19\u7c64",
+			L"\u30bf\u30b0",
+			L"\u041c\u0435\u0442\u043a\u0438",
+			L"Etiquetas",
+			L"\u00c9tiquettes",
+			L"Tags"
+		} },
+		{ "HL2SB_NativeAddons_Author", {
+			L"Author",
+			L"\u4f5c\u8005",
+			L"\u4f5c\u8005",
+			L"\u4f5c\u8005",
+			L"\u0410\u0432\u0442\u043e\u0440",
+			L"Autor",
+			L"Auteur",
+			L"Autor"
+		} },
+		{ "HL2SB_NativeAddons_ApplyFailed", {
+			L"Some changes could not be saved.",
+			L"\u90e8\u5206\u66f4\u6539\u672a\u80fd\u4fdd\u5b58\u3002",
+			L"\u90e8\u5206\u8b8a\u66f4\u7121\u6cd5\u5132\u5b58\u3002",
+			L"\u4e00\u90e8\u306e\u5909\u66f4\u3092\u4fdd\u5b58\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f\u3002",
+			L"\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0447\u0430\u0441\u0442\u044c \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0439.",
+			L"No se pudieron guardar algunos cambios.",
+			L"Impossible d\u2019enregistrer certains changements.",
+			L"Einige \u00c4nderungen konnten nicht gespeichert werden."
+		} },
+	};
+	for ( auto &label : addonLabels )
+	{
+		if ( !g_pVGuiLocalize->Find( label.pszToken ) )
+			g_pVGuiLocalize->AddString( label.pszToken, label.wszText[addonLanguage], "" );
 	}
 
 	// load mod info
