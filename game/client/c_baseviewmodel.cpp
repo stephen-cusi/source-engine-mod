@@ -152,15 +152,7 @@ void C_BaseViewModel::FireEvent( const Vector& origin, const QAngle& angles, int
 bool C_BaseViewModel::Interpolate( float currentTime )
 {
 	CStudioHdr *pStudioHdr = GetModelPtr();
-	// Make sure we reset our animation information if we've switch sequences
-	UpdateAnimationParity();
-
 	bool bret = BaseClass::Interpolate( currentTime );
-
-	if ( m_nServerAnimationSequence == GetSequence() )
-		m_flAnimTime = m_flServerAnimationTime;
-	else
-		m_nServerAnimationSequence = -1;
 
 	// Hack to extrapolate cycle counter for view model
 	float elapsed_time = currentTime - m_flAnimTime;
@@ -550,24 +542,18 @@ bool C_BaseViewModel::UsesPowerOfTwoFrameBufferTexture( void )
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: If the animation parity of the weapon has changed, we reset cycle to avoid popping
+// Purpose: Restart a viewmodel animation when its received parity changes.
 //-----------------------------------------------------------------------------
 void C_BaseViewModel::UpdateAnimationParity( void )
 {
 	if ( m_nOldAnimationParity == m_nAnimationParity )
 		return;
 
-	// Locally started animations already record their parity. A distinct
-	// server restart can arrive even on a predictable viewmodel, including
-	// when a scripted weapon plays the same sequence again.
-	m_nOldAnimationParity = m_nAnimationParity;
 	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
 	SetCycle( 0.0f );
-	m_flAnimTime = pPlayer && ( GetPredictable() || IsClientCreated() )
+	m_flAnimTime = pPlayer && IsIntermediateDataAllocated()
 		? pPlayer->GetFinalPredictedTime() : gpGlobals->curtime;
-	// Prediction can restore an older m_flAnimTime on the next frame.
-	m_nServerAnimationSequence = GetSequence();
-	m_flServerAnimationTime = m_flAnimTime;
+	m_nOldAnimationParity = m_nAnimationParity;
 }
 
 //-----------------------------------------------------------------------------
@@ -585,6 +571,9 @@ void C_BaseViewModel::PostDataUpdate( DataUpdateType_t updateType )
 {
 	BaseClass::PostDataUpdate(updateType);
 	OnLatchInterpolatedVariables( LATCH_ANIMATION_VAR );
+	// Process server restarts at receive time. Interpolation can see parity
+	// values restored by prediction for animations we have already played.
+	UpdateAnimationParity();
 }
 
 //-----------------------------------------------------------------------------
@@ -595,7 +584,6 @@ void C_BaseViewModel::PostDataUpdate( DataUpdateType_t updateType )
 //-----------------------------------------------------------------------------
 CStudioHdr *C_BaseViewModel::OnNewModel( void )
 {
-	m_nServerAnimationSequence = -1;
 	CStudioHdr *pResult = BaseClass::OnNewModel();
 #if defined( LUA_SDK )
 	// SetModelPointer installs the new pointer before OnNewModel. Keep the
