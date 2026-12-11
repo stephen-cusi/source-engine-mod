@@ -50,7 +50,6 @@
 #include "iviewrender.h"
 #include "view_shared.h"
 #include <climits>
-#include <cstring>
 #include <string>
 #include <vector>
 #include <utility>
@@ -1438,7 +1437,7 @@ static int Panel_ReadPosition (lua_State *L, int arg) {
   // Test the exponent bits so fast-math builds still recognize NaN and infinity.
   uint64 bits;
   static_assert(sizeof(bits) == sizeof(value), "Lua positions use binary64");
-  std::memcpy(&bits, &value, sizeof(bits));
+  V_memcpy(&bits, &value, sizeof(bits));
   const uint64 exponentMask = 0x7ff0000000000000ULL;
   if ((bits & exponentMask) == exponentMask)
     return 0;
