@@ -206,56 +206,53 @@ static ConCommand lua_filestats_cmd( "lua_filestats", HL2SB_LuaFileStatsCmd,
 
 static int DoFileCompletion( const char *partial, char commands[ COMMAND_COMPLETION_MAXITEMS ][ COMMAND_COMPLETION_ITEM_LENGTH ] )
 {
-	int current = 0;
+	const char *args = partial + strcspn( partial, " \t" );
+	const int cmdLength = args - partial;
+	args += strspn( args, " \t" );
+	if ( *args == '"' )
+		++args;
 
-#ifdef CLIENT_DLL
-	const char *cmdname = "lua_dofile_cl";
-#else
-	const char *cmdname = "lua_dofile";
-#endif
-	char *substring = NULL;
-	int substringLen = 0;
-	if ( Q_strstr( partial, cmdname ) && strlen(partial) > strlen(cmdname) + 1 )
+	char prefix[MAX_PATH];
+	const int prefixLength = V_snprintf( prefix, sizeof( prefix ), "%s", args );
+	if ( prefixLength >= sizeof( prefix ) || Q_strstr( prefix, ".." ) || Q_strstr( prefix, ":" ) )
+		return 0;
+	Q_FixSlashes( prefix, '/' );
+	if ( prefix[0] == '/' )
+		return 0;
+
+	const bool hasLuaRoot = !Q_strnicmp( prefix, LUA_ROOT "/", sizeof( LUA_ROOT ) );
+	const char *scriptPrefix = hasLuaRoot ? prefix + sizeof( LUA_ROOT ) : prefix;
+	char wildcard[MAX_PATH];
+	if ( V_snprintf( wildcard, sizeof( wildcard ), LUA_ROOT "/%s*", scriptPrefix ) >= sizeof( wildcard ) )
+		return 0;
+
+	const char *lastSlash = strrchr( prefix, '/' );
+	const int dirLength = lastSlash ? lastSlash - prefix + 1 : 0;
+	int count = 0;
+	FileFindHandle_t find;
+	for ( const char *name = g_pFullFileSystem->FindFirstEx( wildcard, "MOD", &find );
+	      name && count < COMMAND_COMPLETION_MAXITEMS; name = g_pFullFileSystem->FindNext( find ) )
 	{
-		substring = (char *)partial + strlen( cmdname ) + 1;
-		substringLen = strlen(substring);
+		const char *extension = Q_GetFileExtension( name );
+		if ( name[0] == '.' || g_pFullFileSystem->FindIsDirectory( find ) ||
+		     !extension || Q_stricmp( extension, "lua" ) )
+			continue;
+
+		char completion[MAX_PATH];
+		V_snprintf( completion, sizeof( completion ), "%.*s%s", dirLength, prefix, name );
+		const char *quote = strpbrk( completion, " \t" ) ? "\"" : "";
+		const int length = V_snprintf( commands[count], COMMAND_COMPLETION_ITEM_LENGTH,
+		                               "%.*s %s%s%s", cmdLength, partial, quote, completion, quote );
+		if ( length < COMMAND_COMPLETION_ITEM_LENGTH )
+			++count;
 	}
-	
-	FileFindHandle_t fh;
-
-	char WildCard[ MAX_PATH ] = { 0 };
-	if ( substring == NULL )
-		substring = "";
-	Q_snprintf( WildCard, sizeof( WildCard ), LUA_ROOT "/%s*", substring );
-	Q_FixSlashes( WildCard );
-	char const *fn = g_pFullFileSystem->FindFirstEx( WildCard, "MOD", &fh );
-	while ( fn && current < COMMAND_COMPLETION_MAXITEMS )
-	{
-		if ( fn[0] != '.' )
-		{
-			char filename[ MAX_PATH ] = { 0 };
-			Q_snprintf( filename, sizeof( filename ), LUA_ROOT "/%s/%s", substring, fn );
-			Q_FixSlashes( filename );
-			if ( filesystem->FileExists( filename, "MOD" ) )
-			{
-				Q_snprintf( commands[ current ], sizeof( commands[ current ] ), "%s %s%s", cmdname, substring, fn );
-				current++;
-			}
-		}
-
-		fn = g_pFullFileSystem->FindNext( fh );
-	}
-	g_pFullFileSystem->FindClose( fh );
-
-	return current;
+	g_pFullFileSystem->FindClose( find );
+	return count;
 }
 
 // ---------------------------------------------------------------------------
 // HL2SB: shared body for lua_dofile(_cl) / lua_openscript(_cl) /
-// lua_refresh_file (2026-09-20).  GMod names the "run a script file" command
-// lua_openscript(_cl) and also exposes lua_refresh_file (simulate a file
-// change to exercise auto-refresh); all three have the same semantics, so the
-// bodies are funnelled here instead of being pasted per command name.
+// lua_refresh_file. The GMod-named open commands also require a .lua suffix.
 // ---------------------------------------------------------------------------
 static void HL2SB_LuaDoFile_Impl( const CCommand &args, bool bClient, const char *cmdname )
 {
@@ -280,36 +277,46 @@ static void HL2SB_LuaDoFile_Impl( const CCommand &args, bool bClient, const char
 	}
 #endif
 
-	char fullpath[ 512 ] = { 0 };
-	char filename[ 256 ] = { 0 };
-	Q_snprintf( filename, sizeof( filename ), LUA_ROOT "/%s", args.ArgS() );
-	Q_strlower( filename );
-	Q_FixSlashes( filename );
-	if ( filesystem->FileExists( filename, "MOD" ) )
+	// Arg(1) drops the space added by console completion and accepts quoted paths.
+	const char *requested = args.Arg( 1 );
+	char filename[MAX_PATH];
+	if ( V_snprintf( filename, sizeof( filename ), LUA_ROOT "/%s", requested ) >= sizeof( filename ) )
 	{
-		filesystem->RelativePathToFullPath( filename, "MOD", fullpath, sizeof( fullpath ) );
-	}
-	else
-	{
-		// filename is local to game dir for Steam, so we need to prepend game dir for regular file load
-#ifdef CLIENT_DLL
-		Q_snprintf( fullpath, sizeof( fullpath ), "%s/" LUA_ROOT "/%s", engine->GetGameDirectory(), args.ArgS() );
-#else
-		char gamePath[256];
-		engine->GetGameDir( gamePath, 256 );
-		Q_StripTrailingSlash( gamePath );
-		Q_snprintf( fullpath, sizeof( fullpath ), "%s/" LUA_ROOT "/%s", gamePath, args.ArgS() );
-#endif
-		Q_strlower( fullpath );
-		Q_FixSlashes( fullpath );
-	}
-
-	if ( Q_strstr( fullpath, ".." ) )
-	{
+		Warning( "%s: script path is too long\n", cmdname );
 		return;
 	}
-	Msg( "Running file %s...\n", args.ArgS() );
-	luasrc_dofile( L, fullpath );
+	Q_FixSlashes( filename, '/' );
+
+	char *script = filename + sizeof( LUA_ROOT );
+	if ( !Q_strnicmp( script, LUA_ROOT "/", sizeof( LUA_ROOT ) ) )
+		memmove( script, script + sizeof( LUA_ROOT ), Q_strlen( script + sizeof( LUA_ROOT ) ) + 1 );
+	if ( !*script || *script == '/' || Q_strstr( script, ":" ) || Q_strstr( script, ".." ) )
+	{
+		Warning( "%s: invalid script path '%s'\n", cmdname, requested );
+		return;
+	}
+
+	const bool openScript = !Q_strnicmp( cmdname, "lua_openscript", sizeof( "lua_openscript" ) - 1 );
+	const char *extension = Q_GetFileExtension( script );
+	if ( openScript && ( !extension || Q_strcmp( extension, "lua" ) ) )
+	{
+		Warning( "Couldn't include file '%s' - Not a .lua file!\n", requested );
+		return;
+	}
+
+	if ( !filesystem->FileExists( filename, "MOD" ) )
+	{
+		Q_strlower( filename );
+		if ( !filesystem->FileExists( filename, "MOD" ) )
+		{
+			Warning( "Couldn't include file '%s' - File not found under " LUA_ROOT "/\n", requested );
+			return;
+		}
+	}
+
+	// Keep the path relative to MOD so the loader can open loose and packed scripts.
+	Msg( "Running script %s...\n", requested );
+	luasrc_dofile( L, filename );
 }
 
 #ifdef CLIENT_DLL
