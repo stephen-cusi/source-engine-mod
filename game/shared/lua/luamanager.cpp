@@ -5184,19 +5184,8 @@ static bool luasrc_AmmoFieldFloat (lua_State *L, const char *pszKey, float &flOu
   return bFound;
 }
 
-void luasrc_ApplyAmmoTypes (CAmmoDef *pAmmoDef)
+static void luasrc_ApplyLegacyAmmoTypes (CAmmoDef *pAmmoDef)
 {
-  if (!pAmmoDef || !L || !g_bLuaInitialized)
-    return;
-
-  // GetAmmoDef is process-scoped, while these registrations belong to a map's
-  // Lua state. Preserve the native entries, including any builtin overrides.
-  if (!s_pLuaAmmoDef)
-  {
-    s_pLuaAmmoDef = pAmmoDef;
-    s_LuaAmmoBaseline.AddMultipleToTail( pAmmoDef->m_nAmmoIndex, pAmmoDef->m_AmmoType );
-  }
-
   lua_getglobal(L, "ammo");
 
   if (!lua_istable(L, -1))
@@ -5335,15 +5324,26 @@ void luasrc_ApplyAmmoTypes (CAmmoDef *pAmmoDef)
 
   if (iApplied > 0)
     Msg( "[Ammo] applied %d Lua ammo definition(s)\n", iApplied );
+}
+
+void luasrc_ApplyAmmoTypes (CAmmoDef *pAmmoDef)
+{
+  if (!pAmmoDef || !L || !g_bLuaInitialized)
+    return;
+
+  // GetAmmoDef is process-scoped, while these registrations belong to a map's
+  // Lua state. Preserve the native entries, including any builtin overrides.
+  if (!s_pLuaAmmoDef)
+  {
+    s_pLuaAmmoDef = pAmmoDef;
+    s_LuaAmmoBaseline.AddMultipleToTail( pAmmoDef->m_nAmmoIndex, pAmmoDef->m_AmmoType );
+  }
+
+  luasrc_ApplyLegacyAmmoTypes( pAmmoDef );
 
   //--------------------------------------------------------------------------
-  // HL2SB: also consume game.AddAmmoType() entries.
-  //
-  // GMod addons call game.AddAmmoType({ name = "rb655_nyan" }) at file scope.
-  // That lands in extensions/game.lua's local AmmoTypes table, retrieved by
-  // game.BuildAmmoTypes().  The ammo-module path above never sees it, so the
-  // weapon logs "using undefined primary ammo type (rb655_nyan)" every load.
-  // Same field names as the ammo module (name / dmgtype / tracer / ...).
+  // GMod's game.AddAmmoType entries are independent of the optional SB ammo
+  // module. BuildAmmoTypes supplies the registration order for both realms.
   //--------------------------------------------------------------------------
   lua_getglobal(L, "game");
   if (!lua_istable(L, -1))

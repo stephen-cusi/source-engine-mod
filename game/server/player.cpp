@@ -7159,6 +7159,30 @@ bool HL2SB_IsPickupNoticeSuppressed( CBasePlayer *pPlayer )
 	return s_HL2SBPickupNoticeSuppressed.IsValidIndex(
 		s_HL2SBPickupNoticeSuppressed.Find( szKey ) );
 }
+
+void HL2SB_NotifyWeaponPickup( CBasePlayer *pPlayer, CBaseCombatWeapon *pWeapon )
+{
+	if ( HL2SB_IsPickupNoticeSuppressed( pPlayer ) )
+		return;
+
+	IGameEvent *pEvent = gameeventmanager->CreateEvent( "item_pickup" );
+	if ( pEvent )
+	{
+		pEvent->SetInt( "userid", pPlayer->GetUserID() );
+		pEvent->SetString( "item", pWeapon->GetClassname() );
+		pEvent->SetInt( "amount", 0 );
+		pEvent->SetBool( "weapon", true );
+		gameeventmanager->FireEvent( pEvent );
+		return;
+	}
+
+	// Original GMod content does not define the legacy pickup game event.
+	CSingleUserRecipientFilter filter( pPlayer );
+	filter.MakeReliable();
+	UserMessageBegin( filter, "WeaponPickup" );
+		WRITE_EHANDLE( pWeapon );
+	MessageEnd();
+}
 #endif
 
 //-----------------------------------------------------------------------------
@@ -7229,24 +7253,7 @@ bool CBasePlayer::BumpWeapon( CBaseCombatWeapon *pWeapon )
 		Weapon_Equip( pWeapon );
 
 #ifdef HL2SB
-		// HL2SB (2026-09-26): GMod pops the weapon strip on every FIRST weapon
-			// pickup -- this new-weapon branch is the only place that knows a
-			// ground weapon was just taken (the other fire points cover menu-given
-			// and duplicate-weapon ammo).  "weapon" = true per the GMod design: the
-			// SERVER declares the kind, the client translates -- SWEP classnames
-			// carry no "weapon_" prefix (nyangun, cf packs), so name guessing fails.
-			if ( IsPlayer() && !HL2SB_IsPickupNoticeSuppressed( this ) )
-			{
-				IGameEvent *event = gameeventmanager->CreateEvent( "item_pickup" );
-				if ( event )
-				{
-					event->SetInt( "userid", GetUserID() );
-					event->SetString( "item", pWeapon->GetClassname() );
-					event->SetInt( "amount", 0 );
-					event->SetBool( "weapon", true );
-					gameeventmanager->FireEvent( event );
-				}
-			}
+		HL2SB_NotifyWeaponPickup( this, pWeapon );
 #endif
 
 		if ( IsInAVehicle() )

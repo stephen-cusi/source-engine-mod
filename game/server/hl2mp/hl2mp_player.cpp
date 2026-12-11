@@ -1400,20 +1400,7 @@ bool CHL2MP_Player::BumpWeapon( CBaseCombatWeapon *pWeapon )
 	Weapon_Equip( pWeapon );
 
 #ifdef HL2SB
-	// HL2SB: notify the client HUD that the local player picked up a weapon
-	// (drives the ported GMod pickup animation).  item = weapon classname.
-	if ( !HL2SB_IsPickupNoticeSuppressed( this ) )
-	{
-		IGameEvent *event = gameeventmanager->CreateEvent( "item_pickup" );
-		if ( event )
-		{
-			event->SetInt( "userid", GetUserID() );
-			event->SetString( "item", pWeapon->GetClassname() );
-			event->SetInt( "amount", 0 );
-			event->SetBool( "weapon", true );
-			gameeventmanager->FireEvent( event );
-		}
-	}
+	HL2SB_NotifyWeaponPickup( this, pWeapon );
 #endif
 
 	return true;

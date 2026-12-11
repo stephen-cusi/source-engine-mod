@@ -12,8 +12,10 @@
 #define HL2SB_PICKUPNOTICE_H
 
 class CBasePlayer;
+class CBaseCombatWeapon;
 
 void HL2SB_SetPickupNoticeSuppressed( CBasePlayer *pPlayer, bool bSuppressed );
 bool HL2SB_IsPickupNoticeSuppressed( CBasePlayer *pPlayer );
+void HL2SB_NotifyWeaponPickup( CBasePlayer *pPlayer, CBaseCombatWeapon *pWeapon );
 
 #endif // HL2SB_PICKUPNOTICE_H
