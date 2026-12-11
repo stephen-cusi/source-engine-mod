@@ -49,42 +49,24 @@ void Sys_ShutdownGame( void );
 int Sys_InitGame( CreateInterfaceFn appSystemFactory, 
 			char const* pBaseDir, void *pwnd, int bIsDedicated );
 
-#define DEFAULT_FPS_MAX	300
-#define DEFAULT_FPS_MAX_S "300"
-static int s_nDesiredFPSMax = DEFAULT_FPS_MAX;
-static bool s_bFPSMaxDrivenByPowerSavings = false;
-
 //-----------------------------------------------------------------------------
 // ConVars and ConCommands
 //-----------------------------------------------------------------------------
-static void fps_max_callback( IConVar *var, const char *pOldValue, float flOldValue )
-{
-	// Only update s_nDesiredFPSMax when not driven by the mat_powersavingsmode ConVar (see below)
-	if ( !s_bFPSMaxDrivenByPowerSavings )
-	{
-		s_nDesiredFPSMax = ( (ConVar *)var)->GetInt();
-	}
-}
-ConVar fps_max( "fps_max", DEFAULT_FPS_MAX_S, FCVAR_NOT_CONNECTED, "Frame rate limiter, cannot be set while connected to a server.", fps_max_callback );
+ConVar fps_max( "fps_max", "300", FCVAR_ARCHIVE | FCVAR_NOT_CONNECTED, "Frame rate limiter, cannot be set while connected to a server." );
 static ConVar fps_max_menu( "fps_max_menu", "60", FCVAR_ARCHIVE, "Frame rate limit while disconnected from a server. Set to 0 to disable.", true, 0.0f, false, 0.0f );
 static ConVar fps_max_nofocus( "fps_max_nofocus", "20", FCVAR_ARCHIVE, "Frame rate limit while the game window is inactive. Set to 0 to disable.", true, 0.0f, false, 0.0f );
 
-// When set, this ConVar (typically driven from the advanced video settings) will drive fps_max (see above) to
-// half of the refresh rate, if the user hasn't otherwise set fps_max (via console, commandline etc)
+// Power savings adds a cap without replacing the archived user preference.
+static int s_nPowerSavingsFPSMax = 0;
 static void mat_powersavingsmode_callback( IConVar *var, const char *pOldValue, float flOldValue )
 {
-	s_bFPSMaxDrivenByPowerSavings = true;
-	int nRefresh = s_nDesiredFPSMax;
-
-	if ( ( (ConVar *)var)->GetBool() )
+	s_nPowerSavingsFPSMax = 0;
+	if ( static_cast<ConVar *>( var )->GetBool() && materials )
 	{
 		MaterialVideoMode_t mode;
 		materials->GetDisplayMode( mode );
-		nRefresh = MAX( 30, ( mode.m_RefreshRate + 1 ) >> 1 ); // Half of display refresh rate (min of 30Hz)
+		s_nPowerSavingsFPSMax = MAX( 30, ( mode.m_RefreshRate + 1 ) >> 1 );
 	}
-
-	fps_max.SetValue( nRefresh );
-	s_bFPSMaxDrivenByPowerSavings = false;
 }
 static ConVar mat_powersavingsmode( "mat_powersavingsmode", "0", FCVAR_ARCHIVE, "Power Savings Mode", mat_powersavingsmode_callback );
 
@@ -253,6 +235,9 @@ bool CEngine::FilterTime( float dt )
 	}
 
 	float fps = fps_max.GetFloat();
+	if ( s_nPowerSavingsFPSMax > 0 && ( fps == 0.0f || s_nPowerSavingsFPSMax < fps ) )
+		fps = s_nPowerSavingsFPSMax;
+
 #ifndef SWDS
 	// Menu throttling follows the sign-on state.
 	const float menuFPS = fps_max_menu.GetFloat();

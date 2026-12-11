@@ -1131,6 +1131,7 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 #endif
 
 	m_pFPSLimitSlider = new CCvarSlider( this, "FPSLimitSlider", "#GameUI_FPS", 30.0f, 300.0f, "fps_max", true );
+	m_pFPSLimitSlider->AddActionSignalTarget( this );
 	m_pFPSLimitLabel = new TextEntry( this, "FPSLimitLabel" );
 	m_pFPSLimitLabel->AddActionSignalTarget( this );
 	UpdateFPSLimitLabel();
@@ -1437,6 +1438,11 @@ void COptionsSubVideo::OnApplyChanges()
 		}
 	}
 
+	if ( m_pFPSLimitSlider )
+	{
+		m_pFPSLimitSlider->ApplyChanges();
+	}
+
 	// apply advanced options
 	if (m_hOptionsSubVideoAdvancedDlg.Get())
 	{
@@ -1473,11 +1479,6 @@ void COptionsSubVideo::OnApplyChanges()
 		|| ( windowed && config.NoWindowBorder() != bNoWindowBorder ) )
 	{
 		bConfigChanged = true;
-	}
-
-	if ( m_pFPSLimitSlider )
-	{
-		m_pFPSLimitSlider->ApplyChanges();
 	}
 
 #if defined( USE_SDL )
@@ -1576,10 +1577,15 @@ void COptionsSubVideo::OnTextChanged(Panel *pPanel, const char *pszText)
 	}
 	else if (pPanel == m_pFPSLimitLabel && m_pFPSLimitSlider)
 	{
-		float fValue = (float)atof( pszText );
-		if ( fValue >= 0.0f )
+		// TextEntry reports its panel in TextChanged, but does not include the text.
+		char szFPS[64], chExtra;
+		float flFPS;
+		m_pFPSLimitLabel->GetText( szFPS, sizeof( szFPS ) );
+		// Match the engine's maximum while allowing explicit 0 for unlimited FPS.
+		if ( sscanf( szFPS, "%f %c", &flFPS, &chExtra ) == 1 && flFPS >= 0.0f && flFPS <= 1000.0f &&
+			flFPS != m_pFPSLimitSlider->GetSliderValue() )
 		{
-			m_pFPSLimitSlider->SetSliderValue( fValue );
+			m_pFPSLimitSlider->SetSliderValue( flFPS );
 			OnDataChanged();
 		}
 	}
@@ -1594,6 +1600,8 @@ void COptionsSubVideo::OnControlModified(Panel *panel)
 	OnDataChanged();
 	if ( panel == m_pFPSLimitSlider && m_pFPSLimitSlider && m_pFPSLimitSlider->HasBeenModified() )
 	{
+		// The FPS slider displays whole frames per second.
+		m_pFPSLimitSlider->SetSliderValue( static_cast<int>( m_pFPSLimitSlider->GetSliderValue() + 0.5f ) );
 		UpdateFPSLimitLabel();
 	}
 }
