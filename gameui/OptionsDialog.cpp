@@ -20,6 +20,7 @@
 #include "vgui/IVGui.h"
 
 #include "KeyValues.h"
+#include "EngineInterface.h"
 #include "OptionsSubKeyboard.h"
 #include "OptionsSubMouse.h"
 #include "OptionsSubTouch.h"
@@ -63,7 +64,6 @@ COptionsDialog::COptionsDialog(vgui::Panel *parent) : PropertyDialog(parent, "Op
 	// debug timing code, this function takes too long
 //	double s4 = system()->GetCurrentTime();
 
-	// GMod Options tab order: Game, Keyboard, Mouse, Audio, Video, Voice, Legal
 	m_pOptionsSubMultiplayer = new COptionsSubMultiplayer(this);
 	AddPage(m_pOptionsSubMultiplayer, "#GameUI_Game");
 	AddPage(new COptionsSubKeyboard(this), "#GameUI_Keyboard");
@@ -74,6 +74,7 @@ COptionsDialog::COptionsDialog(vgui::Panel *parent) : PropertyDialog(parent, "Op
 	AddPage(m_pOptionsSubVideo, "#GameUI_Video");
 	AddPage(new COptionsSubVoice(this), "#GameUI_Voice");
 	AddPage(new COptionsSubGModLegal(this), "#GameUI_Legal");
+	AddPage(new COptionsSubTouch(this), "#HL2SB_Touch");
 
 //	double s5 = system()->GetCurrentTime();
 //	Msg("COptionsDialog::COptionsDialog(): %.3fms\n", (float)(s5 - s4) * 1000.0f);
@@ -100,6 +101,21 @@ void COptionsDialog::Activate()
 	ResetAllData();
 	BaseClass::Activate();
 	EnableApplyButton(false);
+}
+
+void COptionsDialog::OnCommand( const char *command )
+{
+	if ( !Q_stricmp( command, "EditTouchLayout" ) )
+	{
+		auto *touchPage = dynamic_cast<COptionsSubTouch *>( GetActivePage() );
+		if ( touchPage && touchPage->CanEditLayout() )
+		{
+			BaseClass::OnCommand( "OK" );
+			engine->ClientCmd_Unrestricted( "gameui_hide\ntouch_enableedit\n" );
+		}
+		return;
+	}
+	BaseClass::OnCommand( command );
 }
 
 void COptionsDialog::OnKeyCodePressed( KeyCode code )

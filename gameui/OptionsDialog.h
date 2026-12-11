@@ -27,6 +27,7 @@ public:
 
 	void Run();
 	virtual void Activate();
+	void OnCommand( const char *command ) override;
 
 	void OnKeyCodePressed( vgui::KeyCode code );
 

@@ -21,6 +21,7 @@
 #include <vgui/ISurface.h>
 #include <vgui/IClientPanel.h>
 #include "inputsystem/ButtonCode.h"
+#include "inputsystem/TouchInputEvents.h"
 #include "Cursor.h"
 #include "tier0/dbg.h"
 #include "../vgui2/src/vgui_key_translation.h"
@@ -30,6 +31,7 @@
 #include "xbox/xbox_win32stubs.h"
 #endif
 #include "MatSystemSurface.h"
+#include "inputsystem/WindowsTouch.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -133,6 +135,10 @@ static LRESULT CALLBACK MatSurfaceWindowProc( HWND hwnd, UINT uMsg, WPARAM wPara
 	case WM_RBUTTONDBLCLK:
 	case WM_MBUTTONDBLCLK:
 	case MS_WM_XBUTTONDBLCLK:
+#if !defined( _X360 )
+		if ( WindowsUsesRawMouseButtons( hwnd ) || IsPromotedTouchMouseMessage( hwnd ) )
+			return 0;
+#endif
 		event.m_nType = IE_LocateMouseClick;
 		event.m_nData = (short)LOWORD(lParam);
 		event.m_nData2 = (short)HIWORD(lParam);
@@ -516,6 +522,11 @@ bool InputHandleInputEvent( const InputEvent_t &event )
 		return true;
 
 	case IE_LocateMouseClick:
+		g_pIInput->InternalCursorMoved( event.m_nData, event.m_nData2 );
+		return true;
+
+	case IE_MouseButtonPosition:
+		g_pIInput->UpdateCursorPosInternal( event.m_nData, event.m_nData2 );
 		g_pIInput->InternalCursorMoved( event.m_nData, event.m_nData2 );
 		return true;
 

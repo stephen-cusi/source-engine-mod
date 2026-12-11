@@ -1,6 +1,6 @@
  //========= Copyright Valve Corporation, All rights reserved. ============//
 //
-// Purpose: Mouse input routines
+// Purpose: Touch look and movement
 //
 // $Workfile:     $
 // $Date:         $
@@ -42,6 +42,8 @@ extern ConVar lookstrafe;
 extern ConVar thirdperson_platformer;
 extern ConVar touch_pitch;
 extern ConVar touch_yaw;
+extern ConVar cl_pitchup;
+extern ConVar cl_pitchdown;
 extern ConVar default_fov;
 
 #ifdef PORTAL
@@ -49,9 +51,9 @@ extern bool g_bUpsideDown;
 #endif
 
 ConVar touch_enable_accel( "touch_enable_accel", "0", FCVAR_ARCHIVE );
-ConVar touch_accel( "touch_accel", "1.f", FCVAR_ARCHIVE );
+ConVar touch_accel( "touch_accel", "1.f", FCVAR_ARCHIVE, "touch look acceleration", true, 1.0f, true, 3.0f );
 ConVar touch_reverse( "touch_reverse", "0", FCVAR_ARCHIVE );
-ConVar touch_sensitivity( "touch_sensitivity", "3.0", FCVAR_ARCHIVE, "touch look sensitivity" );
+ConVar touch_sensitivity( "touch_sensitivity", "3.0", FCVAR_ARCHIVE, "touch look sensitivity", true, 0.1f, true, 10.0f );
 
 void CInput::TouchScale( float &dx, float &dy )
 {
@@ -79,33 +81,37 @@ void CInput::TouchScale( float &dx, float &dy )
 void CInput::ApplyTouch( QAngle &viewangles, CUserCmd *cmd, float dx, float dy )
 {
 	viewangles[YAW] -= dx;
-	viewangles[PITCH] += dy;
-	cmd->mousedx = dx;
-	cmd->mousedy = dy;
+	viewangles[PITCH] = clamp( viewangles[PITCH] + dy, -cl_pitchup.GetFloat(), cl_pitchdown.GetFloat() );
+	cmd->mousedx = clamp( cmd->mousedx + dx, -32768.0f, 32767.0f );
+	cmd->mousedy = clamp( cmd->mousedy + dy, -32768.0f, 32767.0f );
 }
 
 void CInput::TouchMove( CUserCmd *cmd )
 {
-	QAngle viewangles;
+	if ( !touch_enable.GetBool() || gTouch.IsEditing() || !engine->IsInGame() ||
+		vgui::surface()->IsCursorVisible() )
+		return;
+
 	float dx,dy,side,forward,pitch,yaw;
-
-	engine->GetViewAngles( viewangles );
-
-	view->StopPitchDrift();
-
 	gTouch.GetTouchAccumulators( &side, &forward, &yaw, &pitch );
 
 	cmd->sidemove -= cl_sidespeed.GetFloat() * side;
 	cmd->forwardmove += cl_forwardspeed.GetFloat() * forward;
 
 	gTouch.GetTouchDelta( yaw, pitch, &dx, &dy );
+	if ( dx == 0.0f && dy == 0.0f )
+		return;
 
 	TouchScale( dx, dy );
 
 	// Let the client mode at the mouse input before it's used
 	g_pClientMode->OverrideMouseInput( &dx, &dy );
+	if ( !IsFinite( dx ) || !IsFinite( dy ) )
+		return;
 
-	// Add mouse X/Y movement to cmd
+	QAngle viewangles;
+	engine->GetViewAngles( viewangles );
+	view->StopPitchDrift();
 	ApplyTouch( viewangles, cmd, dx, dy );
 
 	// Store out the new viewangles.

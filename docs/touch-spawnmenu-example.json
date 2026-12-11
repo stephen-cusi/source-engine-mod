@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "settings": {
+    "sensitivity_x": 120,
+    "sensitivity_y": 90,
+    "sensitivity": 3,
+    "virtual_joystick": true,
+    "joystick_deadzone": 0.15,
+    "joystick_size": 0.125,
+    "hide_in_spawnmenu": true,
+    "button_animation": true,
+    "show_grid": true,
+    "snap_to_grid": true
+  },
+  "buttons": [
+    {"name": "move", "type": "move", "bounds": [0, 0, 0.5, 1], "flags": 2},
+    {"name": "look", "type": "look", "bounds": [0.5, 0, 1, 1], "flags": 2},
+    {"name": "menu", "image": "touch/menu.png", "type": "command", "command": "gameui_activate", "bounds": [0.025, 0.04, 0.083, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": true},
+    {"name": "spawnmenu", "image": "touch/spawnmenu.png", "type": "key", "key": "q", "bounds": [0.11, 0.04, 0.168, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "undo", "image": "touch/undo.png", "type": "key", "key": "z", "bounds": [0.19, 0.04, 0.248, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "spawnmenu_toggle", "image": "touch/spawnmenu_toggle.png", "type": "key", "key": "F1", "bounds": [0.275, 0.04, 0.333, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": true},
+    {"name": "edit", "image": "touch/edit.png", "type": "command", "command": "touch_enableedit", "bounds": [0.355, 0.04, 0.413, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": true},
+    {"name": "flashlight", "image": "touch/flashlight.png", "type": "key", "key": "f", "bounds": [0.9, 0.04, 0.958, 0.143], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "invprev", "image": "touch/invprev.png", "type": "key", "key": "MWHEELUP", "bounds": [0.825, 0.23, 0.883, 0.333], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "invnext", "image": "touch/invnext.png", "type": "key", "key": "MWHEELDOWN", "bounds": [0.9, 0.23, 0.958, 0.333], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "use", "image": "touch/use.png", "type": "key", "key": "e", "bounds": [0.9, 0.4, 0.958, 0.503], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "attack2", "image": "touch/attack2.png", "type": "key", "key": "MOUSE2", "bounds": [0.81, 0.55, 0.868, 0.653], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "attack", "image": "touch/attack.png", "type": "key", "key": "MOUSE1", "bounds": [0.9, 0.59, 0.958, 0.693], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "duck", "image": "touch/duck.png", "type": "key", "key": "CTRL", "bounds": [0.025, 0.8, 0.083, 0.903], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "reload", "image": "touch/reload.png", "type": "key", "key": "r", "bounds": [0.81, 0.8, 0.868, 0.903], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false},
+    {"name": "jump", "image": "touch/jump.png", "type": "key", "key": "SPACE", "bounds": [0.9, 0.8, 0.958, 0.903], "rgba": [255, 255, 255, 205], "show_in_spawnmenu": false}
+  ]
+}

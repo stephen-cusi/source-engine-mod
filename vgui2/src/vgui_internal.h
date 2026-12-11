@@ -21,6 +21,7 @@ namespace vgui
 {
 
 bool VGui_InternalLoadInterfaces( CreateInterfaceFn *factoryList, int numFactories );
+void DispatchTouchPointer( int type, float x, float y );
 
 // <vgui/IInputInternal.h> header
 extern class IInputInternal *g_pInput;

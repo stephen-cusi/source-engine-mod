@@ -15,11 +15,15 @@
 #include "vgui_baseui_interface.h"
 #include "tier2/tier2.h"
 #include "inputsystem/iinputsystem.h"
+#include "inputsystem/TouchInputEvents.h"
 #include "cheatcodes.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+#ifndef SWDS
+extern IVEngineClient *engineClient;
+#endif
 
 enum KeyUpTarget_t
 {
@@ -35,6 +39,8 @@ struct KeyInfo_t
     char			*m_pKeyBinding;
 	unsigned char	m_nKeyUpTarget : 3;	// see KeyUpTarget_t
 	unsigned char	m_bKeyDown : 1;
+	unsigned char	m_bPhysicalKeyDown : 1;
+	unsigned char	m_bTouchKeyDown : 1;
 };
 
 
@@ -705,6 +711,20 @@ static bool FilterKey( const InputEvent_t &event, KeyUpTarget_t target, FilterKe
 #endif // !SWDS
 
 
+bool Key_UsesSpawnMenuToggle( ButtonCode_t code )
+{
+#ifdef SWDS
+	return false;
+#else
+	if ( code != KEY_F1 || !g_ClientDLL || !engineClient->IsInGame() || EngineVGui()->IsGameUIVisible() ||
+		s_pKeyInfo[KEY_LSHIFT].m_bKeyDown || s_pKeyInfo[KEY_RSHIFT].m_bKeyDown )
+		return false;
+
+	const char *binding = Key_BindingForKey( code );
+	return binding && !Q_stricmp( binding, "spawnmenu" );
+#endif
+}
+
 //-----------------------------------------------------------------------------
 // Called by the system between frames for both key up and key down events
 //-----------------------------------------------------------------------------
@@ -715,7 +735,6 @@ void Key_Event( const InputEvent_t &event )
 #else
 	ASSERT_NO_REENTRY();
 
-	bool bDown = event.m_nType != IE_ButtonReleased;
 	ButtonCode_t code = (ButtonCode_t)event.m_nData;
 
 #ifdef LINUX
@@ -726,14 +745,27 @@ void Key_Event( const InputEvent_t &event )
 		Error( "Key_Event: invalid code! type:%d code:%d\n", event.m_nType, code );
 	}
 #endif
-
-	// Don't handle key ups if the key's already up. 
-	// NOTE: This should already be taken care of by the input system
-	Assert( s_pKeyInfo[code].m_bKeyDown != bDown );
-	if ( s_pKeyInfo[code].m_bKeyDown == bDown )
+	if ( code <= BUTTON_CODE_NONE || code >= BUTTON_CODE_LAST )
 		return;
 
-	s_pKeyInfo[code].m_bKeyDown = bDown;
+	const bool bTouch = event.m_nType == IE_TouchButtonPressed || event.m_nType == IE_TouchButtonReleased;
+	KeyInfo_t &key = s_pKeyInfo[code];
+	if ( bTouch )
+		key.m_bTouchKeyDown = event.m_nType == IE_TouchButtonPressed;
+	else
+		key.m_bPhysicalKeyDown = event.m_nType != IE_ButtonReleased;
+
+	// A touch control and its mapped hardware button can overlap. Keep the
+	// binding held until both sources release the key.
+	const bool bDown = key.m_bPhysicalKeyDown || key.m_bTouchKeyDown;
+	if ( key.m_bKeyDown == bDown )
+		return;
+
+	key.m_bKeyDown = bDown;
+
+	InputEvent_t keyEvent = event;
+	if ( bTouch )
+		keyEvent.m_nType = bDown ? IE_ButtonPressed : IE_ButtonReleased;
 
 	// Deal with trapped keys
 	if ( FilterTrappedKey( code, bDown ) )
@@ -742,22 +774,31 @@ void Key_Event( const InputEvent_t &event )
 	// Keep vgui's notion of which keys are down up-to-date regardless of filtering
 	// Necessary because vgui has multiple input contexts, so vgui can't directly
 	// ask the input system for this information.
-	EngineVGui()->UpdateButtonState( event );
+	EngineVGui()->UpdateButtonState( keyEvent );
 
 	// Let tools have a whack at keys
-	if ( FilterKey( event, KEY_UP_TOOLS, HandleToolKey ) )
+	if ( FilterKey( keyEvent, KEY_UP_TOOLS, HandleToolKey ) )
 		return;
+
+	// The spawnmenu can own VGUI keyboard focus, but its toggle must still
+	// reach the normal client bind hook and engine binding while it is open.
+	if ( Key_UsesSpawnMenuToggle( code ) )
+	{
+		if ( !FilterKey( keyEvent, KEY_UP_CLIENT, HandleClientKey ) )
+			FilterKey( keyEvent, KEY_UP_ENGINE, HandleEngineKey );
+		return;
+	}
 							 
 	// Let vgui have a whack at keys
-	if ( FilterKey( event, KEY_UP_VGUI, HandleVGuiKey ) )
+	if ( FilterKey( keyEvent, KEY_UP_VGUI, HandleVGuiKey ) )
 		return;
 
 	// Let the client have a whack at keys
-	if ( FilterKey( event, KEY_UP_CLIENT, HandleClientKey ) )
+	if ( FilterKey( keyEvent, KEY_UP_CLIENT, HandleClientKey ) )
 		return;
 
 	// Finally, let the engine deal. Here's where keybindings occur.
-	FilterKey( event, KEY_UP_ENGINE, HandleEngineKey );
+	FilterKey( keyEvent, KEY_UP_ENGINE, HandleEngineKey );
 #endif
 }
 

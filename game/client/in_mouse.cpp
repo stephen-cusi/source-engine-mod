@@ -142,6 +142,19 @@ static ConVar m_mouseaccel2( "m_mouseaccel2", "0", FCVAR_ARCHIVE, "Windows mouse
 
 static ConVar m_rawinput( "m_rawinput", "0", FCVAR_ARCHIVE, "Use Raw Input for mouse input.");
 
+static bool UseRelativeMouseInput()
+{
+#if defined( PLATFORM_WINDOWS_PC )
+	// Windows moves the system mouse pointer to the primary touch point.
+	// Gameplay must consume relative mouse data when touch is enabled.
+	static const bool allowTouch = !CommandLine()->FindParm( "-notouch" );
+	extern ConVar touch_enable;
+	if ( allowTouch && touch_enable.GetBool() )
+		return true;
+#endif
+	return m_rawinput.GetBool();
+}
+
 #if DEBUG
 ConVar cl_mouselook( "cl_mouselook", "1", FCVAR_ARCHIVE, "Set to 1 to use mouse for look, 0 for keyboard look." );
 #else
@@ -371,8 +384,10 @@ void CInput::GetAccumulatedMouseDeltasAndResetAccumulators( float *mx, float *my
 	*mx = m_flAccumulatedMouseXMovement;
 	*my = m_flAccumulatedMouseYMovement;
 
-	if ( m_rawinput.GetBool() )
+	if ( UseRelativeMouseInput() )
 	{
+		// Discard any legacy deltas collected before switching input modes.
+		*mx = *my = 0.0f;
 		int rawMouseX, rawMouseY;
 		if ( inputsystem->GetRawMouseAccumulators(rawMouseX, rawMouseY) )
 		{
@@ -640,7 +655,18 @@ void CInput::AccumulateMouse( void )
 		return;
 	}
 
-	if ( m_rawinput.GetBool() )
+	const bool relativeMouse = UseRelativeMouseInput();
+#if defined( PLATFORM_WINDOWS_PC )
+	static bool wasRelativeMouse = false;
+	if ( wasRelativeMouse != relativeMouse )
+	{
+		wasRelativeMouse = relativeMouse;
+		ClearStates();
+		if ( !relativeMouse && !vgui::surface()->IsCursorVisible() )
+			ResetMouse();
+	}
+#endif
+	if ( relativeMouse )
 	{
 		return;
 	}

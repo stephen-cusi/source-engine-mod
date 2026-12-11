@@ -1139,12 +1139,15 @@ void CSDLMgr::OnFrameRendered()
 		m_bSetMouseCursorCalled = false;
 	}
 
-	if ( m_bSetMouseVisibleCalled )
+	ConVarRef rawinput( "m_rawinput", true );
+	bool relativeMouse = rawinput.IsValid() && rawinput.GetBool();
+#if defined( PLATFORM_WINDOWS_PC )
+	const ConVarRef touchEnabled( "touch_enable", true );
+	static const bool allowTouch = !CommandLine()->FindParm( "-notouch" );
+	relativeMouse |= allowTouch && touchEnabled.IsValid() && touchEnabled.GetBool();
+#endif
+	if ( m_bSetMouseVisibleCalled || m_bRawInput != ( !m_bCursorVisible && relativeMouse ) )
 	{
-
-
-		ConVarRef rawinput( "m_rawinput" );
-
 #if defined( OSX ) || defined( ANDROID )
 		// We default raw input to on on Mac/Android and set it one time for all users since
 		// it didn't used to be the default.
@@ -1152,9 +1155,13 @@ void CSDLMgr::OnFrameRendered()
 		{
 			rawinput_set_one_time.SetValue( 1 );
 			rawinput.SetValue( 1 );
+			relativeMouse = true;
 		}
 #endif
-		m_bRawInput = !m_bCursorVisible && rawinput.IsValid() && rawinput.GetBool();
+		const bool useRawInput = !m_bCursorVisible && relativeMouse;
+		if ( m_bRawInput != useRawInput )
+			m_nMouseXDelta = m_nMouseYDelta = 0;
+		m_bRawInput = useRawInput;
 
 		SDL_bool bWindowGrab = !m_bCursorVisible ? SDL_TRUE : SDL_FALSE;
 		SDL_bool bRelativeMouseMode = bWindowGrab;
@@ -1762,7 +1769,9 @@ void CSDLMgr::PumpWindowsMessageLoop()
 
 				// We still handle WM_MOUSEMOVE in CInputSystem for regular mouse events, only raw goes through SDL.
 				// This is done in order to maintain legacy mouse behaviour for Windows users.
-				if ( IsWindows() && !m_bRawInput )
+				if ( IsWindows() && ( !m_bRawInput || !SDL_GetRelativeMouseMode() ) )
+					break;
+				if ( event.motion.which == SDL_TOUCH_MOUSEID )
 					break;
 
 				// When SDL_WarpMouseInWindow is called, an SDL_MOUSEMOTION
@@ -1803,6 +1812,9 @@ void CSDLMgr::PumpWindowsMessageLoop()
 			case SDL_MOUSEBUTTONUP:
 			case SDL_MOUSEBUTTONDOWN:
 			{
+				if ( event.button.which == SDL_TOUCH_MOUSEID )
+					break;
+
 				// SDL buttons:
 				//  1 = Left button
 				//  2 = Middle button
@@ -1881,6 +1893,9 @@ void CSDLMgr::PumpWindowsMessageLoop()
 
 			case SDL_MOUSEWHEEL:
 			{
+				if ( event.wheel.which == SDL_TOUCH_MOUSEID )
+					break;
+
 				if ( event.wheel.y )
 				{
 					CCocoaEvent theEvent;
