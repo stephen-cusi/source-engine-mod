@@ -6,6 +6,7 @@
 //=============================================================================//
 
 #include "cbase.h"
+#include "soundenvelope.h"
 #include "entitylist.h"
 #include "utlvector.h"
 #include "igamesystem.h"
@@ -1327,6 +1328,8 @@ void CNotifyList::OnEntityDeleted( CBaseEntity *pEntity )
 	}
 
 #if defined ( LUA_SDK )
+	HL2SB_StopEntitySoundPatches( pEntity );
+
 	// HL2SB: GMod's EntityRemoved hook.  Fired before the notify list drops its
 	// reference so Lua can still inspect the entity (that is what GMod does).
 	// undo.lua uses it to prune stale undos, and CallOnRemove is built on it.

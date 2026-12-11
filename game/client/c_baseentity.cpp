@@ -29,6 +29,7 @@
 #include "interface.h"
 #include "materialsystem/imaterialsystem.h"
 #include "soundinfo.h"
+#include "soundenvelope.h"
 #include "mathlib/vmatrix.h"
 #include "isaverestore.h"
 #include "interval.h"
@@ -5534,6 +5535,7 @@ bool HL2SB_RenderMatrix_Build( C_BaseEntity *pEntity, const matrix3x4_t *pSource
 void C_BaseEntity::UpdateOnRemove( void )
 {
 #ifdef LUA_SDK
+	HL2SB_StopEntitySoundPatches( this );
 	HL2SB_ClearSpawnEffect(this);
 #endif
 	VPhysicsDestroyObject(); 
