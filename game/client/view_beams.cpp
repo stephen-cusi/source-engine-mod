@@ -436,6 +436,7 @@ int	Beam_t::GetFxBlend( )
 }
 
 extern bool g_bRenderingScreenshot;
+extern bool g_bRenderingReflection;
 extern ConVar r_drawviewmodel;
 
 int Beam_t::DrawModel( int flags )
@@ -448,9 +449,9 @@ int Beam_t::DrawModel( int flags )
 	}
 #endif //#ifdef PORTAL
 
-	// Tracker 16432:  If rendering a savegame screenshot don't draw beams 
-	//   who have viewmodels as their attached entity
-	if ( g_bRenderingScreenshot || !r_drawviewmodel.GetBool() )
+	// Beams created with CreateBeamEntPoint can use first-person attachments.
+	// Mirrors render the world weapon and must omit beams attached to its viewmodel.
+	if ( g_bRenderingScreenshot || g_bRenderingReflection || !r_drawviewmodel.GetBool() )
 	{
 		// If the beam is attached
 		for (int i=0;i<MAX_BEAM_ENTS;i++)
