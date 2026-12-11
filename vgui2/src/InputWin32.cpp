@@ -33,6 +33,7 @@
 
 #include "utllinkedlist.h"
 #include "tier0/icommandline.h"
+#include "inputsystem/TouchInputEvents.h"
 
 #if defined( _X360 )
 #include "xbox/xbox_win32stubs.h"
@@ -113,6 +114,7 @@ public:
 	virtual bool InternalMousePressed(MouseCode code);
 	virtual bool InternalMouseDoublePressed(MouseCode code);
 	virtual bool InternalMouseReleased(MouseCode code);
+	void HandleTouchPointer( int type, float x, float y );
 	virtual bool InternalMouseWheeled(int delta);
 	virtual bool InternalKeyCodePressed(KeyCode code);
 	virtual void InternalKeyCodeTyped(KeyCode code);
@@ -248,6 +250,8 @@ private:
 
 	void SurfaceSetCursorPos( int x, int y );
 	void SurfaceGetCursorPos( int &x, int &y );
+	bool PostMousePressed( MouseCode code );
+	bool PostMouseReleased( MouseCode code );
 
 	struct InputContext_t
 	{
@@ -257,6 +261,8 @@ private:
 		bool _mouseDoublePressed[MOUSE_COUNT];
 		bool _mouseDown[MOUSE_COUNT];
 		bool _mouseReleased[MOUSE_COUNT];
+		bool m_bTouchPointerDown;
+		bool m_bIgnorePhysicalLeftRelease;
 		bool _keyPressed[BUTTON_CODE_COUNT];
 		bool _keyTyped[BUTTON_CODE_COUNT];
 		bool _keyDown[BUTTON_CODE_COUNT];
@@ -318,6 +324,11 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CInputSystem, IInputInternal, VGUI_INPUTINTERN
 namespace vgui
 {
 vgui::IInputInternal *g_pInput = &g_Input;
+
+void DispatchTouchPointer( int type, float x, float y )
+{
+	g_Input.HandleTouchPointer( type, x, y );
+}
 }
 
 
@@ -462,6 +473,8 @@ void CInputSystem::InitInputContext( InputContext_t *pContext )
 	pContext->m_nLastPostedCursorX = pContext->m_nLastPostedCursorY = -9999;
 	pContext->m_nExternallySetCursorX = pContext->m_nExternallySetCursorY = 0;
 	pContext->m_bSetCursorExplicitly = false;
+	pContext->m_bTouchPointerDown = false;
+	pContext->m_bIgnorePhysicalLeftRelease = false;
 
 	// zero mouse and keys
 	memset(pContext->_mousePressed, 0, sizeof(pContext->_mousePressed));
@@ -1235,7 +1248,9 @@ bool CInputSystem::WasMouseDoublePressed( MouseCode code )
 
 bool CInputSystem::IsMouseDown( MouseCode code )
 {
-	return GetInputContext( m_hContext )->_mouseDown[ code - MOUSE_FIRST ];
+	const InputContext_t *pContext = GetInputContext( m_hContext );
+	return pContext->_mouseDown[ code - MOUSE_FIRST ] ||
+		( code == MOUSE_LEFT && pContext->m_bTouchPointerDown );
 }
 
 bool CInputSystem::WasMouseReleased( MouseCode code )
@@ -1278,7 +1293,8 @@ void CInputSystem::UpdateCursorPosInternal( int x, int y )
 	// the cursor while dragging. So this code has been added to check
 	// if we have actually moved from our previous position.
 	InputContext_t *pContext = GetInputContext( m_hContext );
-	if ( pContext->m_nCursorX == x && pContext->m_nCursorY == y )
+	if ( pContext->m_bTouchPointerDown ||
+		( pContext->m_nCursorX == x && pContext->m_nCursorY == y ) )
 		return;
 
 	pContext->m_nCursorX = x;
@@ -1310,7 +1326,8 @@ void CInputSystem::SetCursorPos( int x, int y )
 
 void CInputSystem::GetCursorPos(int &x, int &y)
 {
-	if ( IsDispatchingMessageQueue() )
+	if ( IsDispatchingMessageQueue() ||
+		( GetInputContext( m_hContext )->m_bTouchPointerDown && g_pSurface->IsCursorVisible() ) )
 	{
 		GetCursorPosition( x, y );
 	}
@@ -1497,6 +1514,17 @@ void CInputSystem::PostCursorMessage( )
 
 bool CInputSystem::InternalMousePressed(MouseCode code)
 {
+	InputContext_t *pContext = GetInputContext( m_hContext );
+	if ( code == MOUSE_LEFT && pContext->m_bTouchPointerDown )
+	{
+		pContext->m_bIgnorePhysicalLeftRelease = true;
+		return true;
+	}
+	return PostMousePressed( code );
+}
+
+bool CInputSystem::PostMousePressed( MouseCode code )
+{
 	// True means we've processed the message and other code shouldn't see this message
 	bool bFilter = false;
 
@@ -1569,6 +1597,8 @@ bool CInputSystem::InternalMousePressed(MouseCode code)
 
 bool CInputSystem::InternalMouseDoublePressed(MouseCode code)
 {
+	if ( code == MOUSE_LEFT && GetInputContext( m_hContext )->m_bTouchPointerDown )
+		return InternalMousePressed( code );
 	// True means we've processed the message and other code shouldn't see this message
 	bool bFilter = false;
 
@@ -1609,6 +1639,17 @@ bool CInputSystem::InternalMouseDoublePressed(MouseCode code)
 
 bool CInputSystem::InternalMouseReleased( MouseCode code )
 {
+	InputContext_t *pContext = GetInputContext( m_hContext );
+	if ( code == MOUSE_LEFT && ( pContext->m_bTouchPointerDown || pContext->m_bIgnorePhysicalLeftRelease ) )
+	{
+		pContext->m_bIgnorePhysicalLeftRelease = false;
+		return true;
+	}
+	return PostMouseReleased( code );
+}
+
+bool CInputSystem::PostMouseReleased( MouseCode code )
+{
 	// True means we've processed the message and other code shouldn't see this message
 	bool bFilter = false;
 
@@ -1635,6 +1676,70 @@ bool CInputSystem::InternalMouseReleased( MouseCode code )
 	}
 
 	return bFilter;
+}
+
+void CInputSystem::HandleTouchPointer( int type, float x, float y )
+{
+	InputContext_t *pContext = GetInputContext( m_hContext );
+	const int left = MOUSE_LEFT - MOUSE_FIRST;
+	if ( type == IE_FingerDown )
+	{
+		if ( pContext->m_bTouchPointerDown || pContext->_mouseDown[left] )
+			return;
+		if ( !g_pSurface->IsCursorVisible() )
+			g_pSurface->CalculateMouseVisible();
+	}
+	else if ( !pContext->m_bTouchPointerDown )
+	{
+		return;
+	}
+
+	if ( type == IE_FingerCancel || !g_pSurface->IsCursorVisible() )
+	{
+		if ( pContext->m_bTouchPointerDown )
+		{
+			pContext->m_bTouchPointerDown = false;
+			pContext->_mouseReleased[left] = true;
+			// Leave the target before release so a canceled capture cannot click.
+			SetMouseFocus( 0 );
+			if ( pContext->_mouseCapture )
+			{
+				PostMouseReleased( MOUSE_LEFT );
+				SetMouseCapture( 0 );
+			}
+		}
+		return;
+	}
+
+	const VPANEL embedded = g_pSurface->GetEmbeddedPanel();
+	int wide = 0, tall = 0;
+	if ( embedded )
+		g_pIPanel->GetSize( embedded, wide, tall );
+	if ( wide <= 0 || tall <= 0 )
+		g_pSurface->GetScreenSize( wide, tall );
+	if ( wide <= 0 || tall <= 0 )
+		return;
+
+	// The finger position supersedes an earlier cursor restore issued as
+	// the menu opened. A callback may still request a newer cursor warp.
+	pContext->m_bSetCursorExplicitly = false;
+	pContext->m_nCursorX = MIN( static_cast<int>( clamp( x, 0.0f, 1.0f ) * wide ), wide - 1 );
+	pContext->m_nCursorY = MIN( static_cast<int>( clamp( y, 0.0f, 1.0f ) * tall ), tall - 1 );
+	// Re-hit-test even at the same coordinates, since a popup may have opened
+	// since the previous mouse or finger event.
+	UpdateMouseFocus( pContext->m_nCursorX, pContext->m_nCursorY );
+	if ( type == IE_FingerDown )
+	{
+		pContext->m_bTouchPointerDown = PostMousePressed( MOUSE_LEFT );
+		pContext->_mousePressed[left] |= pContext->m_bTouchPointerDown;
+	}
+	else if ( type == IE_FingerUp )
+	{
+		pContext->m_bTouchPointerDown = false;
+		pContext->_mouseReleased[left] = true;
+		PostMouseReleased( MOUSE_LEFT );
+	}
+	PostCursorMessage();
 }
 
 bool CInputSystem::InternalMouseWheeled(int delta)

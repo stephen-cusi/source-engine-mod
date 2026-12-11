@@ -1,3 +1,5 @@
+#pragma once
+
 #include "utllinkedlist.h"
 #include "vgui/ISurface.h"
 #include "vgui/VGUI.h"
@@ -5,16 +7,9 @@
 #include "cbase.h"
 #include "kbutton.h"
 #include "usercmd.h"
+#include "inputsystem/ButtonCode.h"
 
 extern ConVar touch_enable;
-
-#define GRID_COUNT touch_grid_count.GetInt()
-#define GRID_COUNT_X (GRID_COUNT)
-#define GRID_COUNT_Y (GRID_COUNT * screen_h / screen_w)
-#define GRID_X (1.0f/GRID_COUNT_X)
-#define GRID_Y (screen_w/screen_h/GRID_COUNT_X)
-#define GRID_ROUND_X(x) ((float)round( x * GRID_COUNT_X ) / GRID_COUNT_X)
-#define GRID_ROUND_Y(x) ((float)round( x * GRID_COUNT_Y ) / GRID_COUNT_Y)
 
 #define CMD_SIZE 64
 
@@ -79,13 +74,10 @@ struct event_s
 
 struct CTouchTexture
 {
-	IVTFTexture *vtf;
-
-	float X0, Y0, X1, Y1; // position in atlas texture
-	int height, width;
-	int textureID;
-	bool isInAtlas;
-	char szName[1024];
+	int id = 0;
+	int wide = 0, tall = 0;
+	bool loaded = false;
+	char name[256];
 };
 
 class CTouchButton
@@ -108,6 +100,14 @@ public:
 	float fadeend;
 	float aspect;
 	CTouchTexture* texture;
+	ButtonCode_t key;
+	bool toggle;
+	bool animate;
+	bool lookOnDrag;
+	bool showInSpawnMenu;
+	bool active;
+	float pressAmount;
+	double pulseUntil;
 };
 
 class CTouchPanel : public vgui::Panel
@@ -167,7 +167,7 @@ public:
 	void Paint( );
 	void Frame( );
 
-	void AddButton( const char *name, const char *texturefile, const char *command, float x1, float y1, float x2, float y2, rgba_t color = rgba_t(255, 255, 255, 255), int round = 2, float aspect = 1.f, int flags = 0 );
+	void AddButton( const char *name, const char *texturefile, const char *command, float x1, float y1, float x2, float y2, rgba_t color = rgba_t(255, 255, 255, 255), int round = 2, float aspect = 1.f, int flags = 0, ButtonCode_t key = BUTTON_CODE_NONE, bool toggle = false, bool animate = true, int lookOnDrag = -1, bool showInSpawnMenu = false );
 	void RemoveButton( const char *name );
 	void ResetToDefaults();
 	void HideButton( const char *name );
@@ -176,12 +176,12 @@ public:
 	void RemoveButtons();
 
 	CTouchButton *FindButton( const char *name );
-//	bool FindNextButton( const char *name, CTouchButton &button );
 	void SetTexture( const char *name, const char *file );
 	void SetColor( const char *name, rgba_t color );
 	void SetCommand( const char *name, const char *cmd );
 	void SetFlags( const char *name, int flags );
 	void WriteConfig();
+	void ReloadConfig();
 
 	void IN_CheckCoords( float *x1, float *y1, float *x2, float *y2  );
 	void InitGrid();
@@ -196,49 +196,61 @@ public:
 	void GetTouchDelta( float yaw, float pitch, float *dx, float *dy );
 	void EditEvent( touch_event_t *ev );
 	void EnableTouchEdit(bool enable);
-	void CreateAtlasTexture();
+	void ToggleVisibilityEdit();
+	void SetTextFont( vgui::HFont font ) { textfont = font; }
+	bool IsEditing() const { return state == state_edit; }
+	bool HandleOverlayTouch( const touch_event_t &event );
+	void CancelInput( bool preserveToggle = false );
 
 	CTouchPanel *touchPanel;
 	float screen_h, screen_w;
-	float forward, side, movecount;
+	float forward, side;
 	float yaw, pitch;
 	rgba_t gridcolor;
 
 private:
 	bool initialized = false;
+	void EnsureConfig( bool createMissingProfile = true );
+	void ClearInputState();
+	void UseDefaultButtons( bool migrating = false );
+	bool UpgradeLegacyButtons( bool legacyCFG = false );
+	bool AddDefaultSpawnMenuControls();
+	bool LoadJSONProfile( const char *path );
+	bool LoadLegacyProfile( const char *path );
+	CTouchTexture *FindTexture( const char *name );
+	int LoadTexture( CTouchTexture *texture );
+	void SetButtonActive( CTouchButton *button, bool active );
+	bool ButtonIsVisible( const CTouchButton *button ) const;
+	float GridStep() const;
+	float EditorHandleSize() const;
+	void PaintEditorGrid();
+	void PaintJoystick( const CTouchButton &moveButton, float returnStep );
+	void UpdateEditorDrag( const touch_event_t &event );
+	void UpdateJoystick( const touch_event_t &event );
+	float JoystickRadius() const;
+	void StartLook( const touch_event_t &event );
 	ETouchState state;
 	CUtlLinkedList<CTouchButton*> btns;
 	CUtlVector<CTouchTexture*> textureList;
 
-	int look_finger, move_finger, wheel_finger;
-	CTouchButton *move_button;
+	int look_finger, move_finger;
 
 	float move_start_x, move_start_y;
+	float m_flJoystickX, m_flJoystickY, m_flJoystickEngagement;
+	float look_start_x, look_start_y;
+	bool m_bLookDragging;
 	float m_flPreviousYaw, m_flPreviousPitch;
 
-	int touchTextureID;
-	IMesh* m_pMesh;
-	CMeshBuilder meshBuilder;
-
 	// editing
-	CTouchButton *edit;
 	CTouchButton *selection;
+	float m_flDragBounds[4];
 	int resize_finger;
-	bool showbuttons;
-	bool clientonly;
-	rgba_t scolor;
-	int swidth;
-	bool precision;
-	// textures
-	int showtexture;
-	int hidetexture;
-	int resettexture;
-	int closetexture;
-	int joytexture; // touch indicator
-	bool configchanged;
-	bool config_loaded;
-	vgui::HFont textfont;
-	int mouse_events;
+	char m_szLoadedProfile[MAX_PATH];
+	bool m_bEditVisibility;
+	bool m_bInvalidProfile;
+	int m_nEditorLanguage;
+	vgui::HFont textfont = vgui::INVALID_FONT;
+	double m_flLastPaint;
 
 	bool m_bCutScene;
 	float m_flHideTouch;

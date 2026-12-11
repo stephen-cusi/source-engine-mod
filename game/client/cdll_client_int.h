@@ -60,6 +60,8 @@ class IEngineClientReplay;
 class IReplayScreenshotManager;
 class CSteamID;
 
+bool HL2SB_IsSpawnMenuVisible();
+
 //=============================================================================
 // HPE_BEGIN
 // [dwenger] Necessary for stats display

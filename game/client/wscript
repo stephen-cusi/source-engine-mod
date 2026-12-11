@@ -136,7 +136,7 @@ def build(bld):
 		# Schedule the runtime copy alongside client without linking it into client.
 		libs += ['holi']
 
-	bld.shlib(
+	client = bld.shlib(
 		source   = source,
 		target   = PROJECT_NAME,
 		name     = PROJECT_NAME,
@@ -148,6 +148,10 @@ def build(bld):
 		subsystem = bld.env.MSVC_SUBSYSTEM,
 		idx      = bld.get_taskgen_count()
 	)
+
+	if bld.env.GAMES == 'hl2sb':
+		client.add_install_files(install_to=bld.env.PREFIX + '/garrysmod/touch',
+			install_from=bld.srcnode.ant_glob('game/garrysmod/touch/*.png'))
 
 	if game and bld.env.GAMES == 'hl2sb':
 		module_env = bld.env.derive()

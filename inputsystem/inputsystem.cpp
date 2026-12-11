@@ -5,6 +5,7 @@
 //===========================================================================//
 
 #include "inputsystem.h"
+#include "inputsystem/WindowsTouch.h"
 #include "key_translation.h"
 #include "inputsystem/ButtonCode.h"
 #include "inputsystem/AnalogCode.h"
@@ -241,6 +242,7 @@ bool CInputSystem::Connect( CreateInterfaceFn factory )
 //-----------------------------------------------------------------------------
 void CInputSystem::Shutdown()
 {
+	ShutdownTouch();
 #if !defined( POSIX )
 	if ( m_hEvent != NULL )
 	{
@@ -309,6 +311,19 @@ void CInputSystem::AttachToWindow( void* hWnd )
 
 	m_hAttachedHWnd = (HWND)hWnd;
 
+#if defined( PLATFORM_WINDOWS_PC )
+	if ( m_bTouchInitialized && m_hAttachedHWnd )
+	{
+#if !defined( USE_SDL )
+		if ( RegisterTouchWindow( m_hAttachedHWnd, 0 ) )
+#endif
+		{
+			SetPropW( m_hAttachedHWnd, INPUTSYSTEM_TOUCH_WINDOW_PROPERTY,
+				reinterpret_cast<HANDLE>( 1 ) );
+		}
+	}
+#endif
+
 #if defined( PLATFORM_WINDOWS_PC ) && !defined( USE_SDL )
 	// NVNT inform novint devices of window
 	AttachWindowToNovintDevices( hWnd );
@@ -322,19 +337,25 @@ void CInputSystem::AttachToWindow( void* hWnd )
 #define HID_USAGE_GENERIC_MOUSE        ((USHORT) 0x02)
 #endif
 
-	if ( m_bRawInputSupported )
+	if ( pfnRegisterRawInputDevices && pfnGetRawInputData )
 	{
 		RAWINPUTDEVICE Rid[1];
 		Rid[0].usUsagePage = HID_USAGE_PAGE_GENERIC; 
 		Rid[0].usUsage = HID_USAGE_GENERIC_MOUSE; 
 		Rid[0].dwFlags = RIDEV_INPUTSINK;   
 		Rid[0].hwndTarget = g_InputSystem.m_hAttachedHWnd; // GetHhWnd;
-		pfnRegisterRawInputDevices(Rid, ARRAYSIZE(Rid), sizeof(Rid[0]));
+		m_bRawInputSupported = pfnRegisterRawInputDevices( Rid, ARRAYSIZE( Rid ), sizeof( Rid[0] ) ) != FALSE;
+		if ( m_bRawInputSupported && GetPropW( m_hAttachedHWnd, INPUTSYSTEM_TOUCH_WINDOW_PROPERTY ) )
+		{
+			SetPropW( m_hAttachedHWnd, INPUTSYSTEM_RAW_MOUSE_BUTTONS_PROPERTY,
+				reinterpret_cast<HANDLE>( 1 ) );
+		}
 	}
 #endif
 
 	// New window, clear input state
 	ClearInputState();
+	ResetTouchContacts();
 }
 
 
@@ -347,6 +368,16 @@ void CInputSystem::DetachFromWindow( )
 		return;
 
 	ResetInputState();
+
+#if defined( PLATFORM_WINDOWS_PC )
+	RemovePropW( m_hAttachedHWnd, INPUTSYSTEM_RAW_MOUSE_BUTTONS_PROPERTY );
+	if ( RemovePropW( m_hAttachedHWnd, INPUTSYSTEM_TOUCH_WINDOW_PROPERTY ) )
+	{
+#if !defined( USE_SDL )
+		UnregisterTouchWindow( m_hAttachedHWnd );
+#endif
+	}
+#endif
 
 #if defined( PLATFORM_WINDOWS )
 	if ( m_ChainedWndProc )
@@ -387,6 +418,10 @@ void CInputSystem::EnableMessagePump( bool bEnable )
 //-----------------------------------------------------------------------------
 void CInputSystem::ClearInputState()
 {
+#if defined( PLATFORM_WINDOWS_PC ) && !defined( USE_SDL )
+	memset( m_RawMouseClicks, 0, sizeof( m_RawMouseClicks ) );
+#endif
+	m_TouchButtonState.ClearAll();
 	for ( int i = 0; i < INPUT_STATE_COUNT; ++i )
 	{
 		InputState_t& state = m_InputState[i];
@@ -406,6 +441,10 @@ void CInputSystem::ClearInputState()
 //-----------------------------------------------------------------------------
 void CInputSystem::ResetInputState()
 {
+#if defined( PLATFORM_WINDOWS_PC ) && !defined( USE_SDL )
+	memset( m_RawMouseClicks, 0, sizeof( m_RawMouseClicks ) );
+#endif
+	ResetTouchContacts();
 	ReleaseAllButtons();
 	ZeroAnalogState( 0, ANALOG_CODE_LAST - 1 );
 	memset( m_appXKeys, 0, XUSER_MAX_COUNT * XK_MAX_KEYS * sizeof(appKey_t) );
@@ -1034,7 +1073,8 @@ int CInputSystem::GetPollTick() const
 	
 bool CInputSystem::IsButtonDown( ButtonCode_t code ) const
 {
-	return m_InputState[INPUT_STATE_CURRENT].m_ButtonState.IsBitSet( code );
+	return m_InputState[INPUT_STATE_CURRENT].m_ButtonState.IsBitSet( code ) ||
+		m_TouchButtonState.IsBitSet( code );
 }
 
 int CInputSystem::GetAnalogValue( AnalogCode_t code ) const
@@ -1078,6 +1118,15 @@ const InputEvent_t* CInputSystem::GetEventData( ) const
 //-----------------------------------------------------------------------------
 void CInputSystem::PostUserEvent( const InputEvent_t &event )
 {
+	if ( event.m_nType == IE_TouchButtonPressed || event.m_nType == IE_TouchButtonReleased )
+	{
+		if ( event.m_nData <= BUTTON_CODE_NONE || event.m_nData >= BUTTON_CODE_LAST )
+			return;
+		if ( event.m_nType == IE_TouchButtonPressed )
+			m_TouchButtonState.Set( event.m_nData );
+		else
+			m_TouchButtonState.Clear( event.m_nData );
+	}
 	InputState_t &state = m_InputState[ m_bIsPolling ];
 	state.m_Events.AddToTail( event );
 	state.m_bDirty = true;
@@ -1261,6 +1310,51 @@ void CInputSystem::UpdateMousePositionState( InputState_t &state, short x, short
 	}
 }
 
+#if defined( PLATFORM_WINDOWS_PC ) && !defined( USE_SDL )
+void CInputSystem::PostWindowsRawMouseButtons( USHORT flags )
+{
+	const USHORT downFlags[] = { RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN,
+		RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_DOWN };
+	const USHORT upFlags[] = { RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_UP,
+		RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_UP };
+	const USHORT buttonFlags = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_LEFT_BUTTON_UP |
+		RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_UP |
+		RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_UP |
+		RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_4_UP |
+		RI_MOUSE_BUTTON_5_DOWN | RI_MOUSE_BUTTON_5_UP;
+	if ( !( flags & buttonFlags ) )
+		return;
+
+	InputState_t &state = m_InputState[m_bIsPolling];
+	POINT position = { state.m_pAnalogValue[MOUSE_X], state.m_pAnalogValue[MOUSE_Y] };
+	POINT cursor;
+	if ( GetCursorPos( &cursor ) && ScreenToClient( m_hAttachedHWnd, &cursor ) )
+		position = cursor;
+	PostEvent( IE_MouseButtonPosition, m_nLastSampleTick, position.x, position.y );
+
+	const DWORD time = static_cast<DWORD>( GetMessageTime() );
+	for ( int i = 0; i < MOUSE_BUTTON_COUNT; ++i )
+	{
+		const ButtonCode_t code = static_cast<ButtonCode_t>( MOUSE_FIRST + i );
+		if ( ( flags & downFlags[i] ) && !state.m_ButtonState.IsBitSet( code ) )
+		{
+			RawMouseClick_t &click = m_RawMouseClicks[i];
+			const bool doubleClick = click.m_bPendingDoubleClick &&
+				time - click.m_Time <= GetDoubleClickTime() &&
+				abs( position.x - click.m_Position.x ) <= GetSystemMetrics( SM_CXDOUBLECLK ) / 2 &&
+				abs( position.y - click.m_Position.y ) <= GetSystemMetrics( SM_CYDOUBLECLK ) / 2;
+			click.m_Time = time;
+			click.m_Position = position;
+			click.m_bPendingDoubleClick = !doubleClick;
+			PostButtonPressedEvent( doubleClick ? IE_ButtonDoubleClicked : IE_ButtonPressed,
+				m_nLastSampleTick, code, code );
+		}
+		if ( flags & upFlags[i] )
+			PostButtonReleasedEvent( IE_ButtonReleased, m_nLastSampleTick, code, code );
+	}
+}
+#endif
+
 
 //-----------------------------------------------------------------------------
 // Handles input messages
@@ -1273,6 +1367,28 @@ LRESULT CInputSystem::WindowProc( HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 
 	if ( hwnd != m_hAttachedHWnd )
 		return ChainWindowMessage( hwnd, uMsg, wParam, lParam );
+
+#if defined( PLATFORM_WINDOWS_PC )
+#if !defined( USE_SDL )
+	if ( uMsg == WM_TOUCH && m_bTouchInitialized )
+	{
+		HandleWindowsTouch( wParam, lParam );
+		return 0;
+	}
+	if ( uMsg == WM_CANCELMODE )
+		ResetTouchContacts();
+#endif
+	if ( uMsg >= WM_MOUSEFIRST && uMsg <= WM_MOUSELAST && IsPromotedTouchMouseMessage( hwnd ) )
+		return 0;
+#if !defined( USE_SDL )
+	// Touch can produce mouse messages without the legacy promotion tag.
+	// For this window, only Raw Input is authoritative for physical buttons.
+	if ( ( ( uMsg >= WM_LBUTTONDOWN && uMsg <= WM_MBUTTONDBLCLK ) ||
+		( uMsg >= MS_WM_XBUTTONDOWN && uMsg <= MS_WM_XBUTTONDBLCLK ) ) &&
+		WindowsUsesRawMouseButtons( hwnd ) )
+		return 0;
+#endif
+#endif
 
 	InputState_t &state = m_InputState[ m_bIsPolling ];
 	switch( uMsg )
@@ -1459,18 +1575,24 @@ LRESULT CInputSystem::WindowProc( HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 #if defined( PLATFORM_WINDOWS_PC )
 	case WM_INPUT:
 		{
-			if ( m_bRawInputSupported )
+			if ( m_bRawInputSupported && GET_RAWINPUT_CODE_WPARAM( wParam ) == RIM_INPUT &&
+				!IsPromotedTouchMouseMessage( hwnd ) )
 			{
-				UINT dwSize = 40;
-				static BYTE lpb[40];
-
-				pfnGetRawInputData((HRAWINPUT)lParam, RID_INPUT, lpb, &dwSize, sizeof(RAWINPUTHEADER));
-
-				RAWINPUT* raw = (RAWINPUT*)lpb;
-				if (raw->header.dwType == RIM_TYPEMOUSE) 
+				RAWINPUT raw;
+				UINT size = sizeof( raw );
+				const UINT read = pfnGetRawInputData( reinterpret_cast<HRAWINPUT>( lParam ),
+					RID_INPUT, &raw, &size, sizeof( RAWINPUTHEADER ) );
+				// Absolute packets carry coordinates, not relative movement.
+				if ( read == sizeof( raw ) && raw.header.dwType == RIM_TYPEMOUSE &&
+					!HasTouchMouseTag( raw.data.mouse.ulExtraInformation ) )
 				{
-					m_mouseRawAccumX += raw->data.mouse.lLastX;
-					m_mouseRawAccumY += raw->data.mouse.lLastY;
+					if ( !( raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE ) )
+					{
+						m_mouseRawAccumX += raw.data.mouse.lLastX;
+						m_mouseRawAccumY += raw.data.mouse.lLastY;
+					}
+					if ( WindowsUsesRawMouseButtons( hwnd ) )
+						PostWindowsRawMouseButtons( raw.data.mouse.usButtonFlags );
 				} 
 			}
 		}
@@ -1483,6 +1605,12 @@ LRESULT CInputSystem::WindowProc( HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 		{
 			UpdateMousePositionState( state, (short)LOWORD(lParam), (short)HIWORD(lParam) );
 
+#if defined( PLATFORM_WINDOWS_PC )
+			// A cursor warp can inherit MK_LBUTTON from an active finger even
+			// when the movement message carries no touch device information.
+			if ( GetPropW( hwnd, INPUTSYSTEM_TOUCH_WINDOW_PROPERTY ) )
+				break;
+#endif
 			int nButtonMask = ButtonMaskFromMouseWParam( wParam );
 			UpdateMouseButtonState( nButtonMask );
 		}

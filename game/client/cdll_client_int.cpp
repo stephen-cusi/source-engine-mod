@@ -157,8 +157,8 @@ bool HL2SB_LoadClientDerma( struct lua_State *state );
 #endif
 
 #include "touch.h"
-
-extern vgui::IInputInternal *g_InputInternal;
+#include "inputsystem/TouchInputEvents.h"
+#include "vgui/TouchPointer.h"
 
 //=============================================================================
 // HPE_BEGIN
@@ -178,6 +178,8 @@ extern vgui::IInputInternal *g_InputInternal;
 #include "luacachefile.h"
 #include "mountaddons.h"
 #include "hl2sb_gma.h"
+#include "vgui_controls/Panel.h"
+#include "vgui_controls/PHandle.h"
 #endif
 
 #ifdef PORTAL
@@ -392,6 +394,48 @@ static void HL2SB_ContextMenuUp( const CCommand &args )
 static ConCommand hl2sb_smenu_alias_down_cmd( "+smenu", HL2SB_SpawnMenuDown, "Open the spawnmenu (legacy alias of +menu)" );
 static ConCommand hl2sb_smenu_alias_up_cmd( "-smenu", HL2SB_SpawnMenuUp, "Close the spawnmenu (legacy alias of -menu)" );
 
+bool HL2SB_IsSpawnMenuVisible()
+{
+#ifdef LUA_SDK
+	if ( g_bLuaInitialized && L )
+	{
+		lua_getglobal( L, "g_SpawnMenu" );
+		const auto *handle = static_cast<const vgui::PHandle *>( luaL_testudata( L, -1, "Panel" ) );
+		vgui::Panel *panel = handle ? handle->Get() : NULL;
+		const bool visible = panel && !panel->IsMarkedForDeletion() && panel->IsVisible();
+		lua_pop( L, 1 );
+		return visible;
+	}
+#endif
+	return false;
+}
+
+static void HL2SB_CloseSpawnMenu()
+{
+#ifdef LUA_SDK
+	const int top = lua_gettop( L );
+	lua_getglobal( L, "g_SpawnMenu" );
+	if ( luaL_testudata( L, -1, "Panel" ) )
+	{
+		// The stock search field keeps the menu open on a Q release. An
+		// explicit toggle should close it even while that field has focus.
+		lua_getfield( L, -1, "SetHangOpen" );
+		if ( lua_isfunction( L, -1 ) )
+		{
+			lua_pushvalue( L, -2 );
+			lua_pushboolean( L, false );
+			if ( lua_pcall( L, 2, 0, 0 ) )
+			{
+				const char *error = lua_tostring( L, -1 );
+				Warning( "%s\n", error ? error : "Spawnmenu SetHangOpen failed" );
+			}
+		}
+	}
+	lua_settop( L, top );
+#endif
+	HL2SB_CallMenuHook( "OnSpawnMenuClose" );
+}
+
 // HL2SB (2026-10-06): GMod also answers to the bare "spawnmenu" /
 // "spawnmenu_context" console commands (no plus prefix -- one tap opens, one
 // tap closes).  Users type them from the console to test the menu without
@@ -399,8 +443,13 @@ static ConCommand hl2sb_smenu_alias_up_cmd( "-smenu", HL2SB_SpawnMenuUp, "Close 
 // running the same hooks.
 static void HL2SB_SpawnMenuToggle( const CCommand &args )
 {
-	HL2SB_CallMenuHook( "OnSpawnMenuClose" );
-	HL2SB_CallMenuHook( "OnSpawnMenuOpen" );
+	if ( !engine || !engine->IsInGame() )
+		return;
+
+	if ( HL2SB_IsSpawnMenuVisible() )
+		HL2SB_CloseSpawnMenu();
+	else
+		HL2SB_CallMenuHook( "OnSpawnMenuOpen" );
 }
 
 static void HL2SB_ContextMenuToggle( const CCommand &args )
@@ -409,7 +458,7 @@ static void HL2SB_ContextMenuToggle( const CCommand &args )
 	HL2SB_CallMenuHook( "OnContextMenuOpen" );
 }
 
-static ConCommand hl2sb_spawnmenu_cmd( "spawnmenu", HL2SB_SpawnMenuToggle, "Toggle the spawnmenu (console alias of +menu)" );
+static ConCommand hl2sb_spawnmenu_cmd( "spawnmenu", HL2SB_SpawnMenuToggle, "Open or close the spawnmenu" );
 static ConCommand hl2sb_spawnmenu_context_cmd( "spawnmenu_context", HL2SB_ContextMenuToggle, "Toggle the context menu (console alias of +menu_context)" );
 
 //-----------------------------------------------------------------------------
@@ -855,6 +904,22 @@ public:
 private:
 	void UncacheAllMaterials( );
 	void ResetStringTablePointers();
+	void CancelTouchInput();
+
+	enum TouchOwner_t
+	{
+		TOUCH_OWNER_NONE,
+		TOUCH_OWNER_GAME,
+		TOUCH_OWNER_VGUI,
+		TOUCH_OWNER_OVERLAY,
+	};
+	struct TouchContact_t
+	{
+		float x, y;
+		TouchOwner_t owner;
+	};
+	TouchContact_t m_TouchContacts[MAX_TOUCH_CONTACTS] = {};
+	int m_nVguiTouchFinger = -1;
 
 	CUtlVector< IMaterial * > m_CachedMaterials;
 };
@@ -1676,6 +1741,7 @@ void CHLClient::IN_Accumulate ( void )
 void CHLClient::IN_ClearStates ( void )
 {
 	input->ClearStates();
+	CancelTouchInput();
 }
 
 //-----------------------------------------------------------------------------
@@ -2171,6 +2237,7 @@ void CHLClient::LevelShutdown( void )
 		return;
 
 	g_bLevelInitialized = false;
+	CancelTouchInput();
 
 #if defined( LUA_SDK )
 	extern void HL2SB_ResetLuaDOFMode();
@@ -3105,6 +3172,12 @@ void CHLClient::ReloadFilesInList( IFileList *pFilesToReload )
 
 bool CHLClient::HandleUiToggle()
 {
+	if ( enginevgui && !enginevgui->IsGameUIVisible() && HL2SB_IsSpawnMenuVisible() )
+	{
+		HL2SB_CloseSpawnMenu();
+		return true;
+	}
+
 #if defined( REPLAY_ENABLED )
 	if ( !g_pEngineReplay || !g_pEngineReplay->IsSupportedModAndPlatform() )
 		return false;
@@ -3234,20 +3307,94 @@ CSteamID GetSteamIDForPlayerIndex( int iPlayerIndex )
 #endif
 
  
+void CHLClient::CancelTouchInput()
+{
+	gTouch.CancelInput( false );
+	if ( m_nVguiTouchFinger != -1 )
+		vgui::QueueTouchPointer( vgui::ivgui(), IE_FingerCancel );
+	m_nVguiTouchFinger = -1;
+	memset( m_TouchContacts, 0, sizeof( m_TouchContacts ) );
+}
+
 void CHLClient::IN_TouchEvent( int type, int fingerId, int x, int y )
 {
-	if( enginevgui->IsGameUIVisible() )
+	if ( type == IE_FingerCancel )
+	{
+		CancelTouchInput();
+		return;
+	}
+	if ( fingerId < 0 || fingerId >= MAX_TOUCH_CONTACTS || !vgui::surface() || !enginevgui )
 		return;
 
-	touch_event_t ev;
-
+	touch_event_t ev = {};
 	ev.type = type;
 	ev.fingerid = fingerId;
 	memcpy( &ev.x, &x, sizeof(ev.x) );
 	memcpy( &ev.y, &y, sizeof(ev.y) );
 
-	if( type == IE_FingerMotion )
-		inputsystem->GetTouchAccumulators( fingerId, ev.dx, ev.dy );
+	const bool gameUI = enginevgui->IsGameUIVisible();
+	const bool editing = !gameUI && gTouch.IsEditing();
+	// A popup can come up between input and the next paint, while VGUI
+	// still has the cursor locked for gameplay.
+	if ( type == IE_FingerDown && !editing && !vgui::surface()->IsCursorVisible() )
+		vgui::surface()->CalculateMouseVisible();
+	const bool onVgui = gameUI || ( !editing && vgui::surface()->IsCursorVisible() );
+	TouchContact_t &contact = m_TouchContacts[fingerId];
+	if ( type == IE_FingerDown )
+	{
+		contact.owner = TOUCH_OWNER_NONE;
+		if ( onVgui )
+		{
+			if ( !gameUI && gTouch.HandleOverlayTouch( ev ) )
+			{
+				contact.owner = TOUCH_OWNER_OVERLAY;
+			}
+			else if ( m_nVguiTouchFinger == -1 )
+			{
+				contact.owner = TOUCH_OWNER_VGUI;
+				m_nVguiTouchFinger = fingerId;
+			}
+		}
+		else if ( touch_enable.GetBool() )
+		{
+			contact.owner = TOUCH_OWNER_GAME;
+		}
+	}
+	else if ( type == IE_FingerMotion )
+	{
+		ev.dx = ev.x - contact.x;
+		ev.dy = ev.y - contact.y;
+	}
+	contact.x = ev.x;
+	contact.y = ev.y;
 
-	gTouch.ProcessEvent( &ev );
+	switch ( contact.owner )
+	{
+	case TOUCH_OWNER_GAME:
+		if ( !onVgui || type == IE_FingerUp )
+			gTouch.ProcessEvent( &ev );
+		break;
+	case TOUCH_OWNER_OVERLAY:
+		if ( type != IE_FingerDown )
+			gTouch.HandleOverlayTouch( ev );
+		break;
+	case TOUCH_OWNER_VGUI:
+	{
+		if ( onVgui )
+			vgui::QueueTouchPointer( vgui::ivgui(), type, ev.x, ev.y );
+		else
+			vgui::QueueTouchPointer( vgui::ivgui(), IE_FingerCancel );
+		if ( type == IE_FingerUp || !onVgui )
+		{
+			m_nVguiTouchFinger = -1;
+			contact.owner = TOUCH_OWNER_NONE;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+
+	if ( type == IE_FingerUp )
+		contact.owner = TOUCH_OWNER_NONE;
 }

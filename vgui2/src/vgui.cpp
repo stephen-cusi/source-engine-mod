@@ -851,6 +851,11 @@ bool CVGui::DispatchMessages()
 					int nYPos = params->GetInt( "ypos", 0 );
 					g_pInput->UpdateCursorPosInternal( nXPos, nYPos );
 				}
+				else if ( !Q_stricmp( params->GetName(), "TouchPointer" ) )
+				{
+					DispatchTouchPointer( params->GetInt( "type" ),
+						params->GetFloat( "x" ), params->GetFloat( "y" ) );
+				}
 			}
 #ifdef _X360
 			else if ( messageItem->_messageTo == 0xFFFFFFFE ) // special tag to always give message to the active key focus

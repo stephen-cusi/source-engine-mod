@@ -14,7 +14,10 @@
 
 #ifdef WIN32
 #if !defined( _X360 )
-#define _WIN32_WINNT 0x502
+#if !defined( _WIN32_WINNT ) || _WIN32_WINNT < 0x0601
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
 #include <windows.h>
 #include <zmouse.h>
 #include "xbox/xboxstubs.h"
@@ -33,6 +36,7 @@
 
 #include "inputsystem/ButtonCode.h"
 #include "inputsystem/AnalogCode.h"
+#include "inputsystem/TouchInputEvents.h"
 #include "bitvec.h"
 #include "tier1/utlvector.h"
 #include "tier1/utlflags.h"
@@ -43,8 +47,6 @@
 #endif
 
 #include "steam/steam_api.h"
-
-#define TOUCH_FINGER_MAX_COUNT 10
 
 //-----------------------------------------------------------------------------
 // Implementation of the input system
@@ -335,7 +337,12 @@ public:
 	void JoystickButtonRelease( int joystickId, int button ); // same as above.
 	void JoystickAxisMotion( int joystickId, int axis, int value );
 
-	void FingerEvent( int eventType, int fingerId, float x, float y, float dx, float dy );	
+	void FingerEvent( int eventType, int64 deviceId, int64 contactId, float x, float y );
+	void ResetTouchContacts();
+#if defined( PLATFORM_WINDOWS_PC ) && !defined( USE_SDL )
+	void HandleWindowsTouch( WPARAM wParam, LPARAM lParam );
+	void PostWindowsRawMouseButtons( USHORT flags );
+#endif
 	
 	// Steam Controller
 	void ReadSteamController( int iIndex );
@@ -459,8 +466,26 @@ public:
 	// raw mouse input
 	bool m_bRawInputSupported;
 	int	 m_mouseRawAccumX, m_mouseRawAccumY;
+#if defined( PLATFORM_WINDOWS_PC ) && !defined( USE_SDL )
+	struct RawMouseClick_t
+	{
+		DWORD m_Time;
+		POINT m_Position;
+		bool m_bPendingDoubleClick;
+	};
+	RawMouseClick_t m_RawMouseClicks[MOUSE_BUTTON_COUNT];
+#endif
 
-	float m_touchAccumX[TOUCH_FINGER_MAX_COUNT], m_touchAccumY[TOUCH_FINGER_MAX_COUNT];
+	struct TouchContact_t
+	{
+		int64 m_nDeviceId;
+		int64 m_nContactId;
+		float m_flX, m_flY;
+		float m_flAccumX, m_flAccumY;
+		bool m_bActive;
+	};
+	TouchContact_t m_TouchContacts[MAX_TOUCH_CONTACTS];
+	CBitVec<BUTTON_CODE_LAST> m_TouchButtonState;
 
 	// For the 'SleepUntilInput' feature
 	HANDLE m_hEvent;
