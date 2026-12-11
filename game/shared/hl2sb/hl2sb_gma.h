@@ -11,6 +11,8 @@
 #pragma once
 #endif
 
+#include <string>
+
 // Mounts local, copied and linked Workshop archives READ-ONLY and IN PLACE. The
 // filesystem treats each .gma as a search path of its
 // own (CGmaPackFile in filesystem_stdio.dll) and reads files on demand straight
@@ -35,8 +37,19 @@ bool HL2SB_IsWorkshopAddonDirectory( const char *pszName );
 void HL2SB_UnmountWorkshopAddon( const char *pszName );
 
 struct lua_State;
+struct HL2SBLocalGMAMetadata
+{
+	std::string title;
+	std::string description;
+	std::string type;
+	std::string tags; // Comma-separated for display.
+	std::string author;
+};
+
+// Reads the metadata from a plain archive on disk without mounting it.
+bool HL2SB_ReadLocalGMAMetadata( const char *absolutePath, HL2SBLocalGMAMetadata &metadata );
 void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex );
-void HL2SB_PushLocalWorkshopContent( lua_State *L, const char *gameDirectory );
+void HL2SB_PushLocalWorkshopContent( lua_State *L, const char *gameDirectory, bool includeMetadata = false );
 bool HL2SB_HasLocalWorkshopContent( const char *gameDirectory, const char *id );
 
 // HL2SB: is this addon switched off in <gamedir>/addons_disabled.txt?  The list

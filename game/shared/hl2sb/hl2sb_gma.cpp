@@ -262,9 +262,8 @@ static bool ParseLegacyBinHeader( const unsigned char *pRaw, int nBytes, unsigne
 	return true;
 }
 
-static std::string WorkshopCacheArchivePath( const char *pszAddonId )
+static std::string WorkshopCacheArchivePath( const std::string &gameDirectory, const char *pszAddonId )
 {
-	const std::string gameDirectory = CurrentGameDirectory();
 	if ( gameDirectory.empty() || !pszAddonId || !pszAddonId[0] )
 		return std::string();
 
@@ -476,7 +475,7 @@ static void CollectLegacyWorkshopBins( const char *directory, const char *pszAdd
 	if ( length < 0 || length >= (int)sizeof( pattern ) )
 		return;
 
-	const std::string destination = WorkshopCacheArchivePath( pszAddonId );
+	const std::string destination = WorkshopCacheArchivePath( CurrentGameDirectory(), pszAddonId );
 	if ( destination.empty() )
 		return;
 
@@ -923,6 +922,244 @@ void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex )
 	}
 }
 
+static const int kGMAMetadataReadLimit = 32 * 1024;
+static const int kGMAMetadataStringLimit = 4096;
+
+static bool IsPlainGMAHeader( const void *header, int bytes )
+{
+	return bytes >= 5 && !memcmp( header, "GMAD", 4 ) &&
+		static_cast<const unsigned char *>( header )[4] >= 1 &&
+		static_cast<const unsigned char *>( header )[4] <= 3;
+}
+
+static bool ReadGMAHeaderString( const char *&cursor, const char *end, std::string *value = NULL )
+{
+	const char *terminator = static_cast<const char *>(
+		memchr( cursor, '\0', std::min( static_cast<int>( end - cursor ), kGMAMetadataStringLimit ) ) );
+	if ( !terminator )
+		return false;
+	if ( value )
+		value->assign( cursor, terminator );
+	cursor = terminator + 1;
+	return true;
+}
+
+enum GMARequiredContentLayout
+{
+	GMA_NO_REQUIRED_CONTENT,
+	GMA_REQUIRED_CONTENT_LIST,
+	GMA_SINGLE_REQUIRED_CONTENT,
+};
+
+static bool StartsGMAFileIndex( const char *cursor, const char *end )
+{
+	if ( end - cursor < 4 )
+		return false;
+	if ( !memcmp( cursor, "\0\0\0\0", 4 ) )
+		return end - cursor == 4 || end - cursor == 8; // Empty archive with optional CRC.
+	if ( memcmp( cursor, "\1\0\0\0", 4 ) )
+		return false;
+
+	cursor += 4;
+	const char *name = cursor;
+	// The first entry needs a filename, size and CRC. A short probe is enough
+	// to distinguish layouts without walking the potentially large index.
+	return ReadGMAHeaderString( cursor, end ) && cursor > name + 1 &&
+		end - cursor >= 12 && cursor - name <= 512;
+}
+
+static bool ReadGMAHeaderFields( const char *cursor, const char *end,
+	GMARequiredContentLayout layout, HL2SBLocalGMAMetadata &metadata )
+{
+	if ( layout == GMA_REQUIRED_CONTENT_LIST )
+	{
+		const char *start;
+		int count = 0;
+		do
+		{
+			start = cursor;
+			if ( ++count > 64 || !ReadGMAHeaderString( cursor, end ) )
+				return false;
+		}
+		while ( cursor != start + 1 );
+	}
+	else if ( layout == GMA_SINGLE_REQUIRED_CONTENT && !ReadGMAHeaderString( cursor, end ) )
+	{
+		return false;
+	}
+
+	HL2SBLocalGMAMetadata fields;
+	if ( !ReadGMAHeaderString( cursor, end, &fields.title ) ||
+		!ReadGMAHeaderString( cursor, end, &fields.description ) ||
+		!ReadGMAHeaderString( cursor, end, &fields.author ) || fields.title.empty() ||
+		fields.title.find_first_of( "\r\n" ) != std::string::npos )
+		return false;
+
+	// The next field is an addon version on modern archives, followed by
+	// the file index. Some old packers omitted the addon version.
+	if ( ( end - cursor < 4 || !StartsGMAFileIndex( cursor + 4, end ) ) &&
+		!StartsGMAFileIndex( cursor, end ) )
+		return false;
+
+	metadata = fields;
+	return true;
+}
+
+// KeyValuesJSONParser is recursive. Metadata only needs a shallow object and
+// tag list, so bound nesting before handing it data from untrusted archives.
+static bool IsShallowGMAMetadataJSON( const std::string &json )
+{
+	const size_t first = json.find_first_not_of( " \t\r\n" );
+	if ( first == std::string::npos || json[first] != '{' )
+		return false;
+
+	int depth = 0;
+	char quote = '\0';
+	for ( size_t index = first; index < json.size(); ++index )
+	{
+		const char character = json[index];
+		if ( quote )
+		{
+			if ( character == '\\' )
+				++index;
+			else if ( character == quote )
+				quote = '\0';
+		}
+		else if ( character == '"' || character == '\'' )
+		{
+			quote = character;
+		}
+		else if ( character == '{' || character == '[' )
+		{
+			if ( ++depth > 16 )
+				return false;
+		}
+		else if ( character == '}' || character == ']' )
+		{
+			if ( --depth < 0 )
+				return false;
+		}
+	}
+	return depth == 0;
+}
+
+static void ReadGMADescription( HL2SBLocalGMAMetadata &metadata )
+{
+	if ( !IsShallowGMAMetadataJSON( metadata.description ) )
+		return;
+
+	KeyValuesJSONParser parser( metadata.description.c_str() );
+	KeyValues *root = parser.ParseFile();
+	if ( !root )
+		return;
+
+	metadata.description = root->GetString( "description", "" );
+	metadata.type = root->GetString( "type", "" );
+	KeyValues *tags = root->FindKey( "tags" );
+	if ( tags && tags->GetDataType() == KeyValues::TYPE_STRING )
+	{
+		metadata.tags = tags->GetString();
+	}
+	else if ( tags )
+	{
+		for ( KeyValues *tag = tags->GetFirstValue(); tag; tag = tag->GetNextValue() )
+		{
+			if ( tag->GetDataType() != KeyValues::TYPE_STRING || !tag->GetString()[0] )
+				continue;
+			if ( !metadata.tags.empty() )
+				metadata.tags += ", ";
+			metadata.tags += tag->GetString();
+		}
+	}
+	root->deleteThis();
+}
+
+static bool ParseGMAMetadata( const char *begin, int bytes, HL2SBLocalGMAMetadata &metadata )
+{
+	if ( !IsPlainGMAHeader( begin, bytes ) )
+		return false;
+
+	const int version = begin[4];
+	const char *const end = begin + bytes;
+	const int modernHeader = 5 + 8 + 8; // Magic, format version, Steam ID and timestamp.
+	const GMARequiredContentLayout officialLayout =
+		version > 1 ? GMA_REQUIRED_CONTENT_LIST : GMA_NO_REQUIRED_CONTENT;
+	const bool official = bytes >= modernHeader &&
+		ReadGMAHeaderFields( begin + modernHeader, end, officialLayout, metadata );
+	if ( !official )
+	{
+		const bool alternate = version >= 3
+			? bytes >= modernHeader &&
+				ReadGMAHeaderFields( begin + modernHeader, end, GMA_SINGLE_REQUIRED_CONTENT, metadata )
+			: ReadGMAHeaderFields( begin + 5, end, GMA_NO_REQUIRED_CONTENT, metadata ) ||
+				ReadGMAHeaderFields( begin + 5, end, GMA_REQUIRED_CONTENT_LIST, metadata );
+		if ( !alternate )
+			return false;
+	}
+	ReadGMADescription( metadata );
+	return true;
+}
+
+static bool ReadGMAMetadata( FileHandle_t file, unsigned int archiveSize, HL2SBLocalGMAMetadata &metadata )
+{
+	std::vector<char> header( std::min<unsigned int>( archiveSize, kGMAMetadataReadLimit ) );
+	if ( header.size() < 5 )
+		return false;
+
+	filesystem->Seek( file, 0, FILESYSTEM_SEEK_HEAD );
+	const int bytes = filesystem->Read( header.data(), static_cast<int>( header.size() ), file );
+	return ParseGMAMetadata( header.data(), bytes, metadata );
+}
+
+static bool ReadLegacyGMAMetadata( FileHandle_t file, unsigned int archiveSize, unsigned int uncompressedSize,
+	const unsigned char *properties, HL2SBLocalGMAMetadata &metadata )
+{
+	if ( archiveSize <= kLegacyBinHeaderSize )
+		return false;
+
+	const unsigned int streamSize = archiveSize - kLegacyBinHeaderSize + kLegacyBinPrefixSize;
+	std::vector<unsigned char> input( std::min<unsigned int>( streamSize, kLegacyBinBufferSize ) );
+	input[2] = 5; // ZIP-LZMA format prefix used by the engine's streaming decoder.
+	memcpy( input.data() + 4, properties, 5 );
+
+	// A prefix cannot refer to history before its beginning. A small
+	// dictionary suffices and bounds the memory allocated by the decoder.
+	const uint32 dictionary = (uint32)properties[1] | ( (uint32)properties[2] << 8 ) |
+		( (uint32)properties[3] << 16 ) | ( (uint32)properties[4] << 24 );
+	if ( dictionary > kGMAMetadataReadLimit )
+	{
+		for ( int i = 0; i < 4; ++i )
+			input[5 + i] = ( kGMAMetadataReadLimit >> ( 8 * i ) ) & 0xFF;
+	}
+
+	const int read = filesystem->Read( input.data() + kLegacyBinPrefixSize,
+		static_cast<int>( input.size() ) - kLegacyBinPrefixSize, file );
+	if ( read <= 0 )
+		return false;
+	std::vector<unsigned char> output( std::min<unsigned int>( uncompressedSize, kGMAMetadataReadLimit ) );
+	CLZMAStream stream;
+	stream.InitZIPHeader( streamSize, uncompressedSize );
+	unsigned int consumed, produced;
+	return stream.Read( input.data(), read + kLegacyBinPrefixSize, output.data(),
+		static_cast<unsigned int>( output.size() ), consumed, produced ) &&
+		ParseGMAMetadata( reinterpret_cast<const char *>( output.data() ), produced, metadata );
+}
+
+bool HL2SB_ReadLocalGMAMetadata( const char *absolutePath, HL2SBLocalGMAMetadata &metadata )
+{
+	metadata = HL2SBLocalGMAMetadata();
+	if ( !filesystem || !absolutePath || !V_IsAbsolutePath( absolutePath ) )
+		return false;
+
+	FileHandle_t file = filesystem->Open( absolutePath, "rb" );
+	if ( file == FILESYSTEM_INVALID_HANDLE )
+		return false;
+
+	const bool result = ReadGMAMetadata( file, filesystem->Size( file ), metadata );
+	filesystem->Close( file );
+	return result;
+}
+
 struct LocalWorkshopItem
 {
 	uint64 size;
@@ -932,7 +1169,8 @@ struct LocalWorkshopItem
 	GmaMetadata metadata;
 };
 
-static bool ReadWorkshopArchive( const std::string &archive, size_t fileStart, LocalWorkshopItem *item )
+static bool ReadWorkshopArchive( const std::string &archive, size_t fileStart, LocalWorkshopItem *item,
+	const std::string &cacheArchive )
 {
 	if ( archive.size() >= MAX_PATH )
 		return false;
@@ -944,18 +1182,14 @@ static bool ReadWorkshopArchive( const std::string &archive, size_t fileStart, L
 	unsigned char header[kLegacyBinHeaderSize];
 	const int bytes = filesystem->Read( header, sizeof( header ), file );
 	const unsigned int archiveSize = filesystem->Size( file );
-	filesystem->Close( file );
 
 	// Header sanity: a half-downloaded or unrelated file must not be reported as
 	// installed content, and the metadata pass below re-validates the index.
 	unsigned char properties[5] = { 0, 0, 0, 0, 0 };
 	uint64 nUncompressedSize = 0;
-	const bool plain = bytes >= 5 && archiveSize >= 22 && !memcmp( header, "GMAD", 4 ) &&
-		header[4] >= 1 && header[4] <= 3;
-	const bool legacy = IsLegacyBinName( archive.c_str() ) &&
+	const bool plain = archiveSize >= 22 && IsPlainGMAHeader( header, bytes );
+	const bool legacy = !plain && IsLegacyBinName( archive.c_str() ) &&
 		ParseLegacyBinHeader( header, bytes, properties, &nUncompressedSize );
-	if ( !plain && !legacy )
-		return false;
 
 	// Existence-only callers stop here; the metadata parse is not free.
 	if ( !item )
@@ -978,7 +1212,8 @@ static bool ReadWorkshopArchive( const std::string &archive, size_t fileStart, L
 	return true;
 }
 
-static bool ReadWorkshopItem( const WorkshopContentRoot &root, const std::string &id, LocalWorkshopItem *item )
+static bool ReadWorkshopItem( const WorkshopContentRoot &root, const std::string &id, LocalWorkshopItem *item,
+	const std::string &cacheArchive = std::string() )
 {
 	const size_t fileStart = root.absolute.size() - root.relative.size();
 	const std::string directory = root.absolute + "/" + id;
@@ -993,7 +1228,7 @@ static bool ReadWorkshopItem( const WorkshopContentRoot &root, const std::string
 		if ( name[0] == '.' || filesystem->FindIsDirectory( find ) || ( !IsGmaName( name ) && !IsLegacyBinName( name ) ) )
 			continue;
 
-		if ( ReadWorkshopArchive( directory + "/" + name, fileStart, item ) )
+		if ( ReadWorkshopArchive( directory + "/" + name, fileStart, item, cacheArchive ) )
 		{
 			hasArchive = true;
 			if ( !item )
@@ -1008,7 +1243,7 @@ static bool ReadWorkshopItem( const WorkshopContentRoot &root, const std::string
 
 	// Flat layout: <workshop root>/<id>.gma instead of <root>/<id>/<file>.gma.
 	const std::string flatArchive = FindFlatWorkshopArchive( root.absolute, id );
-	return !flatArchive.empty() && ReadWorkshopArchive( flatArchive, fileStart, item );
+	return !flatArchive.empty() && ReadWorkshopArchive( flatArchive, fileStart, item, cacheArchive );
 }
 
 bool HL2SB_HasLocalWorkshopContent( const char *gameDirectory, const char *id )
@@ -1023,7 +1258,7 @@ bool HL2SB_HasLocalWorkshopContent( const char *gameDirectory, const char *id )
 	return false;
 }
 
-void HL2SB_PushLocalWorkshopContent( lua_State *L, const char *gameDirectory )
+void HL2SB_PushLocalWorkshopContent( lua_State *L, const char *gameDirectory, bool includeMetadata )
 {
 	lua_newtable( L );
 	if ( !filesystem )
@@ -1032,13 +1267,16 @@ void HL2SB_PushLocalWorkshopContent( lua_State *L, const char *gameDirectory )
 	std::set<std::string> reportedIds, mountedIds;
 	for ( const MountedWorkshopArchive &archive : GetMountedWorkshopArchives() )
 		mountedIds.insert( archive.id );
+	const std::string normalizedGameDirectory = NormalizeGameDirectory( gameDirectory );
 	int index = 1;
-	for ( const WorkshopContentRoot &root : LocalWorkshopRoots( NormalizeGameDirectory( gameDirectory ) ) )
+	for ( const WorkshopContentRoot &root : LocalWorkshopRoots( normalizedGameDirectory ) )
 	{
 		for ( const std::string &id : FindWorkshopIds( root.absolute, NULL, true ) )
 		{
 			LocalWorkshopItem item = {};
-			if ( reportedIds.count( id ) || !ReadWorkshopItem( root, id, &item ) )
+			const std::string cacheArchive = includeMetadata
+				? WorkshopCacheArchivePath( normalizedGameDirectory, id.c_str() ) : std::string();
+			if ( reportedIds.count( id ) || !ReadWorkshopItem( root, id, &item, cacheArchive ) )
 				continue;
 			reportedIds.insert( id );
 
