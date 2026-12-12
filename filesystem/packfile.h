@@ -369,6 +369,7 @@ protected:
 	const CGmaFileEntry* FindEntry( const char* pFileName );
 
 	CUtlSortVector< CGmaFileEntry, CGmaFileLessFunc > m_PackFiles;
+	CUtlVector< const char * > m_FilenamesByPath;
 
 	char m_szName[ 128 ];
 };
