@@ -274,12 +274,24 @@ void C_BeamSpotlight::ClientThink()
 
 	if ( !m_hBeam )
 	{
-		m_hBeam = CBeam::BeamCreate( "sprites/glow_test02.vmt", flWidth );
-		m_hBeam->SetHaloTexture( m_nHaloSprite );
-		m_hBeam->SetHaloScale( 60.0f );
-		m_hBeam->SetBeamFlags( FBEAM_SHADEOUT | FBEAM_NOTILE );
-		m_hBeam->SetBrightness( 64 );
-		m_hBeam->PointsInit( vStart, trace.endpos );
+		// CBeam::BeamCreate() only constructs the object on the client. The result
+		// is never in the client entity list, so a CHandle to it resolves to NULL
+		// and the beam is neither drawn nor released. Register it ourselves.
+		CBeam *pBeam = CREATE_ENTITY( CBeam, "beam" );
+		if ( !pBeam || !pBeam->InitializeAsClientEntity( NULL, RENDER_GROUP_TRANSLUCENT_ENTITY ) )
+		{
+			if ( pBeam )
+				pBeam->Release();
+			return;
+		}
+
+		pBeam->BeamInit( "sprites/glow_test02.vmt", flWidth );
+		pBeam->SetHaloTexture( m_nHaloSprite );
+		pBeam->SetHaloScale( 60.0f );
+		pBeam->SetBeamFlags( FBEAM_SHADEOUT | FBEAM_NOTILE );
+		pBeam->SetBrightness( 64 );
+		pBeam->PointsInit( vStart, trace.endpos );
+		m_hBeam = pBeam;
 	}
 	else if ( m_hBeam->GetAbsStartPos() != vStart || m_hBeam->GetAbsEndPos() != trace.endpos )
 	{
