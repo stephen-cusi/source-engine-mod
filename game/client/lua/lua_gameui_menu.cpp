@@ -862,9 +862,7 @@ static int HL2SB_MenuGuiShowConsole( lua_State *state )
 
 static int HL2SB_MenuGuiIsConsoleVisible( lua_State *state )
 {
-	CreateInterfaceFn factory = s_MenuGameUI.GetFactory();
-	IGameConsole *console = factory ? static_cast<IGameConsole *>( factory( GAMECONSOLE_INTERFACE_VERSION, NULL ) ) : NULL;
-	lua_pushboolean( state, console && console->IsConsoleVisible() );
+	lua_pushboolean( state, engine && engine->Con_IsVisible() );
 	return 1;
 }
 
