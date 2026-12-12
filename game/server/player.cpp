@@ -5277,7 +5277,8 @@ void CBasePlayer::InitialSpawn( void )
 #endif
 	BEGIN_LUA_CALL_HOOK( "PlayerInitialSpawn" );
 		lua_pushplayer( L, this );
-	END_LUA_CALL_HOOK( 1, 0 );
+		lua_pushboolean( L, gpGlobals->eLoadType == MapLoad_Transition );
+	END_LUA_CALL_HOOK( 2, 0 );
 
 	// HL2SB GMod compat (2026-09-25): GM:PlayerAuthed.  GMod fires it right
 	// after PlayerInitialSpawn once the client is ready for server Lua, and
@@ -5604,8 +5605,11 @@ int CBasePlayer::Restore( IRestore &restore )
 
 		// default to normal spawn
 		CBaseEntity *pSpawnSpot = EntSelectSpawnPoint();
-		SetLocalOrigin( pSpawnSpot->GetLocalOrigin() + Vector(0,0,1) );
-		SetLocalAngles( pSpawnSpot->GetLocalAngles() );
+		if ( pSpawnSpot )
+		{
+			SetLocalOrigin( pSpawnSpot->GetLocalOrigin() + Vector(0,0,1) );
+			SetLocalAngles( pSpawnSpot->GetLocalAngles() );
+		}
 	}
 
 	QAngle newViewAngles = pl.v_angle;

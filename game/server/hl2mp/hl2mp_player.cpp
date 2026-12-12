@@ -2025,25 +2025,31 @@ CBaseEntity* CHL2MP_Player::EntSelectSpawnPoint( void )
 	const char *pSpawnpointName = "info_player_deathmatch";
 
 #if defined ( LUA_SDK )
-	// HL2SB GMod compat (2026-10-08): GM:PlayerSelectSpawn( ply, transition ).
-	// GMod's C++ asks the gamemode before its own spawn-point logic and takes
-	// a returned entity as the whole answer (nil keeps the engine path).  This
-	// engine's C++ spawn selection stays authoritative for nil answers, so the
-	// base gamemode's Lua implementation and this block can coexist.
+	// A successful nil result from a gamemode with PlayerSelectSpawn means
+	// "keep the existing position". Retain native selection if dispatch failed.
+	if ( ThreadInMainThread() && g_bLuaInitialized && L && lua_checkstack( L, 32 ) )
 	{
-		CBaseEntity *pLuaSpot = NULL;
-
-		BEGIN_LUA_CALL_HOOK( "PlayerSelectSpawn" );
+		const int top = lua_gettop( L );
+		bool keepPosition = false;
+		lua_getglobal( L, "hook" );
+		if ( luasrc_PushScriptField( L, -1, "Call" ) )
+		{
+			lua_pushliteral( L, "PlayerSelectSpawn" );
+			lua_getglobal( L, "_GAMEMODE" );
 			lua_pushplayer( L, this );
-			lua_pushboolean( L, 0 );	// transition: this path has none
-			END_LUA_CALL_HOOK( 2, 1 );
-		if ( L != NULL && lua_isnil( L, -1 ) == 0 && lua_isuserdata( L, -1 ) )
-			pLuaSpot = lua_toentity( L, -1 );
-		if ( L != NULL )
-			lua_pop( L, 1 );
-
-		if ( pLuaSpot != NULL )
-			return pLuaSpot;
+			lua_pushboolean( L, 0 );
+			if ( luasrc_pcall_named( L, 4, 1, 0, "GM", "PlayerSelectSpawn" ) == 0 )
+			{
+				extern bool HL2SB_IsEntityUserdata( lua_State *, int );
+				if ( HL2SB_IsEntityUserdata( L, -1 ) )
+					pSpot = lua_toentity( L, -1 );
+				else if ( lua_isnil( L, -1 ) )
+					keepPosition = HL2SB_HasPlayerGamemodeMethod( "PlayerSelectSpawn" );
+			}
+		}
+		lua_settop( L, top );
+		if ( pSpot || keepPosition )
+			return pSpot;
 	}
 #endif
 
