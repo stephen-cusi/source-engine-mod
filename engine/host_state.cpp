@@ -525,6 +525,10 @@ void CHostState::State_Run( float frameTime )
 	case HS_LOAD_GAME:
 	case HS_NEW_GAME:
 #if !defined( SWDS )
+		// Console and +map starts do not run the menu's progress_enable.
+		// A reload may already own the plaque, so don't arm the next load.
+		if ( m_nextState == HS_NEW_GAME && !m_bBackgroundLevel && !sv.IsDedicated() && !scr_disabled_for_loading )
+			EngineVGui()->EnabledProgressBarForNextLoad();
 		SCR_BeginLoadingPlaque();
 #endif
 		// FALL THROUGH INTENTIONALLY TO SHUTDOWN

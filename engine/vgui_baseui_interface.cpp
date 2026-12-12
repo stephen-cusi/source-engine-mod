@@ -438,6 +438,8 @@ private:
 	// progress bar debugging
 	int m_nLastProgressPointRepeatCount;
 	double m_flLoadingStartTime;
+	double m_flLastLoadingUpdate = 0.0;
+	double m_flLastLoadingDraw = 0.0;
 	struct LoadingProgressEntry_t
 	{
 		double flTime;
@@ -1529,6 +1531,8 @@ void CEngineVGui::OnLevelLoadingStarted()
 
 	// reset progress bar timers
 	m_flLoadingStartTime = Plat_FloatTime();
+	m_flLastLoadingUpdate = m_flLoadingStartTime;
+	m_flLastLoadingDraw = m_flLoadingStartTime;
 	m_LoadingProgress.RemoveAll();
 	m_eLastProgressPoint = PROGRESS_NONE;
 	m_nLastProgressPointRepeatCount = 0;
@@ -1724,6 +1728,15 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 		staticGameUIFuncs->SetShowProgressText( m_bShowProgressTextBeforeLuaDownload );
 	}
 
+	// Precache reports per model, even after the interpolation range is
+	// exhausted. Coalesce those updates before doing localization, querying
+	// download state and reactivating the dialog. Always pass stage changes.
+	const double now = Plat_FloatTime();
+	if ( !IsX360() && progress == m_eLastProgressPoint &&
+		 now - m_flLastLoadingUpdate < 1.0 / 15.0 )
+		return;
+
+	m_flLastLoadingUpdate = now;
 	UpdateLoadingProgress( flPerc, desc.pszDesc );
 
 	m_eLastProgressPoint = progress;
@@ -1869,8 +1882,14 @@ void CEngineVGui::DrawLoadingProgress( float progress, const char *status )
 		};
 		g_pMapLoadingBrowser->Update( details, status );
 	}
-	if ( staticGameUIFuncs->UpdateProgressBar( progress, status ) )
+	const bool changed = staticGameUIFuncs->UpdateProgressBar( progress, status );
+	const double now = Plat_FloatTime();
+	// Downloads can report the same custom status every frame. Only
+	// an actual draw advances the deadline for pumping the loading page.
+	const bool refreshBrowser = g_pMapLoadingBrowser && now - m_flLastLoadingDraw >= 1.0 / 15.0;
+	if ( changed || refreshBrowser )
 	{
+		m_flLastLoadingDraw = now;
 		// re-render vgui on screen
 		extern void V_RenderVGuiOnly();
 		V_RenderVGuiOnly();

@@ -3060,6 +3060,7 @@ public:
   HLSBServoView *m_servo;
 #if HL2SB_DESKTOP_CEF
   HtmlView *m_cef;
+  bool m_cefDocumentReady = false;
   bool m_cefDoubleClick[3];
   std::vector<std::pair<std::string, std::string> > m_cefCallbacks;
 #endif
@@ -3280,6 +3281,23 @@ public:
     END_LUA_CALL_PANEL_METHOD(1, 0);
   }
 
+#if HL2SB_DESKTOP_CEF
+  virtual void UploadCEFFrame(const HtmlFrame &frame)
+  {
+    m_servoPixels.resize(static_cast<size_t>(frame.width) * frame.height * 4);
+    for (uint32_t y = 0; y < frame.height; ++y) {
+      const uint8_t *src = frame.pixels + static_cast<size_t>(y) * frame.stride;
+      uint8_t *dst = &m_servoPixels[static_cast<size_t>(y) * frame.width * 4];
+      for (uint32_t x = 0; x < frame.width; ++x) {
+        dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0]; dst[3] = src[3];
+        src += 4; dst += 4;
+      }
+    }
+    if (!m_servoTexture) m_servoTexture = surface()->CreateNewTextureID(true);
+    surface()->DrawSetTextureRGBA(m_servoTexture, &m_servoPixels[0], frame.width, frame.height, 1, true);
+  }
+#endif
+
   virtual void OnThink()
   {
     BaseClass::OnThink();
@@ -3322,11 +3340,13 @@ public:
           END_LUA_CALL_PANEL_METHOD(runLua ? 1 : 4, 0);
         } else if (event.type == HTML_EVENT_LOAD_START) {
           m_loading = true;
+          m_cefDocumentReady = false;
           m_servoURL = value;
           BEGIN_LUA_CALL_PANEL_METHOD("OnBeginLoadingDocument");
             lua_pushstring(m_lua_State, value);
           END_LUA_CALL_PANEL_METHOD(1, 0);
         } else if (event.type == HTML_EVENT_DOCUMENT_READY) {
+          m_cefDocumentReady = true;
           for (size_t i = 0; i < m_cefCallbacks.size(); ++i)
             s_htmlCefAPI->register_js(m_cef, m_cefCallbacks[i].first.c_str(), m_cefCallbacks[i].second.c_str());
           BEGIN_LUA_CALL_PANEL_METHOD("OnDocumentReady");
@@ -3367,17 +3387,7 @@ public:
       if (s_htmlCefAPI->lock_frame(m_cef, &frame)) {
         if (frame.pixels && frame.width && frame.height && frame.sequence != m_servoSequence &&
             frame.width <= 16384 && frame.height <= 16384 && frame.stride >= frame.width * 4) {
-          m_servoPixels.resize(static_cast<size_t>(frame.width) * frame.height * 4);
-          for (uint32_t y = 0; y < frame.height; ++y) {
-            const uint8_t *src = frame.pixels + static_cast<size_t>(y) * frame.stride;
-            uint8_t *dst = &m_servoPixels[static_cast<size_t>(y) * frame.width * 4];
-            for (uint32_t x = 0; x < frame.width; ++x) {
-              dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0]; dst[3] = src[3];
-              src += 4; dst += 4;
-            }
-          }
-          if (!m_servoTexture) m_servoTexture = surface()->CreateNewTextureID(true);
-          surface()->DrawSetTextureRGBA(m_servoTexture, &m_servoPixels[0], frame.width, frame.height, 1, true);
+          UploadCEFFrame(frame);
           m_servoSequence = frame.sequence;
           Repaint();
         }
@@ -3877,11 +3887,59 @@ public:
   explicit CHL2SBMapLoadingHTML(lua_State *state)
     : CHL2SBLuaHTML(NULL, "HL2SBMapLoadingBrowser", state)
   {
-    MakePopup(false, false);
+    SetVisible(false);
     SetMouseInputEnabled(false);
     SetKeyBoardInputEnabled(false);
-    SetVisible(false);
     FitScreen();
+    if (m_cef) {
+      int width, height;
+      GetSize(width, height);
+      s_htmlCefAPI->view_resize(m_cef, width, height);
+      LoadURL("asset://garrysmod/html/loading.html");
+    }
+  }
+
+  void Prepare()
+  {
+    // A hidden panel gets no normal Think traversal. Keep this bounded
+    // in case the command is cancelled or the selected map was removed.
+    m_prepareUntil = Plat_FloatTime() + 2.0;
+    ivgui()->AddTickSignal(GetVPanel(), 0);
+  }
+
+  void OnTick() override
+  {
+    if (!m_prepareUntil) return;
+    if (!Live() || Plat_FloatTime() >= m_prepareUntil) {
+      CancelPrepare();
+      return;
+    }
+    if (m_loading || !m_servoTexture)
+      OnThink();
+  }
+
+  void CancelPrepare()
+  {
+    m_prepareUntil = 0.0;
+    ivgui()->RemoveTickSignal(GetVPanel());
+    MarkForDeletion();
+  }
+
+  void BeginDisplay()
+  {
+    m_start = Plat_FloatTime();
+    if (m_prepareUntil) {
+      m_prepareUntil = 0.0;
+      ivgui()->RemoveTickSignal(GetVPanel());
+    }
+    MakePopup(false, false);
+    SetVisible(false);
+    SetMouseInputEnabled(false);
+    SetKeyBoardInputEnabled(false);
+    FitScreen();
+    // Console and changelevel loads may have no menu pre-roll.
+    if (!m_servoTexture)
+      s_htmlCefAPI->pump(s_htmlCefRuntime);
   }
 
   void Update(const HL2SBMapLoadingDetails &details, const char *status)
@@ -3953,11 +4011,52 @@ public:
     GetSize(width, height);
     surface()->DrawSetColor(30, 30, 30, 255);
     surface()->DrawFilledRect(0, 0, width, height);
-    if (!m_loading && m_servoTexture)
+    // As in menu/loading.lua, only dispatch JavaScript after loading.
+    // A DOM-ready frame can already be drawn while images are pending.
+    if ((m_cefDocumentReady || !m_loading) && m_servoTexture) {
       CHL2SBLuaHTML::Paint();
+      if (!m_painted) {
+        m_painted = true;
+        if (hl2sb_dev_msgs.GetBool())
+          Msg("[HL2SB] Loading page first paint %.1f ms after activation\n", (Plat_FloatTime() - m_start) * 1000.0);
+      }
+    }
   }
 
 private:
+  void UploadCEFFrame(const HtmlFrame &frame) override
+  {
+    // CEF and VGUI's native HTML path both use BGRA. Avoid converting
+    // every fullscreen pixel in the UI thread before uploading.
+    const unsigned char *pixels = frame.pixels;
+    const size_t rowBytes = static_cast<size_t>(frame.width) * 4;
+    if (frame.stride != rowBytes) {
+      m_servoPixels.resize(rowBytes * frame.height);
+      for (uint32_t y = 0; y < frame.height; ++y)
+        Q_memcpy(&m_servoPixels[rowBytes * y], pixels + static_cast<size_t>(y) * frame.stride, rowBytes);
+      pixels = &m_servoPixels[0];
+    }
+    if (!m_servoTexture || frame.width != m_cefTextureWidth || frame.height != m_cefTextureHeight) {
+      if (m_servoTexture) surface()->DeleteTextureByID(m_servoTexture);
+      m_servoTexture = surface()->CreateNewTextureID(true);
+      m_cefTextureWidth = frame.width;
+      m_cefTextureHeight = frame.height;
+      m_servoSequence = 0;
+    }
+    // The dirty rectangle only describes the most recent paint. If
+    // CEF produced multiple frames between pumps, upload the full one.
+    const HtmlRect *rect = frame.dirty_count == 1 ? frame.dirty_rects : NULL;
+    if (m_servoSequence && frame.sequence == m_servoSequence + 1 &&
+        rect && rect->x >= 0 && rect->y >= 0 && rect->width > 0 && rect->height > 0 &&
+        rect->x <= static_cast<int>(frame.width) - rect->width &&
+        rect->y <= static_cast<int>(frame.height) - rect->height) {
+      surface()->DrawUpdateRegionTextureRGBA(m_servoTexture, rect->x, rect->y, pixels,
+          rect->width, rect->height, IMAGE_FORMAT_BGRA8888);
+    } else {
+      surface()->DrawSetTextureRGBAEx(m_servoTexture, pixels, frame.width, frame.height, IMAGE_FORMAT_BGRA8888);
+    }
+  }
+
   static void AppendString(std::string &script, const char *value)
   {
     static const char hex[] = "0123456789abcdef";
@@ -3990,27 +4089,64 @@ private:
   }
 
   std::string m_mapName, m_status, m_details, m_progress, m_downloads;
+  uint32_t m_cefTextureWidth = 0, m_cefTextureHeight = 0;
+  double m_prepareUntil = 0.0, m_start = 0.0;
+  bool m_painted = false;
   int m_filesTotal = -1;
   int m_filesNeeded = -1;
 };
 
 DHANDLE<CHL2SBMapLoadingHTML> s_mapLoadingHTML;
+DHANDLE<CHL2SBMapLoadingHTML> s_preparedLoadingHTML;
+
+CHL2SBMapLoadingHTML *NewMapLoadingBrowser(lua_State *state)
+{
+  if (!state || !HL2SB_UseCEF() || !filesystem->FileExists("html/loading.html", "GAME") ||
+      !HL2SB_InitializeCEF())
+    return NULL;
+  CHL2SBMapLoadingHTML *panel = new CHL2SBMapLoadingHTML(state);
+  if (!panel->m_cef) {
+    delete panel;
+    return NULL;
+  }
+  return panel;
+}
 }
 #endif
+
+void HL2SB_PrewarmMapLoadingBrowser(lua_State *state)
+{
+#if HL2SB_DESKTOP_CEF
+  if (s_mapLoadingHTML.Get() || s_preparedLoadingHTML.Get()) return;
+  if (CHL2SBMapLoadingHTML *panel = NewMapLoadingBrowser(state)) {
+    s_preparedLoadingHTML = panel;
+    panel->Prepare();
+  }
+#endif
+}
+
+void HL2SB_CancelMapLoadingPrewarm()
+{
+#if HL2SB_DESKTOP_CEF
+  CHL2SBMapLoadingHTML *panel = s_preparedLoadingHTML.Get();
+  s_preparedLoadingHTML = NULL;
+  if (panel && !panel->IsMarkedForDeletion()) panel->CancelPrepare();
+#endif
+}
 
 vgui::VPANEL HL2SB_CreateMapLoadingBrowser(lua_State *state)
 {
 #if HL2SB_DESKTOP_CEF
-  if (!state || !HL2SB_UseCEF() || !filesystem->FileExists("html/loading.html", "GAME") ||
-      !HL2SB_InitializeCEF())
-    return 0;
-  CHL2SBMapLoadingHTML *panel = new CHL2SBMapLoadingHTML(state);
-  if (!panel->m_cef) {
-    delete panel;
-    return 0;
+  CHL2SBMapLoadingHTML *panel = s_preparedLoadingHTML.Get();
+  if (panel && (panel->IsMarkedForDeletion() || panel->m_lua_State != state || !HL2SB_UseCEF())) {
+    HL2SB_CancelMapLoadingPrewarm();
+    panel = NULL;
   }
+  s_preparedLoadingHTML = NULL;
+  if (!panel) panel = NewMapLoadingBrowser(state);
+  if (!panel) return 0;
   s_mapLoadingHTML = panel;
-  panel->LoadURL("asset://garrysmod/html/loading.html");
+  panel->BeginDisplay();
   return panel->GetVPanel();
 #else
   return 0;

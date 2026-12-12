@@ -146,8 +146,20 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CHL2SBMenuLifecycle, IHL2SBMenuLifecycle,
 	HL2SB_MENU_LIFECYCLE_VERSION, s_MenuLifecycle );
 
 vgui::VPANEL HL2SB_CreateMapLoadingBrowser( lua_State *state );
+void HL2SB_PrewarmMapLoadingBrowser( lua_State *state );
+void HL2SB_CancelMapLoadingPrewarm();
 void HL2SB_UpdateMapLoadingBrowser( const HL2SBMapLoadingDetails &details, const char *status );
 void HL2SB_DestroyMapLoadingBrowser();
+
+// control.NewGame.js emits StartGame before its 200 ms settings timer.
+// Let CEF prepare the local loading document alongside that timer. The
+// engine still owns the visible loading session and the actual map name.
+static int HL2SB_MenuStartGame( lua_State *state )
+{
+	if ( state == LGameUI && !engine->IsDrawingLoadingImage() )
+		HL2SB_PrewarmMapLoadingBrowser( state );
+	return 0;
+}
 
 class CHL2SBMapLoadingBrowser : public IHL2SBMapLoadingBrowser
 {
@@ -460,6 +472,20 @@ static bool HL2SB_LoadStockMainMenu( lua_State *state )
 		if ( luasrc_dofile( state, script ) != 0 )
 			return false;
 	}
+	const int top = lua_gettop( state );
+	lua_getglobal( state, "hook" );
+	if ( lua_istable( state, -1 ) )
+	{
+		lua_getfield( state, -1, "Add" );
+		if ( lua_isfunction( state, -1 ) )
+		{
+			lua_pushliteral( state, "StartGame" );
+			lua_pushliteral( state, "HL2SB_PrepareLoadingPage" );
+			lua_pushcfunction( state, HL2SB_MenuStartGame );
+			luasrc_pcall( state, 3, 0, 0 );
+		}
+	}
+	lua_settop( state, top );
 	return true;
 #endif
 }
@@ -1100,6 +1126,7 @@ void HL2SB_MenuShutdownTimers( lua_State *state )
 
 void HL2SB_MenuRuntimeStop()
 {
+	HL2SB_CancelMapLoadingPrewarm();
 	HL2SB_CloseCrosshairSetup();
 	HL2SB_MenuStopWorkshop( LGameUI );
 	s_ManifestStopping.store( true );
