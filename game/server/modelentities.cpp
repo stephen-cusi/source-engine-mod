@@ -18,6 +18,10 @@ extern ConVar	showtriggers;
 
 
 LINK_ENTITY_TO_CLASS( func_brush, CFuncBrush );
+#ifdef HL2SB
+// GMod treats L4D's climb markers as ordinary brushes. Their VMT animates the arrows.
+LINK_ENTITY_TO_CLASS( func_simpleladder, CFuncBrush );
+#endif
 
 BEGIN_DATADESC( CFuncBrush )
 
