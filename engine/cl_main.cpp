@@ -2370,7 +2370,14 @@ bool CL_ShouldLoadBackgroundLevel( const CCommand &args )
 		}
 	}
 	
-	// if force is set, then always return true
+	// Mounted games can provide a background BSP through the GAME search path.
+	// OpenGMoS uses menu artwork in both menu modes.
+	const char *pGameFolder = V_UnqualifiedFileName( com_gamedir );
+	if ( !Q_stricmp( pGameFolder, "garrysmod" ) || !Q_strnicmp( pGameFolder, "hl2sb", 5 ) ||
+		 !Q_stricmp( pGameFolder, "hl2box" ) )
+		return false;
+
+	// Other games can force loading their startup level.
 	if (CommandLine()->CheckParm("-forcestartupmenu"))
 		return true;
 

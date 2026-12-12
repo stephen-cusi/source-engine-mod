@@ -1513,10 +1513,7 @@ static int __cdecl HL2SB_FindCmp( const HL2SBFindItem_t *pA, const HL2SBFindItem
 
 // Maps a GMod path ID onto the engine search paths file.Find should walk.
 //
-// Returns how many IDs to search, and 0 for a path GMod would call invalid --
-// file.Find answers nil, nil for those (that is the documented contract, and it
-// is why this used to be wrong: an unregistered ID was handed to FindFirstEx,
-// which quietly found nothing and looked like an empty folder).
+// Returns how many IDs to search, or 0 when the path ID has no active mounts.
 //
 // Also writes the prefix GMod implies on top of the search paths: its "LUA" and
 // "DATA" are subtrees of the game folder, not search paths (see s_GModPathIDs).
@@ -1616,14 +1613,12 @@ static int file_Find (lua_State *L) {
 	char szPrefix[ 16 ];
 	int nPathIDs = HL2SB_ResolveFindPathID( lua_tostring( L, 2 ), szPrefix, sizeof( szPrefix ) );
 
-	// GMod: "A table of found files, or nil if the path is invalid."  The two
-	// nils are the point of the check -- GMod's own Lua everywhere guards with
-	// `if ( !files ) then return end`, and an empty table sails straight past
-	// that guard and dies on files[1].
-	if ( nPathIDs <= 0 )
+	// An unmounted path ID has no matching files or directories. Addon titles
+	// from engine.GetAddons can name such IDs, including disabled Workshop items.
+	if ( nPathIDs == 0 )
 	{
-		lua_pushnil( L );
-		lua_pushnil( L );
+		lua_newtable( L );
+		lua_newtable( L );
 		return 2;
 	}
 

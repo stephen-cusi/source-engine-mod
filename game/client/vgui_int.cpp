@@ -22,6 +22,7 @@
 #include <vgui_controls/Panel.h>
 #include <KeyValues.h>
 #include "filesystem.h"
+#include "vgui/ILocalize.h"
 #include "touch.h"
 #include "matsys_controls/matsyscontrols.h"
 
@@ -174,6 +175,26 @@ static void VGui_OneTimeInit()
     g_pMaterialSystem->AddModeChangeCallBack( &VGui_VideoMode_AdjustForModeChange );
 }
 
+// GMod ships chapter titles and other HUD tokens in separate language tables.
+static void LoadClientLanguageTables( const char *language )
+{
+	char pattern[MAX_PATH];
+	Q_snprintf( pattern, sizeof( pattern ), "resource/language/*_%s.txt", language );
+	FileFindHandle_t handle = FILESYSTEM_INVALID_FIND_HANDLE;
+	const char *name = filesystem->FindFirstEx( pattern, "GAME", &handle );
+	for ( ; name && *name; name = filesystem->FindNext( handle ) )
+	{
+		if ( filesystem->FindIsDirectory( handle ) )
+			continue;
+
+		char path[MAX_PATH];
+		Q_snprintf( path, sizeof( path ), "resource/language/%s", name );
+		g_pVGuiLocalize->AddFile( path, "GAME", true );
+	}
+	if ( handle != FILESYSTEM_INVALID_FIND_HANDLE )
+		filesystem->FindClose( handle );
+}
+
 bool VGui_Startup( CreateInterfaceFn appSystemFactory )
 {
 	if ( !vgui::VGui_InitInterfacesList( "CLIENT", &appSystemFactory, 1 ) )
@@ -189,6 +210,12 @@ bool VGui_Startup( CreateInterfaceFn appSystemFactory )
 	}
 
 	VGui_OneTimeInit();
+
+	LoadClientLanguageTables( "english" );
+	char language[64] = {};
+	engine->GetUILanguage( language, sizeof( language ) );
+	if ( language[0] && Q_stricmp( language, "english" ) )
+		LoadClientLanguageTables( language );
 
 	// Create any root panels for .dll
 	VGUI_CreateClientDLLRootPanel();
