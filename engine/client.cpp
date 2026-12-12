@@ -436,6 +436,39 @@ void CClientState::SendServerCmdKeyValues( KeyValues *pKeyValues )
 
 extern IVEngineClient *engineClient;
 
+// Client Lua registers userinfo after the initial connection packet. Send the
+// values restored from the user's config before acknowledging SPAWN.
+static void SendClientUserInfo( INetChannel *pChannel, bool bLuaOnly )
+{
+	const int luaClientFlag = 1 << 26; // kLuaClientFlag in lconvar.cpp
+	NET_SetConVar message;
+	for ( const ConCommandBase *pCommand = g_pCVar->GetCommands(); pCommand; pCommand = pCommand->GetNext() )
+	{
+		if ( pCommand->IsCommand() || !pCommand->IsFlagSet( FCVAR_USERINFO ) )
+			continue;
+		if ( bLuaOnly && !pCommand->IsFlagSet( luaClientFlag ) )
+			continue;
+
+		const ConVar *pVar = static_cast<const ConVar *>( pCommand );
+		NET_SetConVar::cvar_t &entry = message.m_ConVars[message.m_ConVars.AddToTail()];
+		Q_strncpy( entry.name, pVar->GetName(), sizeof( entry.name ) );
+		Q_strncpy( entry.value, Host_CleanupConVarStringValue( pVar->GetString() ), sizeof( entry.value ) );
+
+		// NET_SetConVar stores the count in one byte.
+		if ( message.m_ConVars.Count() == 255 )
+		{
+			if ( !pChannel->SendNetMsg( message ) )
+			{
+				Warning( "Failed to send client userinfo batch.\n" );
+				return;
+			}
+			message.m_ConVars.RemoveAll();
+		}
+	}
+	if ( message.m_ConVars.Count() && !pChannel->SendNetMsg( message ) )
+		Warning( "Failed to send client userinfo batch.\n" );
+}
+
 static bool UsesGModLoadingPhases()
 {
 	const char *mod = COM_GetModDirectory();
@@ -484,9 +517,7 @@ bool CClientState::SetSignonState ( int state, int count )
 				m_NetChannel->SetMaxBufferSize( true, 256 * 1024 );
 				
 				// set user settings (rate etc)
-				NET_SetConVar convars;
-				Host_BuildConVarUpdateMessage( &convars, FCVAR_USERINFO, false );
-				m_NetChannel->SendNetMsg( convars );
+				SendClientUserInfo( m_NetChannel, false );
 			}
 			break;
 
@@ -529,6 +560,8 @@ bool CClientState::SetSignonState ( int state, int count )
 					EngineVGui()->UpdateProgressBar( PROGRESS_CLIENTLUA_STARTUP );
 				COM_TimestampedLog( "LevelInitPreEntity: start %d", state );
 				g_ClientDLL->LevelInitPreEntity(mapname);
+				if ( m_NetChannel && ( !demoplayer || !demoplayer->IsPlayingBack() ) )
+					SendClientUserInfo( m_NetChannel, true );
 				COM_TimestampedLog( "LevelInitPreEntity: end %d", state );
 				if ( bReportLuaStartup )
 					EngineVGui()->UpdateProgressBar( PROGRESS_CLIENTLUA_STARTED );
