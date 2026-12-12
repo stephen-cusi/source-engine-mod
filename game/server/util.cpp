@@ -37,6 +37,10 @@
 #include "util.h"
 #include "cdll_int.h"
 #include "stdio.h"
+#ifdef LUA_SDK
+#include "luamanager.h"
+#include "basescripted.h"
+#endif
 
 #ifdef PORTAL
 #include "PortalSimulation.h"
@@ -245,12 +249,60 @@ void CEntityFactoryDictionary::RemoveFactory( IEntityFactory *pFactory, const ch
 #endif
 
 
+#ifdef LUA_SDK
+// A SENT can register several point classes without a file for each one
+// (e.g. gmod_player_start). BSP creation bypasses the Lua ents.Create binding.
+static bool IsScriptedPointClass( const char *pClassName )
+{
+	static bool resolving = false;
+	if ( !ThreadInMainThread() || !g_bLuaInitialized || !L || resolving ||
+		!pClassName || !pClassName[0] || Q_strlen( pClassName ) >= 255 || !lua_checkstack( L, 8 ) )
+		return false;
+
+	// The script may create another entity. Keep the forced edict for our caller.
+	extern edict_t *g_pForceAttachEdict;
+	edict_t *pReservedEdict = g_pForceAttachEdict;
+	g_pForceAttachEdict = NULL;
+	resolving = true;
+
+	const int top = lua_gettop( L );
+	bool isPoint = false;
+	lua_getglobal( L, "scripted_ents" );
+	if ( luasrc_PushScriptField( L, -1, "Get" ) )
+	{
+		// Match the lower-case class used by InitScriptedEntity.
+		char className[255];
+		Q_strncpy( className, pClassName, sizeof( className ) );
+		Q_strlower( className );
+		// Get resolves aliases and inherited Type, unlike GetStored.
+		lua_pushstring( L, className );
+		if ( luasrc_pcall( L, 1, 1, 0 ) == 0 && lua_istable( L, -1 ) )
+		{
+			lua_pushliteral( L, "Type" );
+			lua_rawget( L, -2 );
+			isPoint = lua_type( L, -1 ) == LUA_TSTRING && Q_stricmp( lua_tostring( L, -1 ), "point" ) == 0;
+		}
+	}
+	lua_settop( L, top );
+	resolving = false;
+	g_pForceAttachEdict = pReservedEdict;
+	return isPoint;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Instantiate something using a factory
 //-----------------------------------------------------------------------------
 IServerNetworkable *CEntityFactoryDictionary::Create( const char *pClassName )
 {
 	IEntityFactory *pFactory = FindFactory( pClassName );
+#ifdef LUA_SDK
+	if ( !pFactory && IsScriptedPointClass( pClassName ) )
+	{
+		RegisterScriptedEntity( pClassName );
+		pFactory = FindFactory( pClassName );
+	}
+#endif
 	if ( !pFactory )
 	{
 		Warning("Attempted to create unknown entity type %s!\n", pClassName );

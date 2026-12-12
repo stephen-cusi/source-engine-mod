@@ -274,7 +274,6 @@ void CBaseScripted::LoadScriptedEntity( void )
         lua_remove( L, -2 );
         lua_pushstring( L, pszScriptClass );
         lua_newtable( L );
-        const int instanceTable = lua_gettop( L );
         if ( luasrc_pcall( L, 2, 1, 0 ) == 0 && lua_istable( L, -1 ) )
         {
           // Keep runtime scripted_ents overrides while filling any missing
@@ -286,7 +285,8 @@ void CBaseScripted::LoadScriptedEntity( void )
         }
         else
         {
-          lua_settop( L, instanceTable - 1 );
+          // The call consumed the function and both arguments. Keep only the legacy slot.
+          lua_settop( L, leaf );
         }
       }
       else
