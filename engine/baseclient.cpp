@@ -169,18 +169,8 @@ char const *CBaseClient::GetUserSetting(char const *pchCvar) const
 		return "";
 	}
 
-	const char * value = m_ConVars->GetString( pchCvar, "" );
-
-	if ( value[0]==0 )
-	{
-		// check if this var even existed
-		if ( m_ConVars->GetDataType( pchCvar ) ==	KeyValues::TYPE_NONE )
-		{
-			DevMsg( "GetUserSetting: cvar '%s' unknown.\n", pchCvar );
-		}
-	}
-
-	return value;
+	// Missing addon settings are normal during signon. Callers supply defaults.
+	return m_ConVars->GetString( pchCvar, "" );
 }
 
 void CBaseClient::SetUserCVar( const char *pchCvar, const char *value)

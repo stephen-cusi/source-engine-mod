@@ -2913,18 +2913,7 @@ static int CBasePlayer_GetInfo (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 2);
 #ifdef GAME_DLL
   const char *pszValue = engine->GetClientConVarValue( pPlayer->entindex(), pszName );
-  if ( pszValue && pszValue[0] )
-  {
-    lua_pushstring( L, pszValue );
-  }
-  else
-  {
-    // Lua-created tool cvars can be registered after the initial userinfo
-    // batch. Keep the requesting-player value first, then use the local cvar
-    // store as the Source/GMod fallback for that early window.
-    ConVarRef ref( pszName, true );
-    lua_pushstring( L, ref.IsValid() ? ref.GetString() : "" );
-  }
+  lua_pushstring( L, pszValue ? pszValue : "" );
 #else
   ConVarRef ref( pszName, true );
   lua_pushstring( L, ref.IsValid() ? ref.GetString() : "" );
@@ -2942,15 +2931,7 @@ static int CBasePlayer_GetInfoNum (lua_State *L) {
     return 1;
   }
   const char *pszValue = engine->GetClientConVarValue( pPlayer->entindex(), pszName );
-  if ( pszValue && pszValue[0] )
-  {
-    lua_pushnumber( L, (float)Q_atof(pszValue) );
-  }
-  else
-  {
-    ConVarRef ref( pszName, true );
-    lua_pushnumber( L, ref.IsValid() ? ref.GetFloat() : flDefault );
-  }
+  lua_pushnumber( L, pszValue && pszValue[0] ? (float)Q_atof( pszValue ) : flDefault );
 #else
   ConVarRef ref( pszName, true );
   lua_pushnumber( L, ref.IsValid() ? ref.GetFloat() : flDefault );
