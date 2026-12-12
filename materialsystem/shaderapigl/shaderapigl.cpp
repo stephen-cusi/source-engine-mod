@@ -4108,7 +4108,10 @@ bool CShaderAPIGL::HasProjectedBumpEnv() const
 
 int  CShaderAPIGL::GetCurrentDynamicVBSize( void )
 {
-	return 0;
+	// Must match what a single streamed draw can carry: the material system
+	// divides this by a vertex size to size dynamic-mesh batches.  Returning 0
+	// made the queued render context compute a zero-particle batch and spin.
+	return (int)GL46_GetDynamicVertexBufferSize();
 }
 
 void CShaderAPIGL::DestroyVertexBuffers( bool bExitingLevel )

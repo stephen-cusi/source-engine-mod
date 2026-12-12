@@ -119,6 +119,15 @@ struct NativeVertex
 {
 	float position[3], normal[3], uv[2], lightUV[2], color[4];
 };
+// Size of the dynamic vertex buffer this backend streams a mesh draw through.
+// The material system turns it into "how many vertices fit in one batch"
+// (IMatRenderContext::GetMaxVerticesToRender / GetMaxToRender); reporting 0
+// makes callers that loop over batches compute an empty batch and never make
+// progress (see C_OP_RenderSprites::Render).
+uint32 GL46_GetDynamicVertexBufferSize()
+{
+	return s_maxVertices * (uint32)sizeof( NativeVertex );
+}
 // Uploaded as the DrawData uniform block.  The order is the GLSL declaration
 // in shaderapigl_defaultshaders.cpp; members are only ever appended.
 struct DrawConstants

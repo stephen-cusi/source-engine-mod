@@ -7,6 +7,8 @@ bool GL46_InitRenderer(int width, int height);
 void GL46_ShutdownRenderer();
 void GL46_GetBackBufferSize(int &width, int &height);
 void GL46_SetBackBufferSize(int width, int height);
+// Bytes of dynamic vertex buffer available to a single streamed mesh draw.
+uint32 GL46_GetDynamicVertexBufferSize();
 void GL46_Clear(bool color, bool depth, bool stencil);
 void GL46_PresentFrame();
 void GL46_SetClearColor(unsigned char r, unsigned char g, unsigned char b, unsigned char a);

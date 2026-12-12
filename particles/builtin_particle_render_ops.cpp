@@ -43,10 +43,16 @@ static inline int GetMaxParticlesPerBatch( IMatRenderContext *pRenderContext, IM
 	int nMaxVertices = pRenderContext->GetMaxVerticesToRender( pMaterial );
 	int nMaxIndices  = pRenderContext->GetMaxIndicesToRender();
 
+	int nMaxParticles;
 	if ( bWithInstancing )
-		return nMaxVertices;
+		nMaxParticles = nMaxVertices;
 	else
-		return min( (nMaxVertices / 4), (nMaxIndices / 6) );
+		nMaxParticles = min( (nMaxVertices / 4), (nMaxIndices / 6) );
+
+	// A backend that reports no capacity must not turn the batching loops below
+	// into an infinite loop (zero particles per batch never advances nParticles).
+	// Draw one particle per batch instead of spinning the render thread.
+	return ( nMaxParticles > 0 ) ? nMaxParticles : 1;
 }
 
 void SetupParticleVisibility( CParticleCollection *pParticles, CParticleVisibilityData *pVisibilityData, const CParticleVisibilityInputs *pVisibilityInputs, int *nQueryHandle )

@@ -142,13 +142,38 @@ public:
 	FUNC_GENERATE_ALL( DEFINE_MATCALLQUEUE_CONST_MEMBER_QUEUE_CALL );
 
 private:
+	// A full queue is recoverable: drop the command instead of writing through
+	// the NULL the allocator returns (that used to be a hard access violation
+	// inside QueueCall, e.g. materialsystem.dll+0xF9C08).
+	void ReportQueueFull( int nCommandBytes )
+	{
+		static int s_nReports = 0;
+		if ( ++s_nReports > 5 )
+			return;
+		Warning( "CMatCallQueue: command queue is full (%d of %d bytes used, %lld bytes per command); "
+			"dropping queued calls. Raise the size in CMatCallQueue::CMatCallQueue or lower "
+			"the amount queued per frame.\n",
+			m_Allocator.GetUsed(), m_Allocator.GetMaxSize(), (long long)nCommandBytes );
+	}
+
 	void QueueFunctorInternal( CFunctor *pFunctor )
 	{
+		if ( !pFunctor )
+		{
+			ReportQueueFull( 0 );
+			return;
+		}
 #ifdef _DEBUG
 		pFunctor->m_nUserID = m_nCurSerialNumber++;
 #endif
 		MEM_ALLOC_CREDIT_( "CMatCallQueue.m_Allocator" );
 		Elem_t *pNew = (Elem_t *)m_Allocator.Alloc( sizeof(Elem_t) );
+		if ( !pNew )
+		{
+			ReportQueueFull( sizeof(Elem_t) );
+			pFunctor->Release();
+			return;
+		}
 		if ( m_pTail )
 		{
 			m_pTail->pNext = pNew;

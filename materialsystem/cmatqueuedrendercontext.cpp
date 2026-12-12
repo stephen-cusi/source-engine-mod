@@ -705,7 +705,12 @@ bool CMatQueuedRenderContext::Init( CMaterialSystem *pMaterialSystem, CMatRender
 
 	MEM_ALLOC_CREDIT();
 
-	int nSize = 16 * 1024 * 1024;
+	// Deferred vertex/index data for one frame.  The stacks are reserved up
+	// front and committed lazily, so a generous size costs address space only.
+	// A frame that runs past it would hit the deliberate crash in
+	// AllocVertices/AllocIndices, which particle-heavy addons can reach now that
+	// sprite batches are actually sized from the backend's dynamic VB.
+	int nSize = 32 * 1024 * 1024;
 	int nCommitSize = 128 * 1024;
 #if defined(DEDICATED)
 	Assert( !"CMatQueuedRenderContext shouldn't be initialized on dedicated servers..." );
