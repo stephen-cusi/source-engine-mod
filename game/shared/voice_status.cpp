@@ -357,11 +357,6 @@ void CVoiceStatus::UpdateSpeakerStatus(int entindex, bool bTalking)
 	{
 		bool bWasTalking = m_bTalking;
 		m_bTalking = !!bTalking;
-		if( bTalking )
-		{
-			// Enable voice for them automatically if they try to talk.
-			engine->ClientCmd( "voice_modenable 1" );
-		}
 
 		if( bWasTalking != m_bTalking )
 		{
