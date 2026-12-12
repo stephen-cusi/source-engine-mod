@@ -12,6 +12,7 @@
 #include "voice_wavefile.h"
 #include "r_efx.h"
 #include "cdll_int.h"
+#include "inetchannelinfo.h"
 #include "voice_gain.h"
 #include "voice_mixer_controls.h"
 
@@ -58,6 +59,8 @@ static void Voice_ComputeLoudness( int iEntIndex, const short *pSamples, int nSa
 
 	ClientDLL_VoiceLoudness( iEntIndex, flLoudness );
 }
+
+extern IVEngineClient *engineClient;
 
 static CSteamAPIContext g_SteamAPIContext;
 static CSteamAPIContext *steamapicontext = NULL;
@@ -212,6 +215,7 @@ CSysModule *g_hVoiceCodecDLL = 0;
 // Voice recorder. Can be waveIn, DSound, or whatever.
 static IVoiceRecord *g_pVoiceRecord = NULL;
 static IVoiceCodec  *g_pEncodeCodec = NULL;
+static bool g_bLocalVoiceFallback = false;
 
 static bool			g_bVoiceRecording = false;	// Are we recording at the moment?
 static bool			g_bVoiceRecordStopping = false;	// Are we waiting to stop?
@@ -850,6 +854,7 @@ void Voice_Deinit()
 	VoiceSE_Term();
 
 	g_bVoiceAtLeastPartiallyInitted = false;
+	g_bLocalVoiceFallback = false;
 	g_szVoiceCodec[0] = '\0';
 	g_nVoiceRequestedSampleRate = -1;
 	g_bUsingSteamVoice = false;
@@ -896,9 +901,19 @@ void Voice_UpdateVoiceTweakMode()
 }
 
 
+static bool Voice_IsLocalSinglePlayer()
+{
+	if ( !engineClient || !engineClient->IsInGame() || engineClient->GetMaxClients() != 1 || engineClient->IsPlayingDemo() )
+		return false;
+
+	const INetChannelInfo *channel = engineClient->GetNetChannelInfo();
+	return channel && channel->IsLoopback();
+}
+
 void Voice_Idle(float frametime)
 {
-	if( voice_enable.GetInt() == 0 )
+	// A disconnect can happen before the push-to-talk key is released.
+	if ( !voice_enable.GetBool() || ( g_bLocalVoiceFallback && !g_bInTweakMode && !Voice_IsLocalSinglePlayer() ) )
 	{
 		Voice_Deinit();
 		return;
@@ -1005,8 +1020,15 @@ bool Voice_RecordStart(
 	const char *pDecompressedFile,
 	const char *pMicInputFile)
 {
-	if( !g_pEncodeCodec && !g_bUsingSteamVoice )
-		return false;
+	// Single-player sign-on sends an empty codec. Like GMod, wait for
+	// push-to-talk before opening the local microphone in that case.
+	if ( !g_pEncodeCodec && !g_bUsingSteamVoice )
+	{
+		if ( !Voice_IsLocalSinglePlayer() || !Voice_InitWithDefault( VOICE_FALLBACK_CODEC ) || !g_pEncodeCodec )
+			return false;
+
+		g_bLocalVoiceFallback = true;
+	}
 
 	g_VoiceWriter.Flush();
 
