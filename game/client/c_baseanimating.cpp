@@ -75,6 +75,7 @@
 #include "tier0/memdbgon.h"
 
 extern bool HL2SB_IsNetworkedRagdoll( C_BaseAnimating *pEntity );
+extern ConVar hl2sb_dev_msgs;
 
 static ConVar cl_SetupAllBones( "cl_SetupAllBones", "0" );
 ConVar r_sequence_debug( "r_sequence_debug", "" );
@@ -5212,18 +5213,32 @@ C_BaseAnimating *C_BaseAnimating::BecomeRagdollOnClient()
 	const bool bWasBuiltRagdoll = m_builtRagdoll;
 	C_BaseAnimating *pRagdoll = CreateRagdollCopy();
 	if ( !pRagdoll )
+	{
+		if ( hl2sb_dev_msgs.GetBool() )
+			Msg( "[HL2SB] Ragdoll copy failed for entity %d (model %d)\n", entindex(), GetModelIndex() );
 		return NULL;
+	}
 
 	matrix3x4_t boneDelta0[MAXSTUDIOBONES];
 	matrix3x4_t boneDelta1[MAXSTUDIOBONES];
 	matrix3x4_t currentBones[MAXSTUDIOBONES];
 	const float boneDt = 0.1f;
-	GetRagdollInitBoneArrays( boneDelta0, boneDelta1, currentBones, boneDt );
+	{
+		C_BaseAnimating::AutoAllowBoneAccess boneAccess( true, false );
+		GetRagdollInitBoneArrays( boneDelta0, boneDelta1, currentBones, boneDt );
+	}
 	if ( !pRagdoll->InitAsClientRagdoll( boneDelta0, boneDelta1, currentBones, boneDt ) )
 	{
+		if ( hl2sb_dev_msgs.GetBool() )
+			Msg( "[HL2SB] Ragdoll initialization failed for entity %d (model %d)\n", entindex(), GetModelIndex() );
 		pRagdoll->Release();
-		m_builtRagdoll = bWasBuiltRagdoll;
-		if ( !bWasNoDraw ) RemoveEffects( EF_NODRAW );
+		// A networked corpse stays hidden until its delayed server removal.
+		// Manual Lua copies can still roll back a failed conversion.
+		if ( m_nRenderFX != kRenderFxRagdoll )
+		{
+			m_builtRagdoll = bWasBuiltRagdoll;
+			if ( !bWasNoDraw ) RemoveEffects( EF_NODRAW );
+		}
 		return NULL;
 	}
 #if defined( LUA_SDK )
@@ -5259,6 +5274,12 @@ bool C_BaseAnimating::InitAsClientRagdoll( const matrix3x4_t *pDeltaBones0, cons
 	m_flPlaybackRate = 1;
 	
 	m_pRagdoll = CreateRagdoll( this, hdr, m_vecForce, m_nForceBone, pDeltaBones0, pDeltaBones1, pCurrentBonePosition, boneDt, bFixedConstraints );
+	if ( !m_pRagdoll )
+	{
+		SetMoveType( savedMovetype );
+		m_builtRagdoll = false;
+		return false;
+	}
 
 	// Cause the entity to recompute its shadow	type and make a
 	// version which only updates when physics state changes

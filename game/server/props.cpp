@@ -1739,9 +1739,8 @@ void CBreakableProp::Break( CBaseEntity *pBreaker, const CTakeDamageInfo &info )
 		WRITE_ANGLES( GetAbsAngles() );
 		MessageEnd();
 
-#ifndef HL2MP
-		UTIL_Remove( this );
-#endif
+		if ( !ClassMatches( "prop_physics_respawnable" ) )
+			UTIL_Remove( this );
 		return;
 	}
 
@@ -1805,9 +1804,9 @@ void CBreakableProp::Break( CBaseEntity *pBreaker, const CTakeDamageInfo &info )
 		}
 	}
 
-#ifndef HL2MP
-	UTIL_Remove( this );
-#endif
+	// Only respawnable props keep the original entity for Materialize().
+	if ( !ClassMatches( "prop_physics_respawnable" ) )
+		UTIL_Remove( this );
 }
 
 
