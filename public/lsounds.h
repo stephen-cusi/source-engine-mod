@@ -14,4 +14,10 @@
 ** public/lsounds.cpp for what was kept and what was dropped.
 */
 
+#ifndef CLIENT_DLL
+struct lua_State;
+class CSound;
+int LuaPushSoundHint( lua_State *L, CSound *pSound );
+#endif
+
 #endif  // LSOUNDS_H

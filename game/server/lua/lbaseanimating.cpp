@@ -1143,6 +1143,68 @@ static int CBaseAnimating___tostring (lua_State *L) {
 }
 
 
+static CBaseAnimatingOverlay *LuaGestureOverlay (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  return pEntity->IsMarkedForDeletion() ? NULL : dynamic_cast<CBaseAnimatingOverlay *>(pEntity);
+}
+
+static int CBaseAnimating_AddGesture (lua_State *L) {
+  CBaseAnimatingOverlay *pOverlay = LuaGestureOverlay(L);
+  if (!pOverlay)
+    return 0;
+  Activity activity = (Activity)luaL_checkint(L, 2);
+  bool bAutoKill = luaL_optboolean(L, 3, true);
+  lua_pushinteger(L, pOverlay->AddGesture(activity, bAutoKill));
+  return 1;
+}
+
+static int CBaseAnimating_AddGestureSequence (lua_State *L) {
+  CBaseAnimatingOverlay *pOverlay = LuaGestureOverlay(L);
+  if (!pOverlay)
+    return 0;
+  int iSequence = luaL_checkint(L, 2);
+  bool bAutoKill = luaL_optboolean(L, 3, true);
+  CStudioHdr *pHdr = pOverlay->GetModelPtr();
+  int iLayer = -1;
+  if (pHdr && pHdr->SequencesAvailable() && iSequence >= 0 && iSequence < pHdr->GetNumSeq())
+    iLayer = pOverlay->AddGestureSequence(iSequence, bAutoKill);
+  lua_pushinteger(L, iLayer);
+  return 1;
+}
+
+static int CBaseAnimating_IsPlayingGesture (lua_State *L) {
+  CBaseAnimatingOverlay *pOverlay = LuaGestureOverlay(L);
+  if (!pOverlay)
+    return 0;
+  lua_pushboolean(L, pOverlay->IsPlayingGesture((Activity)luaL_checkint(L, 2)));
+  return 1;
+}
+
+static int CBaseAnimating_RemoveGesture (lua_State *L) {
+  CBaseAnimatingOverlay *pOverlay = LuaGestureOverlay(L);
+  if (pOverlay)
+    pOverlay->RemoveGesture((Activity)luaL_checkint(L, 2));
+  return 0;
+}
+
+static int CBaseAnimating_RemoveAllGestures (lua_State *L) {
+  CBaseAnimatingOverlay *pOverlay = LuaGestureOverlay(L);
+  if (pOverlay)
+    pOverlay->RemoveAllGestures();
+  return 0;
+}
+
+static int CBaseAnimating_SetLayerPriority (lua_State *L) {
+  CBaseAnimatingOverlay *pOverlay = LuaGestureOverlay(L);
+  if (!pOverlay)
+    return 0;
+  int iLayer = luaL_checkint(L, 2);
+  int iPriority = luaL_checkint(L, 3);
+  if (pOverlay->IsValidLayer(iLayer))
+    pOverlay->SetLayerPriority(iLayer, iPriority);
+  return 0;
+}
+
 // HL2SB GMod compat: Entity:RestartGesture( activity ) -- wiki: restarts (or
 // adds and starts) the gesture activity on the entity's animation overlay.
 // npc_scp_049-2.lua:364 plays its attack gesture through it.  Only entities
@@ -1218,6 +1280,12 @@ static int CBaseAnimating_ManipulateBoneJiggle(lua_State *L) {
 
 static const luaL_Reg CBaseAnimatingmeta[] = {
   {"CalculateIKLocks", CBaseAnimating_CalculateIKLocks},
+  {"AddGesture", CBaseAnimating_AddGesture},
+  {"AddGestureSequence", CBaseAnimating_AddGestureSequence},
+  {"IsPlayingGesture", CBaseAnimating_IsPlayingGesture},
+  {"RemoveGesture", CBaseAnimating_RemoveGesture},
+  {"RemoveAllGestures", CBaseAnimating_RemoveAllGestures},
+  {"SetLayerPriority", CBaseAnimating_SetLayerPriority},
   {"RestartGesture", CBaseAnimating_RestartGesture},
   {"Ignite", CBaseAnimating_Ignite},
   {"Extinguish", CBaseAnimating_Extinguish},

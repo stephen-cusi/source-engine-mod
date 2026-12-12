@@ -18,6 +18,7 @@
 #endif 
 
 #ifndef CLIENT_DLL
+#include "physics_bone_follower.h"
 // HL2SB GMod compat: ENT:PhysicsCollide( data, physObj ).  Server only, because
 // gamevcollisionevent_t and CBaseEntity::VPhysicsCollision exist only there.
 struct gamevcollisionevent_t;
@@ -31,6 +32,9 @@ public:
 	DECLARE_CLASS( CBaseScripted, CBaseAnimating );
 	DECLARE_PREDICTABLE();
 	DECLARE_NETWORKCLASS();
+#ifndef CLIENT_DLL
+	DECLARE_DATADESC();
+#endif
 
 	CBaseScripted();
 	~CBaseScripted();
@@ -147,9 +151,14 @@ private:
 	CBaseScripted( const CBaseScripted & ); // not defined, not accessible
 
 	CNetworkString( m_iScriptedClassname, 255 );
+#ifndef CLIENT_DLL
+	CBoneFollowerManager m_BoneFollowerManager;
+#endif
 };
 
 void RegisterScriptedEntity( const char *szClassname );
+bool LuaNPCBindTable( CBaseEntity *pEntity, const char *pszClassName );
+bool LuaNPCPrepareTable( CBaseEntity *pEntity, const char *pszClassName );
 void ResetEntityFactoryDatabase( void );
 
 #endif

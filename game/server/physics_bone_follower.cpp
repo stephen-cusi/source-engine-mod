@@ -63,10 +63,12 @@ void CBoneFollowerManager::InitBoneFollowers( CBaseAnimating *pParentEntity, int
 //-----------------------------------------------------------------------------
 void CBoneFollowerManager::AddBoneFollower( CBaseAnimating *pParentEntity, const char *pFollowerBoneName, solid_t *pSolid )
 {
-	m_iNumBones++;
-
-	int iIndex = m_physBones.AddToTail();
-	CreatePhysicsFollower( pParentEntity, m_physBones[iIndex], pFollowerBoneName, pSolid );
+	physfollower_t follow;
+	if ( CreatePhysicsFollower( pParentEntity, follow, pFollowerBoneName, pSolid ) )
+	{
+		m_physBones.AddToTail( follow );
+		m_iNumBones = m_physBones.Count();
+	}
 }
 
 // walk the hitboxes and find the first one that is attached to the physics bone in question
@@ -74,10 +76,13 @@ void CBoneFollowerManager::AddBoneFollower( CBaseAnimating *pParentEntity, const
 static int HitGroupFromPhysicsBone( CBaseAnimating *pAnim, int physicsBone )
 {
 	CStudioHdr *pStudioHdr = pAnim->GetModelPtr( );
+	if ( !pStudioHdr || pAnim->m_nHitboxSet < 0 || pAnim->m_nHitboxSet >= pStudioHdr->numhitboxsets() )
+		return 0;
 	mstudiohitboxset_t *set = pStudioHdr->pHitboxSet( pAnim->m_nHitboxSet );
 	for ( int i = 0; i < set->numhitboxes; i++ )
 	{
-		if ( pStudioHdr->pBone( set->pHitbox(i)->bone )->physicsbone == physicsBone )
+		const int iBone = set->pHitbox(i)->bone;
+		if ( iBone >= 0 && iBone < pStudioHdr->numbones() && pStudioHdr->pBone( iBone )->physicsbone == physicsBone )
 		{
 			return set->pHitbox(i)->group;
 		}
@@ -95,6 +100,8 @@ static int HitGroupFromPhysicsBone( CBaseAnimating *pAnim, int physicsBone )
 bool CBoneFollowerManager::CreatePhysicsFollower( CBaseAnimating *pParentEntity, physfollower_t &follow, const char *pBoneName, solid_t *pSolid )
 {
 	CStudioHdr *pStudioHdr = pParentEntity->GetModelPtr();
+	if ( !pStudioHdr || !pBoneName || !*pBoneName )
+		return false;
 	matrix3x4_t boneToWorld;
 	solid_t solidTmp;
 
@@ -126,6 +133,8 @@ bool CBoneFollowerManager::CreatePhysicsFollower( CBaseAnimating *pParentEntity,
 		MatrixAngles( boneToWorld, boneAngles, bonePosition );
 
 		follow.hFollower = CBoneFollower::Create( pParentEntity, STRING(pParentEntity->GetModelName()), *pSolid, bonePosition, boneAngles );
+		if ( !follow.hFollower )
+			return false;
 		follow.hFollower->SetTraceData( physicsBone, HitGroupFromPhysicsBone( pParentEntity, physicsBone ) );
 		follow.hFollower->SetBlocksLOS( pParentEntity->BlocksLOS() );
 		return true;
@@ -145,12 +154,15 @@ void CBoneFollowerManager::UpdateBoneFollowers( CBaseAnimating *pParentEntity )
 {
 	if ( m_iNumBones )
 	{
+		CStudioHdr *pHdr = pParentEntity->GetModelPtr();
+		if ( !pHdr )
+			return;
 		matrix3x4_t boneToWorld;
 		Vector bonePosition;
 		QAngle boneAngles;
 		for ( int i = 0; i < m_iNumBones; i++ )
 		{
-			if ( !m_physBones[i].hFollower )
+			if ( !m_physBones[i].hFollower || m_physBones[i].boneIndex < 0 || m_physBones[i].boneIndex >= pHdr->numbones() )
 				continue;
 
 			pParentEntity->GetBoneTransform( m_physBones[i].boneIndex, boneToWorld );
@@ -384,9 +396,10 @@ void CBoneFollower::SetTraceData( int physicsBone, int hitGroup )
 CBoneFollower *CBoneFollower::Create( CBaseEntity *pOwner, const char *pModelName, solid_t &solid, const Vector &position, const QAngle &orientation )
 {
 	CBoneFollower *pFollower = (CBoneFollower *)CreateEntityByName( "phys_bone_follower" );
-	if ( pFollower )
+	if ( pFollower && !pFollower->Init( pOwner, pModelName, solid, position, orientation ) )
 	{
-		pFollower->Init( pOwner, pModelName, solid, position, orientation );
+		UTIL_Remove( pFollower );
+		return NULL;
 	}
 	return pFollower;
 }
@@ -463,6 +476,8 @@ LINK_ENTITY_TO_CLASS( phys_bone_follower, CBoneFollower );
 void CreateBoneFollowersFromRagdoll( CBaseAnimating *pEntity, CBoneFollowerManager *pManager, vcollide_t *pCollide )
 {
 	IVPhysicsKeyParser *pParse = physcollision->VPhysicsKeyParserCreate( pCollide->pKeyValues );
+	if ( !pParse )
+		return;
 	while ( !pParse->Finished() )
 	{
 		const char *pBlock = pParse->GetCurrentBlockName();
@@ -482,4 +497,5 @@ void CreateBoneFollowersFromRagdoll( CBaseAnimating *pEntity, CBoneFollowerManag
 			pParse->SkipBlock();
 		}
 	}
+	physcollision->VPhysicsKeyParserDestroy( pParse );
 }

@@ -16,6 +16,9 @@
 #include "ltakedamageinfo.h"
 #include "mathlib/lvector.h"
 #include "items.h"
+#include "physics_bone_follower.h"
+#include "vcollide.h"
+#include "tier1/KeyValues.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -680,6 +683,121 @@ static int CBaseEntity_GetFriction (lua_State *L) {
   return 1;
 }
 
+// The owning SENT embeds its manager in its save/restore data. Never
+// mutate the private followers of native NPCs such as the strider.
+static CBoneFollowerManager *LuaBoneFollowers (CBaseEntity *pEntity) {
+  datamap_t *pFollowerMap = NULL;
+  DataMapAccess((CBoneFollowerManager *)NULL, &pFollowerMap);
+  for (datamap_t *pMap = pEntity->GetDataDescMap(); pMap; pMap = pMap->baseMap) {
+    if (Q_strcmp(pMap->dataClassName, "CBaseScripted") &&
+        Q_strcmp(pMap->dataClassName, "CLuaNPC") &&
+        Q_strcmp(pMap->dataClassName, "CLuaNextBot"))
+      continue;
+    for (int i = 0; i < pMap->dataNumFields; ++i) {
+      const typedescription_t &field = pMap->dataDesc[i];
+      if (field.fieldType == FIELD_EMBEDDED && field.td == pFollowerMap && !(field.flags & FTYPEDESC_PTR))
+        return (CBoneFollowerManager *)((char *)pEntity + field.fieldOffset[TD_OFFSET_NORMAL]);
+    }
+  }
+  return NULL;
+}
+
+static int CBaseEntity_CreateBoneFollowers (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  if (pEntity->IsMarkedForDeletion())
+    return 0;
+  CBoneFollowerManager *pManager = LuaBoneFollowers(pEntity);
+  CBaseAnimating *pAnim = pEntity->GetBaseAnimating();
+  if (!pManager || pManager->GetNumBoneFollowers() || !pAnim || !pAnim->GetModelPtr())
+    return 0;
+
+  if (!lua_isnoneornil(L, 2)) {
+    luaL_checktype(L, 2, LUA_TTABLE);
+    CUtlVector<const char *> bones;
+    lua_pushnil(L);
+    while (lua_next(L, 2)) {
+      if (lua_type(L, -1) == LUA_TSTRING)
+        bones.AddToTail(lua_tostring(L, -1));
+      lua_pop(L, 1);
+    }
+    if (bones.Count()) {
+      for (int i = 0; i < bones.Count(); ++i)
+        pManager->AddBoneFollower(pAnim, bones[i]);
+      return 0;
+    }
+  }
+
+  // With no whitelist use the same model metadata as prop_dynamic.
+  const model_t *pModel = pAnim->GetModel();
+  if (!pModel)
+    return 0;
+  const char *pszText = modelinfo->GetModelKeyValueText(pModel);
+  if (pszText && *pszText) {
+    KeyValues *pKeys = new KeyValues("");
+    if (pKeys->LoadFromBuffer(modelinfo->GetModelName(pModel), pszText)) {
+      KeyValues *pSection = pKeys->FindKey("bone_followers");
+      for (KeyValues *pBone = pSection ? pSection->GetFirstSubKey() : NULL; pBone; pBone = pBone->GetNextKey())
+        pManager->AddBoneFollower(pAnim, pBone->GetString());
+    }
+    pKeys->deleteThis();
+  }
+  if (!pManager->GetNumBoneFollowers()) {
+    vcollide_t *pCollide = modelinfo->GetVCollide(pAnim->GetModelIndex());
+    if (pCollide && pCollide->solidCount > 1 && pCollide->pKeyValues)
+      CreateBoneFollowersFromRagdoll(pAnim, pManager, pCollide);
+  }
+  return 0;
+}
+
+static int CBaseEntity_GetBoneFollowers (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  CBoneFollowerManager *pManager = LuaBoneFollowers(pEntity);
+  if (!pManager)
+    return 0;
+  int nCount = pManager->GetNumBoneFollowers();
+  lua_createtable(L, nCount, 0);
+  for (int i = 0; i < nCount; ++i) {
+    physfollower_t *pBone = pManager->GetBoneFollower(i);
+    if (!pBone)
+      continue;
+    lua_createtable(L, 0, 2);
+    lua_pushinteger(L, pBone->boneIndex);
+    lua_setfield(L, -2, "bone");
+    CBaseEntity::PushLuaInstanceSafe(L, pBone->hFollower.Get());
+    lua_setfield(L, -2, "follower");
+    lua_rawseti(L, -2, i + 1);
+  }
+  return 1;
+}
+
+static int CBaseEntity_UpdateBoneFollowers (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  CBoneFollowerManager *pManager = LuaBoneFollowers(pEntity);
+  CBaseAnimating *pAnim = pEntity->GetBaseAnimating();
+  if (pManager && pAnim && !pEntity->IsMarkedForDeletion())
+    pManager->UpdateBoneFollowers(pAnim);
+  return 0;
+}
+
+static int CBaseEntity_DestroyBoneFollowers (lua_State *L) {
+  CBoneFollowerManager *pManager = LuaBoneFollowers(luaL_checkentity(L, 1));
+  if (pManager)
+    pManager->DestroyBoneFollowers();
+  return 0;
+}
+
+static int CBaseEntity_Visible (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  lua_pushboolean(L, pEntity->FVisible(luaL_checkentity(L, 2), MASK_BLOCKLOS));
+  return 1;
+}
+
+static int CBaseEntity_VisibleVec (lua_State *L) {
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  lua_pushboolean(L, pEntity->FVisible(luaL_checkvector(L, 2), MASK_BLOCKLOS));
+  return 1;
+}
+
 static int CBaseEntity_FVisible (lua_State *L) {
   if (lua_isuserdata(L, 2) && luaL_checkudata(L, 2, "Vector"))
 	lua_pushboolean(L, luaL_checkentity(L, 1)->FVisible(luaL_checkvector(L, 2), luaL_optinteger(L, 3, MASK_BLOCKLOS)));
@@ -1124,6 +1242,12 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetSmoothedVelocity", CBaseEntity_GetSmoothedVelocity},
   {"GetVelocity", CBaseEntity_GetVelocity},
   {"GetFriction", CBaseEntity_GetFriction},
+  {"CreateBoneFollowers", CBaseEntity_CreateBoneFollowers},
+  {"GetBoneFollowers", CBaseEntity_GetBoneFollowers},
+  {"UpdateBoneFollowers", CBaseEntity_UpdateBoneFollowers},
+  {"DestroyBoneFollowers", CBaseEntity_DestroyBoneFollowers},
+  {"Visible", CBaseEntity_Visible},
+  {"VisibleVec", CBaseEntity_VisibleVec},
   {"FVisible", CBaseEntity_FVisible},
   {"GetReceivedDamageScale", CBaseEntity_GetReceivedDamageScale},
   {"GetGroundVelocityToApply", CBaseEntity_GetGroundVelocityToApply},

@@ -121,6 +121,36 @@ static lua_CBaseAnimating *HL2SB_AnimatingArg (lua_State *L, int narg) {
     return (pEntity != NULL) ? pEntity->GetBaseAnimating() : NULL;
 }
 
+LUA_BINDING_BEGIN( CBaseAnimating, GetSequenceMoveDist, "class", "Gets the distance travelled over a sequence." )
+{
+    lua_CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+    lua_CBaseAnimating *pAnimating = pEntity && !pEntity->IsMarkedForDeletion() ? pEntity->GetBaseAnimating() : NULL;
+    float flDistance = 0.0f;
+    if ( pAnimating )
+    {
+        const double flSequence = luaL_checknumber( L, 2 );
+        CStudioHdr *pHdr = pAnimating->GetModelPtr();
+        if ( pHdr && pHdr->SequencesAvailable() && flSequence >= 0 && flSequence < pHdr->GetNumSeq() )
+            flDistance = pAnimating->GetSequenceMoveDist( pHdr, (int)flSequence );
+    }
+    lua_pushnumber( L, flDistance );
+    return 1;
+}
+LUA_BINDING_END( "number", "Sequence movement distance" )
+
+#ifndef CLIENT_DLL
+LUA_BINDING_BEGIN( CBaseAnimating, GetGroundSpeedVelocity, "class", "Gets the ground velocity of the entity." )
+{
+    lua_CBaseAnimating *pAnimating = HL2SB_AnimatingArg( L, 1 );
+    if ( !pAnimating )
+        return 0;
+
+    lua_pushvector( L, pAnimating->GetGroundSpeedVelocity() );
+    return 1;
+}
+LUA_BINDING_END( "Vector", "Ground speed velocity" )
+#endif
+
 LUA_BINDING_BEGIN( CBaseAnimating, GetSequenceInfo, "class", "Gets a model sequence descriptor." )
 {
     lua_CBaseAnimating *animating = HL2SB_AnimatingArg( L, 1 );

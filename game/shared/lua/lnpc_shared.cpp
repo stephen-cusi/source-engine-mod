@@ -83,11 +83,6 @@
 //     * SetMoveVelocity: this engine's motor velocity is protected with no
 //       setter; the write is kept per entity and answered back by
 //       GetMoveVelocity only when the engine's own value is untouched.
-//     * SetIdealSequence stores the value and answers it back; when nothing
-//       was stored the engine's resolved ideal sequence is answered
-//       (SelectWeightedSequence of the current ideal activity -- the same
-//       quantity m_nIdealSequence holds, recomputed by the engine each
-//       frame).
 //     * GetTaskStatus / SetTaskStatus: the engine's status field is private;
 //       reads approximate from TaskIsComplete/TaskIsRunning, and the write
 //       maps the COMPLETE value onto TaskComplete() (the other values have no
@@ -133,6 +128,7 @@
 #include "baseflex.h"			// CBaseFlex::SentenceStop
 #include "basecombatcharacter.h"	// GetHullType / GetActiveWeapon / GetWeapon / Weapon_Drop
 #include "gamestringpool.h"		// AllocPooledString (Give / SetSquad by name)
+#include "lsounds.h"
 #include "soundent.h"			// CSound fields (GetBestSoundHint)
 #include "NextBotInterface.h"		// INextBot: range, vision, body
 #include "NextBotBodyInterface.h"	// IBody::GetSolidMask
@@ -192,7 +188,6 @@ static bool IsVectorArg (lua_State *L, int nArg) {
 
 static const char *const s_pszKeyFOV           = "hl2sb_npc_fov";
 static const char *const s_pszKeyStepHeight    = "hl2sb_npc_stepheight";
-static const char *const s_pszKeyIdealSequence = "hl2sb_npc_idealsequence";
 static const char *const s_pszKeyMoveVelocity  = "hl2sb_npc_movevelocity";
 
 static void NPC_PushExtraField (lua_State *L, CBaseEntity *pEntity, const char *pszKey) {
@@ -708,23 +703,25 @@ static int NPC_SetTaskStatus (lua_State *L) {
   return 0;
 }
 
-/* RunEngineTask / StartEngineTask: NO-OP (documented).  GMod runs these on
-** its scripted-NPC class, which owns PUBLIC task-runner overrides; this
-** fork's CAI_BaseNPC declares StartTask/RunTask private (the base bodies are
-** "called wrong" sentinels -- derived AI classes are meant to bring their
-** own), so there is no accessible task runner to drive from here.  The calls
-** validate their arguments and do nothing instead of raising. */
+/* GMod dispatches tasks on actors only. Keep the task const so overload
+** resolution selects the virtual AI entry point, not the legacy sentinel. */
 static int NPC_RunEngineTask (lua_State *L) {
-  lua_NPC *pNPC = ToNPC(L, 1);
-  luaL_checkint(L, 2);
-  (void)pNPC;
+  lua_NPC *pNPC = dynamic_cast<CAI_BaseActor *>(ToNPC(L, 1));
+  if (pNPC == NULL)
+    return 0;
+
+  const Task_t task = { luaL_checkint(L, 2), (float)luaL_checknumber(L, 3) };
+  pNPC->RunTask(&task);
   return 0;
 }
 
 static int NPC_StartEngineTask (lua_State *L) {
-  lua_NPC *pNPC = ToNPC(L, 1);
-  luaL_checkint(L, 2);
-  (void)pNPC;
+  lua_NPC *pNPC = dynamic_cast<CAI_BaseActor *>(ToNPC(L, 1));
+  if (pNPC == NULL)
+    return 0;
+
+  const Task_t task = { luaL_checkint(L, 2), (float)luaL_checknumber(L, 3) };
+  pNPC->StartTask(&task);
   return 0;
 }
 
@@ -897,30 +894,26 @@ static int NPC_SetActivity (lua_State *L) {
   return 0;
 }
 
-/* APPROXIMATE: m_nIdealSequence is private.  The engine recomputes it from
-** the ideal activity every frame (ResolveActivityToSequence), which is what
-** SelectWeightedSequence(GetIdealActivity()) answers; a value set through
-** SetIdealSequence is kept and answered back. */
+/* Use the sequence resolved by the NPC. Selecting a weighted sequence
+** here can reroll the animation and disagree with the movement schedule. */
 static int NPC_GetIdealSequence (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-
-  float flStored = 0.0f;
-  if (pNPC != NULL && NPC_GetExtraNumber(L, pNPC, s_pszKeyIdealSequence, &flStored)) {
-    lua_pushinteger(L, (int)flStored);
-    return 1;
-  }
-
-  lua_pushinteger(L, pNPC != NULL ? pNPC->SelectWeightedSequence(pNPC->GetIdealActivity()) : 0);
+  lua_pushinteger(L, pNPC != NULL ? pNPC->GetIdealSequence() : 0);
   return 1;
 }
 
 static int NPC_SetIdealSequence (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
   int iSequence = luaL_checkint(L, 2);
-  if (pNPC != NULL) {
-    lua_pushinteger(L, iSequence);
-    NPC_SetExtraField(L, pNPC, s_pszKeyIdealSequence);
+  if (pNPC == NULL)
+    return 0;
+
+  if (iSequence != ACTIVITY_NOT_AVAILABLE) {
+    CStudioHdr *pHdr = pNPC->GetModelPtr();
+    if (pHdr == NULL || !pHdr->SequencesAvailable() || iSequence < 0 || iSequence >= pHdr->GetNumSeq())
+      return 0;
   }
+  pNPC->SetIdealSequence(iSequence);
   return 0;
 }
 
@@ -1268,45 +1261,10 @@ static int NPC_SentenceStop (lua_State *L) {
   return 0;
 }
 
-/* GMod returns a SoundHintData table (or nil).  Fields follow the GMod
-** binding's own table build (the fields are origin / owner / target /
-** volume / channel / expires).  The types argument is the SOUND_* mask the
-** wiki documents; this engine's GetBestSound takes the same mask. */
 static int NPC_GetBestSoundHint (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-  if (pNPC == NULL) {
-    lua_pushnil(L);
-    return 1;
-  }
-
   int iTypes = luaL_optint(L, 2, ALL_SOUNDS);
-  CSound *pSound = pNPC->GetBestSound(iTypes);
-  if (pSound == NULL) {
-    lua_pushnil(L);
-    return 1;
-  }
-
-  lua_newtable(L);
-
-  lua_pushvector(L, pSound->GetSoundOrigin());
-  lua_setfield(L, -2, "origin");
-
-  CBaseEntity::PushLuaInstanceSafe(L, pSound->m_hOwner.Get());
-  lua_setfield(L, -2, "owner");
-
-  CBaseEntity::PushLuaInstanceSafe(L, pSound->m_hTarget.Get());
-  lua_setfield(L, -2, "target");
-
-  lua_pushinteger(L, pSound->m_iVolume);
-  lua_setfield(L, -2, "volume");
-
-  lua_pushinteger(L, pSound->SoundChannel());
-  lua_setfield(L, -2, "channel");
-
-  lua_pushboolean(L, pSound->DoesSoundExpire());
-  lua_setfield(L, -2, "expires");
-
-  return 1;
+  return LuaPushSoundHint(L, pNPC ? pNPC->GetBestSound(iTypes) : NULL);
 }
 
 /*
@@ -2072,12 +2030,12 @@ static int NPC_SetMoveYawLocked (lua_State *L) {
 }
 
 /* The engine's m_flMoveWaitFinished is exactly GMod's move delay field (its
-** binding reads base + curtime and writes curtime + delay). */
+** binding reads base - curtime and writes curtime + delay). */
 static int NPC_GetMoveDelay (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
   float flDelay = 0.0f;
   if (pNPC != NULL)
-    flDelay = MAX(0.0f, pNPC->m_flMoveWaitFinished - gpGlobals->curtime);
+    flDelay = pNPC->m_flMoveWaitFinished - gpGlobals->curtime;
   lua_pushnumber(L, flDelay);
   return 1;
 }
@@ -2611,6 +2569,12 @@ static const luaL_Reg NPCmeta[] = {
 ** Open NPC object
 */
 #ifndef CLIENT_DLL
+static int ai_GetTaskID( lua_State *L ) {
+  int iTask = CAI_BaseNPC::GetTaskID( luaL_checkstring( L, 1 ) );
+  lua_pushnumber( L, AI_RemapFromGlobal( iTask ) );
+  return 1;
+}
+
 static int ai_GetSquadMemberCount( lua_State *L ) {
   CAI_Squad *squad = g_AI_SquadManager.FindSquad( AllocPooledString( luaL_checkstring( L, 1 ) ) );
   lua_pushnumber( L, squad ? squad->NumMembers( false ) : 0 );
@@ -2625,6 +2589,8 @@ LUALIB_API int luaopen_NPC_shared (lua_State *L) {
     lua_pop( L, 1 );
     lua_newtable( L );
   }
+  lua_pushcfunction( L, ai_GetTaskID );
+  lua_setfield( L, -2, "GetTaskID" );
   lua_pushcfunction( L, ai_GetSquadMemberCount );
   lua_setfield( L, -2, "GetSquadMemberCount" );
   lua_setglobal( L, "ai" );

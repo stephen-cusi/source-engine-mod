@@ -47,6 +47,7 @@
 #ifdef LUA_SDK
 
 #include "NextBot.h"
+#include "physics_bone_follower.h"
 #include "NextBotIntentionInterface.h"
 #include "NextBotGroundLocomotion.h"
 
@@ -195,6 +196,7 @@ private:
 	CLuaNextBotIntention	*m_intention;
 	NextBotGroundLocomotion	*m_locomotor;
 	bool					 m_bScriptLoaded;
+	CBoneFollowerManager m_BoneFollowerManager;
 };
 
 // Registers `className` as a Lua nextbot entity: CreateEntityByName(name) then

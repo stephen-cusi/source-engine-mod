@@ -1,0 +1,414 @@
+#include "cbase.h"
+#include "ai_baseactor.h"
+#include "luanpc.h"
+#include "luamanager.h"
+#include "basescripted.h"
+#include "basescriptedtrigger.h"
+#include "luanextbot.h"
+#include "weapon_hl2mpbase_scriptedweapon.h"
+#include "lbaseentity_shared.h"
+#include "ltakedamageinfo.h"
+#include "npcevent.h"
+#include "physics_bone_follower.h"
+#include "tier0/memdbgon.h"
+
+// Keep the actor's movement, senses and engine task implementation. Lua
+// controls scheduling at the point where the actor would maintain a schedule.
+class CLuaNPC : public CAI_BaseActor
+{
+public:
+	DECLARE_CLASS( CLuaNPC, CAI_BaseActor );
+	DECLARE_SERVERCLASS();
+	DECLARE_DATADESC();
+
+	void PostConstructor( const char *pszClassName ) override
+	{
+		// OnEntityCreated runs inside the base constructor's edict attach.
+		// Expose class fields there, but defer userdata until the handle exists.
+		// Recursive creation inside scripted_ents.Get must not consume
+		// the edict reserved for this NPC during a restore.
+		extern edict_t *g_pForceAttachEdict;
+		edict_t *pReservedEdict = g_pForceAttachEdict;
+		g_pForceAttachEdict = NULL;
+		const bool prepared = LuaNPCPrepareTable( this, pszClassName );
+		g_pForceAttachEdict = pReservedEdict;
+		BaseClass::PostConstructor( pszClassName );
+		Q_strncpy( m_iScriptedClassname.GetForModify(), GetClassname(), 255 );
+		m_bBound = prepared && LuaNPCBindTable( this, NULL );
+	}
+
+	bool Begin( const char *pszMethod )
+	{
+		if ( !m_bBound || !L || !g_bLuaInitialized || m_nTableReference < 0 ||
+			!ThreadInMainThread() || !lua_checkstack( L, 32 ) )
+			return false;
+		lua_getref( L, m_nTableReference );
+		luasrc_PushScriptField( L, -1, pszMethod );
+		lua_remove( L, -2 );
+		if ( !lua_isfunction( L, -1 ) )
+		{
+			lua_pop( L, 1 );
+			return false;
+		}
+		lua_pushentity( L, this );
+		return true;
+	}
+
+	void Call( const char *pszMethod )
+	{
+		if ( Begin( pszMethod ) )
+			luasrc_pcall( L, 1, 0, 0 );
+	}
+
+	float Number( const char *pszMethod, float fallback )
+	{
+		if ( !Begin( pszMethod ) || luasrc_pcall( L, 1, 1, 0 ) != 0 )
+			return fallback;
+		const float value = lua_isnumber( L, -1 ) ? (float)lua_tonumber( L, -1 ) : fallback;
+		lua_pop( L, 1 );
+		return IsFinite( value ) ? value : fallback;
+	}
+
+	float MaxYawSpeed() override
+	{
+		return Number( "GetMaxYawSpeed", BaseClass::MaxYawSpeed() );
+	}
+
+	int GetSoundInterests() override
+	{
+		if ( gpGlobals->curtime >= m_flNextSoundPoll )
+		{
+			m_flNextSoundPoll = gpGlobals->curtime + 1.0f;
+			m_iSoundMask = BaseClass::GetSoundInterests();
+			if ( Begin( "GetSoundInterests" ) && luasrc_pcall( L, 1, 1, 0 ) == 0 )
+			{
+				if ( lua_isnumber( L, -1 ) )
+					m_iSoundMask = lua_tointeger( L, -1 );
+				lua_pop( L, 1 );
+			}
+		}
+		return m_iSoundMask;
+	}
+
+	void Touch( CBaseEntity *pOther ) override
+	{
+		BaseClass::Touch( pOther );
+		if ( !IsMarkedForDeletion() && Begin( "Touch" ) )
+		{
+			lua_pushentity( L, pOther );
+			luasrc_pcall( L, 2, 0, 0 );
+		}
+	}
+
+	void Spawn() override
+	{
+		Precache();
+		BaseClass::Spawn();
+		if ( !m_bBound )
+			m_bBound = LuaNPCBindTable( this, GetClassname() );
+		if ( !Begin( "Initialize" ) || luasrc_pcall( L, 1, 0, 0 ) != 0 ||
+			IsMarkedForDeletion() || !GetModelPtr() )
+		{
+			UTIL_Remove( this );
+			return;
+		}
+		NPCInit();
+		if ( IsMarkedForDeletion() )
+			return;
+
+		// Scripted AI owns its spawn position. The native NPCInitThink would
+		// run StartNPC and drop even stationary entities to the floor.
+		SetThink( &CLuaNPC::ScriptThink );
+		SetNextThink( gpGlobals->curtime + 0.1f );
+	}
+
+	void Precache() override
+	{
+		BaseClass::Precache();
+		Call( "Precache" );
+	}
+
+	void ScriptThink()
+	{
+		if ( IsMarkedForDeletion() )
+			return;
+
+		NPCThink();
+		if ( IsMarkedForDeletion() )
+			return;
+
+		// A true result preserves the time set by Entity:NextThink.
+		bool scheduled = false;
+		if ( Begin( "Think" ) && luasrc_pcall( L, 1, 1, 0 ) == 0 )
+		{
+			scheduled = lua_toboolean( L, -1 ) != 0;
+			lua_pop( L, 1 );
+		}
+		if ( !scheduled && !IsMarkedForDeletion() )
+			SetNextThink( gpGlobals->curtime + 0.1f );
+	}
+
+	void OnRestore() override
+	{
+		BaseClass::OnRestore();
+		if ( !m_bBound )
+			m_bBound = LuaNPCBindTable( this, GetClassname() );
+		Call( "OnRestore" );
+	}
+
+	void UpdateOnRemove() override
+	{
+		Call( "OnRemove" );
+		m_bBound = false;
+		m_BoneFollowerManager.DestroyBoneFollowers();
+		BaseClass::UpdateOnRemove();
+	}
+
+	int OnTakeDamage( const CTakeDamageInfo &info ) override
+	{
+		if ( !Begin( "OnTakeDamage" ) )
+			return BaseClass::OnTakeDamage( info );
+		CTakeDamageInfo damage = info;
+		lua_pushdamageinfo( L, damage );
+		if ( luasrc_pcall( L, 2, 1, 0 ) != 0 )
+			return 0;
+		const int result = lua_tointeger( L, -1 );
+		lua_pop( L, 1 );
+		return result;
+	}
+
+	void HandleAnimEvent( animevent_t *pEvent ) override
+	{
+		if ( !pEvent )
+			return;
+		if ( Begin( "HandleAnimEvent" ) )
+		{
+			lua_pushinteger( L, pEvent->event );
+			lua_pushnumber( L, pEvent->eventtime );
+			lua_pushnumber( L, pEvent->cycle );
+			lua_pushinteger( L, pEvent->type );
+			lua_pushstring( L, pEvent->options ? pEvent->options : "" );
+			if ( luasrc_pcall( L, 6, 1, 0 ) == 0 )
+			{
+				const bool handled = lua_toboolean( L, -1 ) != 0;
+				lua_pop( L, 1 );
+				if ( handled )
+					return;
+			}
+		}
+		if ( !IsMarkedForDeletion() )
+			BaseClass::HandleAnimEvent( pEvent );
+	}
+
+	void TaskFail( AI_TaskFailureCode_t code ) override
+	{
+		BaseClass::TaskFail( code );
+		if ( Begin( "OnTaskFailed" ) )
+		{
+			// Legacy custom failure strings are stored in an int. Never
+			// reconstruct a pointer from a truncated value on 64-bit hosts.
+			const bool known = code >= 0 && code < NUM_FAIL_CODES;
+			lua_pushinteger( L, known ? code : -1 );
+			lua_pushstring( L, known ? TaskFailureToString( code ) : "" );
+			luasrc_pcall( L, 3, 0, 0 );
+		}
+	}
+
+	void OnMovementFailed() override
+	{
+		BaseClass::OnMovementFailed();
+		Call( "OnMovementFailed" );
+	}
+
+	void OnMovementComplete() override
+	{
+		BaseClass::OnMovementComplete();
+		Call( "OnMovementComplete" );
+	}
+
+	void OnChangeActivity( Activity activity ) override
+	{
+		BaseClass::OnChangeActivity( activity );
+		if ( Begin( "OnChangeActivity" ) )
+		{
+			lua_pushinteger( L, activity );
+			luasrc_pcall( L, 2, 0, 0 );
+		}
+	}
+
+	void OnStateChange( NPC_STATE oldState, NPC_STATE newState ) override
+	{
+		BaseClass::OnStateChange( oldState, newState );
+		if ( Begin( "OnStateChange" ) )
+		{
+			lua_pushinteger( L, oldState );
+			lua_pushinteger( L, newState );
+			luasrc_pcall( L, 3, 0, 0 );
+		}
+	}
+
+	void OnChangeActiveWeapon( CBaseCombatWeapon *pOld, CBaseCombatWeapon *pNew ) override
+	{
+		BaseClass::OnChangeActiveWeapon( pOld, pNew );
+		if ( Begin( "OnActiveWeaponChanged" ) )
+		{
+			lua_pushentity( L, pOld );
+			lua_pushentity( L, pNew );
+			luasrc_pcall( L, 3, 0, 0 );
+		}
+	}
+
+	void SetUseCaps( int caps ) { m_iUseCaps = caps; }
+
+	int ObjectCaps() override
+	{
+		return BaseClass::ObjectCaps() | m_iUseCaps;
+	}
+
+	bool AcceptInput( const char *pszName, CBaseEntity *pActivator, CBaseEntity *pCaller,
+		variant_t value, int outputID ) override
+	{
+		if ( Begin( "AcceptInput" ) )
+		{
+			lua_pushstring( L, pszName );
+			lua_pushentity( L, pActivator );
+			lua_pushentity( L, pCaller );
+			switch ( value.FieldType() )
+			{
+			case FIELD_INTEGER: lua_pushinteger( L, value.Int() ); break;
+			case FIELD_FLOAT: lua_pushnumber( L, value.Float() ); break;
+			case FIELD_BOOLEAN: lua_pushboolean( L, value.Bool() ); break;
+			case FIELD_STRING: lua_pushstring( L, value.String() ); break;
+			default: lua_pushnil( L ); break;
+			}
+			if ( luasrc_pcall( L, 5, 1, 0 ) == 0 )
+			{
+				const bool handled = lua_toboolean( L, -1 ) != 0;
+				lua_pop( L, 1 );
+				if ( handled )
+					return true;
+			}
+		}
+		return BaseClass::AcceptInput( pszName, pActivator, pCaller, value, outputID );
+	}
+
+	void Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE type, float value ) override
+	{
+		if ( !Begin( "Use" ) )
+			return BaseClass::Use( pActivator, pCaller, type, value );
+		lua_pushentity( L, pActivator );
+		lua_pushentity( L, pCaller );
+		lua_pushinteger( L, type );
+		lua_pushnumber( L, value );
+		luasrc_pcall( L, 5, 0, 0 );
+	}
+
+private:
+	CBoneFollowerManager m_BoneFollowerManager;
+	bool m_bBound = false;
+	int m_iUseCaps = FCAP_CONTINUOUS_USE;
+	int m_iSoundMask = 0;
+	float m_flNextSoundPoll = 0.0f;
+	CNetworkString( m_iScriptedClassname, 255 );
+};
+
+IMPLEMENT_SERVERCLASS_ST( CLuaNPC, DT_LuaNPC )
+	SendPropString( SENDINFO( m_iScriptedClassname ) ),
+END_SEND_TABLE()
+
+BEGIN_DATADESC( CLuaNPC )
+	DEFINE_THINKFUNC( ScriptThink ),
+	DEFINE_FIELD( m_iUseCaps, FIELD_INTEGER ),
+	DEFINE_EMBEDDED( m_BoneFollowerManager ),
+END_DATADESC()
+
+void LuaNPCSetUseCaps( CBaseEntity *pEntity, int caps )
+{
+	CLuaNPC *pNPC = dynamic_cast< CLuaNPC * >( pEntity );
+	if ( pNPC )
+		pNPC->SetUseCaps( caps );
+}
+
+bool LuaNPCShouldMaintainSchedule( CAI_BaseNPC *pNPC )
+{
+	CLuaNPC *pScript = dynamic_cast< CLuaNPC * >( pNPC );
+	if ( !pScript || !pScript->Begin( "RunAI" ) )
+		return true;
+	if ( luasrc_pcall( L, 1, 1, 0 ) != 0 )
+		return false;
+	const bool maintain = lua_toboolean( L, -1 ) != 0;
+	lua_pop( L, 1 );
+	return maintain && !pScript->IsMarkedForDeletion();
+}
+
+void LuaNPCTaskComplete( CAI_BaseNPC *pNPC )
+{
+	CLuaNPC *pScript = dynamic_cast< CLuaNPC * >( pNPC );
+	if ( pScript )
+		pScript->Call( "OnTaskComplete" );
+}
+
+void LuaNPCCondition( CAI_BaseNPC *pNPC, int condition )
+{
+	CLuaNPC *pScript = dynamic_cast< CLuaNPC * >( pNPC );
+	if ( pScript && pScript->Begin( "OnCondition" ) )
+	{
+		lua_pushinteger( L, condition );
+		luasrc_pcall( L, 2, 0, 0 );
+	}
+}
+
+int LuaNPCTranslateActivity( CAI_BaseNPC *pNPC, int activity )
+{
+	CLuaNPC *pScript = dynamic_cast< CLuaNPC * >( pNPC );
+	if ( !pScript || !pScript->Begin( "TranslateActivity" ) )
+		return activity;
+	lua_pushinteger( L, activity );
+	if ( luasrc_pcall( L, 2, 1, 0 ) == 0 )
+	{
+		if ( lua_isnumber( L, -1 ) )
+			activity = lua_tointeger( L, -1 );
+		lua_pop( L, 1 );
+	}
+	return activity;
+}
+
+static CUtlDict< CEntityFactory< CLuaNPC > *, unsigned short > s_NPCFactories;
+
+// Our Lua factories share the native dictionary. GMod resolves scripts in
+// Create, after FindFactory, so native-only lookups must exclude these.
+bool IsLuaEntityFactory( const char *pszClassName )
+{
+	IEntityFactory *pFactory = EntityFactoryDictionary()->FindFactory( pszClassName );
+	return pFactory && ( dynamic_cast< CEntityFactory< CLuaNPC > * >( pFactory ) ||
+		dynamic_cast< CEntityFactory< CBaseScripted > * >( pFactory ) ||
+		dynamic_cast< CEntityFactory< CBaseScriptedTrigger > * >( pFactory ) ||
+		dynamic_cast< CEntityFactory< CLuaNextBot > * >( pFactory ) ||
+		dynamic_cast< CEntityFactory< CHL2MPScriptedWeapon > * >( pFactory ) );
+}
+
+bool RegisterLuaNPC( const char *pszClassName )
+{
+	if ( !L || !pszClassName || !*pszClassName || Q_strlen( pszClassName ) >= 255 )
+		return false;
+	const int top = lua_gettop( L );
+	lua_getglobal( L, "scripted_ents" );
+	bool isNPC = false;
+	if ( luasrc_PushScriptField( L, -1, "GetType" ) )
+	{
+		lua_pushstring( L, pszClassName );
+		isNPC = luasrc_pcall( L, 1, 1, 0 ) == 0 && lua_isstring( L, -1 ) &&
+			!Q_stricmp( lua_tostring( L, -1 ), "ai" );
+	}
+	lua_settop( L, top );
+	if ( isNPC && !EntityFactoryDictionary()->FindFactory( pszClassName ) )
+		s_NPCFactories.Insert( pszClassName, new CEntityFactory< CLuaNPC >( pszClassName ) );
+	return isNPC;
+}
+
+void ResetLuaNPCFactories()
+{
+	for ( int i = s_NPCFactories.First(); i != s_NPCFactories.InvalidIndex(); i = s_NPCFactories.Next( i ) )
+		delete s_NPCFactories[i];
+	s_NPCFactories.RemoveAll();
+}
