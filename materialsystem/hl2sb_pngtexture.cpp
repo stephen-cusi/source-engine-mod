@@ -20,6 +20,7 @@
 #include "utlbuffer.h"
 #include "convar.h"
 #include "filesystem.h"
+#include "filesystem/ifilesystemprobe.h"
 #include "bitmap/imageformat.h"
 #include "pixelwriter.h"
 #include "materialsystem/itexture.h"
@@ -88,45 +89,23 @@ ConVar hl2sb_image_debug(
 // "materials/<name>" is how texture files are addressed through the search
 // paths (CTexture::GetFilename does the same thing with a .vtf suffix).
 //-----------------------------------------------------------------------------
-static bool HL2SB_FindImageSource( const char *pLogicalName, bool bSpawnIcons, HL2SBImageSource &source )
+static int HL2SB_FindImageSource( const FileProbe_t *pFiles, int nCount )
 {
-	// GMod's CImage::LoadImageFromFile probes "spawnicons" paths MOD-first
-	// (their client writes generated spawn icons into garrysmod/materials);
-	// everything else is GAME first.
-	const char *pPathIDs[2] = { "GAME", "MOD" };
-	const int nFirst = bSpawnIcons ? 1 : 0;
-
-	for ( int i = 0; i < 2; ++i )
+	// Keep the regular filesystem path for explicit images and for older
+	// filesystem modules that do not support a batched lookup.
+	if ( nCount > 4 )
 	{
-		const char *pPathID = pPathIDs[ ( nFirst + i ) % 2 ];
-
-		Q_snprintf( source.path, sizeof( source.path ), "materials/%s", pLogicalName );
-		if ( g_pFullFileSystem->FileExists( source.path, pPathID ) )
-		{
-			source.pathID = pPathID;
-			return true;
-		}
-
-		Q_strncpy( source.path, pLogicalName, sizeof( source.path ) );
-		if ( g_pFullFileSystem->FileExists( source.path, pPathID ) )
-		{
-			source.pathID = pPathID;
-			return true;
-		}
+		IFileSystemProbe *pProbe = static_cast<IFileSystemProbe *>(
+			g_pFullFileSystem->QueryInterface( FILESYSTEM_PROBE_VERSION ) );
+		if ( pProbe )
+			return pProbe->FindFirstExisting( pFiles, nCount );
 	}
-
-	return false;
-}
-
-static bool HL2SB_ResolveImageSource( const char *pLogicalName, HL2SBImageSource *pSource )
-{
-	HL2SBImageSource source;
-	const bool bSpawnIconPrefix = !Q_strnicmp( pLogicalName, "spawnicons", 10 );
-	// The extension resolver searches both path IDs. When the result will
-	// be read immediately, apply the decoder's narrower MOD-first rule.
-	const bool bSpawnIcons = bSpawnIconPrefix &&
-		( !pSource || !Q_strnicmp( pLogicalName, "spawnicons/", 11 ) );
-	return HL2SB_FindImageSource( pLogicalName, bSpawnIcons, pSource ? *pSource : source );
+	for ( int i = 0; i < nCount; ++i )
+	{
+		if ( g_pFullFileSystem->FileExists( pFiles[i].path, pFiles[i].pathID ) )
+			return i;
+	}
+	return -1;
 }
 
 //-----------------------------------------------------------------------------
@@ -216,28 +195,38 @@ bool HL2SB_ResolveImageTexture( const char *pTextureName, char *pOutLogicalName,
 	if ( !Q_strnicmp( pName, "materials\\", 10 ) )
 		pName += 10;
 
-	if ( HL2SB_IsImageFileName( pName ) )
+	// Extension order takes precedence over mount IDs and prefixes.
+	const bool bExplicit = HL2SB_IsImageFileName( pName );
+	const int nCandidates = bExplicit ? 1 : ARRAYSIZE( s_pImageExtensions );
+	char logical[ARRAYSIZE( s_pImageExtensions )][MAX_PATH];
+	char prefixed[ARRAYSIZE( s_pImageExtensions )][MAX_PATH];
+	FileProbe_t files[ARRAYSIZE( s_pImageExtensions ) * 4];
+	int count = 0;
+	for ( int i = 0; i < nCandidates; ++i )
 	{
-		if ( !HL2SB_ResolveImageSource( pName, pSource ) )
-			return false;
-
-		Q_strncpy( pOutLogicalName, pName, nOutLogicalNameSize );
-		return true;
-	}
-
-	// No extension (or a non-image one such as .vtf): probe for an image beside it.
-	for ( int i = 0; i < ARRAYSIZE( s_pImageExtensions ); ++i )
-	{
-		char szCandidate[MAX_PATH];
-		Q_snprintf( szCandidate, sizeof( szCandidate ), "%s%s", pName, s_pImageExtensions[i] );
-		if ( HL2SB_ResolveImageSource( szCandidate, pSource ) )
+		Q_snprintf( logical[i], sizeof( logical[i] ), "%s%s", pName, bExplicit ? "" : s_pImageExtensions[i] );
+		Q_snprintf( prefixed[i], sizeof( prefixed[i] ), "materials/%s", logical[i] );
+		// Spawnicons are MOD-first. The decoder uses the narrower prefix.
+		const bool bModFirst = !Q_strnicmp( logical[i], "spawnicons", 10 ) &&
+			( !pSource || !Q_strnicmp( logical[i], "spawnicons/", 11 ) );
+		for ( int j = 0; j < 2; ++j )
 		{
-			Q_strncpy( pOutLogicalName, szCandidate, nOutLogicalNameSize );
-			return true;
+			const char *pPathID = ( bModFirst == ( j == 0 ) ) ? "MOD" : "GAME";
+			files[count++] = FileProbe_t{ prefixed[i], pPathID };
+			files[count++] = FileProbe_t{ logical[i], pPathID };
 		}
 	}
 
-	return false;
+	int match = HL2SB_FindImageSource( files, count );
+	if ( match < 0 )
+		return false;
+	Q_strncpy( pOutLogicalName, logical[match / 4], nOutLogicalNameSize );
+	if ( pSource )
+	{
+		Q_strncpy( pSource->path, files[match].path, sizeof( pSource->path ) );
+		pSource->pathID = files[match].pathID;
+	}
+	return true;
 }
 
 //-----------------------------------------------------------------------------

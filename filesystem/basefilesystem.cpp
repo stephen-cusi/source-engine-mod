@@ -748,13 +748,50 @@ void CBaseFileSystem::LogAccessToFile( char const *accesstype, char const *fullp
 //			*options - 
 // Output : FILE
 //-----------------------------------------------------------------------------
-FILE *CBaseFileSystem::Trace_FOpen( const char *filenameT, const char *options, unsigned flags, int64 *size )
+static bool CanProbeParentDirectory( const char *filename )
+{
+	if ( !V_IsAbsolutePath( filename ) || strpbrk( filename, "\r\n" ) )
+		return false;
+#ifdef _WIN32
+	// Win32 and the CRT may use different encodings for non-ASCII paths.
+	if ( filename[1] != ':' )
+		return false;
+	for ( const unsigned char *p = (const unsigned char *)filename; *p; ++p )
+		if ( *p >= 128 )
+			return false;
+#endif
+	return true;
+}
+
+FILE *CBaseFileSystem::Trace_FOpen( const char *filenameT, const char *options, unsigned flags, int64 *size, CUtlDict<bool, int> *pDirectories )
 {
 	AUTOBLOCKREPORTER_FN( Trace_FOpen, this, true, filenameT, FILESYSTEM_BLOCKING_SYNCHRONOUS, FileBlockingItem::FB_ACCESS_OPEN );
 
 	char filename[MAX_PATH];
 
 	FixUpPath ( filenameT, filename, sizeof( filename ) );
+
+	// A single image lookup can try many extensions under the same loose
+	// directory. Only a confirmed absent parent rules out its other files.
+	// Use the final OS spelling, never a logical path or an archive prefix.
+	if ( pDirectories && V_strlen( filenameT ) < MAX_PATH && CanProbeParentDirectory( filename ) )
+	{
+		char *pSlash = strrchr( filename, CORRECT_PATH_SEPARATOR );
+		if ( pSlash && pSlash > filename + 2 )
+		{
+			*pSlash = '\0';
+			int index = pDirectories->Find( filename );
+			if ( index == pDirectories->InvalidIndex() )
+			{
+				struct _stat info;
+				bool missing = _stat( filename, &info ) != 0 && errno == ENOENT;
+				index = pDirectories->Insert( filename, missing );
+			}
+			*pSlash = CORRECT_PATH_SEPARATOR;
+			if ( (*pDirectories)[index] )
+				return NULL;
+		}
+	}
 
 	FILE *fp = FS_fopen( filename, options, flags, size );
 
@@ -1944,9 +1981,19 @@ int CBaseFileSystem::GetSearchPath( const char *pathID, bool bGetPackFiles, OUT_
 
 	// Build up result into string object
 	CUtlString sResult;
-	CSearchPathsIterator iter( this, pathID, bGetPackFiles ? FILTER_NONE : FILTER_CULLPACK );
-	for ( CSearchPath *pSearchPath = iter.GetFirst(); pSearchPath != NULL; pSearchPath = iter.GetNext() )
+	// The mutex already protects this entire traversal. Do not take a second
+	// snapshot and refcount every archive for each absolute path fixup.
+	CUtlSymbol id;
+	if ( pathID )
+		id = g_PathIDTable.AddString( pathID );
+	CSearchPathsVisits visits;
+	FOR_EACH_VEC( m_SearchPaths, i )
 	{
+		CSearchPath *pSearchPath = &m_SearchPaths[i];
+		if ( ( !bGetPackFiles && pSearchPath->GetPackFile() ) ||
+			 FilterByPathID( pSearchPath, id ) || visits.MarkVisit( *pSearchPath ) )
+			continue;
+
 		if ( !sResult.IsEmpty() )
 			sResult += ";";
 		CUtlString sName;
@@ -2533,6 +2580,7 @@ public:
 		m_pFileSystem( pFileSystem ), m_pFileName( pFileName ), m_pSearchPath( path ), m_pOptions( pOptions ), m_Flags( flags ), m_ppszResolvedFilename( ppszResolvedFilename )
 	{
 		m_pFileHandle = NULL;
+		m_pDirectories = NULL;
 		m_ePureFileClass = ePureServerFileClass_Any;
 		if ( m_pFileSystem->m_pPureServerWhitelist )
 		{
@@ -2615,6 +2663,7 @@ public:
 
 public:
 	CBaseFileSystem *m_pFileSystem;
+	CUtlDict<bool, int> *m_pDirectories;
 
 	// These are output parameters.
 	CFileHandle *m_pFileHandle;
@@ -2639,7 +2688,7 @@ void CBaseFileSystem::HandleOpenRegularFile( CFileOpenInfo &openInfo, bool bIsAb
 	openInfo.m_pFileHandle = NULL;
 
 	int64 size;
-	FILE *fp = Trace_FOpen( openInfo.m_AbsolutePath, openInfo.m_pOptions, openInfo.m_Flags, &size );
+	FILE *fp = Trace_FOpen( openInfo.m_AbsolutePath, openInfo.m_pOptions, openInfo.m_Flags, &size, openInfo.m_pDirectories );
 	if ( fp )
 	{
 		if ( m_pLogFile )
@@ -2741,7 +2790,7 @@ FileHandle_t CBaseFileSystem::FindFileInSearchPath( CFileOpenInfo &openInfo )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-FileHandle_t CBaseFileSystem::OpenForRead( const char *pFileNameT, const char *pOptions, unsigned flags, const char *pathID, char **ppszResolvedFilename )
+FileHandle_t CBaseFileSystem::OpenForRead( const char *pFileNameT, const char *pOptions, unsigned flags, const char *pathID, char **ppszResolvedFilename, CUtlDict<bool, int> *pDirectories )
 {
 	VPROF( "CBaseFileSystem::OpenForRead" );
 
@@ -2785,6 +2834,7 @@ FileHandle_t CBaseFileSystem::OpenForRead( const char *pFileNameT, const char *p
 	}
 
 	CFileOpenInfo openInfo( this, pFileName, NULL, pOptions, flags, ppszResolvedFilename );
+	openInfo.m_pDirectories = pDirectories;
 
 	// Already have an absolute path?
 	// If so, don't bother iterating search paths.
@@ -3061,6 +3111,11 @@ FileHandle_t CBaseFileSystem::Open( const char *pFileName, const char *pOptions,
 //-----------------------------------------------------------------------------
 FileHandle_t CBaseFileSystem::OpenEx( const char *pFileName, const char *pOptions, unsigned flags, const char *pathID, char **ppszResolvedFilename )
 {
+	return OpenInternal( pFileName, pOptions, flags, pathID, ppszResolvedFilename, NULL );
+}
+
+FileHandle_t CBaseFileSystem::OpenInternal( const char *pFileName, const char *pOptions, unsigned flags, const char *pathID, char **ppszResolvedFilename, CUtlDict<bool, int> *pDirectories )
+{
 	FS_TellMeYourSecrets( "open '%s' options='%s' flags=%u pathID='%s'", pFileName ? pFileName : "(null)", pOptions ? pOptions : "", flags, pathID ? pathID : "" );
 
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s(%s, %s, %u %s )", __FUNCTION__, tmDynamicString( TELEMETRY_LEVEL0, pFileName ), tmDynamicString( TELEMETRY_LEVEL0, pOptions ), flags, tmDynamicString( TELEMETRY_LEVEL0, pathID ) );
@@ -3086,7 +3141,7 @@ FileHandle_t CBaseFileSystem::OpenEx( const char *pFileName, const char *pOption
 	// FIXME: call createdirhierarchy upon opening for write.
 	if ( strstr( pOptions, "r" ) && !strstr( pOptions, "+" ) )
 	{
-		return OpenForRead( pFileName, pOptions, flags, pathID, ppszResolvedFilename );
+		return OpenForRead( pFileName, pOptions, flags, pathID, ppszResolvedFilename, pDirectories );
 	}
 
 	return OpenForWrite( pFileName, pOptions, pathID );
@@ -4319,14 +4374,8 @@ bool CBaseFileSystem::IsDirectory( const char *pFileName, const char *pathID )
 #ifdef SUPPORT_PACKED_STORE
 		if ( pSearchPath->GetPackedStore() )
 		{
-			CUtlStringList outDir, outFile;
-			pSearchPath->GetPackedStore()->GetFileAndDirLists( outDir, outFile, false );
-			FOR_EACH_VEC( outDir, i )
-			{
-				if ( !Q_stricmp( outDir[i], pFileName ) )
-					return true;
-			}
-
+			if ( pSearchPath->GetPackedStore()->HasDirectory( pFileName ) )
+				return true;
 		}
 		else
 #endif // SUPPORT_PACKED_STORE

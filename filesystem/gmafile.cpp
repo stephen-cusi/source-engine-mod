@@ -425,6 +425,11 @@ bool CGmaPackFile::CGmaFileLessFunc::Less( CGmaFileEntry const& src1, CGmaFileEn
 	return ( src1.m_HashName < src2.m_HashName );
 }
 
+static int __cdecl GMA_ComparePaths( const char *const *a, const char *const *b )
+{
+	return V_stricmp( *a, *b );
+}
+
 //-----------------------------------------------------------------------------
 //	Parse the archive and build the file directory with absolute offsets.
 //-----------------------------------------------------------------------------
@@ -531,6 +536,13 @@ bool CGmaPackFile::Prepare( int64 fileLen, int64 nFileOfs )
 		m_PackFiles.Insert( entry );
 		nOffset += entry.m_nOriginalSize;
 	}
+
+	// The hash-sorted entries are immutable after mounting. A second index
+	// of pointers lets FindFirst seek to a directory without copying names.
+	m_FilenamesByPath.SetCount( m_PackFiles.Count() );
+	FOR_EACH_VEC( m_PackFiles, i )
+		m_FilenamesByPath[i] = m_PackFiles[i].m_Name.String();
+	m_FilenamesByPath.Sort( GMA_ComparePaths );
 
 	return true;
 }
@@ -718,23 +730,39 @@ void CGmaPackFile::GetFileAndDirLists( const char *pRawWildCard, CUtlStringList 
 
 	nLenWildcardPath = V_strlen( szWildCardPath );
 
-	FOR_EACH_VEC( m_PackFiles, filesIdx )
+	int first = 0;
+	int end = m_FilenamesByPath.Count();
+	while ( first < end && nLenWildcardPath )
 	{
-		char szCandidateName[MAX_PATH] = { 0 };
-		IndexToFilename( filesIdx, szCandidateName, sizeof( szCandidateName ) );
+		int mid = first + ( end - first ) / 2;
+		if ( V_strnicmp( m_FilenamesByPath[mid], szWildCardPath, (int)nLenWildcardPath ) < 0 )
+			first = mid + 1;
+		else
+			end = mid;
+	}
 
+	CUtlDict<int, int> ConsideredDirectories( k_eDictCompareTypeCaseSensitive );
+	for ( int i = first; i < m_FilenamesByPath.Count(); ++i )
+	{
+		const char *szCandidateName = m_FilenamesByPath[i];
+		if ( nLenWildcardPath && V_strnicmp( szCandidateName, szWildCardPath, (int)nLenWildcardPath ) != 0 )
+			break;
+		// Keep the previous MAX_PATH limit on enumerated names.
+		char shortened[MAX_PATH];
+		if ( V_strlen( szCandidateName ) >= MAX_PATH )
+		{
+			V_strcpy_safe( shortened, szCandidateName );
+			szCandidateName = shortened;
+		}
 		if ( !szCandidateName[0] )
 			continue;
 
-		// Check if this file starts with the wildcard selector's path.
-		CUtlDict<int,int> ConsideredDirectories;
-		if  ( ( nLenWildcardPath && ( 0 == V_strnicmp( szCandidateName, szWildCardPath, (int)nLenWildcardPath ) ) )
-		      || ( !nLenWildcardPath && strchr( szCandidateName, '/' ) ) )
+		if ( nLenWildcardPath || strchr( szCandidateName, '/' ) )
 		{
 			char szCandidateBaseName[MAX_PATH] = { 0 };
 			bool bIsDir = false;
 			size_t nSubDirLen = 0;
-			char *pSubDirSlash = strchr( szCandidateName + nLenWildcardPath, '/' );
+			const char *pSubDirSlash = strchr( szCandidateName + nLenWildcardPath, '/' );
 			if ( pSubDirSlash )
 			{
 				// Subdirectory match: only the first directory level under the

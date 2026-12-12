@@ -311,6 +311,8 @@ public:
 	/// at once
 	void GetFileList( const char *pWildcard, CUtlVector<VPKContentFileInfo_t> &outVecResults );
 
+	bool HasDirectory( const char *path );
+
 	// Get a list of all directories of the given wildcard
 	int GetFileAndDirLists( const char *pWildCard, CUtlStringList &outDirnames, CUtlStringList &outFilenames, bool bSortedOutput );
 	int GetFileAndDirLists( CUtlStringList &outDirnames, CUtlStringList &outFilenames, bool bSortedOutput );

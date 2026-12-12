@@ -776,7 +776,7 @@ protected:
 	FileWarningLevel_t			m_fwLevel;
 	void						(*m_pfnWarning)( PRINTF_FORMAT_STRING const char *fmt, ... );
 
-	FILE						*Trace_FOpen( const char *filename, const char *options, unsigned flags, int64 *size );
+	FILE						*Trace_FOpen( const char *filename, const char *options, unsigned flags, int64 *size, CUtlDict<bool, int> *pDirectories = NULL );
 	void						Trace_FClose( FILE *fp );
 	void						Trace_FRead( int size, FILE* file );
 	void						Trace_FWrite( int size, FILE* file );
@@ -816,7 +816,8 @@ protected:
 	void						AddSearchPathInternal( const char *pPath, const char *pathID, SearchPathAdd_t addType, bool bAddPackFiles );
 
 	// Opens a file for read or write
-	FileHandle_t OpenForRead( const char *pFileName, const char *pOptions, unsigned flags, const char *pathID, char **ppszResolvedFilename = NULL );
+	FileHandle_t OpenInternal( const char *pFileName, const char *pOptions, unsigned flags, const char *pathID, char **ppszResolvedFilename, CUtlDict<bool, int> *pDirectories );
+	FileHandle_t OpenForRead( const char *pFileName, const char *pOptions, unsigned flags, const char *pathID, char **ppszResolvedFilename, CUtlDict<bool, int> *pDirectories );
 	FileHandle_t OpenForWrite( const char *pFileName, const char *pOptions, const char *pathID );
 	CSearchPath *FindWritePath( const char *pFilename, const char *pathID );
 

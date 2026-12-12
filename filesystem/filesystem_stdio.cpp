@@ -10,6 +10,8 @@
 #endif
 
 #include "basefilesystem.h"
+#include "filesystem/ifilesystemprobe.h"
+#include <errno.h>
 #include "packfile.h"
 #include "tier0/dbg.h"
 #include "tier0/threadtools.h"
@@ -41,7 +43,7 @@ ASSERT_INVARIANT( SEEK_END == FILESYSTEM_SEEK_TAIL );
 
 //-----------------------------------------------------------------------------
 
-class CFileSystem_Stdio : public CBaseFileSystem
+class CFileSystem_Stdio : public CBaseFileSystem, public IFileSystemProbe
 {
 public:
 	CFileSystem_Stdio();
@@ -49,6 +51,7 @@ public:
 
 	// Used to get at older versions
 	void *QueryInterface( const char *pInterfaceName );
+	int FindFirstExisting( const FileProbe_t *pFiles, int nCount ) OVERRIDE;
 
 	// Higher level filesystem methods requiring specific behavior
 	virtual void GetLocalCopy( const char *pFileName );
@@ -165,7 +168,7 @@ class CWin32ReadOnlyFile : public CStdFilesystemFile
 {
 public:
 	static bool CanOpen( const char *filename, const char *options );
-	static CWin32ReadOnlyFile *FS_fopen( const char *filename, const char *options, int64 *size );
+	static CWin32ReadOnlyFile *FS_fopen( const char *filename, const char *options, int64 *size, bool &bNotFound );
 
 	virtual void FS_setbufsize( unsigned nBytes ) {}
 	virtual void FS_fclose();
@@ -307,6 +310,8 @@ CFileSystem_Stdio::~CFileSystem_Stdio()
 //-----------------------------------------------------------------------------
 void *CFileSystem_Stdio::QueryInterface( const char *pInterfaceName )
 {
+	if ( !Q_strcmp( pInterfaceName, FILESYSTEM_PROBE_VERSION ) )
+		return static_cast<IFileSystemProbe *>( this );
 	if ( !Q_strcmp( pInterfaceName, HL2SB_LOCAL_ADDON_DIAGNOSTICS_VERSION ) )
 		return &s_LocalAddonDiagnostics;
 	// We also implement the IMatSystemSurface interface
@@ -438,21 +443,49 @@ void CFileSystem_Stdio::FreeOptimalReadBuffer( void *p )
 //-----------------------------------------------------------------------------
 // Purpose: low-level filesystem wrapper
 //-----------------------------------------------------------------------------
-FILE *CFileSystem_Stdio::FS_fopen( const char *filenameT, const char *options, unsigned flags, int64 *size )
+int CFileSystem_Stdio::FindFirstExisting( const FileProbe_t *pFiles, int nCount )
+{
+	// Scope to this call only. Changes to directories, mounts or loose files
+	// are visible to the very next lookup, including on other threads.
+	CUtlDict<bool, int> directories( k_eDictCompareTypeCaseSensitive );
+	for ( int i = 0; i < nCount; ++i )
+	{
+		FileHandle_t h = OpenInternal( pFiles[i].path, "rb", 0, pFiles[i].pathID, NULL, &directories );
+		if ( h )
+		{
+			Close( h );
+			return i;
+		}
+	}
+	return -1;
+}
+
+FILE *CFileSystem_Stdio::FS_fopen( const char *filename, const char *options, unsigned flags, int64 *size )
 {
 	CStdFilesystemFile *pFile = NULL;
 
-	char filename[ MAX_PATH ];
-
-	CBaseFileSystem::FixUpPath ( filenameT, filename, sizeof( filename ) );
-
+	// Trace_FOpen has already fixed up this path.
 #ifdef _WIN32
 	if ( CWin32ReadOnlyFile::CanOpen( filename, options ) )
 	{
-		pFile = CWin32ReadOnlyFile::FS_fopen( filename, options, size );
+		bool bNotFound = false;
+		pFile = CWin32ReadOnlyFile::FS_fopen( filename, options, size, bNotFound );
 		if ( pFile )
 		{
 			return (FILE *)pFile;
+		}
+		// The CRT retries the same missing path. Preserve its fallback for
+		// sharing/IO errors and names for which it may use another spelling.
+		if ( bNotFound && !strpbrk( filename, "\r\n" ) )
+		{
+			const unsigned char *p = (const unsigned char *)filename;
+			while ( *p && *p < 128 )
+				++p;
+			if ( !*p )
+			{
+				errno = ENOENT;
+				return NULL;
+			}
 		}
 	}
 #endif
@@ -1282,7 +1315,7 @@ bool CWin32ReadOnlyFile::CanOpen( const char *filename, const char *options )
 // 
 //-----------------------------------------------------------------------------
 
-static HANDLE OpenWin32File( const char *filename, bool bOverlapped, bool bUnbuffered, int64 *pFileSize )
+static HANDLE OpenWin32File( const char *filename, bool bOverlapped, bool bUnbuffered, int64 *pFileSize, bool &bNotFound )
 {
 	HANDLE hFile;
 
@@ -1299,7 +1332,12 @@ static HANDLE OpenWin32File( const char *filename, bool bOverlapped, bool bUnbuf
 	}
 
 	hFile = ::CreateFile( filename, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, createFlags, NULL );
-	if ( hFile != INVALID_HANDLE_VALUE && !*pFileSize )
+	if ( hFile == INVALID_HANDLE_VALUE )
+	{
+		const DWORD error = GetLastError();
+		bNotFound = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+	}
+	else if ( !*pFileSize )
 	{
 		LARGE_INTEGER fileSize;
 		if ( !GetFileSizeEx( hFile, &fileSize ) )
@@ -1312,7 +1350,7 @@ static HANDLE OpenWin32File( const char *filename, bool bOverlapped, bool bUnbuf
 	return hFile;
 }
 
-CWin32ReadOnlyFile *CWin32ReadOnlyFile::FS_fopen( const char *filename, const char *options, int64 *size )
+CWin32ReadOnlyFile *CWin32ReadOnlyFile::FS_fopen( const char *filename, const char *options, int64 *size, bool &bNotFound )
 {
 	Assert( CanOpen( filename, options ) );
 
@@ -1325,14 +1363,14 @@ CWin32ReadOnlyFile *CWin32ReadOnlyFile::FS_fopen( const char *filename, const ch
 
 	if ( bTryUnbuffered )
 	{
-		hFileUnbuffered = OpenWin32File( filename, bOverlapped, true, &fileSize );
+		hFileUnbuffered = OpenWin32File( filename, bOverlapped, true, &fileSize, bNotFound );
 		if ( hFileUnbuffered == INVALID_HANDLE_VALUE )
 		{
 			return NULL;
 		}
 	}
 
-	HANDLE hFileBuffered = OpenWin32File( filename, bOverlapped, false, &fileSize );
+	HANDLE hFileBuffered = OpenWin32File( filename, bOverlapped, false, &fileSize, bNotFound );
 	if ( hFileBuffered == INVALID_HANDLE_VALUE )
 	{
 		if ( hFileUnbuffered != INVALID_HANDLE_VALUE )

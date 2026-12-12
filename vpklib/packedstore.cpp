@@ -1841,63 +1841,68 @@ int CPackedStore::GetFileAndDirLists( CUtlStringList &outDirnames, CUtlStringLis
 	return GetFileAndDirLists( NULL, outDirnames, outFilenames, bSortedOutput );
 }
 
+static int __cdecl VPK_CompareFilenames( char *const *a, char *const *b )
+{
+	return V_stricmp( *a, *b );
+}
+
 void CPackedStore::BuildFindFirstCache()
 {
+	AUTO_LOCK( m_Mutex );
+	if ( m_directoryList.Count() )
+		return;
+
+	// Sorting full paths can split a directory into multiple runs when a
+	// child directory sorts between two files. Group first, then publish the
+	// directory index in case-insensitive order for exact and prefix queries.
 	CUtlStringList allVPKFiles;
-	char szLastDirFound[MAX_PATH];
-
-	// Init
-	V_strncpy( szLastDirFound, "$$$$$$$HighlyUnlikelyPathForInitializationPurposes#######", sizeof( szLastDirFound ) );
-	m_dirContents.SetLessFunc( DefLessFunc( int ) );
-
-	// Get all files in the VPK
-	GetFileList( allVPKFiles, false, true );
-
-	// Add directories to directory list and files into map
+	GetFileList( allVPKFiles, false, false );
+	CUtlDict<CUtlStringList *, int> directories;
 	FOR_EACH_VEC( allVPKFiles, i )
 	{
-		char szFilePath[MAX_PATH];
-
-		V_ExtractFilePath( allVPKFiles[i], szFilePath, sizeof( szFilePath ) );
-		Q_StripTrailingSlash( szFilePath );
-		
-		// New directory
-		if ( V_strnicmp( szFilePath, szLastDirFound, sizeof( szLastDirFound ) ) )
-		{
-			// Mark the new one as the last one encountered
-			V_strncpy( szLastDirFound, szFilePath, sizeof( szFilePath ) );
-
-			// Add it
-			m_directoryList.CopyAndAddToTail( szFilePath );
-			m_dirContents.Insert( m_directoryList.Count(), new CUtlStringList() ); // Freed in destructor
-		}
-		
-		unsigned short nIndex = m_dirContents.Find( m_directoryList.Count() );
-		CUtlStringList *pList = m_dirContents.Element( nIndex );
-
-		pList->CopyAndAddToTail( V_UnqualifiedFileName( allVPKFiles[i] ) );
+		char path[MAX_PATH];
+		V_ExtractFilePath( allVPKFiles[i], path, sizeof( path ) );
+		Q_StripTrailingSlash( path );
+		int index = directories.Find( path );
+		if ( index == directories.InvalidIndex() )
+			index = directories.Insert( path, new CUtlStringList() );
+		directories[index]->CopyAndAddToTail( V_UnqualifiedFileName( allVPKFiles[i] ) );
 	}
+
+	m_dirContents.SetLessFunc( DefLessFunc( int ) );
+	for ( int i = directories.First(); i != directories.InvalidIndex(); i = directories.Next( i ) )
+	{
+		// The filename prefix test below can stop early only in this order.
+		directories[i]->Sort( VPK_CompareFilenames );
+		m_dirContents.Insert( m_directoryList.Count(), directories[i] );
+		m_directoryList.CopyAndAddToTail( directories.GetElementName( i ) );
+	}
+}
+
+static int VPK_DirectoryLowerBound( const CUtlStringList &directories, const char *path )
+{
+	int first = 0, end = directories.Count();
+	while ( first < end )
+	{
+		const int mid = first + ( end - first ) / 2;
+		if ( V_stricmp( directories[mid], path ) < 0 )
+			first = mid + 1;
+		else
+			end = mid;
+	}
+	return first;
+}
+
+bool CPackedStore::HasDirectory( const char *path )
+{
+	BuildFindFirstCache();
+	int i = VPK_DirectoryLowerBound( m_directoryList, path );
+	return i < m_directoryList.Count() && !V_stricmp( m_directoryList[i], path );
 }
 
 int CPackedStore::GetFileAndDirLists( const char *pWildCard, CUtlStringList &outDirnames, CUtlStringList &outFilenames, bool bSortedOutput )
 {
-
-
-	// If this is the first time we've called FindFirst on this CPackedStore then let's build the caches
-	if ( !m_directoryList.Count() )
-	{
-		BuildFindFirstCache();
-#ifdef NEVER
-		printf("CPackedStore::GetFileAndDirLists - list of directories in VPK files\n");
-		FOR_EACH_VEC( m_directoryList, i )
-		{
-			printf("\t%d : %s\n", i, m_directoryList[i] );
-		}
-#endif // NEVER
-	}
-
-	// printf("CPackedStore::GetFileAndDirLists - Searching for %s\n", pWildCard? pWildCard: "NULL");
-
+	BuildFindFirstCache();
 	if ( pWildCard )
 	{
 		CUtlDict<int,int> AddedDirectories; // Used to remove duplicate paths
@@ -1943,11 +1948,11 @@ int CPackedStore::GetFileAndDirLists( const char *pWildCard, CUtlStringList &out
 		//
 		// Directories first
 		//
-		FOR_EACH_VEC( m_directoryList, i )
+		for ( int i = VPK_DirectoryLowerBound( m_directoryList, szWildCardPath ); i < m_directoryList.Count(); ++i )
 		{
-			// Does this file's path match the wildcard path?
-			if  (  (  nLenWildcardPath && ( 0 == V_strnicmp( m_directoryList[i], szWildCardPath, nLenWildcardPath ) ) ) 
-				|| ( !nLenWildcardPath && ( 0 == V_strlen( m_directoryList[i] ) ) ) )
+			if ( nLenWildcardPath ? V_strnicmp( m_directoryList[i], szWildCardPath, nLenWildcardPath ) != 0
+								  : m_directoryList[i][0] != '\0' )
+				break;
 			{
 				// Extract the sub-directory name if there is one
 				char szSubDir[64];
@@ -2006,15 +2011,12 @@ int CPackedStore::GetFileAndDirLists( const char *pWildCard, CUtlStringList &out
 		//
 		// Files
 		//
-		FOR_EACH_VEC( m_directoryList, i )
+		Q_StripTrailingSlash( szWildCardPath );
 		{
-			// We no longer want the trailing slash
-			Q_StripTrailingSlash( szWildCardPath );
-
-			// Find the directory that matches the wildcard path
-			if ( !V_strnicmp( szWildCardPath, m_directoryList[i], sizeof( szWildCardPath ) ) )
+			const int i = VPK_DirectoryLowerBound( m_directoryList, szWildCardPath );
+			if ( i < m_directoryList.Count() && !V_stricmp( szWildCardPath, m_directoryList[i] ) )
 			{
-				CUtlStringList &filesInDirectory = *(m_dirContents.Element( i ));
+				CUtlStringList &filesInDirectory = *m_dirContents.Element( m_dirContents.Find( i ) );
 
 				// Use the cached list of files in this directory
 				FOR_EACH_VEC( filesInDirectory, iFile )
@@ -2069,7 +2071,7 @@ int CPackedStore::GetFileAndDirLists( const char *pWildCard, CUtlStringList &out
 			outDirnames.CopyAndAddToTail( m_directoryList[i] );
 
 			// Now add all files
-			CUtlStringList &filesInDirectory = *(m_dirContents.Element( i ));
+			CUtlStringList &filesInDirectory = *m_dirContents.Element( m_dirContents.Find( i ) );
 			FOR_EACH_VEC( filesInDirectory, j )
 			{
 				outFilenames.CopyAndAddToTail( filesInDirectory[j] );
