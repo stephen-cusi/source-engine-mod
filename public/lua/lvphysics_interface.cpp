@@ -890,8 +890,32 @@ static int IPhysicsObject_EnableGravity (lua_State *L) {
   return 0;
 }
 
+#ifdef GAME_DLL
+void HL2SB_SetPhysicsObjectMotion( IPhysicsObject *object, bool enable ) {
+  // The wheel solver couples the chassis and wheels even when the chassis
+  // is pinned. Change their motion state together, including on pickup.
+  CBaseEntity *owner = static_cast<CBaseEntity *>(object->GetGameData());
+  if (owner && lua_entityisvehicle(owner)) {
+    IPhysicsObject *parts[VPHYSICS_MAX_OBJECT_LIST_COUNT];
+    const int count = owner->VPhysicsGetObjectList(parts, ARRAYSIZE(parts));
+    for (int i = 0; i < count; ++i) {
+      if (parts[i])
+        parts[i]->EnableMotion(enable);
+    }
+  }
+  // The selected body may be absent from the list during initialization.
+  object->EnableMotion(enable);
+}
+#endif
+
 static int IPhysicsObject_EnableMotion (lua_State *L) {
-  luaL_checkphysicsobject(L, 1)->EnableMotion(luaL_checkboolean(L, 2));
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  const bool enable = luaL_checkboolean(L, 2);
+#ifdef GAME_DLL
+  HL2SB_SetPhysicsObjectMotion(object, enable);
+#else
+  object->EnableMotion(enable);
+#endif
   return 0;
 }
 
