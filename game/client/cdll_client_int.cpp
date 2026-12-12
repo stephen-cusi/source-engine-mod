@@ -15,6 +15,7 @@ void HL2SB_InitClientLuaServices( struct lua_State *state );
 bool HL2SB_LoadClientDerma( struct lua_State *state );
 #include "vgui_int.h"
 #include "clientmode.h"
+#include "inetchannelinfo.h"
 #include "iinput.h"
 #include "iviewrender.h"
 #include "ivieweffects.h"
@@ -175,6 +176,7 @@ bool HL2SB_LoadClientDerma( struct lua_State *state );
 #ifdef LUA_SDK
 #include "basescripted.h"
 #include "luamanager.h"
+#include "lua_saverestore.h"
 #include "luacachefile.h"
 #include "mountaddons.h"
 #include "hl2sb_gma.h"
@@ -1398,6 +1400,9 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 	g_pGameSaveRestoreBlockSet->AddBlockHandler( GetEntitySaveRestoreBlockHandler() );
 	g_pGameSaveRestoreBlockSet->AddBlockHandler( GetPhysSaveRestoreBlockHandler() );
 	g_pGameSaveRestoreBlockSet->AddBlockHandler( GetViewEffectsRestoreBlockHandler() );
+#ifdef LUA_SDK
+	g_pGameSaveRestoreBlockSet->AddBlockHandler( HL2SB_GetLuaSaveRestoreBlockHandler() );
+#endif
 
 	ClientWorldFactoryInit();
 
@@ -1524,6 +1529,9 @@ void CHLClient::Shutdown( void )
 	C_BaseAnimating::ShutdownBoneSetupThreadPool();
 	ClientWorldFactoryShutdown();
 
+#ifdef LUA_SDK
+	g_pGameSaveRestoreBlockSet->RemoveBlockHandler( HL2SB_GetLuaSaveRestoreBlockHandler() );
+#endif
 	g_pGameSaveRestoreBlockSet->RemoveBlockHandler( GetViewEffectsRestoreBlockHandler() );
 	g_pGameSaveRestoreBlockSet->RemoveBlockHandler( GetPhysSaveRestoreBlockHandler() );
 	g_pGameSaveRestoreBlockSet->RemoveBlockHandler( GetEntitySaveRestoreBlockHandler() );
@@ -2889,6 +2897,15 @@ void CHLClient::FrameStageNotify( ClientFrameStage_t curStage )
 #if defined( LUA_SDK )
 		if ( L != NULL )
 		{
+			// Normally driven by PreEntityPacketReceived. Fall back to the
+			// local tick only while the connection is timing out.
+			INetChannelInfo *channel = engine->GetNetChannelInfo();
+			if ( channel && channel->IsTimingOut() )
+			{
+				LUA_API void HL2SB_TimerTick( void );
+				HL2SB_TimerTick();
+			}
+
 			BEGIN_LUA_CALL_HOOK( "Tick" );
 			END_LUA_CALL_HOOK( 0, 0 );
 		}

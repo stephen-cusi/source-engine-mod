@@ -461,8 +461,18 @@ static const luaL_Reg IMaterialmeta[] = {
 ** attachment tables. Keep those overrides on the Lua proxy, without loading
 ** textures or mutating materials in the rendering system from the server.
 */
+// Keep the server proxy separate from actual renderer pointers. The stock
+// type() and TypeID() inspect userdata MetaName/MetaID during save/restore.
+static const char *const serverMaterialMeta = "ServerMaterial";
+
+static void PushServerMaterialData(lua_State *L) {
+  luaL_checkudata(L, 1, serverMaterialMeta);
+  lua_getfenv(L, 1);
+}
+
 static int luasrc_Material_server_GetName (lua_State *L) {
-  lua_getfield(L, 1, "__path");
+  PushServerMaterialData(L);
+  lua_getfield(L, -1, "__path");
   return 1;
 }
 
@@ -500,7 +510,8 @@ static bool HL2SB_MaterialString(const char *path, const char *key, char *result
 
 static int luasrc_Material_server_GetString (lua_State *L) {
   const char *key = luaL_checkstring(L, 2);
-  lua_getfield(L, 1, "__params");
+  PushServerMaterialData(L);
+  lua_getfield(L, -1, "__params");
   if (lua_istable(L, -1)) {
     lua_getfield(L, -1, key);
     if (lua_isstring(L, -1)) {
@@ -511,7 +522,8 @@ static int luasrc_Material_server_GetString (lua_State *L) {
   }
   lua_pop(L, 1);
 
-  lua_getfield(L, 1, "__path");
+  PushServerMaterialData(L);
+  lua_getfield(L, -1, "__path");
   const char *path = lua_tostring(L, -1);
   char result[4096];
   if (path && HL2SB_MaterialString(path, key, result, sizeof(result), 0)) lua_pushstring(L, result);
@@ -544,12 +556,13 @@ static int luasrc_Material_server_GetInt (lua_State *L) {
 }
 
 static void HL2SB_PushServerMaterialParams (lua_State *L) {
-  lua_getfield(L, 1, "__params");
+  PushServerMaterialData(L);
+  lua_getfield(L, -1, "__params");
   if (!lua_istable(L, -1)) {
     lua_pop(L, 1);
     lua_newtable(L);
     lua_pushvalue(L, -1);
-    lua_setfield(L, 1, "__params");
+    lua_setfield(L, -3, "__params");
   }
 }
 
@@ -597,7 +610,8 @@ static bool HL2SB_ServerMaterialShader(const char *path, char *shader, int size,
 
 static int luasrc_Material_server_GetShader(lua_State *L)
 {
-  lua_getfield(L, 1, "__path");
+  PushServerMaterialData(L);
+  lua_getfield(L, -1, "__path");
   char shader[128] = "";
   HL2SB_ServerMaterialShader(lua_tostring(L, -1), shader, sizeof(shader), 0);
   lua_pushstring(L, shader);
@@ -630,10 +644,25 @@ static int luasrc_Material_server_GetTexture (lua_State *L) {
 static int luasrc_Material_server (lua_State *L) {
   const char *pszPath = luaL_checkstring(L, 1);
 
+  lua_IMaterial **proxy = static_cast<lua_IMaterial **>(lua_newuserdata(L, sizeof(lua_IMaterial *)));
+  *proxy = NULL;
+  luaL_getmetatable(L, serverMaterialMeta);
+  lua_setmetatable(L, -2);
   lua_newtable(L);
-
   lua_pushstring(L, pszPath);
   lua_setfield(L, -2, "__path");
+  lua_setfenv(L, -2);
+  return 1;
+}
+
+static void RegisterServerMaterial(lua_State *L) {
+  luaL_newmetatable(L, serverMaterialMeta);
+  lua_pushliteral(L, "IMaterial");
+  lua_setfield(L, -2, "MetaName");
+  lua_pushinteger(L, 21);
+  lua_setfield(L, -2, "MetaID");
+  lua_pushvalue(L, -1);
+  lua_setfield(L, -2, "__index");
 
   lua_pushcfunction(L, luasrc_Material_server_GetName);
   lua_setfield(L, -2, "GetName");
@@ -668,7 +697,7 @@ static int luasrc_Material_server (lua_State *L) {
   lua_pushcfunction(L, luasrc_Material_server_GetTexture);
   lua_setfield(L, -2, "GetTexture");
 
-  return 1;
+  lua_pop(L, 1);
 }
 #endif // !CLIENT_DLL
 
@@ -686,6 +715,7 @@ LUALIB_API int luaopen_IMaterial (lua_State *L) {
 
 #ifndef CLIENT_DLL
   /* HL2SB: the server half of GMod's Material() -- see the comment above. */
+  RegisterServerMaterial(L);
   lua_pushcfunction(L, luasrc_Material_server);
   lua_setglobal(L, "Material");
 #endif

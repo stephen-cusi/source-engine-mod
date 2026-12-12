@@ -39,8 +39,7 @@
 //                            REMOVED, which is what this rewrite implements.
 //
 // Same deal as GMod otherwise: a registry of named timers plus a one-shot
-// simple list, pumped once a frame from CHL2MPRules::Think (server) and the
-// scripted-viewport paint (client).
+// simple list, run before server entity think and on client snapshot arrival.
 //
 // $NoKeywords: $
 //===========================================================================//

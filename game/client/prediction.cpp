@@ -7,6 +7,7 @@
 #include "cbase.h"
 #ifdef LUA_SDK
 #include "lua/hl2sb_playerbuttons.h"
+#include "luamanager.h"
 #endif
 #include "prediction.h"
 #include "igamemovement.h"
@@ -317,7 +318,16 @@ void CPrediction::PreEntityPacketReceived ( int commands_acknowledged, int curre
 
 	// Cache off incoming packet #
 	m_nIncomingPacketNumber = current_world_update_packet;
+#endif
 
+#ifdef LUA_SDK
+	// GMod runs client timers on the incoming server tick. String table
+	// changes for this snapshot are available before entity prediction.
+	LUA_API void HL2SB_TimerTick( void );
+	HL2SB_TimerTick();
+#endif
+
+#if !defined( NO_ENTITY_PREDICTION )
 	// Don't screw up memory of current player from history buffers if not filling in history buffers
 	//  during prediction!!!
 	if ( !cl_predict->GetInt() )

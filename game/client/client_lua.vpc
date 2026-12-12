@@ -141,6 +141,8 @@ $Project "Client (HL2SB)"
 		$File "lua/lua_workshop_info.cpp"
 		
 		$File "$SRCDIR/game/shared/lua/lsrcinit.cpp"
+		$File "$SRCDIR/game/shared/lua/lua_saverestore.cpp"
+		$File "$SRCDIR/game/shared/lua/lua_saverestore.h"
 		$File "$SRCDIR/game/shared/lua/hl2sb_playerbuttons.cpp"
 		$File "$SRCDIR/game/shared/lua/hl2sb_flexmanipulator.cpp"
 		$File "$SRCDIR/game/shared/lua/hl2sb_bonemanipulator.cpp"
