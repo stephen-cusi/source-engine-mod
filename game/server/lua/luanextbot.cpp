@@ -1624,6 +1624,17 @@ static int CLuaLocomotion_GetJumpHeight( lua_State *L )
 	return 1;
 }
 
+static int CLuaLocomotion_GetMaxJumpHeight( lua_State *L )
+{
+	CLuaNextBot *pBot = CheckLocoBot( L );
+	ILocomotion *pMover = pBot ? pBot->GetLocomotionInterface() : NULL;
+	if ( !pMover )
+		return luaL_error( L, "Tried to use a NULL CLuaLocomotion!" );
+
+	lua_pushnumber( L, pMover->GetMaxJumpHeight() );
+	return 1;
+}
+
 static int CLuaLocomotion_SetDeathDropHeight( lua_State *L )
 {
 	CLuaNextBot *pBot = CheckLocoBot( L );
@@ -1875,6 +1886,7 @@ static const luaL_Reg s_LuaLocomotionMethods[] =
 	// HL2SB GMod compat: the jump / fatal-drop knobs (see the overrides above).
 	{ "SetJumpHeight",		CLuaLocomotion_SetJumpHeight },
 	{ "GetJumpHeight",		CLuaLocomotion_GetJumpHeight },
+	{ "GetMaxJumpHeight",	CLuaLocomotion_GetMaxJumpHeight },
 	{ "SetDeathDropHeight",	CLuaLocomotion_SetDeathDropHeight },
 	{ "GetDeathDropHeight",	CLuaLocomotion_GetDeathDropHeight },
 	// HL2SB GMod compat: the rest of the CLuaLocomotion surface the wiki lists.

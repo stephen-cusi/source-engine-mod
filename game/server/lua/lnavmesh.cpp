@@ -624,6 +624,43 @@ static int navmesh_GetAllNavAreas( lua_State *L )
 	return 1;
 }
 
+static int navmesh_FindInBox( lua_State *L )
+{
+	const Vector &first = luaL_checkvector( L, 1 );
+	const Vector &second = luaL_checkvector( L, 2 );
+	NavAreaVector areas;
+	if ( TheNavMesh && first.IsValid() && second.IsValid() )
+	{
+		Extent extent;
+		VectorMin( first, second, extent.lo );
+		VectorMax( first, second, extent.hi );
+		TheNavMesh->CollectAreasOverlappingExtent( extent, &areas );
+	}
+	PushNavAreaTable( L, areas );
+	return 1;
+}
+
+static int navmesh_GetEditCursorPosition( lua_State *L )
+{
+	lua_pushvector( L, TheNavMesh ? TheNavMesh->GetEditCursorPosition() : vec3_origin );
+	return 1;
+}
+
+static int navmesh_GetMarkedArea( lua_State *L )
+{
+	PushNavArea( L, TheNavMesh ? TheNavMesh->GetMarkedArea() : NULL );
+	return 1;
+}
+
+static int navmesh_SetMarkedArea( lua_State *L )
+{
+	CNavArea **ppArea = static_cast<CNavArea **>( luaL_checkudata( L, 1, "CNavArea" ) );
+	CNavArea *pArea = ppArea ? *ppArea : NULL;
+	if ( TheNavMesh )
+		TheNavMesh->SetMarkedArea( pArea && TheNavAreas.HasElement( pArea ) ? pArea : NULL );
+	return 0;
+}
+
 //-----------------------------------------------------------------------------
 // navmesh.Find( pos, radius, stepdown, stepup ) - base_nextbot's FindSpots uses
 // it to gather candidate areas around a position (sv_nextbot.lua:217).
@@ -683,6 +720,12 @@ static int navmesh_SetPlayerSpawnName( lua_State *L )
 	return 0;
 }
 
+static int navmesh_GetPlayerSpawnName( lua_State *L )
+{
+	lua_pushstring( L, TheNavMesh ? TheNavMesh->GetPlayerSpawnName() : "info_player_start" );
+	return 1;
+}
+
 // HL2SB GMod compat: navmesh.AddWalkableSeed( pos, dir ) / ClearWalkableSeeds().
 //
 // Wiki: "Add this position and normal to the list of walkable positions, used
@@ -716,6 +759,11 @@ static int navmesh_ClearWalkableSeeds( lua_State *L )
 
 static const luaL_Reg s_LuaNavMeshFunctions[] =
 {
+	{ "FindInBox",				navmesh_FindInBox },
+	{ "GetEditCursorPosition",	navmesh_GetEditCursorPosition },
+	{ "GetMarkedArea",			navmesh_GetMarkedArea },
+	{ "SetMarkedArea",			navmesh_SetMarkedArea },
+	{ "GetPlayerSpawnName",		navmesh_GetPlayerSpawnName },
 	{ "GetNavArea",					navmesh_GetNavArea },
 	{ "GetNearestNavArea",			navmesh_GetNearestNavArea },
 	{ "GetNavAreaByID",				navmesh_GetNavAreaByID },

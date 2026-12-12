@@ -52,6 +52,7 @@ extern ConVar hl2sb_dev_msgs;
 #include "c_baseflex.h"
 #else
 #include "baseflex.h"
+#include "sceneentity.h"
 #endif
 #include "lrecipientfilter.h"
 #include "ai_basenpc.h"				// HL2SB: NPC:AddEntityRelationship (CAI_BaseNPC::AddEntityRelationship)
@@ -7821,12 +7822,35 @@ static int CBaseEntity_SetPersistent( lua_State *L ) {
 }
 
 #ifndef CLIENT_DLL
+static int CBaseEntity_PlayScene( lua_State *L )
+{
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  CBaseFlex *actor = dynamic_cast<CBaseFlex *>( entity->GetBaseAnimating() );
+  if ( !actor )
+    return 0;
+
+  const char *sceneName = luaL_checkstring( L, 2 );
+  const float delay = lua_type( L, 3 ) == LUA_TNUMBER ? lua_tonumber( L, 3 ) : 0.0f;
+  EHANDLE scene;
+  const float duration = InstancedScriptedScene( actor, sceneName, &scene, delay );
+  lua_pushnumber( L, duration );
+  lua_pushentity( L, scene.Get() );
+  return 2;
+}
+
 extern int HL2SB_EntitySetLightingOriginEntity(lua_State *L);
+extern int HL2SB_EntitySetLayerLooping( lua_State *L );
 #endif
+extern int HL2SB_EntityGetLayerDuration( lua_State *L );
+extern int HL2SB_EntitySetLayerDuration( lua_State *L );
 static const luaL_Reg CBaseEntitymeta[] = {
 #ifndef CLIENT_DLL
+  {"PlayScene", CBaseEntity_PlayScene},
   {"SetLightingOriginEntity", HL2SB_EntitySetLightingOriginEntity},
+  {"SetLayerLooping", HL2SB_EntitySetLayerLooping},
 #endif
+  {"GetLayerDuration", HL2SB_EntityGetLayerDuration},
+  {"SetLayerDuration", HL2SB_EntitySetLayerDuration},
   {"GetDTBool", CBaseEntity_GetDTBool},
   {"SetDTBool", CBaseEntity_SetDTBool},
   {"GetDTFloat", CBaseEntity_GetDTFloat},

@@ -4657,6 +4657,8 @@ float InstancedScriptedScene( CBaseFlex *pActor, const char *pszScene, EHANDLE *
 	VPROF( "InstancedScriptedScene" );
 
 	CInstancedSceneEntity *pScene = (CInstancedSceneEntity *)CBaseEntity::CreateNoSpawn( "instanced_scripted_scene", vec3_origin, vec3_angle );
+	if ( !pScene )
+		return 0.0f;
 
 	// This code expands any $gender tags into male or female tags based on the gender of the actor (based on his/her .mdl)
 	if ( pActor )
