@@ -56,6 +56,7 @@
 #include "optimize.h"
 #include "networkstringtable.h"
 #include "tier1/callqueue.h"
+#include "bsploadformat.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -454,8 +455,8 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 		return;
 	}
 
-	g_pFileSystem->Read( &s_MapHeader, sizeof( dheader_t ), s_MapFileHandle );
-	if ( s_MapHeader.ident != IDBSPHEADER )
+	const int headerBytes = g_pFileSystem->Read( &s_MapHeader, sizeof( dheader_t ), s_MapFileHandle );
+	if ( headerBytes != sizeof( dheader_t ) || s_MapHeader.ident != IDBSPHEADER )
 	{
 		g_pFileSystem->Close( s_MapFileHandle );
 		s_MapFileHandle = FILESYSTEM_INVALID_HANDLE;
@@ -469,6 +470,14 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 		s_MapFileHandle = FILESYSTEM_INVALID_HANDLE;
 		Host_Error( "CMapLoadHelper::Init, map %s has wrong version (%i when expecting %i)\n", s_szMapName,
 			s_MapHeader.version, BSPVERSION );
+		return;
+	}
+
+	if ( !BSP_NormalizeLumpDirectory( s_MapHeader, g_pFileSystem->Size( s_MapFileHandle ) ) )
+	{
+		g_pFileSystem->Close( s_MapFileHandle );
+		s_MapFileHandle = FILESYSTEM_INVALID_HANDLE;
+		Host_Error( "CMapLoadHelper::Init, map %s has an invalid BSP lump directory\n", s_szMapName );
 		return;
 	}
 

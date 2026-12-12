@@ -6,7 +6,7 @@
 
 
 #include "checksum_engine.h"
-#include "bspfile.h"
+#include "bsploadformat.h"
 #include "filesystem.h"
 #include "filesystem_engine.h"
 
@@ -155,7 +155,8 @@ bool CRC_MapFile(CRC32_t *crcvalue, const char *pszFileName)
 	startOfs = g_pFileSystem->Tell(fp);
 
 	// Don't CRC the header.
-	if (g_pFileSystem->Read(&header, sizeof(dheader_t), fp) == 0)
+	if ( g_pFileSystem->Read( &header, sizeof( header ), fp ) != sizeof( header ) ||
+		 header.ident != IDBSPHEADER )
 	{
 		ConMsg("Could not read BSP header for map [%s].\n", pszFileName);
 		g_pFileSystem->Close(fp);
@@ -178,6 +179,12 @@ bool CRC_MapFile(CRC32_t *crcvalue, const char *pszFileName)
 		return true;
 	}
 
+	if ( !BSP_NormalizeLumpDirectory( header, nSize ) )
+	{
+		g_pFileSystem->Close( fp );
+		return false;
+	}
+
 	// CRC across all lumps except for the Entities lump
 	for (l = 0; l < HEADER_LUMPS; l++)
 	{
@@ -186,6 +193,8 @@ bool CRC_MapFile(CRC32_t *crcvalue, const char *pszFileName)
 
 		curLump = &header.lumps[l];
 		nSize = curLump->filelen;
+		if ( nSize == 0 )
+			continue;
 
 		g_pFileSystem->Seek( fp, startOfs + curLump->fileofs, FILESYSTEM_SEEK_HEAD );
 
@@ -205,7 +214,7 @@ bool CRC_MapFile(CRC32_t *crcvalue, const char *pszFileName)
 			}
 
 			// If there was a disk error, indicate failure.
-			if ( !g_pFileSystem->IsOk(fp) )
+			if ( nBytesRead <= 0 || !g_pFileSystem->IsOk(fp) )
 			{
 				if ( fp )
 					g_pFileSystem->Close(fp);
@@ -241,7 +250,8 @@ bool MD5_MapFile(MD5Value_t *md5value, const char *pszFileName)
 	startOfs = g_pFileSystem->Tell(fp);
 
 	// Don't MD5 the header.
-	if (g_pFileSystem->Read(&header, sizeof(dheader_t), fp) == 0)
+	if ( g_pFileSystem->Read( &header, sizeof( header ), fp ) != sizeof( header ) ||
+		 header.ident != IDBSPHEADER )
 	{
 		ConMsg("Could not read BSP header for map [%s].\n", pszFileName);
 		g_pFileSystem->Close(fp);
@@ -266,6 +276,12 @@ bool MD5_MapFile(MD5Value_t *md5value, const char *pszFileName)
 		return true;
 	}
 
+	if ( !BSP_NormalizeLumpDirectory( header, nSize ) )
+	{
+		g_pFileSystem->Close( fp );
+		return false;
+	}
+
 	// MD5 across all lumps except for the Entities lump
 	for (l = 0; l < HEADER_LUMPS; l++)
 	{
@@ -274,6 +290,8 @@ bool MD5_MapFile(MD5Value_t *md5value, const char *pszFileName)
 
 		curLump = &header.lumps[l];
 		nSize = curLump->filelen;
+		if ( nSize == 0 )
+			continue;
 
 		g_pFileSystem->Seek( fp, startOfs + curLump->fileofs, FILESYSTEM_SEEK_HEAD );
 
@@ -293,7 +311,7 @@ bool MD5_MapFile(MD5Value_t *md5value, const char *pszFileName)
 			}
 
 			// If there was a disk error, indicate failure.
-			if ( !g_pFileSystem->IsOk(fp) )
+			if ( nBytesRead <= 0 || !g_pFileSystem->IsOk(fp) )
 			{
 				if ( fp )
 					g_pFileSystem->Close(fp);

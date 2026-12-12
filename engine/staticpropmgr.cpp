@@ -1306,51 +1306,73 @@ void UnserializeLump( StaticPropLump_t* _output, CUtlBuffer& buf )
 	(*_output) = srcLump;
 }
 
-// Specialization for current version.
 template <>
-void UnserializeLump<StaticPropLump_t>(StaticPropLump_t* _output, CUtlBuffer& buf)
+void UnserializeLump<StaticPropLumpV8_t>( StaticPropLump_t *output, CUtlBuffer &buf )
 {
-	Assert(_output != NULL);
+	// Version 8 ends at the modulation color. Version 9 appends the Xbox flag.
+	static_assert( sizeof( StaticPropLumpV8_t ) == offsetof( StaticPropLumpV9_t, m_bDisableX360 ),
+		"Unexpected static prop version 8 layout" );
+	StaticPropLumpV9_t source = {};
+	buf.Get( &source, sizeof( StaticPropLumpV8_t ) );
+	*output = source;
+}
 
-	buf.Get(_output, sizeof(StaticPropLump_t));
+struct StaticPropLumpFormat_t
+{
+	int size;
+	void (*read)( StaticPropLump_t *, CUtlBuffer & );
+};
+
+template <typename SerializedLumpType>
+static StaticPropLumpFormat_t StaticPropLumpFormat()
+{
+	return { sizeof( SerializedLumpType ), UnserializeLump<SerializedLumpType> };
 }
 
 void CStaticPropMgr::UnserializeModels( CUtlBuffer& buf )
 {
-	// Version check
-	int nLumpVersion = Mod_GameLumpVersion( GAMELUMP_STATIC_PROPS );
-	if ( nLumpVersion < 4 )
+	static const StaticPropLumpFormat_t formats[] = {
+		StaticPropLumpFormat<StaticPropLumpV4_t>(),
+		StaticPropLumpFormat<StaticPropLumpV5_t>(),
+		StaticPropLumpFormat<StaticPropLumpV6_t>(),
+		StaticPropLumpFormat<StaticPropLumpV10_t>(), // Version 7 shares the older version 10 format.
+		StaticPropLumpFormat<StaticPropLumpV8_t>(),
+		StaticPropLumpFormat<StaticPropLumpV9_t>(),
+		StaticPropLumpFormat<StaticPropLumpV10_t>(),
+		StaticPropLumpFormat<StaticPropLumpV11_t>(),
+	};
+	const int nLumpVersion = Mod_GameLumpVersion( GAMELUMP_STATIC_PROPS );
+	if ( nLumpVersion < 4 || nLumpVersion - 4 >= ARRAYSIZE( formats ) )
 	{
-		Warning("Really old map format! Static props can't be loaded...\n");
+		Warning( "Unsupported static prop version %d. Static props were not loaded.\n", nLumpVersion );
 		return;
 	}
 
-	int count = buf.GetInt();
+	StaticPropLumpFormat_t format = formats[nLumpVersion - 4];
+	if ( s_MapVersion == 21 && ( nLumpVersion == 7 || nLumpVersion == 10 ) )
+		format = StaticPropLumpFormat<StaticPropLumpV10_21_t>();
+
+	const int count = buf.GetInt();
+	if ( !buf.IsValid() || count < 0 || count > buf.GetBytesRemaining() / format.size )
+	{
+		Warning( "Invalid static prop record count. Static props were not loaded.\n" );
+		return;
+	}
 
 	// Gotta preallocate the static props here so no rellocations take place
 	// the leaf list stores pointers to these tricky little guys.
 	m_StaticProps.AddMultipleToTail(count);
 	for ( int i = 0; i < count; ++i )
 	{
-		StaticPropLump_t lump;
-		switch ( nLumpVersion )
+		StaticPropLump_t lump = {};
+		format.read( &lump, buf );
+		if ( lump.m_PropType >= m_StaticPropDict.Count() ||
+			 ( lump.m_LeafCount && lump.m_LeafCount > m_StaticPropLeaves.Count() - lump.m_FirstLeaf ) )
 		{
-			case 4: UnserializeLump<StaticPropLumpV4_t>(&lump, buf); break;
-			case 5: UnserializeLump<StaticPropLumpV5_t>(&lump, buf); break;
-			case 6: UnserializeLump<StaticPropLumpV6_t>(&lump, buf); break;
-			case 7: // Falls down to version 10. We promoted TF to version 10 to deal with SFM. 
-			case 10:
-			{
-				if( s_MapVersion == 21 )
-					UnserializeLump<StaticPropLumpV10_21_t>(&lump, buf);
-				else
-					UnserializeLump<StaticPropLumpV10_t>(&lump, buf);
-				break;
-			}
-			case 9: UnserializeLump<StaticPropLumpV9_t>(&lump, buf); break;
-			case 11: UnserializeLump<StaticPropLumpV11_t>(&lump, buf); break;
-			default:
-				Assert("Unexpected version while deserializing lumps.");
+			Warning( "Invalid static prop model or leaf index in record %d. Static props were not loaded.\n", i );
+			m_StaticProps.Purge();
+			m_StaticPropFade.Purge();
+			return;
 		}
 
 		m_StaticProps[i].Init( i, lump, m_StaticPropDict[lump.m_PropType].m_pModel );
