@@ -267,7 +267,11 @@ void C_BaseCombatWeapon::DrawCrosshair()
 		return;
 
 	// Find out if this weapon's auto-aimed onto a target
+#ifdef HL2SB
+	const bool bOnTarget = player->m_fOnTarget && player->GetActiveWeapon() == this;
+#else
 	bool bOnTarget = ( m_iState == WEAPON_IS_ONTARGET );
+#endif
 	
 	if ( player->GetFOV() >= 90 )
 	{ 
