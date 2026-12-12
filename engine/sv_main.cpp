@@ -2413,6 +2413,10 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 
 	COM_TimestampedLog( "SV_SpawnServer(%s)", szMapName );
 #ifndef SWDS
+	// During a transition host_map can still name the previous level and
+	// the local client won't receive ServerInfo until after precaching.
+	if ( !IsDedicated() )
+		HL2SB_SetMapLoadingServerDetails( host_name.GetString(), szMapName, GetMaxClients() );
 	EngineVGui()->UpdateProgressBar(PROGRESS_SPAWNSERVER);
 #endif
 	COM_SetupLogDir( szMapName );
