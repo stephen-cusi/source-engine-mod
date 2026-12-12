@@ -898,10 +898,7 @@ static int luasrc_UTIL_DecalMaterial (lua_State *L) {
   const char *name = luaL_checkstring(L, 1);
   if ((unsigned char)name[0] <= ' ')
     return 0;
-  const int index = decalsystem->GetDecalIndexForName(name);
-  if (index < 0)
-    return 0;
-  const char *material = decalsystem->GetDecalNameForIndex(index);
+  const char *material = GetDecalMaterialForName(name);
   if (!material || !material[0])
     return 0;
   lua_pushstring(L, material);

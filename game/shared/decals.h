@@ -48,5 +48,6 @@ public:
 };
 
 extern IDecalEmitterSystem *decalsystem;
+const char *GetDecalMaterialForName( const char *decalName );
 
 #endif // DECALS_H
