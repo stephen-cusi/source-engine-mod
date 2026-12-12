@@ -1116,21 +1116,15 @@ void CBaseCombatWeapon::SetActivity( Activity act, float duration )
 int CBaseCombatWeapon::UpdateClientData( CBasePlayer *pPlayer )
 {
 	int iNewState = WEAPON_IS_CARRIED_BY_PLAYER;
-
 	if ( pPlayer->GetActiveWeapon() == this )
 	{
-		if ( pPlayer->m_fOnTarget ) 
-		{
+		// HL2SB transmits crosshair targeting on the player. Replacing ACTIVE
+		// with ONTARGET hides the equipped world model in ShouldDraw().
+		iNewState = WEAPON_IS_ACTIVE;
+#ifndef HL2SB
+		if ( pPlayer->m_fOnTarget )
 			iNewState = WEAPON_IS_ONTARGET;
-		}
-		else
-		{
-			iNewState = WEAPON_IS_ACTIVE;
-		}
-	}
-	else
-	{
-		iNewState = WEAPON_IS_CARRIED_BY_PLAYER;
+#endif
 	}
 
 	if ( m_iState != iNewState )

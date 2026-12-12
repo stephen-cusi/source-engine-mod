@@ -1,31 +1,16 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
-// Purpose: HL2SB GMod compat (2026-10-03): the client side of the physics
-// gun's beam entity - a direct translation of the reference C_PhysBeam draw
-// path.
-//
-//   idle (m_bIsOn false) : three pulsing claw sprites at the holder's
-//                          view-model attachment 1; no beam, no end dot
-//   holding              : a quadratic-Bezier ribbon (17 points) from the
-//                          muzzle to the transformed m_HoldPos, drawn in
-//                          three passes (widths 2.0 / rand(2,5) / rand(2,6),
-//                          black endpoints, texture scroll scaled by the span
-//                          length); claw sprites (2, or 7 on a bone target)
-//                          marching along the aim direction; an end dot of
-//                          2/7 size-rand sprites at the hold point
-//   colour               : the holder player's weapon colour everywhere
-//
-// The anchor is ALWAYS the holder's view-model attachment 1 (first and third
-// person alike - the entity draws in the normal world pass, so there is no
-// view-model projection problem to work around).
+// Purpose: Independent physgun effects for world, mirror and first-person views.
 //
 //=============================================================================//
 
 #include "cbase.h"
+#include "model_types.h"
 #include "beamdraw.h"
 #include "c_baseplayer.h"
 #include "c_basecombatweapon.h"
-#include "iviewrender.h"
+#include "c_baseviewmodel.h"
+#include "viewrender.h"
 #include "luamanager.h"		// HL2SB: the DrawPhysgunBeam Lua hook dispatch
 #include "luasrclib.h"
 #include "lbaseplayer_shared.h"	// HL2SB: lua_pushplayer
@@ -36,9 +21,9 @@
 #include "tier0/memdbgon.h"
 
 extern bool HL2SB_PhysgunGetPhysicsBoneMatrix( C_BaseEntity *pEntity, int physicsbone, matrix3x4_t &matrix );
+extern bool HL2SB_IsActivePhysgunBeam( C_BaseCombatWeapon *pWeapon, C_BaseEntity *pBeam );
 extern ConVar physgun_drawbeams;
 extern ConVar physgun_maxrange;
-extern ConVar hl2sb_physgun_beamdebug;	// HL2SB (2026-10-03): defined in weapon_physgun.cpp
 Vector HL2SB_GetWeaponColor( int iUserID );
 
 class C_PhysBeam : public C_BaseEntity
@@ -50,16 +35,18 @@ public:
 
 	C_PhysBeam( void );
 
-	virtual bool	ShouldDraw( void ) { return true; }
+	bool ShouldDraw() override { return !IsEffectActive( EF_NODRAW ); }
 	virtual bool	IsTransparent( void ) { return true; }
 	virtual int		DrawModel( int flags );
 
-	// The entity has NO model - without this the leaf system's render bounds
-	// are an empty box, the beam lands in no leaves, and DrawModel never runs
-	// (the whole visual - and the GM:DrawPhysgunBeam Lua hook the halo feed
-	// hangs on - silently never fires).  A box covering the maximum beam
-	// reach around the holder (the entity is parented to the player) keeps
-	// the beam in every leaf the player is in.
+	// SetParent preserves the old world position. Center the existing beam
+	// bounds and translucent sort origin on the holder even far from map zero.
+	virtual const Vector &GetRenderOrigin() override
+	{
+		C_BaseEntity *pHolder = m_hPlayer.Get();
+		return pHolder ? pHolder->GetRenderOrigin() : BaseClass::GetRenderOrigin();
+	}
+
 	virtual void	GetRenderBounds( Vector& mins, Vector& maxs )
 	{
 		mins.Init( -4096.0f, -4096.0f, -4096.0f );
@@ -67,11 +54,8 @@ public:
 	}
 
 private:
-	void DrawRibbon( const Vector &start, const Vector &control, const Vector &end, float width, const Vector &color, float scroll );
-	void DrawClawSprites( const Vector &pos, const Vector &fwd, bool bBoneTarget, byte r, byte g, byte b );
-	void DrawEndDot( const Vector &pos, byte r, byte g, byte b, bool bBoneTarget );
+	void DrawEffects( C_BasePlayer *pOwner, C_BaseAnimating *pAnchor );
 
-private:
 	EHANDLE			m_hPlayer;
 	EHANDLE			m_hTargetEnt;
 	Vector			m_HoldPos;
@@ -106,12 +90,11 @@ C_PhysBeam::C_PhysBeam( void )
 	m_pBeamMaterialA = materials->FindMaterial( "sprites/physbeama", TEXTURE_GROUP_CLIENT_EFFECTS );
 }
 
-//-----------------------------------------------------------------------------
-// The ribbon: 17-point quadratic Bezier, texture scroll scaled by the span
-// length (texcoord = fmod(scroll,1) - len * t * 0.02), black endpoints.
-//-----------------------------------------------------------------------------
-void C_PhysBeam::DrawRibbon( const Vector &start, const Vector &control, const Vector &end, float width, const Vector &color, float scroll )
+static void HL2SB_DrawPhysgunRibbon( const Vector &start, const Vector &control, const Vector &end, float width, const Vector &color, float scroll )
 {
+	// 17-point quadratic Bezier with black endpoints; the texture scroll is
+	// scaled by the span length (texcoord = fmod(scroll,1) - len * t * 0.02),
+	// which the engine's unit-speed DrawBeamQuadratic cannot express.
 	const int subdivisions = 16;
 	const float flSpan = start.DistTo( end );
 
@@ -138,20 +121,122 @@ void C_PhysBeam::DrawRibbon( const Vector &start, const Vector &control, const V
 	beamDraw.End();
 }
 
-//-----------------------------------------------------------------------------
-// The claw sprites: glow2, marching along the forward direction.
-//   idle    : 3 sprites, size = sin(time*5 + i*15)*8 + 48, alpha 120..255,
-//             drift 5 units per sprite
-//   holding : 2 sprites (7 on a bone target), alpha 100..255, drift 2
-//-----------------------------------------------------------------------------
-void C_PhysBeam::DrawClawSprites( const Vector &pos, const Vector &fwd, bool bBoneTarget, byte r, byte g, byte b )
+static void HL2SB_DrawPhysgunSprites( IMaterial *pMaterial, const Vector &pos, const Vector &fwd, int nCount, float flDrift, byte r, byte g, byte b, float flSizeMin, float flSizeMax, int nAlphaMin, int nAlphaMax )
 {
 	CMatRenderContextPtr pRenderContext( materials );
-
 	Vector vecPos = pos;
+	for ( int i = 0; i < nCount; i++ )
+	{
+		float flSize = random->RandomFloat( flSizeMin, flSizeMax );
+		color32 clr;
+		clr.r = r; clr.g = g; clr.b = b;
+		clr.a = (byte)random->RandomInt( nAlphaMin, nAlphaMax );
+		pRenderContext->Bind( pMaterial );
+		DrawSprite( vecPos, flSize, flSize, clr );
+		vecPos += fwd * flDrift;
+	}
+}
 
+static bool PhysgunAnchorVisible( C_BaseEntity *pEntity )
+{
+	return pEntity && !pEntity->IsDormant() && pEntity->ShouldDraw() &&
+		pEntity->GetRenderMode() != kRenderNone &&
+		( pEntity->GetRenderMode() == kRenderNormal || pEntity->GetRenderColor().a != 0 );
+}
+
+int C_PhysBeam::DrawModel( int flags )
+{
+	if ( !( flags & STUDIO_TRANSPARENCY ) || ( flags & STUDIO_SHADOWDEPTHTEXTURE ) ||
+		CurrentViewID() == VIEW_3DSKY )
+		return 0;
+
+	C_BasePlayer *pOwner = ToBasePlayer( m_hPlayer );
+	if ( !pOwner || pOwner->IsDormant() )
+		return 0;
+
+	C_BaseCombatWeapon *pWeapon = pOwner->GetActiveWeapon();
+	if ( !HL2SB_IsActivePhysgunBeam( pWeapon, this ) || pWeapon->GetOwner() != pOwner )
+		return 0;
+
+	const bool firstPerson = pWeapon->ShouldDrawUsingViewModel();
+	C_BaseAnimating *pAnchor = pWeapon;
+	if ( firstPerson )
+		pAnchor = pOwner->GetViewModel( 0 );
+	else if ( !PhysgunAnchorVisible( pOwner ) )
+		return 0;
+
+	if ( !PhysgunAnchorVisible( pAnchor ) )
+		return 0;
+
+	// GM:DrawPhysgunBeam( ply, weapon, bOn, target, boneid, pos ) - a literal
+	// false suppresses the entire visual.
+	bool bSuppressed = false;
+	if ( L != NULL )
+	{
+		BEGIN_LUA_CALL_HOOK( "DrawPhysgunBeam" );
+			lua_pushplayer( L, pOwner );
+			lua_pushentity( L, pWeapon );
+			lua_pushboolean( L, m_bIsOn );
+			lua_pushentity( L, m_hTargetEnt.Get() );
+			lua_pushinteger( L, m_iPhysBone );
+			lua_pushvector( L, m_HoldPos );
+		END_LUA_CALL_HOOK( 6, 1 );
+
+		if ( lua_gettop( L ) > 0 )
+		{
+			bSuppressed = ( lua_isboolean( L, -1 ) && lua_toboolean( L, -1 ) == 0 );
+			lua_pop( L, 1 );
+		}
+	}
+
+	if ( bSuppressed )
+		return 0;
+
+	if ( m_bIsOn && !physgun_drawbeams.GetBool() )
+		return 0;
+
+	// This runs in the translucent world pass. Only the local viewmodel
+	// uses the compressed range, including the idle muzzle sprites.
+	CMatRenderContextPtr context( materials );
+	if ( firstPerson )
+		context->DepthRange( 0.0f, 0.01f );
+	DrawEffects( pOwner, pAnchor );
+	if ( firstPerson )
+		context->DepthRange( 0.0f, 1.0f );
+	return 1;
+}
+
+void C_PhysBeam::DrawEffects( C_BasePlayer *pOwner, C_BaseAnimating *pAnchor )
+{
+	Vector vecMuzzle;
+	QAngle angMuzzle;
+	if ( !pAnchor->GetAttachment( 1, vecMuzzle, angMuzzle ) )
+	{
+		vecMuzzle = pOwner->Weapon_ShootPosition();
+		angMuzzle = pOwner->EyeAngles();
+	}
+
+	// Every sprite and the ribbon carry the HOLDER's weapon colour.  The sprite
+	// path is a byte pipeline (as the reference engine's sprites are), so HDR
+	// components above 1 clamp here - only the material proxies keep the float.
+	Vector vW = HL2SB_GetWeaponColor( pOwner->GetUserID() );
+	byte r = (byte)clamp( vW.x * 255.0f, 0.0f, 255.0f );
+	byte g = (byte)clamp( vW.y * 255.0f, 0.0f, 255.0f );
+	byte b = (byte)clamp( vW.z * 255.0f, 0.0f, 255.0f );
+
+	// IDLE (scan beam off): 3 pulsing claw sprites at the muzzle only.
+	// HL2SB (2026-10-03, reference alignment): the reference's idle call site
+	// hands the sprite pass the VIEWMODEL MUZZLE attachment angles (it reads
+	// GetAttachment(1) pos AND ang), so the drift rides the barrel and sways
+	// with the view model - the player's eye aim is only the holding-path
+	// direction. The reference sprite helper and DrawSprite both take the
+	// full quad width and height.
 	if ( !m_bIsOn )
 	{
+		CMatRenderContextPtr pRenderContext( materials );
+		Vector vecPos = vecMuzzle;
+		Vector vecDrift;
+		AngleVectors( angMuzzle, &vecDrift );
 		for ( int i = 0; i < 3; i++ )
 		{
 			float flSize = sinf( gpGlobals->curtime * 5.0f + (float)i * 15.0f ) * 8.0f + 48.0f;
@@ -160,106 +245,30 @@ void C_PhysBeam::DrawClawSprites( const Vector &pos, const Vector &fwd, bool bBo
 			clr.a = (byte)random->RandomInt( 120, 255 );
 			pRenderContext->Bind( m_hGlow2 );
 			DrawSprite( vecPos, flSize, flSize, clr );
-			vecPos += fwd * 5.0f;
+			vecPos += vecDrift * 5.0f;
 		}
 		return;
 	}
 
-	int nCount = bBoneTarget ? 7 : 2;
-	for ( int i = 0; i < nCount; i++ )
-	{
-		float flSize = random->RandomFloat( 4.0f, 48.0f );
-		color32 clr;
-		clr.r = r; clr.g = g; clr.b = b;
-		clr.a = (byte)random->RandomInt( 100, 255 );
-		pRenderContext->Bind( m_hGlow2 );
-		DrawSprite( vecPos, flSize, flSize, clr );
-		vecPos += fwd * 2.0f;
-	}
-}
-
-//-----------------------------------------------------------------------------
-// The end dot: glow1, 2 sprites (7 on a bone target) of size rand(1,16) at
-// the hold point.  Only while the beam is lit - idle shows NOTHING there.
-//-----------------------------------------------------------------------------
-void C_PhysBeam::DrawEndDot( const Vector &pos, byte r, byte g, byte b, bool bBoneTarget )
-{
-	CMatRenderContextPtr pRenderContext( materials );
-
-	int nCount = bBoneTarget ? 7 : 2;
-	for ( int i = 0; i < nCount; i++ )
-	{
-		float flSize = random->RandomFloat( 1.0f, 16.0f );
-		color32 clr;
-		clr.r = r; clr.g = g; clr.b = b;
-		clr.a = (byte)random->RandomInt( 100, 255 );
-		pRenderContext->Bind( m_hGlow1 );
-		DrawSprite( pos, flSize, flSize, clr );
-	}
-}
-
-//-----------------------------------------------------------------------------
-// The draw path.
-//
-// HL2SB (2026-10-03): the entity draw is the DIAGNOSTIC renderer - it runs
-// only while hl2sb_physgun_beamdebug is on, so the shipping visual comes solely
-// from the weapon's own DrawModel / ViewModelDrawn path
-// (game/shared/hl2sb/weapon_physgun.cpp).  The GM:DrawPhysgunBeam hook also
-// lives in the weapon path; this entity stays the state carrier + future
-// net-reference and must not double-fire the hook.
-//-----------------------------------------------------------------------------
-int C_PhysBeam::DrawModel( int flags )
-{
-	// Shipping renderer is the weapon path; the entity draws in debug only.
-	if ( !hl2sb_physgun_beamdebug.GetBool() )
-		return 0;
-
-	if ( !physgun_drawbeams.GetBool() )
-		return 0;
-
-	C_BasePlayer *pPlayer = ToBasePlayer( m_hPlayer );
-	if ( pPlayer == NULL )
-		return 0;
-
-	// The beam only glows while its holder actually has the physgun out.
-	CBaseCombatWeapon *pWeapon = pPlayer->GetActiveWeapon();
-	if ( pWeapon == NULL || !FClassnameIs( pWeapon, "weapon_physgun" ) )
-		return 0;
-
-	// Reference gate: the holder's view model must exist and carry a model.
-	C_BaseViewModel *pVM = pPlayer->GetViewModel( 0 );
-	if ( pVM == NULL || !pVM->GetModel() || !pVM->GetModelName() || pVM->GetModelName()[0] == 0 )
-		return 0;
-
-	// The muzzle anchor: attachment 1 on the view model, falling back to the
-	// shoot position.
-	Vector vecMuzzle;
-	QAngle angMuzzle;
-	if ( !pVM->GetAttachment( 1, vecMuzzle, angMuzzle ) )
-	{
-		vecMuzzle = pPlayer->Weapon_ShootPosition();
-		angMuzzle = pPlayer->EyeAngles();
-	}
-
 	// The ribbon direction is the PLAYER'S AIM - the eye angles (body angles
-	// in a vehicle).  Not the muzzle attachment's angles, which sway with the
-	// view-model animation.
+	// in a vehicle).  Not the muzzle attachment's angles, which sway with
+	// the view-model animation.
 	Vector vecAimDir;
-	if ( pPlayer->GetVehicle() != NULL )
-		AngleVectors( pPlayer->GetAbsAngles(), &vecAimDir );
+	if ( pOwner->GetVehicle() != NULL )
+		AngleVectors( pOwner->GetAbsAngles(), &vecAimDir );
 	else
-		AngleVectors( pPlayer->EyeAngles(), &vecAimDir );
+		AngleVectors( pOwner->EyeAngles(), &vecAimDir );
 
-	// The beam end: the grab point transformed back by the target (the same
-	// three-way rule the server stored it with), or the gate-traced scan
-	// point when nothing is held.
+	const bool bBoneTarget = ( m_hTargetEnt != NULL );
+
+	// The beam end: m_HoldPos transformed back by the target, or the scan
+	// trace endpos when nothing is held.
+	// For multi-bone ragdolls, bone-matrix transform is used.
+	// For standard props, EntityToWorldSpace mirrors server's WorldToLocal exactly.
 	C_BaseEntity *pTarget = m_hTargetEnt;
 	Vector vecEnd;
-	bool bBoneTarget = false;
-
 	if ( pTarget != NULL )
 	{
-		bBoneTarget = true;
 		if ( pTarget->GetMoveType() == MOVETYPE_VPHYSICS )
 		{
 			matrix3x4_t bodyToWorld;
@@ -275,47 +284,46 @@ int C_PhysBeam::DrawModel( int flags )
 	}
 	else
 	{
-		Vector vecScan = pPlayer->Weapon_ShootPosition() + vecAimDir * ( physgun_maxrange.GetFloat() * 0.5f );
 		trace_t tr;
-		UTIL_TraceLine( pPlayer->Weapon_ShootPosition(), vecScan,
-			MASK_SHOT, pPlayer, COLLISION_GROUP_NONE, &tr );
+		Vector start = pOwner->Weapon_ShootPosition();
+		UTIL_TraceLine( start, start + vecAimDir * ( physgun_maxrange.GetFloat() * 0.5f ),
+			MASK_SHOT_HULL, pOwner, COLLISION_GROUP_NONE, &tr );
 		vecEnd = tr.endpos;
 	}
 
-	// HL2SB (2026-10-03): the GM:DrawPhysgunBeam hook fires from the WEAPON
-	// draw path only (weapon_physgun.cpp).  Firing it here as well would
-	// double-feed the halo chain while both paths run.
+	// ACTIVE: claw sprites (2, or 7 with a target) marching along the aim
+	// direction at 2 units each.
+	int nClaw = bBoneTarget ? 7 : 2;
+	{
+		CMatRenderContextPtr pSpriteContext( materials );
+		Vector vecPos = vecMuzzle;
+		for ( int i = 0; i < nClaw; i++ )
+		{
+			float flSize = random->RandomFloat( 16.0f, 64.0f );
+			color32 clr;
+			clr.r = r; clr.g = g; clr.b = b;
+			clr.a = (byte)random->RandomInt( 100, 255 );
+			pSpriteContext->Bind( m_hGlow2 );
+			DrawSprite( vecPos, flSize, flSize, clr );
+			vecPos += vecAimDir * 2.0f;
+		}
+	}
 
-	// Every sprite and the ribbon carry the HOLDER's weapon colour.  The sprite
-	// path is a byte pipeline (as the reference engine's sprites are), so HDR
-	// components above 1 clamp here - only the material proxies keep the float.
-	Vector vW = HL2SB_GetWeaponColor( pPlayer->GetUserID() );
-	byte r = (byte)clamp( vW.x * 255.0f, 0.0f, 255.0f );
-	byte g = (byte)clamp( vW.y * 255.0f, 0.0f, 255.0f );
-	byte b = (byte)clamp( vW.z * 255.0f, 0.0f, 255.0f );
-
-	// Idle: claw sprites only.
-	DrawClawSprites( vecMuzzle, vecAimDir, bBoneTarget, r, g, b );
-
-	if ( !m_bIsOn )
-		return 1;
-
-	// Ribbon: the Bezier control rides the aim direction at half the span.
-	// A bone hold swaps the ribbon material and scroll direction.
-	Vector vecControl = vecMuzzle + vecAimDir * ( vecEnd.DistTo( vecMuzzle ) * 0.5f );
+	// The control point follows the aim ray while the end follows the held body.
+	Vector vecControl = pTarget != NULL
+		? pOwner->Weapon_ShootPosition() + vecAimDir * vecMuzzle.DistTo( vecEnd ) * 0.6f
+		: vecEnd;
 
 	CMatRenderContextPtr pRenderContext( materials );
-	IMaterial *pRibbon = bBoneTarget ? m_pBeamMaterialA : m_pBeamMaterial;
-	pRenderContext->Bind( pRibbon );
+	pRenderContext->Bind( bBoneTarget ? m_pBeamMaterialA : m_pBeamMaterial );
 	Vector vecRibbonColor( r / 255.0f, g / 255.0f, b / 255.0f );
 
-	float flScroll = gpGlobals->curtime * ( bBoneTarget ? 2.5625f : -2.0f );
-	DrawRibbon( vecMuzzle, vecControl, vecEnd, 2.0f, vecRibbonColor, flScroll );
-	DrawRibbon( vecMuzzle, vecControl, vecEnd, random->RandomFloat( 2.0f, 5.0f ), vecRibbonColor, flScroll );
-	DrawRibbon( vecMuzzle, vecControl, vecEnd, random->RandomFloat( 2.0f, 6.0f ), vecRibbonColor, flScroll );
+	float flScroll = gpGlobals->curtime * ( bBoneTarget ? 10.0f : -2.0f );
+	HL2SB_DrawPhysgunRibbon( vecMuzzle, vecControl, vecEnd, 2.0f, vecRibbonColor, flScroll );
+	HL2SB_DrawPhysgunRibbon( vecEnd, vecControl, vecMuzzle, random->RandomFloat( 2.0f, 5.0f ), vecRibbonColor, flScroll * 1.1f );
+	HL2SB_DrawPhysgunRibbon( vecEnd, vecControl, vecMuzzle, random->RandomFloat( 2.0f, 6.0f ), vecRibbonColor, flScroll * -0.9f );
 
-	// End dot at the hold point.
-	DrawEndDot( vecEnd, r, g, b, bBoneTarget );
-
-	return 1;
+	// End dot at the hold point - the "aim dot"; idle shows NOTHING there.
+	int nEnd = bBoneTarget ? 7 : 2;
+	HL2SB_DrawPhysgunSprites( m_hGlow1, vecEnd, vecAimDir, nEnd, 0.0f, r, g, b, 1.0f, 16.0f, 100, 255 );
 }

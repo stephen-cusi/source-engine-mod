@@ -15,9 +15,6 @@
 #ifdef CLIENT_DLL
 #include "clienteffectprecachesystem.h"
 #endif
-// HL2SB (2026-10-03): the ViewModelDrawn anchor type.  Client: the client
-// view model class (which also pulls in the full C_BaseAnimating for the
-// beam-end bone transform).  Server: the shared header the old code used.
 #ifdef CLIENT_DLL
 #include "c_baseviewmodel.h"
 #else
@@ -52,20 +49,9 @@
 #include "iviewrender.h"
 #include "ragdoll.h"
 #include "c_basehlcombatweapon.h"
-#include "beamdraw.h"
-#include "iviewrender_beams.h"	// HL2SB (2026-09-26): HL2 physcannon fork-tendril beams
-#include "fx_interpvalue.h"		// HL2SB (2026-09-26): CInterpolatedValue sprite params
-#include "iefx.h"		// HL2SB GMod compat: the held prop's full-body soft light (dlight)
-#include "dlight.h"
 #include "iinput.h"				// HL2SB GMod compat: E-rotate input interception
 #include "materialsystem/imaterialsystem.h"
 #include "texture_group_names.h"
-#include "cdll_client_int.h"	// HL2SB GMod compat: modelrender (the viewmodel glow shell)
-
-// HL2SB GMod compat (2026-09-24): local prototype -- the definition lives in
-// lbaseplayer_shared.cpp; cl_weaponcolor drives the physgun beam/sprites,
-// exactly like GMod13.
-Vector HL2SB_GetWeaponColor( int iUserID );
 #else
 #include "physics_prop_ragdoll.h"
 #include "props.h"
@@ -78,16 +64,12 @@ Vector HL2SB_GetWeaponColor( int iUserID );
 #include "physgun_beam.h"
 #endif
 
-// HL2SB GMod compat: the GMod physgun hooks fire in BOTH realms (server:
-// PhysgunPickup/OnPhysgunPickup/PhysgunDrop/OnPhysgunFreeze/OnPhysgunReload/
-// GetPreferredCarryAngles; client: GM:DrawPhysgunBeam), so the Lua headers
-// sit OUTSIDE the realm split.
 #if defined ( LUA_SDK )
 #include "luamanager.h"
 #include "lbaseentity_shared.h"
 #include "lbaseplayer_shared.h"
 #include "lvphysics_interface.h"	// lua_pushphysicsobject (GM:OnPhysgunFreeze)
-#include "mathlib/lvector.h"		// lua_pushvector / lua_toangle (DrawPhysgunBeam / GetPreferredCarryAngles)
+#include "mathlib/lvector.h"		// GetPreferredCarryAngles
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -135,24 +117,6 @@ ConVar gm_snapangles( "gm_snapangles", "45", FCVAR_ARCHIVE | FCVAR_REPLICATED, "
 ConVar gm_snapgrid( "gm_snapgrid", "0", FCVAR_ARCHIVE | FCVAR_REPLICATED, "Physgun: snap grid size (0 disables)" );
 
 
-
-// HL2SB (2026-10-03): physgun visual diagnostics, BOTH realms (the server
-// prints its beam-entity spawn, the client prints the client entity's
-// constructor and draw calls).  The networked physgun_beam entity draws ONLY
-// while this is on: the shipping renderer is the weapon's own
-// DrawModel / ViewModelDrawn path, the entity stays as the diagnostic and
-// future net-reference.  With it on, the answer to "no visuals" is one of
-//   no "client entity created" line -> the client entity is never created;
-//   "created" but no "draw" line      -> it exists but never reaches
-//                                       DrawModel (leaf system gate).
-// HL2SB (2026-10-03): renamed from hl2sb_physgun_debug (its archived "1" in
-// existing config.cfg files would keep re-enabling the debug renderer after
-// the default flip; a fresh non-archived name starts clean).  The only
-// remaining function is the beam entity's debug renderer - all visual
-// probes were removed.
-#ifdef CLIENT_DLL
-ConVar hl2sb_physgun_beamdebug( "hl2sb_physgun_beamdebug", "0", FCVAR_NONE, "Physgun: draw the physgun_beam entity's diagnostic renderer" );
-#endif
 
 IPhysicsObject *GetPhysObjFromPhysicsBone( CBaseEntity *pEntity, short physicsbone )
 {
@@ -459,28 +423,6 @@ public:
 	CWeaponGravityGun();
 
 #ifdef CLIENT_DLL
-	void GetRenderBounds( Vector& mins, Vector& maxs )
-	{
-		BaseClass::GetRenderBounds( mins, maxs );
-	}
-
-	void GetRenderBoundsWorldspace( Vector& mins, Vector& maxs )
-	{
-		BaseClass::GetRenderBoundsWorldspace( mins, maxs );
-		// World-space bounds must stay in world space for reflection culling.
-		C_BasePlayer *pOwner = ToBasePlayer( GetOwner() );
-		if ( pOwner != NULL )
-			AddPointToBounds( pOwner->Weapon_ShootPosition(), mins, maxs );
-		C_BaseEntity *pTarget = m_hObject;
-		if ( pTarget != NULL && pTarget != this )
-		{
-			Vector targetMins, targetMaxs;
-			pTarget->GetRenderBoundsWorldspace( targetMins, targetMaxs );
-			AddPointToBounds( targetMins, mins, maxs );
-			AddPointToBounds( targetMaxs, mins, maxs );
-		}
-	}
-
 	int KeyInput( int down, ButtonCode_t keynum, const char *pszCurrentBinding )
 	{
 		if ( gHUD.m_iKeyBits & IN_ATTACK )
@@ -522,17 +464,9 @@ public:
 		}
 	}
 
-	// HL2SB (2026-10-03, GUARANTEED RENDER PATH): the beam visual draws from
-	// the WEAPON's own DrawModel / ViewModelDrawn.  The weapon is always in
-	// the render lists (it carries a studio model), so the visual cannot be
-	// lost to leaf-system classification the way a model-less entity's can.
-	// The networked physgun_beam entity stays for STATE and draws only as a
-	// hl2sb_physgun_debug diagnostic.
-	int					DrawModel( int flags );
-	void				ViewModelDrawn( C_BaseViewModel *pBaseViewModel );
-	bool				IsTransparent( void );
-	void				DrawPhysgunVisuals( C_BaseViewModel *pViewModel );
-	void				OnDataChanged( DataUpdateType_t type );
+	int CalcOverrideModelIndex() override;
+	bool OwnsBeam( C_BaseEntity *pBeam ) const { return m_hBeam.Get() == pBeam; }
+	void ValidateModelIndex() override;
 #endif
 
 	void Spawn( void );
@@ -582,6 +516,9 @@ public:
 	void TraceLine( trace_t *ptr );
 
 	void EffectCreate( void );
+#ifndef CLIENT_DLL
+	CPhysBeam *EnsureBeam( CBasePlayer *pOwner );
+#endif
 	void EffectUpdate( void );
 	void EffectDestroy( void );
 
@@ -637,14 +574,10 @@ private:
 	// transforms it back every frame so the beam sticks to the grabbed spot.
 	CNetworkVector	( m_vecHoldPos );
 
-#ifndef CLIENT_DLL
-	// HL2SB (2026-10-03): the reference's physgun_beam entity - created on
-	// the first grab, carrying the beam state to the client class that
-	// draws everything.  The weapon itself renders nothing.
-	EHANDLE		m_hBeam;
+	// The active weapon identifies its own beam across drops and owner changes.
+	CNetworkHandle( CBaseEntity, m_hBeam );
 
-	// HL2SB GMod compat: the held prop's soft full-body light is a CLIENT
-	// dlight (see EffectUpdate) - no server-side entity needed.
+#ifndef CLIENT_DLL
 	float		m_flLastReloadPress;	// for the double-tap-R unfreeze-all
 	bool		m_bDraggingNPC;			// teleport-drag mode: NPC / nextbot / script ent / force-allowed player
 	QAngle		m_heldWorldAngles;		// GMod style: the held object keeps its WORLD orientation
@@ -691,6 +624,7 @@ IMPLEMENT_NETWORKCLASS_ALIASED( WeaponGravityGun, DT_WeaponGravityGun )
 BEGIN_NETWORK_TABLE( CWeaponGravityGun, DT_WeaponGravityGun )
 #ifdef CLIENT_DLL
 	RecvPropEHandle( RECVINFO( m_hObject ) ),
+	RecvPropEHandle( RECVINFO( m_hBeam ) ),
 	RecvPropInt( RECVINFO( m_physicsBone ) ),
 	RecvPropVector( RECVINFO( m_vecHoldPos ) ),
 	RecvPropVector( RECVINFO( m_targetPosition ) ),
@@ -698,6 +632,7 @@ BEGIN_NETWORK_TABLE( CWeaponGravityGun, DT_WeaponGravityGun )
 	RecvPropInt( RECVINFO(m_active) ),
 #else
 	SendPropEHandle( SENDINFO( m_hObject ) ),
+	SendPropEHandle( SENDINFO( m_hBeam ) ),
 	SendPropInt( SENDINFO( m_physicsBone ) ),
 	SendPropVector( SENDINFO( m_vecHoldPos ) ),
 	SendPropVector(SENDINFO( m_targetPosition ), -1, SPROP_COORD),
@@ -897,13 +832,34 @@ void CWeaponGravityGun::Precache( void )
 	PrecacheScriptSound( "Weapon_Physgun.HeavyObject" );
 }
 
+#ifndef CLIENT_DLL
+CPhysBeam *CWeaponGravityGun::EnsureBeam( CBasePlayer *pOwner )
+{
+	CPhysBeam *pBeam = dynamic_cast<CPhysBeam *>( m_hBeam.Get() );
+	if ( !pBeam )
+	{
+		pBeam = static_cast<CPhysBeam *>( CreateEntityByName( "physgun_beam" ) );
+		if ( !pBeam )
+			return NULL;
+		pBeam->Spawn();
+		m_hBeam = pBeam;
+	}
+	if ( pBeam->GetMoveParent() != pOwner )
+	{
+		pBeam->TurnOff();
+		pBeam->SetHolder( pOwner );
+		pBeam->SetLocalOrigin( vec3_origin );
+	}
+	return pBeam;
+}
+#endif
+
 void CWeaponGravityGun::EffectCreate( void )
 {
-	EffectUpdate();
 	m_active = true;
+	EffectUpdate();
 }
 
-// Andrew; added so we can trace both in EffectUpdate and DrawModel with the same results
 void CWeaponGravityGun::TraceLine( trace_t *ptr )
 {
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
@@ -1018,42 +974,16 @@ void CWeaponGravityGun::EffectUpdate( void )
 	CBaseEntity *pObject = m_hObject;
 
 #ifndef CLIENT_DLL
-	// HL2SB (2026-10-03): keep the physgun_beam entity in lockstep with the
-	// hold.  Created on the first activate and kept for the weapon's life;
-	// m_bIsOn is the LMB-held state, so the beam also shows with NO target -
-	// ending at the gate-traced scan point - exactly like the reference.
+	if ( CPhysBeam *pBeam = EnsureBeam( pOwner ) )
 	{
-		CPhysBeam *pBeam = dynamic_cast< CPhysBeam * >( (CBaseEntity *)m_hBeam );
-		if ( pBeam == NULL )
-		{
-			CPhysBeam *pNew = (CPhysBeam *)CreateEntityByName( "physgun_beam" );
-			if ( pNew != NULL )
-			{
-				pNew->SetHolder( pOwner );
-				pNew->Spawn();
-				m_hBeam = pNew;
-				pBeam = pNew;
-			}
-		}
-		if ( pBeam != NULL )
-		{
-			pBeam->SetHolder( pOwner );
-			if ( pObject != NULL )
-				pBeam->SetTarget( pObject, m_physicsBone, m_vecHoldPos );
-			else
-				pBeam->SetTarget( NULL, 0, vec3_origin );
-			if ( m_active )
-				pBeam->TurnOn();
-		}
+		if ( pObject )
+			pBeam->SetTarget( pObject, m_physicsBone, m_vecHoldPos );
+		else
+			pBeam->SetTarget( NULL, 0, vec3_origin );
+		pBeam->TurnOn();
 	}
 #endif
 
-	// HL2SB (2026-10-03): NO dynamic lights anywhere on this weapon.  The
-	// earlier "dual muzzle light" read was a misattribution - the
-	// function it cited is the reference env_dynamiclight's ClientThink,
-	// not a physgun path; the reference weapon class has no light members
-	// and no ClientThink.  All light-looking behaviour is the beam ribbon
-	// and the two sprite clusters drawn in DrawPhysgunVisuals.
 	// HL2SB GMod compat: RMB freezes the held object in place AND releases it.
 	// In GMod, SecondaryAttack handles freeze completely.
 	if ( pObject && ( pOwner->m_afButtonPressed & IN_ATTACK2 ) )
@@ -1279,133 +1209,36 @@ void CWeaponGravityGun::EffectDestroy( void )
 	DetachObject();
 }
 
-//-----------------------------------------------------------------------------
-// HL2SB (2026-09-26): the HL2 physcannon effect system, ported from
-// game/shared/hl2mp/weapon_physcannon.cpp (GMod's physgun client IS that
-// class).  Sprite colours are tinted with the player's WEAPON colour where
-// HL2 hardcoded its orange/blue.
-//-----------------------------------------------------------------------------
-
 #ifdef CLIENT_DLL
-
-//-----------------------------------------------------------------------------
-// Gets the complete list of values needed to render an effect
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Whether or not an effect is set to display
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Draws the effect sprite, given an effect parameter ID
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Render the physgun gun-glow sprite cluster
-//-----------------------------------------------------------------------------
-// HL2SB (2026-09-29, GMod reference client.dll  (CPhysBeam draw)
-// +  (cluster) + , third iteration -- the video
-// review): GMod anchors every sprite at the weapon's ATTACHMENT 1 (muzzle on
-// the c_superphyscannon skeleton) and DRIFTS each next sprite along the
-// attachment's forward direction -- there is NO random positional jitter and
-// NO fork-attachment spread (the earlier fork1b/1m/1t spread drew at
-// inconsistent spots and the +-5 random jitter read as flicker):
-//     at rest              : 3 sprites, size sin(curtime*5 + i*15)*8 + 48,
-//                            alpha RandomInt(120,255), drift 5.0/sprite,
-//                            white
-//     active, no target    : 2 sprites, size RandomFloat(16,64),
-//                            alpha RandomInt(100,255), drift 2.0/sprite,
-//                            white
-//     active, holding      : 7 sprites, same sizes/alpha as above, drift
-//                            2.0/sprite, tinted by the held object's RENDER
-//                            colour (GMod reads the beam target's colour;
-//                            there is NO weapon-colour fallback -- a white
-//                            prop stays white)
-// ( line 689 confirms the cluster mode flag is the weapon's
-// active state, not the has-target state: 7 vs 2 is 's cVar3.)
-// TINT (fourth-iteration correction):  calls  with
-// `param_1 - 8` (beam minus 8), so 's `param_1 + 0x744` is the
-// beam's +0x73C = the OWNING PLAYER, and the +0xc40 vcall is the player
-// colour getter -- i.e. BOTH clusters (muzzle and the end cluster in
-//  itself, whose own tint block also reads +0x73c) are tinted
-// by the PLAYER'S WEAPON COLOUR, always.  The earlier "white / held-object
-// colour" readings ignored the -8 pointer shift.
-
-//-----------------------------------------------------------------------------
-// Initialize all sprites and beams
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Closing effects
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Ready effects
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Holding effects
-//-----------------------------------------------------------------------------
-// HL2SB (2026-09-26, reference-confirmed): the HL2 physcannon "holding" state
-// (core sprite between the claws, 6 fork glows, 3 endcaps, fork tendril beams)
-// does not exist in GMod's physgun.  GMod's held-object look is only the
-// physbeama "active" beam overlay plus the physg_glow endpoint pair, both
-// driven by the beam draw path.  This hook is a no-op now; the state machine
-// keeps running so m_EffectState networking is unchanged.
-
-//-----------------------------------------------------------------------------
-// Launch effects
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Shutdown for the weapon when it's holstered
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Idle effect (pulsing)
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Update the pose parameter for the gun (the claw open/close animation)
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Think function for the client
-// HL2SB (2026-10-03): GONE - the reference weapon has NO ClientThink and
-// renders nothing itself; there is nothing to pump.
-//-----------------------------------------------------------------------------
-
-#endif // CLIENT_DLL
-
-//-----------------------------------------------------------------------------
-// Effect dispatcher (shared -- the client realm applies the sprite state,
-// the server realm just tracks the state value)
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Destroy all sprites and beams
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Open the claw elements (both realms drive this from the shared hold state)
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Close the claw elements
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
-// Client entity created / received -- start the gun-glow system
-//-----------------------------------------------------------------------------
-#ifdef CLIENT_DLL
-void CWeaponGravityGun::OnDataChanged( DataUpdateType_t type )
+bool HL2SB_IsActivePhysgunBeam( C_BaseCombatWeapon *pWeapon, C_BaseEntity *pBeam )
 {
-	BaseClass::OnDataChanged( type );
+	CWeaponGravityGun *pGun = dynamic_cast<CWeaponGravityGun *>( pWeapon );
+	return pGun && pGun->OwnsBeam( pBeam );
+}
 
-	if ( type == DATA_UPDATE_CREATED )
-	{
-		SetNextClientThink( CLIENT_THINK_ALWAYS );
-	}
+// The weapon entity always carries the world model, including during prediction
+// restores. First person has a separate viewmodel. Switching in DrawModel would
+// rebuild the model instance and change the render group after list creation.
+int CWeaponGravityGun::CalcOverrideModelIndex()
+{
+	int index = GetWorldModelIndex();
+	return index > 0 ? index : BaseClass::CalcOverrideModelIndex();
+}
+
+void CWeaponGravityGun::ValidateModelIndex()
+{
+	// Resolve the received index before the base class installs a model.
+	const int index = GetWorldModelIndex();
+	if ( index > 0 )
+		m_nModelIndex = index;
+	BaseClass::ValidateModelIndex();
+
+	// The server may send a viewmodel attack sequence that w_Physics lacks.
+	// Leave the separate viewmodel alone and use a valid world sequence.
+	CStudioHdr *pStudio = GetModelPtr();
+	if ( pStudio && pStudio->SequencesAvailable() && pStudio->GetNumSeq() > 0 &&
+		GetSequence() >= pStudio->GetNumSeq() )
+		SetSequence( 0 );
 }
 #endif
 
@@ -1743,350 +1576,6 @@ void CWeaponGravityGun::SecondaryAttack( void )
 	DetachObject();
 }
 
-#ifdef CLIENT_DLL
-extern bool g_bRenderingReflection; // HL2SB: mirror reflection flag in viewrender.cpp
-
-//-----------------------------------------------------------------------------
-// HL2SB (2026-10-03): the reference client's physgun beam visual, drawn from
-// the WEAPON's own networked state (m_active / m_hObject / m_physicsBone /
-// m_vecHoldPos - all already in DT_WeaponGravityGun).  One implementation
-// serves every view; pViewModel is the anchor when the caller draws from the
-// view-model pass (first person), NULL anchors on this weapon entity's
-// attachment 1 (third person / mirrors), falling back to the owner's shoot
-// position.
-//
-//   gate      : physgun_drawbeams + the DrawPhysgunBeam Lua hook (6 args,
-//               literal false suppresses everything).  This path is the ONE
-//               authoritative hook source; the debug-only beam entity does
-//               not fire it.
-//   idle      : 3 claw sprites at the anchor's attachment 1, pulsing
-//               sin(t*5 + i*15)*8+48, alpha RandomInt(120,255); NO beam,
-//               NO end dot.  Shows whenever the physgun is the holder's
-//               active weapon - NOT tied to holding.
-//   active    : quadratic-Bezier ribbon (17 points) muzzle -> hold point,
-//               3 passes with widths 2.0 / rand(2,5) / rand(2,6) and black
-//               endpoints (physbeama + reversed scroll on bone holds); claw
-//               sprites (2, or 7 on a bone target) march along the aim
-//               direction at 2 units each; end dot = 2 (7 on a bone target)
-//               sprites of size rand(1,16), alpha RandomInt(100,255) at the
-//               hold point
-//   colour    : every sprite is the OWNER PLAYER's weapon colour (the
-//               reference reads m_hPlayer's render colour); the ribbon
-//               carries the same colour
-//   hold point: m_vecHoldPos transformed by the target -- a plain world
-//               offset while the target is unrotated, the physics
-//               element's bone matrix for MOVETYPE_VPHYSICS, the entity
-//               matrix otherwise; no target -> the scan trace endpos
-//-----------------------------------------------------------------------------
-static void HL2SB_DrawPhysgunRibbon( const Vector &start, const Vector &control, const Vector &end, float width, const Vector &color, float scroll )
-{
-	// 17-point quadratic Bezier with black endpoints; the texture scroll is
-	// scaled by the span length (texcoord = fmod(scroll,1) - len * t * 0.02),
-	// which the engine's unit-speed DrawBeamQuadratic cannot express.
-	const int subdivisions = 16;
-	const float flSpan = start.DistTo( end );
-
-	CMatRenderContextPtr pRenderContext( materials );
-	CBeamSegDraw beamDraw;
-	beamDraw.Start( pRenderContext, subdivisions + 1, NULL );
-
-	BeamSeg_t seg;
-	seg.m_flAlpha = 1.0f;
-	seg.m_flWidth = width;
-
-	float u = fmod( scroll, 1.0f );
-	float dt = 1.0f / (float)subdivisions;
-	float t = 0.0f;
-	for ( int i = 0; i <= subdivisions; i++, t += dt )
-	{
-		float omt = ( 1.0f - t );
-		seg.m_vPos = omt * omt * start + 2.0f * t * omt * control + t * t * end;
-		seg.m_flTexCoord = u - flSpan * t * 0.02f;
-		seg.m_vColor = ( i == 0 || i == subdivisions ) ? vec3_origin : color;
-		beamDraw.NextSeg( &seg );
-	}
-
-	beamDraw.End();
-}
-
-static void HL2SB_DrawPhysgunSprites( IMaterial *pMaterial, const Vector &pos, const Vector &fwd, int nCount, float flDrift, byte r, byte g, byte b, float flSizeMin, float flSizeMax, int nAlphaMin, int nAlphaMax )
-{
-	CMatRenderContextPtr pRenderContext( materials );
-	Vector vecPos = pos;
-	for ( int i = 0; i < nCount; i++ )
-	{
-		float flSize = random->RandomFloat( flSizeMin, flSizeMax );
-		color32 clr;
-		clr.r = r; clr.g = g; clr.b = b;
-		clr.a = (byte)random->RandomInt( nAlphaMin, nAlphaMax );
-		pRenderContext->Bind( pMaterial );
-		DrawSprite( vecPos, flSize, flSize, clr );
-		vecPos += fwd * flDrift;
-	}
-}
-
-void CWeaponGravityGun::DrawPhysgunVisuals( C_BaseViewModel *pViewModel )
-{
-	C_BasePlayer *pOwner = ToBasePlayer( GetOwner() );
-	if ( pOwner == NULL )
-		return;
-
-	// Idle glow policy: the claw glow shows whenever the physgun is the
-	// holder's ACTIVE weapon - not tied to holding.  DrawModel and
-	// ViewModelDrawn only run for a drawn weapon; this re-checks the
-	// holder's inventory so a holstered gun never glows.
-	if ( pOwner->GetActiveWeapon() != this )
-		return;
-
-	// The anchor is the view model's attachment 1 (muzzle) in first person;
-	// the weapon entity's attachment 1 otherwise (the mirror passes may cull
-	// the view model).  Fallback: the owner's shoot position.
-	C_BaseAnimating *pAnchor = pViewModel;
-	if ( pAnchor == NULL )
-		pAnchor = this;
-
-	Vector vecMuzzle;
-	QAngle angMuzzle;
-	if ( !pAnchor->GetAttachment( 1, vecMuzzle, angMuzzle ) )
-	{
-		vecMuzzle = pOwner->Weapon_ShootPosition();
-		angMuzzle = pOwner->EyeAngles();
-	}
-
-	// The ribbon direction is the PLAYER'S AIM - the eye angles (body angles
-	// in a vehicle).  Not the muzzle attachment's angles, which sway with
-	// the view-model animation.
-	Vector vecAimDir;
-	if ( pOwner->GetVehicle() != NULL )
-		AngleVectors( pOwner->GetAbsAngles(), &vecAimDir );
-	else
-		AngleVectors( pOwner->EyeAngles(), &vecAimDir );
-
-	bool bBoneTarget = ( m_hObject != NULL );
-
-	// The beam end: m_vecHoldPos transformed back by the target, or the scan
-	// trace endpos when nothing is held.
-	// For multi-bone ragdolls, bone-matrix transform is used.
-	// For standard props, EntityToWorldSpace mirrors server's WorldToLocal exactly.
-	C_BaseEntity *pTarget = m_hObject;
-	Vector vecEnd;
-	if ( pTarget != NULL )
-	{
-		if ( pTarget->GetMoveType() == MOVETYPE_VPHYSICS )
-		{
-			matrix3x4_t bodyToWorld;
-			if ( HL2SB_PhysgunGetPhysicsBoneMatrix( pTarget, m_physicsBone, bodyToWorld ) )
-				VectorTransform( m_vecHoldPos, bodyToWorld, vecEnd );
-			else
-				pTarget->EntityToWorldSpace( m_vecHoldPos, &vecEnd );
-		}
-		else
-		{
-			pTarget->EntityToWorldSpace( m_vecHoldPos, &vecEnd );
-		}
-	}
-	else
-	{
-		trace_t tr;
-		Vector start = pOwner->Weapon_ShootPosition();
-		UTIL_TraceLine( start, start + vecAimDir * ( physgun_maxrange.GetFloat() * 0.5f ),
-			MASK_SHOT_HULL, pOwner, COLLISION_GROUP_NONE, &tr );
-		vecEnd = tr.endpos;
-	}
-
-	// GM:DrawPhysgunBeam( ply, weapon, bOn, target, boneid, pos ) - a literal
-	// false suppresses the entire visual.
-	bool bSuppressed = false;
-	if ( L != NULL )
-	{
-		BEGIN_LUA_CALL_HOOK( "DrawPhysgunBeam" );
-			lua_pushplayer( L, pOwner );
-			lua_pushentity( L, this );
-			lua_pushboolean( L, m_active != 0 );
-			lua_pushentity( L, pTarget );
-			lua_pushinteger( L, m_physicsBone );
-			lua_pushvector( L, vecEnd );
-		END_LUA_CALL_HOOK( 6, 1 );
-
-		if ( lua_gettop( L ) > 0 )
-		{
-			bSuppressed = ( lua_isboolean( L, -1 ) && lua_toboolean( L, -1 ) == 0 );
-			lua_pop( L, 1 );
-		}
-	}
-
-	if ( bSuppressed )
-		return;
-
-	// Every sprite and the ribbon carry the HOLDER's weapon colour.  The sprite
-	// path is a byte pipeline (as the reference engine's sprites are), so HDR
-	// components above 1 clamp here - only the material proxies keep the float.
-	Vector vW = HL2SB_GetWeaponColor( pOwner->GetUserID() );
-	byte r = (byte)clamp( vW.x * 255.0f, 0.0f, 255.0f );
-	byte g = (byte)clamp( vW.y * 255.0f, 0.0f, 255.0f );
-	byte b = (byte)clamp( vW.z * 255.0f, 0.0f, 255.0f );
-
-	IMaterial *pGlowClaw = materials->FindMaterial( "sprites/physg_glow2", TEXTURE_GROUP_CLIENT_EFFECTS );
-	IMaterial *pGlowEnd = materials->FindMaterial( "sprites/physg_glow1", TEXTURE_GROUP_CLIENT_EFFECTS );
-
-	// IDLE (scan beam off): 3 pulsing claw sprites at the muzzle only.
-	// HL2SB (2026-10-03, reference alignment): the reference's idle call site
-	// hands the sprite pass the VIEWMODEL MUZZLE attachment angles (it reads
-	// GetAttachment(1) pos AND ang), so the drift rides the barrel and sways
-	// with the view model - the player's eye aim is only the holding-path
-	// direction. The reference sprite helper and DrawSprite both take the
-	// full quad width and height.
-	if ( !m_active )
-	{
-		CMatRenderContextPtr pRenderContext( materials );
-		Vector vecPos = vecMuzzle;
-		Vector vecDrift;
-		AngleVectors( angMuzzle, &vecDrift );
-		for ( int i = 0; i < 3; i++ )
-		{
-			float flSize = sinf( gpGlobals->curtime * 5.0f + (float)i * 15.0f ) * 8.0f + 48.0f;
-			color32 clr;
-			clr.r = r; clr.g = g; clr.b = b;
-			clr.a = (byte)random->RandomInt( 120, 255 );
-			pRenderContext->Bind( pGlowClaw );
-			DrawSprite( vecPos, flSize, flSize, clr );
-			vecPos += vecDrift * 5.0f;
-		}
-		return;
-	}
-
-	extern ConVar physgun_drawbeams;
-	if ( !physgun_drawbeams.GetBool() )
-		return;
-
-	// ACTIVE: claw sprites (2, or 7 with a target) marching along the aim
-	// direction at 2 units each.
-	int nClaw = bBoneTarget ? 7 : 2;
-	{
-		CMatRenderContextPtr pSpriteContext( materials );
-		Vector vecPos = vecMuzzle;
-		for ( int i = 0; i < nClaw; i++ )
-		{
-			float flSize = random->RandomFloat( 16.0f, 64.0f );
-			color32 clr;
-			clr.r = r; clr.g = g; clr.b = b;
-			clr.a = (byte)random->RandomInt( 100, 255 );
-			pSpriteContext->Bind( pGlowClaw );
-			DrawSprite( vecPos, flSize, flSize, clr );
-			vecPos += vecAimDir * 2.0f;
-		}
-	}
-
-	// The control point follows the aim ray while the end follows the held body.
-	Vector vecControl = pTarget != NULL
-		? pOwner->Weapon_ShootPosition() + vecAimDir * vecMuzzle.DistTo( vecEnd ) * 0.6f
-		: vecEnd;
-
-	CMatRenderContextPtr pRenderContext( materials );
-	IMaterial *pRibbon = materials->FindMaterial( bBoneTarget ? "sprites/physbeama" : "sprites/physbeam", TEXTURE_GROUP_CLIENT_EFFECTS );
-	pRenderContext->Bind( pRibbon );
-	Vector vecRibbonColor( r / 255.0f, g / 255.0f, b / 255.0f );
-
-	float flScroll = gpGlobals->curtime * ( bBoneTarget ? 10.0f : -2.0f );
-	HL2SB_DrawPhysgunRibbon( vecMuzzle, vecControl, vecEnd, 2.0f, vecRibbonColor, flScroll );
-	HL2SB_DrawPhysgunRibbon( vecEnd, vecControl, vecMuzzle, random->RandomFloat( 2.0f, 5.0f ), vecRibbonColor, flScroll * 1.1f );
-	HL2SB_DrawPhysgunRibbon( vecEnd, vecControl, vecMuzzle, random->RandomFloat( 2.0f, 6.0f ), vecRibbonColor, flScroll * -0.9f );
-
-	// End dot at the hold point - the "aim dot"; idle shows NOTHING there.
-	int nEnd = bBoneTarget ? 7 : 2;
-	HL2SB_DrawPhysgunSprites( pGlowEnd, vecEnd, vecAimDir, nEnd, 0.0f, r, g, b, 1.0f, 16.0f, 100, 255 );
-}
-
-//-----------------------------------------------------------------------------
-// Third-person / mirror draw.  The weapon is always in the render lists (it
-// carries a studio model), so this is the render path that CANNOT silently
-// vanish.  The weapon body renders exactly like the base class on whatever
-// pass the engine asks for; the beam visual joins it on the transparency
-// pass.  First person is ViewModelDrawn's job.
-//-----------------------------------------------------------------------------
-int CWeaponGravityGun::DrawModel( int flags )
-{
-	// Keep the weapon body drawing exactly like the base class on both
-	// passes (IsTransparent classifies this renderable as translucent, so
-	// the transparency pass is the only one that carries the body).
-	int nRet = BaseClass::DrawModel( flags );
-
-	if ( flags & STUDIO_TRANSPARENCY )
-	{
-		C_BasePlayer *pOwner = ToBasePlayer( GetOwner() );
-		if ( pOwner != NULL )
-		{
-			// The local player's world weapon stays in the render lists for
-			// mirror reflections, so skip the first-person copy here -
-			// ViewModelDrawn draws it at the view model.
-			if ( !IsCarriedByLocalPlayer() || g_bRenderingReflection || !ShouldDrawUsingViewModel() )
-			{
-				DrawPhysgunVisuals( NULL );
-			}
-		}
-	}
-
-	return nRet;
-}
-
-//-----------------------------------------------------------------------------
-// First-person function call after the view model has been drawn.  The
-// visual draws in WORLD SPACE while the view-model pass is active; without
-// a 3D view push, world-space draws made here get depth-clipped (proven in
-// the earlier build whose beam rendered) - so wrap them in the player view.
-//-----------------------------------------------------------------------------
-void CWeaponGravityGun::ViewModelDrawn( C_BaseViewModel *pBaseViewModel )
-{
-	C_BasePlayer *pOwner = ToBasePlayer( GetOwner() );
-	if ( pOwner != NULL && pOwner == C_BasePlayer::GetLocalPlayer() )
-	{
-		CViewSetup beamView = *view->GetPlayerViewSetup();
-
-		Frustum dummyFrustum;
-		render->Push3DView( beamView, 0, NULL, dummyFrustum );
-
-		// HACK HACK: munge the depth range to prevent the beam from poking
-		// into walls (same trick the working build used).
-		CMatRenderContextPtr pRenderContext( materials );
-		pRenderContext->DepthRange( 0.1f, 0.2f );
-
-		DrawPhysgunVisuals( pBaseViewModel );
-
-		// HL2SB (2026-10-03, the "first-person arms invisible" root cause):
-		// this runs INSIDE the view model pass (viewrender.cpp DrawViewModels
-		// set DepthRange(0.0f, 0.1f) for the whole pass, the depth hack that
-		// keeps the gun from clipping into walls).  Restoring the WORLD range
-		// (0,1) here leaked that state into everything the pass draws AFTER
-		// this weapon - the gmod_hands entity drawn from GM:PostDrawViewModel.
-		// The gun is already in the depth buffer compressed into [0,0.1]; the
-		// arms, merged onto the very same bones at the same world positions,
-		// then map to depth values ten times larger and lose the depth test
-		// everywhere they overlap the gun - drawn every frame, never visible.
-		// Restore the pass's working band; DrawViewModels itself puts the full
-		// range back after PostDrawViewModel.
-		pRenderContext->DepthRange( 0.0f, 0.1f );
-
-		render->PopView( dummyFrustum );
-	}
-
-	// Pass this back up
-	BaseClass::ViewModelDrawn( pBaseViewModel );
-}
-
-//-----------------------------------------------------------------------------
-// We are always considered transparent - this is what gives DrawModel its
-// STUDIO_TRANSPARENCY pass (the leaf system classifies the renderable by
-// IsTransparent) and puts the beam visual on the sorted translucent pass.
-//-----------------------------------------------------------------------------
-bool CWeaponGravityGun::IsTransparent( void )
-{
-	return true;
-}
-
-#endif
-
-//-----------------------------------------------------------------------------
-//-----------------------------------------------------------------------------
 void CWeaponGravityGun::ItemPreFrame()
 {
 	BaseClass::ItemPreFrame();
@@ -2108,19 +1597,9 @@ void CWeaponGravityGun::ItemPostFrame( void )
 
 #ifndef CLIENT_DLL
 	pOwner->SetPhysicsFlag( PFLAG_DIROVERRIDE, m_hObject != NULL && ( pOwner->m_nButtons & IN_USE ) != 0 );
-	// HL2SB (2026-10-03): the beam entity exists from deploy (the reference
-	// creates it on its holster/deploy path), so the idle claw glow shows as
-	// soon as the gun is out - not only after the first grab.
-	if ( m_hBeam == NULL )
-	{
-		CPhysBeam *pNew = (CPhysBeam *)CreateEntityByName( "physgun_beam" );
-		if ( pNew != NULL )
-		{
-			pNew->SetHolder( pOwner );
-			pNew->Spawn();
-			m_hBeam = pNew;
-		}
-	}
+	// Idle glow is visible immediately, including after an ownership change.
+	if ( !m_hBeam.Get() || m_hBeam->GetMoveParent() != pOwner )
+		EnsureBeam( pOwner );
 #endif
 
 	// GMod keeps the final pose after the deploy/grab/freeze animation.
