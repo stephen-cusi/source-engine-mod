@@ -358,9 +358,8 @@ def build(bld):
 		name     = 'lua_shared_glue_cpp',
 		features = 'cxx',
 		includes = [LJ_SRC],
-		# LUA_LIB before lua.h -> LUA_API dllexports the reporter twin;
-		# LUA_BUILD_AS_DLL gates the whole file (gcc builds fall back to the
-		# plain-name twin from hl2sb_glue.c).
+		# The error queue uses C++ on every platform. Only the decorated
+		# reporter export requires LUA_BUILD_AS_DLL on Windows.
 		defines  = (['LUA_BUILD_AS_DLL'] if is_win else []) + ['LUA_LIB'],
 		install_path = None,
 		idx      = bld.get_taskgen_count()
@@ -420,10 +419,9 @@ def build(bld):
 		source   = source,
 		target   = PROJECT_NAME,
 		name     = PROJECT_NAME,
-		# Lua is C: compiling it as C++ changes linkage for symbols that have
-		# no prior declaration and is not what upstream supports. Keep this
-		# target C-only.
-		features = 'c',
+		# Waf sees only the LuaJIT .c sources here. Keep compiling those
+		# as C, but link with the C++ driver for the separate glue object.
+		features = 'c' if is_win else 'c cxx cxxshlib',
 		env      = lua_env,
 		includes = [LJ_SRC, LJ_GEN],
 		defines  = defines,
