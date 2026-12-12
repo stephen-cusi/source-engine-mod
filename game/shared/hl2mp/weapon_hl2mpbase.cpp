@@ -271,7 +271,9 @@ void CWeaponHL2MPBase::FallInit( void )
 
 	SetPickupTouch();
 
-	SetThink( &CWeaponHL2MPBase::FallThink );
+	// Save/restore compares function pointers against the datamap. Use the
+	// registered base member so a distinct derived thunk still saves by name.
+	SetThink( &CBaseCombatWeapon::FallThink );
 
 	SetNextThink( gpGlobals->curtime + 0.1f );
 
