@@ -332,6 +332,7 @@ void CLuaNextBotIntention::OnNavAreaChanged( CNavArea *enteredArea, CNavArea *le
 // The entity.
 //-----------------------------------------------------------------------------
 BEGIN_DATADESC( CLuaNextBot )
+	DEFINE_EMBEDDED( m_BoneFollowerManager ),
 END_DATADESC()
 
 CLuaNextBot::CLuaNextBot( void )
@@ -603,6 +604,7 @@ void CLuaNextBot::UpdateOnRemove( void )
 		EndLuaCall( 1 );
 	}
 
+	m_BoneFollowerManager.DestroyBoneFollowers();
 	BaseClass::UpdateOnRemove();
 }
 

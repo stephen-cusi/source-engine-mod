@@ -105,6 +105,7 @@
 // push/readback from ltakedamageinfo.h (same set player.cpp pulls for the
 // player's dispatches).
 #include "luamanager.h"
+#include "lua/luanpc.h"
 #include "lbaseentity_shared.h"
 #include "ltakedamageinfo.h"
 #endif
@@ -1677,6 +1678,10 @@ void CAI_BaseNPC::SetCondition( int iCondition )
 	}
 	
 	m_Conditions.Set( interrupt );
+#ifdef LUA_SDK
+	if ( m_nTableReference >= 0 )
+		LuaNPCCondition( this, interrupt );
+#endif
 }
 
 //---------------------------------------------------------
@@ -4924,7 +4929,10 @@ void CAI_BaseNPC::RunAI( void )
 
 	g_AIPrescheduleThinkTimer.End();
 	
-	MaintainSchedule();
+#ifdef LUA_SDK
+	if ( m_nTableReference < 0 || LuaNPCShouldMaintainSchedule( this ) )
+#endif
+		MaintainSchedule();
 
 	PostscheduleThink();
 				  
@@ -5982,6 +5990,10 @@ CAI_BaseNPC *CAI_BaseNPC::CreateCustomTarget( const Vector &vecOrigin, float dur
 Activity CAI_BaseNPC::NPC_TranslateActivity( Activity eNewActivity )
 {
 	Assert( eNewActivity != ACT_INVALID );
+#ifdef LUA_SDK
+	if ( m_nTableReference >= 0 )
+		eNewActivity = (Activity)LuaNPCTranslateActivity( this, eNewActivity );
+#endif
 
 	if (eNewActivity == ACT_RANGE_ATTACK1)
 	{
@@ -7306,8 +7318,14 @@ void CAI_BaseNPC::AddRelationship( const char *pszRelationship, CBaseEntity *pAc
 			// Otherwise try to create one too see if a valid classname and get class type
 			else
 			{
-				// HACKHACK:
-				CBaseEntity *pEntity = CanCreateEntityClass( entityString ) ? CreateEntityByName( entityString ) : NULL;
+				// The relationship probe only creates native classes. Constructing
+				// a SENT here could dispatch OnRemove without ever calling Spawn.
+				bool bProbe = CanCreateEntityClass( entityString );
+#ifdef LUA_SDK
+				if ( bProbe && IsLuaEntityFactory( entityString ) )
+					bProbe = false;
+#endif
+				CBaseEntity *pEntity = bProbe ? CreateEntityByName( entityString ) : NULL;
 				if (pEntity)
 				{
 					AddClassRelationship( pEntity->Classify(), disposition, priority );
@@ -7571,6 +7589,10 @@ void CAI_BaseNPC::TaskComplete(  bool fIgnoreSetFailedCondition )
 	if ( fIgnoreSetFailedCondition || !HasCondition(COND_TASK_FAILED) )
 	{
 		SetTaskStatus( TASKSTATUS_COMPLETE );
+#ifdef LUA_SDK
+		if ( m_nTableReference >= 0 )
+			LuaNPCTaskComplete( this );
+#endif
 	}
 }
 

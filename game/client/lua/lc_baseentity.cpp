@@ -49,11 +49,6 @@ static int CBaseEntity_DestroyShadow (lua_State *L) {
   return 0;
 }
 
-static int CBaseEntity_Init (lua_State *L) {
-  lua_pushboolean(L, luaL_checkentity(L, 1)->Init(luaL_checkint(L, 2), luaL_checkint(L, 3)));
-  return 1;
-}
-
 static int CBaseEntity_Term (lua_State *L) {
   luaL_checkentity(L, 1)->Term();
   return 0;
@@ -383,7 +378,6 @@ static int CBaseEntity_IsOnFire (lua_State *L) {
 static const luaL_Reg CBaseEntitymeta[] = {
   {"SpawnClientEntity", CBaseEntity_SpawnClientEntity},
   {"Interp_HierarchyUpdateInterpolationAmounts", CBaseEntity_Interp_HierarchyUpdateInterpolationAmounts},
-  {"Init", CBaseEntity_Init},
   {"Term", CBaseEntity_Term},
   {"PrintMessage", CBaseEntity_PrintMessage},
   {"EnableInToolView", CBaseEntity_EnableInToolView},

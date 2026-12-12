@@ -244,10 +244,12 @@ static int CBaseAnimating_SetRenderClipPlane (lua_State *L) {
 //-----------------------------------------------------------------------------
 bool HL2SB_RunRenderOverride( C_BaseAnimating *pEntity, int nFlags )
 {
+	extern bool LuaNPCDispatchesRenderOverride( C_BaseAnimating *pEntity );
 	static bool s_bInRenderOverride = false;
 	// These classes already dispatch RenderOverride in their own DrawModel.
 	if ( s_bInRenderOverride || L == NULL || !lua_isrefvalid( L, pEntity->m_nTableReference ) ||
-		 pEntity->IsNextBot() || dynamic_cast<C_BaseScripted *>( pEntity ) != NULL || !lua_checkstack( L, 8 ) )
+		 pEntity->IsNextBot() || dynamic_cast<C_BaseScripted *>( pEntity ) != NULL ||
+		 ( pEntity->IsNPC() && LuaNPCDispatchesRenderOverride( pEntity ) ) || !lua_checkstack( L, 8 ) )
 		return false;
 
 	const int nTop = lua_gettop( L );

@@ -99,6 +99,8 @@ $Project "Server (HL2MP)"
 		// HL2SB GMod compat: ENT.Type = "nextbot" - the Lua host over the NextBot
 		// stack and the navmesh it paths on.
 		$File "lua/luanextbot.cpp"
+		$File "lua/luanpc.cpp"
+		$File "lua/luanpc.h"
 		$File "lua/luanextbot.h"
 		$File "lua/lnavmesh.cpp"
 		$File "lua/lnavmesh.h"

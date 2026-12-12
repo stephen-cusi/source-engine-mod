@@ -68,6 +68,8 @@ extern ConVar hl2sb_dev_msgs;
 // (HULL_* / SCHED_*) that GMod publishes and scripted SNPCs (npc_scp173) use.
 #include "ai_default.h"			// SCHED_* enum
 #include "ai_hull.h"			// Hull_t (HULL_*)
+#include "ai_movetypes.h"
+#include "ai_task.h"
 #include "soundent.h"
 #include "util.h"				// HL2SB_NWResyncClient: UTIL_EntityByIndex
 // HL2SB (mc_swep audit B2): resource.AddFile queues client downloads by
@@ -1380,6 +1382,7 @@ static const LuaMetatableAlias_t s_LuaMetatableAliases[] = {
   { "Texture",           LUA_ITEXTUREMETANAME },
   { "KeyValuesHandle",   LUA_KEYVALUESLIBNAME },
   { "FileHandle",        "FileHandle_t" },
+  { "PhysObj",           LUA_PHYSICSOBJECTLIBNAME },
   { "PhysicsObject",     LUA_PHYSICSOBJECTLIBNAME },
   { "PhysicsSurfacePropertiesHandle", LUA_PHYSICSSURFACEPROPSLIBNAME },
   { "NetChannelInfo",    LUA_NETCHANNELINFOLIBNAME },
@@ -5701,8 +5704,61 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
 //-----------------------------------------------------------------------------
 LUALIB_API int luaopen_ServerAIEnums( lua_State *L )
 {
-  lua_pushinteger( L, SOUND_DANGER );
-  lua_setglobal( L, "SOUND_DANGER" );
+  LUA_SET_ENUM_LIB_BEGIN( L, "NAV" );
+  lua_pushenum_nobare( L, NAV_NONE, "NONE" );
+  lua_pushenum_nobare( L, NAV_GROUND, "GROUND" );
+  lua_pushenum_nobare( L, NAV_JUMP, "JUMP" );
+  lua_pushenum_nobare( L, NAV_FLY, "FLY" );
+  lua_pushenum_nobare( L, NAV_CLIMB, "CLIMB" );
+  LUA_SET_ENUM_LIB_END( L );
+
+  LUA_SET_ENUM_LIB_BEGIN( L, "TASKSTATUS" );
+  lua_pushenum_nobare( L, TASKSTATUS_NEW, "NEW" );
+  lua_pushenum_nobare( L, TASKSTATUS_RUN_MOVE_AND_TASK, "RUN_MOVE_AND_TASK" );
+  lua_pushenum_nobare( L, TASKSTATUS_RUN_MOVE, "RUN_MOVE" );
+  lua_pushenum_nobare( L, TASKSTATUS_RUN_TASK, "RUN_TASK" );
+  lua_pushenum_nobare( L, TASKSTATUS_COMPLETE, "COMPLETE" );
+  LUA_SET_ENUM_LIB_END( L );
+
+  LUA_SET_ENUM_LIB_BEGIN( L, "AIMR" );
+  lua_pushenum_nobare( L, AIMR_BLOCKED_ENTITY, "BLOCKED_ENTITY" );
+  lua_pushenum_nobare( L, AIMR_BLOCKED_WORLD, "BLOCKED_WORLD" );
+  lua_pushenum_nobare( L, AIMR_BLOCKED_NPC, "BLOCKED_NPC" );
+  lua_pushenum_nobare( L, AIMR_ILLEGAL, "ILLEGAL" );
+  lua_pushenum_nobare( L, AIMR_OK, "OK" );
+  lua_pushenum_nobare( L, AIMR_CHANGE_TYPE, "CHANGE_TYPE" );
+  LUA_SET_ENUM_LIB_END( L );
+
+  LUA_SET_ENUM_LIB_BEGIN( L, "SOUND" );
+  lua_pushenum_nobare( L, SOUND_NONE, "NONE" );
+  lua_pushenum_nobare( L, SOUND_COMBAT, "COMBAT" );
+  lua_pushenum_nobare( L, SOUND_WORLD, "WORLD" );
+  lua_pushenum_nobare( L, SOUND_PLAYER, "PLAYER" );
+  lua_pushenum_nobare( L, SOUND_DANGER, "DANGER" );
+  lua_pushenum_nobare( L, SOUND_BULLET_IMPACT, "BULLET_IMPACT" );
+  lua_pushenum_nobare( L, SOUND_CARCASS, "CARCASS" );
+  lua_pushenum_nobare( L, SOUND_MEAT, "MEAT" );
+  lua_pushenum_nobare( L, SOUND_GARBAGE, "GARBAGE" );
+  lua_pushenum_nobare( L, SOUND_THUMPER, "THUMPER" );
+  lua_pushenum_nobare( L, SOUND_BUGBAIT, "BUGBAIT" );
+  lua_pushenum_nobare( L, SOUND_PHYSICS_DANGER, "PHYSICS_DANGER" );
+  lua_pushenum_nobare( L, SOUND_DANGER_SNIPERONLY, "DANGER_SNIPERONLY" );
+  lua_pushenum_nobare( L, SOUND_MOVE_AWAY, "MOVE_AWAY" );
+  lua_pushenum_nobare( L, SOUND_PLAYER_VEHICLE, "PLAYER_VEHICLE" );
+  lua_pushenum_nobare( L, SOUND_READINESS_LOW, "READINESS_LOW" );
+  lua_pushenum_nobare( L, SOUND_READINESS_MEDIUM, "READINESS_MEDIUM" );
+  lua_pushenum_nobare( L, SOUND_READINESS_HIGH, "READINESS_HIGH" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_FROM_SNIPER, "CONTEXT_FROM_SNIPER" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_GUNFIRE, "CONTEXT_GUNFIRE" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_MORTAR, "CONTEXT_MORTAR" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_COMBINE_ONLY, "CONTEXT_COMBINE_ONLY" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_REACT_TO_SOURCE, "CONTEXT_REACT_TO_SOURCE" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_EXPLOSION, "CONTEXT_EXPLOSION" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_EXCLUDE_COMBINE, "CONTEXT_EXCLUDE_COMBINE" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_DANGER_APPROACH, "CONTEXT_DANGER_APPROACH" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_ALLIES_ONLY, "CONTEXT_ALLIES_ONLY" );
+  lua_pushenum_nobare( L, SOUND_CONTEXT_PLAYER_VEHICLE, "CONTEXT_PLAYER_VEHICLE" );
+  LUA_SET_ENUM_LIB_END( L );
 
   LUA_SET_ENUM_LIB_BEGIN( L, "HULL" );
   lua_pushenum( L, HULL_HUMAN, "HUMAN" );
@@ -5827,7 +5883,15 @@ LUALIB_API int luaopen_ServerAIEnums( lua_State *L )
   lua_pushenum( L, 0x00080000, "INNATE_MELEE_ATTACK1" );
   lua_pushenum( L, 0x00100000, "INNATE_MELEE_ATTACK2" );
   lua_pushenum( L, 0x00200000, "USE_WEAPONS" );
+  lua_pushenum_nobare( L, 0x00800000, "ANIMATEDFACE" );
+  lua_pushenum_nobare( L, 0x01000000, "USE_SHOT_REGULATOR" );
   lua_pushenum( L, 0x02000000, "FRIENDLY_DMG_IMMUNE" );
+  lua_pushenum_nobare( L, 0x04000000, "SQUAD" );
+  lua_pushenum_nobare( L, 0x08000000, "DUCK" );
+  lua_pushenum_nobare( L, 0x10000000, "NO_HIT_PLAYER" );
+  lua_pushenum_nobare( L, 0x20000000, "AIM_GUN" );
+  lua_pushenum_nobare( L, 0x40000000, "NO_HIT_SQUADMATES" );
+  lua_pushenum_nobare( L, INT_MIN, "SIMPLE_RADIUS_DAMAGE" );
   LUA_SET_ENUM_LIB_END( L );
 
   return 0;

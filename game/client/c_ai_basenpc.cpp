@@ -14,6 +14,14 @@
 
 #include "death_pose.h"
 
+#ifdef LUA_SDK
+#include "basescripted.h"
+#include "luamanager.h"
+#include "lbaseentity_shared.h"
+#include "model_types.h"
+#include "clientleafsystem.h"
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -32,6 +40,152 @@ IMPLEMENT_CLIENTCLASS_DT( C_AI_BaseNPC, DT_AI_BaseNPC, CAI_BaseNPC )
 	RecvPropBool( RECVINFO( m_bImportanRagdoll ) ),
 	RecvPropFloat( RECVINFO( m_flTimePingEffect ) ),
 END_RECV_TABLE()
+
+#ifdef LUA_SDK
+// Scripted AI uses the ordinary NPC network state plus its Lua class name.
+class C_LuaNPC : public C_AI_BaseNPC
+{
+public:
+	DECLARE_CLASS( C_LuaNPC, C_AI_BaseNPC );
+	DECLARE_CLIENTCLASS();
+
+	C_LuaNPC() : m_bInitialized( false ), m_bFullUpdate( false ), m_bDrawing( false ), m_nDrawFlags( 0 ) {}
+	virtual void OnDataChanged( DataUpdateType_t updateType );
+	virtual void ClientThink();
+	virtual int DrawModel( int flags );
+	RenderGroup_t GetRenderGroup() override;
+	virtual void SetDestroyedOnRecreateEntities();
+	virtual void UpdateOnRemove();
+
+private:
+	bool CallScript( const char *pszMethod, bool bDraw = false, bool bRemove = false );
+	CNetworkString( m_iScriptedClassname, 255 );
+	bool m_bInitialized;
+	bool m_bFullUpdate;
+	bool m_bDrawing;
+	int m_nDrawFlags;
+	int m_nScriptRenderGroup = -1;
+	bool m_bWantsTranslucency = false;
+};
+
+bool LuaNPCDispatchesRenderOverride( C_BaseAnimating *pEntity )
+{
+	return dynamic_cast<C_LuaNPC *>( pEntity ) != NULL;
+}
+
+IMPLEMENT_CLIENTCLASS_DT( C_LuaNPC, DT_LuaNPC, CLuaNPC )
+	RecvPropString( RECVINFO( m_iScriptedClassname ) ),
+END_RECV_TABLE()
+
+bool C_LuaNPC::CallScript( const char *pszMethod, bool bDraw, bool bRemove )
+{
+	if ( !L || !m_bInitialized || m_nTableReference < 0 || !lua_checkstack( L, 32 ) )
+		return false;
+
+	const int nTop = lua_gettop( L );
+	lua_getref( L, m_nTableReference );
+	if ( !lua_istable( L, -1 ) || !luasrc_PushScriptField( L, -1, pszMethod ) )
+	{
+		lua_settop( L, nTop );
+		return false;
+	}
+
+	lua_pushentity( L, this );
+	if ( bDraw )
+		lua_pushinteger( L, m_nDrawFlags );
+	else if ( bRemove )
+		lua_pushboolean( L, m_bFullUpdate );
+	const int nError = luasrc_pcall_named( L, ( bDraw || bRemove ) ? 2 : 1, 0, 0, "Entity", pszMethod );
+	lua_settop( L, nTop );
+	return nError == 0;
+}
+
+void C_LuaNPC::OnDataChanged( DataUpdateType_t updateType )
+{
+	BaseClass::OnDataChanged( updateType );
+	const char *pszName = m_iScriptedClassname.Get();
+	if ( m_bInitialized || !pszName || !pszName[0] )
+		return;
+
+	SetClassname( pszName );
+	if ( !LuaNPCBindTable( this, pszName ) )
+		return;
+
+	m_bInitialized = true;
+	SetNextClientThink( CLIENT_THINK_ALWAYS );
+	CallScript( "Initialize" );
+	if ( L && m_nTableReference >= 0 && lua_checkstack( L, 8 ) )
+	{
+		lua_getref( L, m_nTableReference );
+		luasrc_PushScriptField( L, -1, "WantsTranslucency" );
+		m_bWantsTranslucency = lua_toboolean( L, -1 ) != 0;
+		lua_pop( L, 1 );
+		luasrc_PushScriptField( L, -1, "RenderGroup" );
+		if ( lua_isnumber( L, -1 ) )
+		{
+			const int group = lua_tointeger( L, -1 );
+			if ( group >= 0 && group < RENDER_GROUP_COUNT )
+				m_nScriptRenderGroup = group;
+		}
+		lua_pop( L, 2 );
+	}
+	if ( GetRenderHandle() != INVALID_CLIENT_RENDER_HANDLE )
+	{
+		ClientLeafSystem()->SetRenderGroup( GetRenderHandle(), GetRenderGroup() );
+		ClientLeafSystem()->RenderableChanged( GetRenderHandle() );
+	}
+}
+
+RenderGroup_t C_LuaNPC::GetRenderGroup()
+{
+	if ( m_nScriptRenderGroup >= 0 )
+		return (RenderGroup_t)m_nScriptRenderGroup;
+	const RenderGroup_t group = BaseClass::GetRenderGroup();
+	return m_bWantsTranslucency && group == RENDER_GROUP_OPAQUE_ENTITY ? RENDER_GROUP_TWOPASS : group;
+}
+
+void C_LuaNPC::ClientThink()
+{
+	BaseClass::ClientThink();
+	CallScript( "Think" );
+}
+
+int C_LuaNPC::DrawModel( int flags )
+{
+	// ENT:Draw can call self:DrawModel(). Preserve the outer shadow pass.
+	if ( m_bDrawing || !m_bInitialized )
+	{
+		const int depthFlags = STUDIO_SHADOWDEPTHTEXTURE | STUDIO_SSAODEPTHTEXTURE;
+		if ( m_bDrawing )
+			flags |= m_nDrawFlags & depthFlags;
+		return BaseClass::DrawModel( flags );
+	}
+
+	m_bDrawing = true;
+	m_nDrawFlags = flags;
+	const RenderGroup_t group = GetRenderGroup();
+	const bool bTranslucent = group == RENDER_GROUP_TRANSLUCENT_ENTITY ||
+		group == RENDER_GROUP_VIEW_MODEL_TRANSLUCENT ||
+		( group == RENDER_GROUP_TWOPASS && ( flags & STUDIO_TRANSPARENCY ) );
+	const bool bDrew = CallScript( "RenderOverride", true ) ||
+		CallScript( bTranslucent ? "DrawTranslucent" : "Draw", true );
+	m_bDrawing = false;
+	return bDrew ? 1 : BaseClass::DrawModel( flags );
+}
+
+void C_LuaNPC::SetDestroyedOnRecreateEntities()
+{
+	m_bFullUpdate = true;
+	BaseClass::SetDestroyedOnRecreateEntities();
+}
+
+void C_LuaNPC::UpdateOnRemove()
+{
+	CallScript( "OnRemove", false, true );
+	m_bInitialized = false;
+	BaseClass::UpdateOnRemove();
+}
+#endif
 
 extern ConVar cl_npc_speedmod_intime;
 

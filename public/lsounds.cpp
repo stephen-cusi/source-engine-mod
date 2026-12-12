@@ -78,6 +78,40 @@ static bool HL2SB_SoundRange( lua_State *L, int index, float &first, float &last
 LUA_REGISTRATION_INIT( Sounds )
 
 #ifndef CLIENT_DLL
+// sound.GetLoudestSoundHint and NPC:GetBestSoundHint share SoundHintData.
+int LuaPushSoundHint( lua_State *L, CSound *pSound )
+{
+    if ( !pSound )
+        return 0;
+
+    lua_createtable( L, 0, 8 );
+    lua_pushvector( L, pSound->GetSoundOrigin() );
+    lua_setfield( L, -2, "origin" );
+    CBaseEntity::PushLuaInstanceSafe( L, pSound->m_hOwner.Get() );
+    lua_setfield( L, -2, "owner" );
+    CBaseEntity::PushLuaInstanceSafe( L, pSound->m_hTarget.Get() );
+    lua_setfield( L, -2, "target" );
+    lua_pushinteger( L, pSound->Volume() );
+    lua_setfield( L, -2, "volume" );
+    lua_pushinteger( L, pSound->SoundType() );
+    lua_setfield( L, -2, "type" );
+    lua_pushnumber( L, pSound->SoundExpirationTime() );
+    lua_setfield( L, -2, "expiration" );
+    lua_pushboolean( L, pSound->DoesSoundExpire() );
+    lua_setfield( L, -2, "expires" );
+    lua_pushinteger( L, pSound->SoundChannel() );
+    lua_setfield( L, -2, "channel" );
+    return 1;
+}
+
+LUA_BINDING_BEGIN( Sounds, GetLoudestSoundHint, "library", "Finds the nearest audible sound hint of the given type." )
+{
+    const int iType = luaL_checkint( L, 1 );
+    const Vector &vecOrigin = luaL_checkvector( L, 2 );
+    return LuaPushSoundHint( L, CSoundEnt::GetLoudestSoundOfType( iType, vecOrigin ) );
+}
+LUA_BINDING_END()
+
 LUA_BINDING_BEGIN( Sounds, EmitHint, "library", "Emits an AI sound hint." )
 {
     const int hint = luaL_checkint(L, 1);

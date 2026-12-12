@@ -930,6 +930,8 @@ public:
 	virtual void		SetActivity( Activity NewActivity );
 	Activity			GetIdealActivity( void ) { return m_IdealActivity; }
 	void				SetIdealActivity( Activity NewActivity );
+	int					GetIdealSequence( void ) const { return m_nIdealSequence; }
+	void				SetIdealSequence( int iSequence ) { m_nIdealSequence = iSequence; }
 	void				ResetIdealActivity( Activity newIdealActivity );
 	void				StartRangeAttack1Activity();
 	void				SetSequenceByName( const char *szSequence );
