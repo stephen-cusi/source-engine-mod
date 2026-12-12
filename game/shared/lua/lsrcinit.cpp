@@ -26,6 +26,7 @@
 #include "inetchannelinfo.h"
 #ifndef CLIENT_DLL
 #include "iserver.h"
+#include "../../../engine/lua_filesync_hash.h"
 #if !defined(NO_STEAM) && !defined(DISABLE_STEAM)
 #include "steam/steam_gameserver.h"
 extern CSteamGameServerAPIContext *steamgameserverapicontext;
@@ -4844,55 +4845,16 @@ static void HL2SB_RegisterGlobalValues(lua_State *L) {
 }
 
 #ifndef CLIENT_DLL
-extern int HL2SB_LuaSHA256( lua_State *L );
-
-static bool HL2SB_RegisterClientLuaFile( lua_State *state, const char *resolved )
+// Borrow the handle selected by the caller. Resolution, the empty-file
+// diagnostic and manifest generation must all refer to the same file.
+static bool HL2SB_RegisterClientLuaFile( FileHandle_t file, const char *resolved )
 {
-  if ( !networkstringtable || !g_pFullFileSystem ) return false;
+  if ( !file || !networkstringtable || !g_pFullFileSystem ) return false;
   INetworkStringTable *table = networkstringtable->FindTable( "client_lua_files" );
   if ( !table ) return false;
 
-  FileHandle_t file = g_pFullFileSystem->Open( resolved, "rb", "MOD" );
-  if ( !file ) return false;
   const int size = g_pFullFileSystem->Size( file );
-  if ( size <= 0 || size >= 64 * 1024 * 1024 ) {
-    g_pFullFileSystem->Close( file );
-    return false;
-  }
-  CUtlVector<char> contents;
-  contents.SetCount( size + 1 );
-  const int bytesRead = g_pFullFileSystem->Read( contents.Base(), size, file );
-  g_pFullFileSystem->Close( file );
-  if ( bytesRead != size ) return false;
-  contents[size] = '\0';
-
-  const int top = lua_gettop( state );
-  lua_pushcfunction( state, HL2SB_LuaSHA256 );
-  lua_pushlstring( state, contents.Base(), size + 1 );
-  if ( luasrc_pcall( state, 1, 1, 0 ) != 0 ) {
-    lua_settop( state, top );
-    return false;
-  }
-  size_t digestLength = 0;
-  const char *hex = lua_tolstring( state, -1, &digestLength );
-  unsigned char digest[32];
-  if ( !hex || digestLength != 64 ) {
-    lua_settop( state, top );
-    return false;
-  }
-  for ( int i = 0; i < 32; ++i ) {
-    const char a = hex[i * 2];
-    const char b = hex[i * 2 + 1];
-    const int hi = (a >= '0' && a <= '9') ? a - '0' : ((a >= 'a' && a <= 'f') ? a - 'a' + 10 : -1);
-    const int lo = (b >= '0' && b <= '9') ? b - '0' : ((b >= 'a' && b <= 'f') ? b - 'a' + 10 : -1);
-    if ( hi < 0 || lo < 0 ) {
-      lua_settop( state, top );
-      return false;
-    }
-    digest[i] = (unsigned char)((hi << 4) | lo);
-  }
-  lua_settop( state, top );
-
+  if ( size <= 0 || size >= 64 * 1024 * 1024 ) return false;
   const char *name = resolved;
   if ( !Q_strnicmp( name, "lua/", 4 ) ) name += 4;
   else {
@@ -4900,10 +4862,22 @@ static bool HL2SB_RegisterClientLuaFile( lua_State *state, const char *resolved 
     if ( luaRoot ) name = luaRoot + 5;
   }
   if ( !name[0] ) return false;
+
+  CUtlVector<char> contents;
+  contents.SetCount( size + 1 );
+  const int bytesRead = g_pFullFileSystem->Read( contents.Base(), size, file );
+  if ( bytesRead != size ) return false;
+  contents[size] = '\0';
+
+  // Same raw bytes and trailing NUL as engine transfer and client validation.
+  // Different mounts can advertise the same manifest name. Always hash the
+  // selected file and let AddString compare the resulting data.
+  unsigned char digest[32];
+  LuaFileHash( contents.Base(), size + 1, digest );
   return table->AddString( true, name, sizeof(digest), digest ) != INVALID_STRING_INDEX;
 }
 
-static void HL2SB_RegisterClientLuaDirectory( lua_State *state, const char *directory, bool recursive )
+static void HL2SB_RegisterClientLuaDirectory( const char *directory, bool recursive )
 {
   char pattern[MAX_PATH];
   Q_snprintf( pattern, sizeof(pattern), "%s/*", directory );
@@ -4914,11 +4888,15 @@ static void HL2SB_RegisterClientLuaDirectory( lua_State *state, const char *dire
       char path[MAX_PATH];
       Q_snprintf( path, sizeof(path), "%s/%s", directory, entry );
       if ( g_pFullFileSystem->FindIsDirectory( handle ) ) {
-        if ( recursive ) HL2SB_RegisterClientLuaDirectory( state, path, true );
+        if ( recursive ) HL2SB_RegisterClientLuaDirectory( path, true );
       } else {
         const int length = Q_strlen( path );
-        if ( length > 4 && !Q_stricmp( path + length - 4, ".lua" ) && !HL2SB_RegisterClientLuaFile( state, path ) )
-          Warning( "Unable to register client Lua file '%s'\n", path );
+        if ( length > 4 && !Q_stricmp( path + length - 4, ".lua" ) ) {
+          FileHandle_t file = g_pFullFileSystem->Open( path, "rb", "MOD" );
+          const bool registered = HL2SB_RegisterClientLuaFile( file, path );
+          if ( file ) g_pFullFileSystem->Close( file );
+          if ( !registered ) Warning( "Unable to register client Lua file '%s'\n", path );
+        }
       }
     }
     entry = g_pFullFileSystem->FindNext( handle );
@@ -4929,15 +4907,15 @@ static void HL2SB_RegisterClientLuaDirectory( lua_State *state, const char *dire
 void HL2SB_RegisterAutomaticClientLuaFiles( lua_State *state )
 {
   if ( !state || !g_pFullFileSystem ) return;
-  HL2SB_RegisterClientLuaDirectory( state, "lua/autorun", false );
-  HL2SB_RegisterClientLuaDirectory( state, "lua/autorun/client", true );
-  HL2SB_RegisterClientLuaDirectory( state, "lua/matproxy", true );
-  HL2SB_RegisterClientLuaDirectory( state, "lua/postprocess", true );
-  HL2SB_RegisterClientLuaDirectory( state, "lua/vgui", true );
-  HL2SB_RegisterClientLuaDirectory( state, "lua/skins", true );
+  HL2SB_RegisterClientLuaDirectory( "lua/autorun", false );
+  HL2SB_RegisterClientLuaDirectory( "lua/autorun/client", true );
+  HL2SB_RegisterClientLuaDirectory( "lua/matproxy", true );
+  HL2SB_RegisterClientLuaDirectory( "lua/postprocess", true );
+  HL2SB_RegisterClientLuaDirectory( "lua/vgui", true );
+  HL2SB_RegisterClientLuaDirectory( "lua/skins", true );
 }
 #else
-static bool HL2SB_RegisterClientLuaFile( lua_State *, const char * ) { return false; }
+static bool HL2SB_RegisterClientLuaFile( FileHandle_t, const char * ) { return false; }
 #endif
 
 static int luasrc_LocalToWorld (lua_State *L) {
@@ -5067,6 +5045,13 @@ static int luasrc_AddCSLuaFile( lua_State *pL ) {
   char szResolved[ MAX_PATH ] = { 0 };
   char szCandidate[ MAX_PATH ];
   char szNorm[ MAX_PATH ];
+  FileHandle_t file = NULL;
+  const auto tryFile = [&]( const char *path ) {
+    if ( !g_pFullFileSystem ) return false;
+    file = g_pFullFileSystem->Open( path, "rb", "MOD" );
+    if ( file ) Q_strncpy( szResolved, path, sizeof( szResolved ) );
+    return file != NULL;
+  };
 
   // 1. Relative to the calling script (the reference asks for the current
   //    script's directory first).  Chunk names are MOD-relative and already
@@ -5081,9 +5066,7 @@ static int luasrc_AddCSLuaFile( lua_State *pL ) {
       pszSlash[1] = '\0';
       Q_snprintf( szCandidate, sizeof( szCandidate ), "%s%s", szDir, szName );
       HL2SB_CSNormalizeDots( szCandidate, szNorm, sizeof( szNorm ) );
-      if ( g_pFullFileSystem != NULL && g_pFullFileSystem->FileExists( szNorm, "MOD" ) )
-        Q_strncpy( szResolved, szNorm, sizeof( szResolved ) );
-      else
+      if ( !tryFile( szNorm ) )
         luasrc_FindVirtualClassScript( szNorm, szResolved, sizeof( szResolved ) );
     }
   }
@@ -5093,8 +5076,7 @@ static int luasrc_AddCSLuaFile( lua_State *pL ) {
   {
     Q_snprintf( szCandidate, sizeof( szCandidate ), "gamemodes/%s", szName );
     HL2SB_CSNormalizeDots( szCandidate, szNorm, sizeof( szNorm ) );
-    if ( g_pFullFileSystem != NULL && g_pFullFileSystem->FileExists( szNorm, "MOD" ) )
-      Q_strncpy( szResolved, szNorm, sizeof( szResolved ) );
+    tryFile( szNorm );
   }
 
   // 2. The lua search root, then 3. the game root.
@@ -5102,13 +5084,7 @@ static int luasrc_AddCSLuaFile( lua_State *pL ) {
   {
     Q_snprintf( szCandidate, sizeof( szCandidate ), "lua/%s", szName );
     HL2SB_CSNormalizeDots( szCandidate, szNorm, sizeof( szNorm ) );
-    if ( g_pFullFileSystem != NULL && g_pFullFileSystem->FileExists( szNorm, "MOD" ) )
-      Q_strncpy( szResolved, szNorm, sizeof( szResolved ) );
-  }
-  if ( szResolved[0] == '\0' && g_pFullFileSystem != NULL &&
-       g_pFullFileSystem->FileExists( szName, "MOD" ) )
-  {
-    Q_strncpy( szResolved, szName, sizeof( szResolved ) );
+    if ( !tryFile( szNorm ) ) tryFile( szName );
   }
 
   if ( szResolved[0] == '\0' )
@@ -5123,19 +5099,15 @@ static int luasrc_AddCSLuaFile( lua_State *pL ) {
       return HL2SB_CSRaise( pL, "AddCSLuaFile: Couldn't find '%s'", szName );
   }
 
-  if ( g_pFullFileSystem != NULL )
-  {
-    FileHandle_t hFile = g_pFullFileSystem->Open( szResolved, "rb", "MOD" );
-    if ( hFile )
-    {
-      const int nSize = g_pFullFileSystem->Size( hFile );
-      g_pFullFileSystem->Close( hFile );
-      if ( nSize == 0 )
-        return HL2SB_CSRaise( pL, "AddCSLuaFile: Empty file '%s'", szResolved );
-    }
-  }
-
-  if ( !HL2SB_RegisterClientLuaFile( pL, szResolved ) )
+  // A virtual class or implicit caller was resolved by name only.
+  if ( !file && g_pFullFileSystem )
+    file = g_pFullFileSystem->Open( szResolved, "rb", "MOD" );
+  const bool empty = file && g_pFullFileSystem->Size( file ) == 0;
+  const bool registered = !empty && HL2SB_RegisterClientLuaFile( file, szResolved );
+  if ( file ) g_pFullFileSystem->Close( file );
+  if ( empty )
+    return HL2SB_CSRaise( pL, "AddCSLuaFile: Empty file '%s'", szResolved );
+  if ( !registered )
     Warning( "AddCSLuaFile: unable to register '%s'\n", szResolved );
   return 0;
 }
