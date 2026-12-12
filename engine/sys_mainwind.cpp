@@ -109,6 +109,189 @@ enum GameInputEventType_t
 	IE_AppActivated,
 };
 
+#if defined( WIN32 ) && !defined( USE_SDL ) && defined( RENDERBACKEND_OPENGL46 )
+//-----------------------------------------------------------------------------
+// HL2SB: resizing the game window while the game runs.
+//
+// DefWindowProc resizes a window from a modal loop in which the engine runs no
+// frames, so the picture would stand still until the mouse button is released.
+// The window procedure therefore keeps a resize to itself: it notes the drag
+// and captures the mouse, and CGame::UpdateWindowSize() follows the cursor once
+// per frame, resizes the window and hands the new client size to the video mode.
+//
+// A borderless window keeps WS_THICKFRAME, which is what gives it resize zones
+// (DefWindowProc derives them from the style and the window rectangle), while
+// WM_NCCALCSIZE makes the client area cover the whole window, so nothing of the
+// frame shows.
+//
+// While the game plays, the menu is closed and the cursor is confined to the
+// client area; every click there belongs to the game, so the window has no
+// resize zones until the menu or the console is opened.
+//-----------------------------------------------------------------------------
+enum
+{
+	WINDOW_SIZE_LEFT	= 0x1,
+	WINDOW_SIZE_TOP		= 0x2,
+	WINDOW_SIZE_RIGHT	= 0x4,
+	WINDOW_SIZE_BOTTOM	= 0x8,
+};
+
+struct WindowSizeDrag_t
+{
+	bool	bActive;
+	bool	bResized;
+	bool	bButtonUp;						// the release reached the window procedure
+	int		nEdges;
+	POINT	ptStart;					// screen position of the cursor when the drag began
+	RECT	rcStart;						// window rect at that time
+	RECT	rcLast;							// window rect applied last
+	int		nFrameWidth, nFrameHeight;		// window size minus client size
+};
+
+static bool Window_HasSizingFrame( HWND hWnd )
+{
+	return ( ::GetWindowLong( hWnd, GWL_STYLE ) & WS_THICKFRAME ) != 0;
+}
+
+// A resizable window without a caption: its client area covers the whole window.
+static bool Window_IsFrameless( HWND hWnd )
+{
+	const LONG style = ::GetWindowLong( hWnd, GWL_STYLE );
+	return ( style & WS_THICKFRAME ) != 0 && ( style & WS_CAPTION ) == 0;
+}
+
+// The mouse is the user's to put on the window frame: the menu or the console
+// is open.  In play the cursor is hidden and confined to the client area.
+static bool Window_CanResizeNow( void )
+{
+	IEngineVGuiInternal *pVGui = EngineVGui();
+	if ( !pVGui )
+		return false;
+	return pVGui->IsGameUIVisible() || pVGui->IsConsoleVisible();
+}
+
+static int Window_FrameWidth()
+{
+	return ::GetSystemMetrics( SM_CXSIZEFRAME ) + ::GetSystemMetrics( SM_CXPADDEDBORDER );
+}
+
+// There is no SM_CYPADDEDBORDER: the padded border is the same on every side.
+static int Window_FrameHeight()
+{
+	return ::GetSystemMetrics( SM_CYSIZEFRAME ) + ::GetSystemMetrics( SM_CXPADDEDBORDER );
+}
+
+// The resize zone a screen point belongs to, as the WM_NCHITTEST code a visible
+// frame would have produced.  HTCLIENT if it is well inside the window.
+static LRESULT Window_ResizeZone( HWND hWnd, POINT pt )
+{
+	RECT rc;
+	::GetWindowRect( hWnd, &rc );
+	const int nFrameX = Window_FrameWidth(), nFrameY = Window_FrameHeight();
+	const bool bLeft = pt.x < rc.left + nFrameX, bRight = pt.x >= rc.right - nFrameX;
+	const bool bTop = pt.y < rc.top + nFrameY, bBottom = pt.y >= rc.bottom - nFrameY;
+	if ( bTop && bLeft )
+		return HTTOPLEFT;
+	if ( bTop && bRight )
+		return HTTOPRIGHT;
+	if ( bBottom && bLeft )
+		return HTBOTTOMLEFT;
+	if ( bBottom && bRight )
+		return HTBOTTOMRIGHT;
+	if ( bLeft )
+		return HTLEFT;
+	if ( bRight )
+		return HTRIGHT;
+	if ( bTop )
+		return HTTOP;
+	if ( bBottom )
+		return HTBOTTOM;
+	return HTCLIENT;
+}
+
+// The edges a resize hit test names, or 0 if it names none.
+static int Window_ResizeEdges( LRESULT nHitTest )
+{
+	switch ( nHitTest )
+	{
+		case HTLEFT:			return WINDOW_SIZE_LEFT;
+		case HTRIGHT:			return WINDOW_SIZE_RIGHT;
+		case HTTOP:				return WINDOW_SIZE_TOP;
+		case HTTOPLEFT:			return WINDOW_SIZE_TOP | WINDOW_SIZE_LEFT;
+		case HTTOPRIGHT:		return WINDOW_SIZE_TOP | WINDOW_SIZE_RIGHT;
+		case HTBOTTOM:			return WINDOW_SIZE_BOTTOM;
+		case HTBOTTOMLEFT:		return WINDOW_SIZE_BOTTOM | WINDOW_SIZE_LEFT;
+		case HTBOTTOMRIGHT:		return WINDOW_SIZE_BOTTOM | WINDOW_SIZE_RIGHT;
+		default:				return 0;
+	}
+}
+
+static void Window_SetSizeCursor( int nEdges )
+{
+	LPCTSTR cursor = IDC_ARROW;
+	switch ( nEdges )
+	{
+		case WINDOW_SIZE_LEFT:
+		case WINDOW_SIZE_RIGHT:
+			cursor = IDC_SIZEWE;
+			break;
+		case WINDOW_SIZE_TOP:
+		case WINDOW_SIZE_BOTTOM:
+			cursor = IDC_SIZENS;
+			break;
+		case WINDOW_SIZE_TOP | WINDOW_SIZE_LEFT:
+		case WINDOW_SIZE_BOTTOM | WINDOW_SIZE_RIGHT:
+			cursor = IDC_SIZENWSE;
+			break;
+		default:
+			cursor = IDC_SIZENESW;
+			break;
+	}
+	::SetCursor( ::LoadCursor( NULL, cursor ) );
+}
+
+// Windows 11 outlines every window that has WS_THICKFRAME with a one pixel
+// border, caption or not.  It is switched off while the window is frameless.
+// The constants are the DWMWA_* ones from dwmapi.h, spelled out here because
+// older SDKs do not have them.
+enum
+{
+	WINDOW_DWMWA_BORDER_COLOR	= 34,
+	WINDOW_DWMWA_COLOR_NONE		= 0xFFFFFFFE,
+	WINDOW_DWMWA_COLOR_DEFAULT	= 0xFFFFFFFF,
+};
+
+static void Window_ShowDwmBorder( HWND hWnd, bool bShow )
+{
+	typedef HRESULT ( WINAPI *DwmSetWindowAttributeFn )( HWND, DWORD, LPCVOID, DWORD );
+	static DwmSetWindowAttributeFn s_pDwmSetWindowAttribute;
+	static HWND s_hWndAdjusted;
+	static bool s_bHidden, s_bResolved;
+
+	if ( s_bResolved && s_hWndAdjusted == hWnd && s_bHidden == !bShow )
+		return;
+
+	if ( !s_bResolved )
+	{
+		s_bResolved = true;
+		HMODULE hDwm = ::LoadLibraryA( "dwmapi.dll" );
+		if ( hDwm )
+		{
+			s_pDwmSetWindowAttribute = (DwmSetWindowAttributeFn)::GetProcAddress( hDwm, "DwmSetWindowAttribute" );
+		}
+	}
+	s_hWndAdjusted = hWnd;
+	s_bHidden = !bShow;
+
+	if ( s_pDwmSetWindowAttribute )
+	{
+		// Before Windows 11 the attribute is rejected; there is no border to hide there.
+		const COLORREF color = bShow ? WINDOW_DWMWA_COLOR_DEFAULT : WINDOW_DWMWA_COLOR_NONE;
+		s_pDwmSetWindowAttribute( hWnd, WINDOW_DWMWA_BORDER_COLOR, &color, sizeof( color ) );
+	}
+}
+#endif
+
 
 
 #ifdef WIN32
@@ -190,6 +373,13 @@ private:
 	void AttachToWindow();
 	void DetachFromWindow();
 
+#if defined( RENDERBACKEND_OPENGL46 )
+	// Resizing the window while the game runs; see WindowSizeDrag_t.
+	void StartSizeDrag( WPARAM nHitTest, POINT ptCursor );
+	void MoveSizeDrag( POINT ptCursor );
+	void UpdateWindowSize();
+#endif
+
 #ifndef _X360
 	static const wchar_t CLASSNAME[];
 #else
@@ -207,6 +397,14 @@ private:
 		WNDPROC			m_ChainedWindowProc;
 
 		RECT			m_rcLastRestoredClientRect;
+
+#if defined( RENDERBACKEND_OPENGL46 )
+		WindowSizeDrag_t m_SizeDrag;
+		// Set by WM_SIZE; the video mode follows from DispatchAllStoredGameMessages.
+		bool		m_bWindowResized;
+		int			m_nPendingClientWidth, m_nPendingClientHeight;
+		double		m_flLastResizeApply;
+#endif
 	#endif
 #endif
 
@@ -363,6 +561,108 @@ void CGame::HandleMsg_Close( const InputEvent_t &event )
 	}
 }
 
+#if defined( RENDERBACKEND_OPENGL46 )
+void CGame::StartSizeDrag( WPARAM nHitTest, POINT ptCursor )
+{
+	const int nEdges = Window_ResizeEdges( nHitTest );
+	if ( !nEdges )
+		return;
+
+	RECT rcClient;
+	if ( !::GetWindowRect( m_hWindow, &m_SizeDrag.rcStart ) || !::GetClientRect( m_hWindow, &rcClient ) )
+		return;
+	m_SizeDrag.rcLast = m_SizeDrag.rcStart;
+	// The frame does not change during the drag, so the smallest window rect
+	// for the smallest client area is known from these two sizes.
+	m_SizeDrag.nFrameWidth = ( m_SizeDrag.rcStart.right - m_SizeDrag.rcStart.left ) - rcClient.right;
+	m_SizeDrag.nFrameHeight = ( m_SizeDrag.rcStart.bottom - m_SizeDrag.rcStart.top ) - rcClient.bottom;
+	m_SizeDrag.ptStart = ptCursor;
+	m_SizeDrag.nEdges = nEdges;
+	m_SizeDrag.bResized = false;
+	m_SizeDrag.bButtonUp = false;
+	m_SizeDrag.bActive = true;
+
+	// Captured, every mouse move reaches the window, and to the game they would
+	// read as a held button and mouse motion.  Input comes back with a clean
+	// state once the drag is over.
+	g_pInputSystem->EnableInput( false );
+	::SetCapture( m_hWindow );
+	Window_SetSizeCursor( nEdges );
+}
+
+void CGame::MoveSizeDrag( POINT ptCursor )
+{
+	RECT rc = m_SizeDrag.rcStart;
+	const int dx = ptCursor.x - m_SizeDrag.ptStart.x, dy = ptCursor.y - m_SizeDrag.ptStart.y;
+	const int nMinWidth = VIDEO_MODE_MIN_WIDTH + m_SizeDrag.nFrameWidth;
+	const int nMinHeight = VIDEO_MODE_MIN_HEIGHT + m_SizeDrag.nFrameHeight;
+	if ( m_SizeDrag.nEdges & WINDOW_SIZE_LEFT )
+		rc.left = MIN( rc.left + dx, rc.right - nMinWidth );
+	if ( m_SizeDrag.nEdges & WINDOW_SIZE_RIGHT )
+		rc.right = MAX( rc.right + dx, rc.left + nMinWidth );
+	if ( m_SizeDrag.nEdges & WINDOW_SIZE_TOP )
+		rc.top = MIN( rc.top + dy, rc.bottom - nMinHeight );
+	if ( m_SizeDrag.nEdges & WINDOW_SIZE_BOTTOM )
+		rc.bottom = MAX( rc.bottom + dy, rc.top + nMinHeight );
+
+	if ( ::EqualRect( &rc, &m_SizeDrag.rcLast ) )
+		return;
+	m_SizeDrag.rcLast = rc;
+	::SetWindowPos( m_hWindow, NULL, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+		SWP_NOZORDER | SWP_NOACTIVATE );
+}
+
+void CGame::UpdateWindowSize()
+{
+	bool bDragEnded = false;
+	if ( m_SizeDrag.bActive )
+	{
+		if ( m_SizeDrag.bButtonUp || ::GetCapture() != m_hWindow )
+		{
+			// The button is up, or the mouse was taken away.
+			bDragEnded = true;
+			m_SizeDrag.bActive = false;
+			if ( ::GetCapture() == m_hWindow )
+				::ReleaseCapture();
+			g_pInputSystem->ResetInputState();
+			g_pInputSystem->EnableInput( true );
+		}
+		else
+		{
+			// GetCursorPos itself is off limits in the engine (VCR mode).
+			CURSORINFO cursor;
+			cursor.cbSize = sizeof( cursor );
+			if ( ::GetCursorInfo( &cursor ) )
+				MoveSizeDrag( cursor.ptScreenPos );
+			// The menu puts its own cursor back up every time the mouse moves.
+			Window_SetSizeCursor( m_SizeDrag.nEdges );
+		}
+	}
+
+	// The video mode has the size the window was left at: keep it for the next start.
+	const bool bSaveSize = bDragEnded && m_SizeDrag.bResized;
+
+	if ( !m_bWindowResized )
+	{
+		if ( bSaveSize )
+			Cbuf_AddText( "mat_savechanges\n" );
+		return;
+	}
+
+	// Following a resize rebuilds render targets, the UI layout and the HUD,
+	// too much for every frame of a drag: the video mode follows at most ten
+	// times a second while the button is held and takes the final size after.
+	if ( m_SizeDrag.bActive && Plat_FloatTime() - m_flLastResizeApply < 0.1 )
+		return;
+	m_bWindowResized = false;
+	m_flLastResizeApply = Plat_FloatTime();
+	VideoMode_OnWindowResized( m_nPendingClientWidth, m_nPendingClientHeight );
+
+	if ( bSaveSize )
+		Cbuf_AddText( "mat_savechanges\n" );
+}
+#endif
+
 void CGame::DispatchInputEvent( const InputEvent_t &event )
 {
 	switch( event.m_nType )
@@ -427,6 +727,12 @@ void CGame::DispatchAllStoredGameMessages()
 	{
 		DispatchInputEvent( pEvents[i] );
 	}
+#endif
+
+#if defined( RENDERBACKEND_OPENGL46 )
+	// Window messages only note a resize; the video mode follows here, between
+	// two frames, where engine state may change.
+	UpdateWindowSize();
 #endif
 }
 
@@ -699,11 +1005,107 @@ LRESULT CGame::WindowProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		g_pInputSystem->PostUserEvent( event );
 		break;
 
+#if defined( RENDERBACKEND_OPENGL46 )
+	case WM_NCCALCSIZE:
+		if ( wParam && Window_IsFrameless( hWnd ) )
+		{
+			Window_ShowDwmBorder( hWnd, false );
+			// The client area covers the whole window.  Windows shifts a
+			// maximized window by its frame, so that much is cut back off.
+			if ( ::IsZoomed( hWnd ) )
+			{
+				RECT &rc = ( (NCCALCSIZE_PARAMS *)lParam )->rgrc[0];
+				rc.left += Window_FrameWidth();
+				rc.top += Window_FrameHeight();
+				rc.right -= Window_FrameWidth();
+				rc.bottom -= Window_FrameHeight();
+			}
+			return 0;
+		}
+		Window_ShowDwmBorder( hWnd, true );
+		lRet = CallWindowProc( m_ChainedWindowProc, hWnd, uMsg, wParam, lParam );
+		break;
+
+	case WM_NCHITTEST:
+		lRet = CallWindowProc( m_ChainedWindowProc, hWnd, uMsg, wParam, lParam );
+		if ( Window_IsFrameless( hWnd ) )
+		{
+			if ( !Window_CanResizeNow() )
+			{
+				// The resize zones of a frameless window lie inside the client
+				// area.  In play they have to be ordinary client pixels again,
+				// or a click at the edge of the view would start a resize.
+				if ( Window_ResizeEdges( lRet ) )
+					lRet = HTCLIENT;
+			}
+			else if ( lRet == HTCLIENT )
+			{
+				POINT pt;
+				pt.x = (short)LOWORD( lParam );
+				pt.y = (short)HIWORD( lParam );
+				lRet = Window_ResizeZone( hWnd, pt );
+			}
+		}
+		return lRet;
+
+	case WM_NCLBUTTONDOWN:
+		// A resize drag is tracked by the engine instead of by DefWindowProc's
+		// modal loop, so frames keep coming and the picture follows the window.
+		if ( Window_HasSizingFrame( hWnd ) && Window_ResizeEdges( wParam ) && Window_CanResizeNow() &&
+			 VCRGetMode() == VCR_Disabled )
+		{
+			POINT pt;
+			pt.x = (short)LOWORD( lParam );
+			pt.y = (short)HIWORD( lParam );
+			StartSizeDrag( wParam, pt );
+			if ( m_SizeDrag.bActive )
+				return 0;
+		}
+		lRet = CallWindowProc( m_ChainedWindowProc, hWnd, uMsg, wParam, lParam );
+		break;
+
+	case WM_GETMINMAXINFO:
+		if ( Window_HasSizingFrame( hWnd ) )
+		{
+			MINMAXINFO *pInfo = (MINMAXINFO *)lParam;
+			pInfo->ptMinTrackSize.x = MAX( pInfo->ptMinTrackSize.x, VIDEO_MODE_MIN_WIDTH + 2 * Window_FrameWidth() );
+			pInfo->ptMinTrackSize.y = MAX( pInfo->ptMinTrackSize.y, VIDEO_MODE_MIN_HEIGHT + 2 * Window_FrameHeight() );
+			return 0;
+		}
+		lRet = CallWindowProc( m_ChainedWindowProc, hWnd, uMsg, wParam, lParam );
+		break;
+
+	case WM_LBUTTONUP:
+	case WM_NCLBUTTONUP:
+		m_SizeDrag.bButtonUp = true;
+		lRet = CallWindowProc( m_ChainedWindowProc, hWnd, uMsg, wParam, lParam );
+		break;
+
+	case WM_SETCURSOR:
+		// The mouse is captured during a resize drag, so Windows no longer finds
+		// the frame under the cursor and would show the arrow instead.
+		if ( m_SizeDrag.bActive )
+		{
+			Window_SetSizeCursor( m_SizeDrag.nEdges );
+			return TRUE;
+		}
+		lRet = CallWindowProc( m_ChainedWindowProc, hWnd, uMsg, wParam, lParam );
+		break;
+#endif
+
 	case WM_SIZE:
 		if ( wParam != SIZE_MINIMIZED )
 		{
 			// Update restored client rect
 			::GetClientRect( hWnd, &m_rcLastRestoredClientRect );
+#if defined( RENDERBACKEND_OPENGL46 )
+			// Only note the size here; the video mode follows at the end of the frame.
+			m_nPendingClientWidth = LOWORD( lParam );
+			m_nPendingClientHeight = HIWORD( lParam );
+			m_bWindowResized = true;
+			if ( m_SizeDrag.bActive )
+				m_SizeDrag.bResized = true;
+#endif
 		}
 		else
 		{
@@ -1014,8 +1416,9 @@ bool CGame::CreateGameWindow( void )
 	{
 		if ( !g_pMaterialSystemConfig->NoWindowBorder() )
 		{
+			// WS_OVERLAPPEDWINDOW, maximize box excepted.  Resizing the window
+			// is tracked by WindowProc, so the sizing frame stays on.
 			style |= WS_OVERLAPPEDWINDOW;
-			style &= ~WS_THICKFRAME;
 		}
 	}
 
@@ -1454,6 +1857,13 @@ CGame::CGame()
 #endif
 
 	m_hWindow = 0;
+#endif
+
+#if defined( RENDERBACKEND_OPENGL46 )
+	V_memset( &m_SizeDrag, 0, sizeof( m_SizeDrag ) );
+	m_bWindowResized = false;
+	m_nPendingClientWidth = m_nPendingClientHeight = 0;
+	m_flLastResizeApply = 0;
 #endif
 
 	m_x = m_y = 0;

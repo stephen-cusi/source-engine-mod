@@ -505,7 +505,13 @@ public:
 	{
 		GL46_PresentFrame();
 		if ( s_hGLDC )
+		{
 			SwapBuffers( s_hGLDC );
+			// Draws are submitted one by one, so this is the only place GL
+			// errors are polled: once per frame, at a point that is synced
+			// anyway.
+			RenderDeviceGL_CheckErrors( GL46_GetDevice(), "Present" );
+		}
 	}
 	virtual void GetWindowSize( int &width, int &height ) const;
 	virtual bool AddView( void* hwnd );
@@ -574,9 +580,15 @@ public:
 	virtual void GetCurrentModeInfo( ShaderDisplayMode_t* pInfo, int nAdapter ) const;
 	virtual bool SetAdapter( int nAdapter, int nFlags );
 	virtual CreateInterfaceFn SetMode( void *hWnd, int nAdapter, const ShaderDeviceInfo_t& mode );
-	virtual void AddModeChangeCallback( ShaderModeChangeCallbackFunc_t func ) {}
-	virtual void RemoveModeChangeCallback( ShaderModeChangeCallbackFunc_t func ) {}
+	virtual void AddModeChangeCallback( ShaderModeChangeCallbackFunc_t func );
+	virtual void RemoveModeChangeCallback( ShaderModeChangeCallbackFunc_t func );
+
+	// Runs the registered callbacks.  The shader API does this once the back
+	// buffer has taken the new video mode, as the other backends do.
+	static void InvokeModeChangeCallbacks();
 };
+
+static CUtlVector< ShaderModeChangeCallbackFunc_t > s_ModeChangeCallbacks;
 
 static CShaderDeviceMgrGL s_ShaderDeviceMgrGL;
 
@@ -647,6 +659,17 @@ public:
 		// The swap interval can change without recreating the window/pixel
 		// format; everything else needs a restart and stays with SetMode.
 		GL46_ApplySwapInterval( info.m_bWaitForVSync != 0, "config change" );
+
+		// A mode change is a back buffer resize.  The window class is CS_OWNDC,
+		// so the context and its pixel format survive it and the default
+		// framebuffer simply follows the new size.  The callbacks then restyle
+		// and resize the window and let the engine and the client rebuild what
+		// depends on the size.
+		const int w = info.m_DisplayMode.m_nWidth, h = info.m_DisplayMode.m_nHeight;
+		if ( !s_hGLRC || w <= 0 || h <= 0 )
+			return;
+		GL46_SetBackBufferSize( w, h );
+		CShaderDeviceMgrGL::InvokeModeChangeCallbacks();
 	}
 
 	// Called when the dx support level has changed
@@ -1142,7 +1165,7 @@ public:
 	}
 
 	virtual void AcquireThreadOwnership() { if(s_hGLRC && !wglMakeCurrent(s_hGLDC,s_hGLRC))Error("[shaderapigl] GL context ownership failed\n"); }
-	virtual void ReleaseThreadOwnership() { GL46_FlushDraws(); if(wglGetCurrentContext()==s_hGLRC)wglMakeCurrent(NULL,NULL); }
+	virtual void ReleaseThreadOwnership() { if(wglGetCurrentContext()==s_hGLRC)wglMakeCurrent(NULL,NULL); }
 
 	virtual bool SupportsBorderColor() const { return false; }
 	virtual bool SupportsFetch4() const { return false; }
@@ -1213,7 +1236,7 @@ public:
 		m_pFlashlightDepthTexture = pFlashlightDepthTexture;
 		m_bFlashlightActive = true;
 
-		// Mirror the state into the draw recorder: projection matrix in
+		// Mirror the state into the draw path: projection matrix in
 		// column-major order plus the constants the built-in GLSL consumes
 		// (same formulas as CBaseVSShader::SetFlashlightVertexShaderConstants
 		// and the common_flashlight_fxc.h shadow path).
@@ -1723,6 +1746,27 @@ void CShaderDeviceMgrGL::Shutdown()
 bool CShaderDeviceMgrGL::SetAdapter( int nAdapter, int nFlags )
 {
 	return true;
+}
+
+void CShaderDeviceMgrGL::AddModeChangeCallback( ShaderModeChangeCallbackFunc_t func )
+{
+	if ( !func || s_ModeChangeCallbacks.Find( func ) != -1 )
+		return;
+	s_ModeChangeCallbacks.AddToTail( func );
+}
+
+void CShaderDeviceMgrGL::RemoveModeChangeCallback( ShaderModeChangeCallbackFunc_t func )
+{
+	s_ModeChangeCallbacks.FindAndRemove( func );
+}
+
+void CShaderDeviceMgrGL::InvokeModeChangeCallbacks()
+{
+	// The count is read up front, so a callback that registers another one
+	// does not run the new one in the same pass.
+	const int nCount = s_ModeChangeCallbacks.Count();
+	for ( int i = 0; i < nCount; ++i )
+		s_ModeChangeCallbacks[i]();
 }
 
 // FIXME: Is this a public interface? Might only need to be private to shaderapi
@@ -3551,68 +3595,101 @@ void CShaderAPIGL::ScaleXY( float x, float y )
 }
 
 // Fog methods...
+// The view describes its fog here, and the draw path folds it into the
+// constants of every draw whose material fades into it (GL46FogState_t).
 void CShaderAPIGL::FogMode( MaterialFogMode_t fogMode )
 {
+	GL46_GetState().fog.m_Mode = fogMode;
 }
 
 void CShaderAPIGL::FogStart( float fStart )
 {
+	GL46_GetState().fog.m_flStart = fStart;
 }
 
 void CShaderAPIGL::FogEnd( float fEnd )
 {
+	GL46_GetState().fog.m_flEnd = fEnd;
 }
 
 void CShaderAPIGL::SetFogZ( float fogZ )
 {
+	GL46_GetState().fog.m_flFogZ = fogZ;
 }
-	
+
 void CShaderAPIGL::FogMaxDensity( float flMaxDensity )
 {
+	GL46_GetState().fog.m_flMaxDensity = clamp( flMaxDensity, 0.0f, 1.0f );
 }
 
 void CShaderAPIGL::GetFogDistances( float *fStart, float *fEnd, float *fFogZ )
 {
+	const GL46FogState_t &fog = GL46_GetState().fog;
+	if ( fStart )
+		*fStart = fog.m_flStart;
+	if ( fEnd )
+		*fEnd = fog.m_flEnd;
+	if ( fFogZ )
+		*fFogZ = fog.m_flFogZ;
 }
-
 
 void CShaderAPIGL::SceneFogColor3ub( unsigned char r, unsigned char g, unsigned char b )
 {
+	GL46FogState_t &fog = GL46_GetState().fog;
+	fog.m_Color[0] = r;
+	fog.m_Color[1] = g;
+	fog.m_Color[2] = b;
 }
-
 
 void CShaderAPIGL::SceneFogMode( MaterialFogMode_t fogMode )
 {
+	GL46_GetState().fog.m_Mode = fogMode;
 }
 
 void CShaderAPIGL::GetSceneFogColor( unsigned char *rgb )
 {
+	const GL46FogState_t &fog = GL46_GetState().fog;
+	if ( rgb )
+	{
+		rgb[0] = fog.m_Color[0];
+		rgb[1] = fog.m_Color[1];
+		rgb[2] = fog.m_Color[2];
+	}
 }
 
 MaterialFogMode_t CShaderAPIGL::GetSceneFogMode( )
 {
-	return MATERIAL_FOG_NONE;
+	return GL46_GetState().fog.m_Mode;
 }
 
 int CShaderAPIGL::GetPixelFogCombo( )
 {
-	return 0;
+	// As the DX9 shader API numbers them: the PIXELFOGTYPE combos are the fog
+	// modes counted down by one, and no fog is combo zero.
+	return GetSceneFogMode() != MATERIAL_FOG_NONE ? (int)GetSceneFogMode() - 1 : 0;
 }
 
+// The view sets the fog colour through SceneFogColor3ub; these exist for code
+// that talks to the shader API directly.
 void CShaderAPIGL::FogColor3f( float r, float g, float b )
 {
+	FogColor3ub( clamp( (int)( r * 255.0f ), 0, 255 ), clamp( (int)( g * 255.0f ), 0, 255 ),
+				 clamp( (int)( b * 255.0f ), 0, 255 ) );
 }
 
 void CShaderAPIGL::FogColor3fv( float const* rgb )
 {
+	FogColor3f( rgb[0], rgb[1], rgb[2] );
 }
 
 void CShaderAPIGL::FogColor3ub( unsigned char r, unsigned char g, unsigned char b )
 {
+	SceneFogColor3ub( r, g, b );
 }
 
 void CShaderAPIGL::FogColor3ubv( unsigned char const* rgb )
 {
+	SceneFogColor3ub( rgb[0], rgb[1], rgb[2] );
 }
 
 void CShaderAPIGL::SetViewports( int nCount, const ShaderViewport_t* pViewports )
@@ -3866,13 +3943,13 @@ void CShaderAPIGL::ReadPixels( Rect_t *pSrcRect, Rect_t *pDstRect, unsigned char
 
 void CShaderAPIGL::FlushHardware()
 {
- GL46_FlushDraws();
  if(glFlush)glFlush();
 }
 
 void CShaderAPIGL::ResetRenderState( bool bFullReset )
 {
 	GL46_GetState().ResetDynamic();
+	GL46_GetState().fog.Reset();
 	if ( bFullReset ) GL46_GetState().shadowPipeline = RenderPipelineKey();
 }
 
@@ -3931,7 +4008,6 @@ void CShaderAPIGL::BeginFrame()
 
 void CShaderAPIGL::EndFrame()
 {
- GL46_FlushDraws();
  if(glFlush)glFlush();
 }
 
@@ -3952,7 +4028,6 @@ void CShaderAPIGL::GetWorldSpaceCameraPosition( float * pPos ) const
 
 void CShaderAPIGL::ForceHardwareSync( void )
 {
- GL46_FlushDraws();
  if(GL46_GetDevice())GL46_GetDevice()->WaitIdle();
 }
 
@@ -4004,7 +4079,7 @@ void CShaderAPIGL::GetDX9LightState( LightState_t *state ) const
 
 MaterialFogMode_t CShaderAPIGL::GetCurrentFogType( void ) const
 {
-	return MATERIAL_FOG_NONE;
+	return GL46_GetState().fog.m_Mode;
 }
 
 void CShaderAPIGL::RecordString( const char *pStr )

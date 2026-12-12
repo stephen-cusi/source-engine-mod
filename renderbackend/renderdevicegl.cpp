@@ -13,9 +13,12 @@
 //          * Buffers, vertex arrays and textures use Direct State Access so
 //            that bindings carry no hidden global state: every draw is
 //            self-contained, which is exactly what the packet format promises.
-//          * Deferred destruction runs on a frame-cycle counter, so a resource
-//            released by the recorder this frame is only deleted once the GPU
-//            has certainly finished with it.
+//          * Deferred destruction runs on a submission counter, so a resource
+//            released while a draw is in flight is only deleted many
+//            submissions later.
+//          * A submission is one draw.  Its vertex, index and constant data is
+//            appended to persistently mapped stream rings (GLStreamRing_t) and
+//            the rings are fenced a few times per lap, not per submission.
 //
 //          Shaders: HLSL blobs handed to CreateShader() go through the
 //          registered IRenderShaderTranslator (see irendershadertranslator.h),
@@ -31,7 +34,6 @@
 #include "tier0/dbg.h"
 #include "tier0/platform.h"
 #include "tier1/strtools.h"
-#include <vector>
 
 // glad was generated with an empty extension list, so the S3TC format enums are
 // not declared.  S3TC is an EXT (not core) feature even in 4.6, but every
@@ -57,7 +59,11 @@ enum
 {
 	GL_MAX_UNIFORM_SLOTS	= 16,
 	GL_MAX_TEXTURE_SLOTS	= 16,
-	GL_FRAMES_IN_FLIGHT		= 3,
+	// A submission is a single draw, so a released resource is only destroyed
+	// once this many newer submissions have completed.  GL defers the actual
+	// deletion of an object the GPU still uses, so this only decides when the
+	// table slot and the CPU-side record are recycled.
+	GL_DELETE_GRACE_SUBMISSIONS = 4096,
 	GL_PUSHCONST_ALIGN		= 256,		// GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT minimum
 	GL_STREAM_UBO_SIZE		= 4 * 1024 * 1024,
 	GL_PUSHCONST_SLOT		= GL_MAX_UNIFORM_SLOTS - 1,
@@ -67,9 +73,31 @@ enum
 //-----------------------------------------------------------------------------
 // Resource records
 //-----------------------------------------------------------------------------
-// Streaming buffers rotate through a few persistently mapped slots so a
-// submission never has to copy through the driver or wait for the GPU.
-enum { GL_STREAM_SLOTS = 8 };
+// Streaming buffers are persistently mapped rings that hold GL_STREAM_SLOTS
+// laps.  Submissions append at the write cursor while the GPU may still be
+// reading as far back as the completed cursor.
+enum { GL_STREAM_SLOTS = 8, GL_STREAM_FENCES = 8 };
+
+// Fence bookkeeping for one ring.  With a submission per draw, a fence per
+// submission would be a chain of driver calls all frame, so a fence is only
+// inserted after a quarter lap of new writes.  Reclaiming the ring then waits
+// on a fence inserted most of a lap earlier, which is normally signalled.
+struct GLStreamRing_t
+{
+	uint8	*m_pMapped;				// persistent mapping of the whole ring, NULL if unsupported
+	uint32	m_nSize;				// bytes in one lap, a multiple of m_nAlignment
+	uint32	m_nAlignment;			// every write starts at a multiple of this
+	uint64	m_nWriteCursor;			// bytes ever written; the next write lands at cursor % m_nSize
+	uint64	m_nCompletedCursor;		// the GPU has finished reading everything before here
+	uint64	m_nLastFenceCursor;		// write cursor when the newest fence was inserted
+	uint32	m_nFrameOffset;			// byte offset of this submission's write
+	bool	m_bFramePending;		// this submission wrote to the ring
+
+	GLsync	m_nFence[GL_STREAM_FENCES];
+	uint64	m_nFenceCursor[GL_STREAM_FENCES];
+	int		m_nFenceHead;			// the live fences are [head, head + count)
+	int		m_nFenceCount;
+};
 
 struct GLBuffer_t
 {
@@ -80,12 +108,7 @@ struct GLBuffer_t
 	bool				m_bIndex;
 	bool				m_bUniform;
 	bool				m_bStorage;
-	uint8				*m_pMapped;			// persistent ring mapping, stream buffers only
-	uint32				m_nWriteSlot;
-	uint32				m_nFrameOffset;		// byte offset of the slot this submission uses
-	uint32				m_nFrameSlot;
-	bool				m_bFramePending;
-	GLsync				m_Sync[GL_STREAM_SLOTS];
+	GLStreamRing_t		m_Ring;					// stream buffers only; m_nSize is one lap
 };
 
 struct GLTexture_t
@@ -114,13 +137,125 @@ static void AttachFramebufferTexture( GLuint fbo, GLenum attachment, const GLTex
 		glNamedFramebufferTexture( fbo, attachment, texture.m_nTexture, 0 );
 }
 
-// Non-blocking fence probe for the stream-ring slot search.  An unsignalled
-// fence means the GPU may still be reading that slot's memory.
-static bool GLFenceSignalled( GLsync sync )
+//-----------------------------------------------------------------------------
+// Stream rings
+//-----------------------------------------------------------------------------
+static const GLuint64 GL_STREAM_WAIT_NS = 1000000000ull;
+
+static void GLStreamRing_Wait( GLsync fence )
 {
-	GLint status = 0;
-	glGetSynciv( sync, GL_SYNC_STATUS, sizeof( status ), NULL, &status );
-	return status == GL_SIGNALED;
+	// A wait can time out on a long frame; the caller needs the guarantee.
+	while ( glClientWaitSync( fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_STREAM_WAIT_NS ) == GL_TIMEOUT_EXPIRED )
+		;
+}
+
+static void GLStreamRing_Init( GLStreamRing_t &ring, uint8 *pMapped, uint32 nSize, uint32 nAlignment )
+{
+	V_memset( &ring, 0, sizeof( ring ) );
+	ring.m_pMapped = pMapped;
+	// A lap is a whole number of aligned writes so a wrap leaves every write
+	// aligned; a trailing partial block of the buffer stays unused.
+	ring.m_nAlignment = nAlignment;
+	ring.m_nSize = nSize / nAlignment * nAlignment;
+}
+
+static void GLStreamRing_Destroy( GLStreamRing_t &ring )
+{
+	for ( int i = 0; i < ring.m_nFenceCount; i++ )
+		glDeleteSync( ring.m_nFence[( ring.m_nFenceHead + i ) % GL_STREAM_FENCES] );
+	ring.m_nFenceHead = 0;
+	ring.m_nFenceCount = 0;
+}
+
+static void GLStreamRing_PopFence( GLStreamRing_t &ring )
+{
+	ring.m_nFenceHead = ( ring.m_nFenceHead + 1 ) % GL_STREAM_FENCES;
+	ring.m_nFenceCount--;
+}
+
+// Makes sure the GPU has finished reading everything written before
+// nNeededCursor.
+static void GLStreamRing_Advance( GLStreamRing_t &ring, uint64 nNeededCursor )
+{
+	while ( ring.m_nFenceCount > 0 )
+	{
+		const int nOldest = ring.m_nFenceHead;
+		const GLsync fence = ring.m_nFence[nOldest];
+		const uint64 nFenceCursor = ring.m_nFenceCursor[nOldest];
+		GLStreamRing_PopFence( ring );
+
+		// Fences are in submission order.  One from before the needed bytes
+		// proves nothing here, and the next one covers it as well.
+		if ( nFenceCursor < nNeededCursor )
+		{
+			glDeleteSync( fence );
+			continue;
+		}
+
+		GLStreamRing_Wait( fence );
+		glDeleteSync( fence );
+		ring.m_nCompletedCursor = nFenceCursor;
+		return;
+	}
+
+	// No recorded fence reaches far enough.  One inserted now stands after
+	// every command submitted so far, so waiting for it drains the queue.
+	const GLsync fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+	if ( fence )
+	{
+		GLStreamRing_Wait( fence );
+		glDeleteSync( fence );
+	}
+	else
+	{
+		// Out of memory: the blunt guarantee still holds.
+		glFinish();
+	}
+	ring.m_nCompletedCursor = ring.m_nWriteCursor;
+}
+
+// Reserves nBytes (at most one lap) at the write cursor and returns the byte
+// offset to write to.  The unused tail of a lap is skipped rather than
+// splitting a write across the wrap.
+static uint32 GLStreamRing_Reserve( GLStreamRing_t &ring, uint32 nBytes )
+{
+	const uint32 nPadded = ( nBytes + ring.m_nAlignment - 1 ) / ring.m_nAlignment * ring.m_nAlignment;
+	const uint32 nPos = (uint32)( ring.m_nWriteCursor % ring.m_nSize );
+	const uint64 nStart = nPos + nPadded > ring.m_nSize ? ring.m_nWriteCursor + ( ring.m_nSize - nPos )
+														: ring.m_nWriteCursor;
+
+	// The write wraps onto bytes the GPU may still be reading.  This happens
+	// about once per lap.
+	if ( nStart + nPadded - ring.m_nCompletedCursor > ring.m_nSize )
+		GLStreamRing_Advance( ring, nStart + nPadded - ring.m_nSize );
+
+	ring.m_nWriteCursor = nStart + nPadded;
+	ring.m_nFrameOffset = (uint32)( nStart % ring.m_nSize );
+	ring.m_bFramePending = true;
+	return ring.m_nFrameOffset;
+}
+
+// Called at the end of a submission that wrote to the ring.  Fences the writes
+// so far, unless a recent fence already covers them.
+static void GLStreamRing_Fence( GLStreamRing_t &ring )
+{
+	ring.m_bFramePending = false;
+	if ( ring.m_nWriteCursor - ring.m_nLastFenceCursor < ring.m_nSize / 4 )
+		return;
+
+	if ( ring.m_nFenceCount == GL_STREAM_FENCES )
+	{
+		// The quarter-lap stride leaves at most five live fences; this only
+		// guards against leaking one if that ever changes.
+		glDeleteSync( ring.m_nFence[ring.m_nFenceHead] );
+		GLStreamRing_PopFence( ring );
+	}
+
+	const int nSlot = ( ring.m_nFenceHead + ring.m_nFenceCount ) % GL_STREAM_FENCES;
+	ring.m_nFence[nSlot] = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+	ring.m_nFenceCursor[nSlot] = ring.m_nWriteCursor;
+	ring.m_nFenceCount++;
+	ring.m_nLastFenceCursor = ring.m_nWriteCursor;
 }
 
 struct GLShader_t
@@ -171,6 +306,7 @@ struct GLStateCache_t
 
 	GLuint				m_nProgram;
 	GLuint				m_nVAO;
+	GLuint				m_nElementBuffer;		// element buffer of the bound VAO
 	GLuint				m_nDrawFBO;
 
 	GLuint				m_nUniformBuffer[GL_MAX_UNIFORM_SLOTS];
@@ -417,6 +553,19 @@ public:
 		const GLTexture_t *texture = m_Textures.Get( handle );
 		return texture ? texture->m_nTexture : 0;
 	}
+	// A submission is one draw and glGetError costs more than a draw on some
+	// drivers, so errors are not polled per submission; the owner of the
+	// device polls at a point where the pipeline is synced anyway.
+	void CheckErrors( const char *pWhere )	{ CheckGLError( pWhere ); }
+	// Links the pair if that has not happened yet, and says whether it links
+	// at all.  It is what a draw with the pair would use.
+	bool LinkProgram( RenderHandle_t vertexShader, RenderHandle_t pixelShader )
+	{
+		return GetOrCreateProgram( vertexShader, pixelShader ) != 0;
+	}
+	// A program is worth no more than its stages: when one goes, the programs
+	// linking it go too, or every reload of a shader pack would leak them.
+	void DeleteProgramsOfShader( RenderHandle_t shader );
 
 private:
 	// Creation helpers
@@ -432,7 +581,6 @@ private:
 	void			ApplyVertexStreams( const RenderFrame_t &frame, const RenderDrawItem_t &draw );
 	void			ApplyBindings( const RenderFrame_t &frame, const RenderDrawItem_t &draw );
 	void			ExecuteDraw( const RenderFrame_t &frame, const RenderDrawItem_t &draw );
-	uint32			ExecuteDrawBatch( const RenderFrame_t &frame, const RenderPassDesc_t &pass, uint32 nFirstDraw );
 	void			ResetStateCache( void );
 
 	// Dirty-checked state setters
@@ -478,16 +626,11 @@ private:
 	IRenderShaderTranslator *m_pTranslator;
 
 	GLuint				m_nStreamUBO;
-	uint32				m_nStreamUBOSize;
-	uint32				m_nStreamCursor;
 	uint32				m_nUBOAlignment;
-	uint8				*m_pStreamUBOMapped;		// persistent ring, GL_STREAM_SLOTS slots
-	uint32				m_nStreamUBOWriteSlot;
-	uint32				m_nStreamUBOFrameOffset;
-	bool				m_bStreamUBOFramePending;
-	GLsync				m_StreamUBOSync[GL_STREAM_SLOTS];
 	GLuint				m_nFrameUBO;
 	uint32				m_nFrameUBOSize;
+	// Push-constant arena, one shared stream ring; m_nSize is one lap.
+	GLStreamRing_t		m_StreamUBORing;
 
 	int32				m_nWidth;
 	int32				m_nHeight;
@@ -511,18 +654,11 @@ private:
 //-----------------------------------------------------------------------------
 static void GLBuffer_Destroy( GLBuffer_t &buffer )
 {
-	if ( buffer.m_pMapped && buffer.m_nBuffer )
+	GLStreamRing_Destroy( buffer.m_Ring );
+	if ( buffer.m_Ring.m_pMapped && buffer.m_nBuffer )
 	{
 		glUnmapNamedBuffer( buffer.m_nBuffer );
-		buffer.m_pMapped = NULL;
-	}
-	for ( int i = 0; i < GL_STREAM_SLOTS; i++ )
-	{
-		if ( buffer.m_Sync[i] )
-		{
-			glDeleteSync( buffer.m_Sync[i] );
-			buffer.m_Sync[i] = NULL;
-		}
+		buffer.m_Ring.m_pMapped = NULL;
 	}
 	if ( buffer.m_nBuffer )
 	{
@@ -570,13 +706,7 @@ static void GLLayout_Destroy( GLLayout_t &layout )
 CGLOpenGLDevice::CGLOpenGLDevice()
 	: m_pTranslator( NULL )
 	, m_nStreamUBO( 0 )
-	, m_nStreamUBOSize( 0 )
-	, m_nStreamCursor( 0 )
 	, m_nUBOAlignment( GL_PUSHCONST_ALIGN )
-	, m_pStreamUBOMapped( NULL )
-	, m_nStreamUBOWriteSlot( 0 )
-	, m_nStreamUBOFrameOffset( 0 )
-	, m_bStreamUBOFramePending( false )
 	, m_nFrameUBO( 0 )
 	, m_nFrameUBOSize( 0 )
 	, m_nWidth( 0 )
@@ -592,7 +722,7 @@ CGLOpenGLDevice::CGLOpenGLDevice()
 	V_memset( &m_Caps, 0, sizeof( m_Caps ) );
 	V_memset( &m_Stats, 0, sizeof( m_Stats ) );
 	V_memset( &m_State, 0, sizeof( m_State ) );
-	V_memset( m_StreamUBOSync, 0, sizeof( m_StreamUBOSync ) );
+	V_memset( &m_StreamUBORing, 0, sizeof( m_StreamUBORing ) );
 	m_ProgramError[0] = '\0';
 
 	m_Buffers.SetDestroyFunc( NULL );
@@ -655,19 +785,19 @@ bool CGLOpenGLDevice::Init( const RenderDeviceInit_t &init )
 	m_nWidth  = init.m_nWidth > 0 ? init.m_nWidth : 1280;
 	m_nHeight = init.m_nHeight > 0 ? init.m_nHeight : 720;
 
-	// Push-constant arena: the recorder lays out every draw's constants here
-	// (256-byte aligned) and the device uploads the whole block once per frame.
-	m_nStreamUBOSize = GL_STREAM_UBO_SIZE;
+	// Push-constant arena: every submission's constants are appended to this
+	// ring and each draw binds its own aligned range.
+	GLStreamRing_Init( m_StreamUBORing, NULL, GL_STREAM_UBO_SIZE, m_nUBOAlignment );
 	glCreateBuffers( 1, &m_nStreamUBO );
 	{
 		const GLbitfield nMapFlags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-		glNamedBufferStorage( m_nStreamUBO, (GLsizeiptr)m_nStreamUBOSize * GL_STREAM_SLOTS, NULL,
+		glNamedBufferStorage( m_nStreamUBO, (GLsizeiptr)m_StreamUBORing.m_nSize * GL_STREAM_SLOTS, NULL,
 			nMapFlags | GL_DYNAMIC_STORAGE_BIT );
-		m_pStreamUBOMapped = (uint8 *)glMapNamedBufferRange( m_nStreamUBO, 0,
-			(GLsizeiptr)m_nStreamUBOSize * GL_STREAM_SLOTS, nMapFlags );
+		m_StreamUBORing.m_pMapped = (uint8 *)glMapNamedBufferRange( m_nStreamUBO, 0,
+			(GLsizeiptr)m_StreamUBORing.m_nSize * GL_STREAM_SLOTS, nMapFlags );
 	}
-	if ( !m_pStreamUBOMapped )
-		glNamedBufferData( m_nStreamUBO, m_nStreamUBOSize, NULL, GL_STREAM_DRAW );
+	if ( !m_StreamUBORing.m_pMapped )
+		glNamedBufferData( m_nStreamUBO, m_StreamUBORing.m_nSize, NULL, GL_STREAM_DRAW );
 
 	// Frame constants (camera, fog, toggles) live in their own small block so a
 	// recorder that forgets them cannot shift the push-constant offsets.
@@ -730,19 +860,12 @@ void CGLOpenGLDevice::Shutdown()
 
 	if ( m_nStreamUBO )
 	{
-		if ( m_pStreamUBOMapped )
+		if ( m_StreamUBORing.m_pMapped )
 		{
 			glUnmapNamedBuffer( m_nStreamUBO );
-			m_pStreamUBOMapped = NULL;
+			m_StreamUBORing.m_pMapped = NULL;
 		}
-		for ( int i = 0; i < GL_STREAM_SLOTS; i++ )
-		{
-			if ( m_StreamUBOSync[i] )
-			{
-				glDeleteSync( m_StreamUBOSync[i] );
-				m_StreamUBOSync[i] = NULL;
-			}
-		}
+		GLStreamRing_Destroy( m_StreamUBORing );
 		glDeleteBuffers( 1, &m_nStreamUBO );
 		m_nStreamUBO = 0;
 	}
@@ -811,21 +934,20 @@ RenderHandle_t CGLOpenGLDevice::CreateBuffer( const RenderBufferDesc_t &desc )
 	buffer.m_bIndex		= desc.m_bIndexBuffer;
 	buffer.m_bUniform	= desc.m_bConstantBuffer;
 	buffer.m_bStorage	= desc.m_bStorageBuffer;
-	buffer.m_nWriteSlot	= 0;
-	buffer.m_nFrameOffset = 0;
-	buffer.m_nFrameSlot = 0;
-	buffer.m_bFramePending = false;
+	// desc.m_nSize is one lap of the stream ring.  Constant buffers need every
+	// aligned range to stay aligned after a wrap.
+	GLStreamRing_Init( buffer.m_Ring, NULL, desc.m_nSize, desc.m_bConstantBuffer ? m_nUBOAlignment : 4 );
 
 	if ( desc.m_Usage == RENDER_BUFFER_USAGE_STREAM && !desc.m_pInitialData )
 	{
 		const GLbitfield nMapFlags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
 		glNamedBufferStorage( buffer.m_nBuffer, (GLsizeiptr)desc.m_nSize * GL_STREAM_SLOTS, NULL,
 			nMapFlags | GL_DYNAMIC_STORAGE_BIT );
-		buffer.m_pMapped = (uint8 *)glMapNamedBufferRange( buffer.m_nBuffer, 0,
+		buffer.m_Ring.m_pMapped = (uint8 *)glMapNamedBufferRange( buffer.m_nBuffer, 0,
 			(GLsizeiptr)desc.m_nSize * GL_STREAM_SLOTS, nMapFlags );
 	}
 
-	if ( !buffer.m_pMapped )
+	if ( !buffer.m_Ring.m_pMapped )
 		glNamedBufferData( buffer.m_nBuffer, (GLsizeiptr)desc.m_nSize, desc.m_pInitialData, usage );
 
 	RenderHandle_t handle = m_Buffers.Insert( buffer );
@@ -1208,6 +1330,20 @@ GLuint CGLOpenGLDevice::GetOrCreateProgram( RenderHandle_t vs, RenderHandle_t fs
 	return nProgram;
 }
 
+void CGLOpenGLDevice::DeleteProgramsOfShader( RenderHandle_t shader )
+{
+	for ( int i = m_Programs.Count(); --i >= 0; )
+	{
+		if ( RenderHandle_Equals( m_Programs[i].m_VertexShader, shader ) ||
+			 RenderHandle_Equals( m_Programs[i].m_PixelShader, shader ) )
+		{
+			glDeleteProgram( m_Programs[i].m_nProgram );
+			m_Programs.Remove( i );
+		}
+	}
+	m_Stats.m_nPipelineCacheSize = (uint32)m_Programs.Count();
+}
+
 void CGLOpenGLDevice::Destroy( RenderHandle_t handle )
 {
 	if ( !m_bInitialized || !RenderHandle_IsValid( handle ) )
@@ -1217,19 +1353,20 @@ void CGLOpenGLDevice::Destroy( RenderHandle_t handle )
 	switch ( handle.m_nType )
 	{
 	case RENDER_RESOURCE_BUFFER:
-		m_Buffers.Release( handle, m_nFrameNumber, GL_FRAMES_IN_FLIGHT );
+		m_Buffers.Release( handle, m_nFrameNumber, GL_DELETE_GRACE_SUBMISSIONS );
 		break;
 
 	case RENDER_RESOURCE_TEXTURE:
-		m_Textures.Release( handle, m_nFrameNumber, GL_FRAMES_IN_FLIGHT );
+		m_Textures.Release( handle, m_nFrameNumber, GL_DELETE_GRACE_SUBMISSIONS );
 		break;
 
 	case RENDER_RESOURCE_SHADER:
-		m_Shaders.Release( handle, m_nFrameNumber, GL_FRAMES_IN_FLIGHT );
+		DeleteProgramsOfShader( handle );
+		m_Shaders.Release( handle, m_nFrameNumber, GL_DELETE_GRACE_SUBMISSIONS );
 		break;
 
 	case RENDER_RESOURCE_VERTEX_LAYOUT:
-		m_Layouts.Release( handle, m_nFrameNumber, GL_FRAMES_IN_FLIGHT );
+		m_Layouts.Release( handle, m_nFrameNumber, GL_DELETE_GRACE_SUBMISSIONS );
 		break;
 
 	default:
@@ -1543,39 +1680,14 @@ void CGLOpenGLDevice::ApplyUploads( const RenderFrame_t &frame )
 				continue;
 			}
 
-			if ( pBuffer->m_pMapped && pBuffer->m_Usage == RENDER_BUFFER_USAGE_STREAM &&
-				 upload.m_nOffset == 0 && upload.m_nDataSize <= pBuffer->m_nSize )
+			if ( pBuffer->m_Ring.m_pMapped && pBuffer->m_Usage == RENDER_BUFFER_USAGE_STREAM &&
+				 upload.m_nOffset == 0 && upload.m_nDataSize <= pBuffer->m_Ring.m_nSize )
 			{
-				// Prefer the slot in rotation.  When it is still being read,
-				// steal any slot whose fence the GPU has already signalled
-				// instead of blocking, so the CPU can run several submissions
-				// ahead of the GPU without stalling the frame mid-way.
-				uint32 nSlot = pBuffer->m_nWriteSlot;
-				if ( pBuffer->m_Sync[nSlot] && !GLFenceSignalled( pBuffer->m_Sync[nSlot] ) )
-				{
-					for ( uint32 i = 1; i < GL_STREAM_SLOTS; i++ )
-					{
-						const uint32 nCandidate = ( nSlot + i ) % GL_STREAM_SLOTS;
-						if ( !pBuffer->m_Sync[nCandidate] || GLFenceSignalled( pBuffer->m_Sync[nCandidate] ) )
-						{
-							nSlot = nCandidate;
-							break;
-						}
-					}
-				}
-				if ( pBuffer->m_Sync[nSlot] )
-				{
-					// Every slot is still in flight: the GPU is genuinely a
-					// full ring behind, so wait on this slot's fence.
-					glClientWaitSync( pBuffer->m_Sync[nSlot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull );
-					glDeleteSync( pBuffer->m_Sync[nSlot] );
-					pBuffer->m_Sync[nSlot] = NULL;
-				}
-				memcpy( pBuffer->m_pMapped + (size_t)nSlot * pBuffer->m_nSize, upload.m_pData, upload.m_nDataSize );
-				pBuffer->m_nFrameOffset = nSlot * pBuffer->m_nSize;
-				pBuffer->m_nFrameSlot = nSlot;
-				pBuffer->m_bFramePending = true;
-				pBuffer->m_nWriteSlot = ( nSlot + 1 ) % GL_STREAM_SLOTS;
+				// Append at the ring's write cursor.  The draw reads the range
+				// through m_nFrameOffset, so the CPU can keep running ahead of
+				// the GPU until the ring wraps around.
+				const uint32 nOffset = GLStreamRing_Reserve( pBuffer->m_Ring, upload.m_nDataSize );
+				memcpy( pBuffer->m_Ring.m_pMapped + nOffset, upload.m_pData, upload.m_nDataSize );
 				bool bTracked = false;
 				for ( int write = 0; write < m_FrameStreamWrites.Count(); write++ )
 					if ( RenderHandle_Equals( m_FrameStreamWrites[write], upload.m_Target ) )
@@ -1585,7 +1697,8 @@ void CGLOpenGLDevice::ApplyUploads( const RenderFrame_t &frame )
 			}
 			else
 			{
-				if (pBuffer->m_Usage == RENDER_BUFFER_USAGE_STREAM && upload.m_nOffset == 0)
+				// Orphaning is only legal for buffers without immutable storage.
+				if (!pBuffer->m_Ring.m_pMapped && pBuffer->m_Usage == RENDER_BUFFER_USAGE_STREAM && upload.m_nOffset == 0)
 					glNamedBufferData(pBuffer->m_nBuffer, (GLsizeiptr)pBuffer->m_nSize, NULL, GL_STREAM_DRAW);
 				glNamedBufferSubData( pBuffer->m_nBuffer, (GLintptr)upload.m_nOffset,
 					(GLsizeiptr)upload.m_nDataSize, upload.m_pData );
@@ -1631,52 +1744,31 @@ void CGLOpenGLDevice::BeginFrame( RenderFrame_t &frame )
 		}
 	}
 
-	// Push constants: the recorder already laid every draw's block out with
-	// 256-byte alignment, so a single upload serves the whole frame and each
-	// draw just re-binds a range.
+	// Push constants: the caller laid its draw constants out with the UBO
+	// alignment, so one append serves the submission and each draw just
+	// re-binds an aligned range inside it.
 	if ( frame.m_nPushConstantBytes > 0 && frame.m_pPushConstants )
 	{
 		uint32 nBytes = frame.m_nPushConstantBytes;
-		if ( nBytes > m_nStreamUBOSize )
+		if ( nBytes > m_StreamUBORing.m_nSize )
 		{
 			Warning( "[renderbackend] gl: push constant arena (%u bytes) exceeds the %u byte stream buffer\n",
-				nBytes, m_nStreamUBOSize );
-			nBytes = m_nStreamUBOSize;
+				nBytes, m_StreamUBORing.m_nSize );
+			nBytes = m_StreamUBORing.m_nSize;
 		}
 
 		if ( nBytes > 0 )
 		{
-			if ( m_pStreamUBOMapped )
+			if ( m_StreamUBORing.m_pMapped )
 			{
-				// Same slot-stealing policy as the vertex/index stream ring.
-				uint32 nSlot = m_nStreamUBOWriteSlot;
-				if ( m_StreamUBOSync[nSlot] && !GLFenceSignalled( m_StreamUBOSync[nSlot] ) )
-				{
-					for ( uint32 i = 1; i < GL_STREAM_SLOTS; i++ )
-					{
-						const uint32 nCandidate = ( nSlot + i ) % GL_STREAM_SLOTS;
-						if ( !m_StreamUBOSync[nCandidate] || GLFenceSignalled( m_StreamUBOSync[nCandidate] ) )
-						{
-							nSlot = nCandidate;
-							break;
-						}
-					}
-				}
-				if ( m_StreamUBOSync[nSlot] )
-				{
-					glClientWaitSync( m_StreamUBOSync[nSlot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull );
-					glDeleteSync( m_StreamUBOSync[nSlot] );
-					m_StreamUBOSync[nSlot] = NULL;
-				}
-				memcpy( m_pStreamUBOMapped + (size_t)nSlot * m_nStreamUBOSize, frame.m_pPushConstants, nBytes );
-				m_nStreamUBOFrameOffset = nSlot * m_nStreamUBOSize;
-				m_nStreamUBOWriteSlot = ( nSlot + 1 ) % GL_STREAM_SLOTS;
-				m_bStreamUBOFramePending = true;
+				const uint32 nOffset = GLStreamRing_Reserve( m_StreamUBORing, nBytes );
+				memcpy( m_StreamUBORing.m_pMapped + nOffset, frame.m_pPushConstants, nBytes );
 			}
 			else
 			{
-				glNamedBufferData(m_nStreamUBO, (GLsizeiptr)m_nStreamUBOSize, NULL, GL_STREAM_DRAW);
+				glNamedBufferData(m_nStreamUBO, (GLsizeiptr)m_StreamUBORing.m_nSize, NULL, GL_STREAM_DRAW);
 				glNamedBufferSubData( m_nStreamUBO, 0, (GLsizeiptr)nBytes, frame.m_pPushConstants );
+				m_StreamUBORing.m_nFrameOffset = 0;
 			}
 			m_Stats.m_nUploadBytes += nBytes;
 		}
@@ -1708,26 +1800,17 @@ void CGLOpenGLDevice::RenderFrame( const RenderFrame_t &frame )
 		if ( pass.m_bNoDraw )
 			continue;
 
-		for ( uint32 nDraw = 0; nDraw < pass.m_nDrawCount; )
+		for ( uint32 nDraw = 0; nDraw < pass.m_nDrawCount; nDraw++ )
 		{
 			const uint32 nIndex = pass.m_nFirstDraw + nDraw;
 			if ( nIndex >= frame.m_nDrawCount )
 				break;
 
-			const uint32 batchCount = ExecuteDrawBatch( frame, pass, nIndex );
-			if ( batchCount > 1 )
-				nDraw += batchCount;
-			else
-			{
-				ExecuteDraw( frame, frame.m_pDraws[nIndex] );
-				++nDraw;
-			}
+			ExecuteDraw( frame, frame.m_pDraws[nIndex] );
 		}
 	}
 
 	m_Stats.m_flCpuRecordMs += ( Plat_FloatTime() - flStart ) * 1000.0;
-
-	CheckGLError( "RenderFrame" );
 }
 
 void CGLOpenGLDevice::EndFrame( RenderFrame_t &frame )
@@ -1737,28 +1820,17 @@ void CGLOpenGLDevice::EndFrame( RenderFrame_t &frame )
 
 	m_bInFrame = false;
 
-	// Fence the persistently mapped stream slots this submission wrote, so a
+	// Fence the persistently mapped stream rings this submission wrote, so a
 	// later submission can tell when the GPU is done reading them.
 	for ( int i = 0; i < m_FrameStreamWrites.Count(); i++ )
 	{
 		GLBuffer_t *pBuffer = m_Buffers.Get( m_FrameStreamWrites[i] );
-		if ( !pBuffer || !pBuffer->m_bFramePending )
-			continue;
-		const uint32 nSlot = pBuffer->m_nFrameSlot;
-		if ( pBuffer->m_Sync[nSlot] )
-			glDeleteSync( pBuffer->m_Sync[nSlot] );
-		pBuffer->m_Sync[nSlot] = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-		pBuffer->m_bFramePending = false;
+		if ( pBuffer && pBuffer->m_Ring.m_bFramePending )
+			GLStreamRing_Fence( pBuffer->m_Ring );
 	}
 
-	if ( m_bStreamUBOFramePending )
-	{
-		const uint32 nSlot = ( m_nStreamUBOWriteSlot + GL_STREAM_SLOTS - 1 ) % GL_STREAM_SLOTS;
-		if ( m_StreamUBOSync[nSlot] )
-			glDeleteSync( m_StreamUBOSync[nSlot] );
-		m_StreamUBOSync[nSlot] = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-		m_bStreamUBOFramePending = false;
-	}
+	if ( m_StreamUBORing.m_bFramePending )
+		GLStreamRing_Fence( m_StreamUBORing );
 
 	// Submissions may be recorded several times per engine frame.  The caller
 	// owns presentation and flushes once at the end, so a flush per submission
@@ -1978,6 +2050,8 @@ void CGLOpenGLDevice::ApplyVertexStreams( const RenderFrame_t &frame, const Rend
 	{
 		glBindVertexArray( pLayout->m_nVAO );
 		m_State.m_nVAO = pLayout->m_nVAO;
+		// The element buffer belongs to the VAO; the new one's is unknown.
+		m_State.m_nElementBuffer = 0xFFFFFFFF;
 	}
 
 	for ( uint32 i = 0; i < draw.m_nVertexStreamCount && i < RD_MAX_VERTEX_BUFFERS; i++ )
@@ -1989,20 +2063,22 @@ void CGLOpenGLDevice::ApplyVertexStreams( const RenderFrame_t &frame, const Rend
 
 		// BindVertexBuffer only changes the current VAO's binding point, so a
 		// draw never inherits a neighbour's vertex buffer.  Stream buffers add
-		// the ring slot this submission filled.
+		// the ring offset this submission wrote at.
 		glBindVertexBuffer( (GLuint)i, pBuffer->m_nBuffer,
-			(GLintptr)( stream.m_nOffset + pBuffer->m_nFrameOffset ), (GLsizei)stream.m_nStride );
+			(GLintptr)( stream.m_nOffset + pBuffer->m_Ring.m_nFrameOffset ), (GLsizei)stream.m_nStride );
 		m_Stats.m_nBufferBinds++;
 	}
 
+	GLuint nElementBuffer = 0;
 	if ( RenderHandle_IsValid( draw.m_IndexBuffer ) )
 	{
 		const GLBuffer_t *pIndex = m_Buffers.Get( draw.m_IndexBuffer );
-		glVertexArrayElementBuffer( pLayout->m_nVAO, pIndex ? pIndex->m_nBuffer : 0 );
+		nElementBuffer = pIndex ? pIndex->m_nBuffer : 0;
 	}
-	else
+	if ( m_State.m_nElementBuffer != nElementBuffer )
 	{
-		glVertexArrayElementBuffer( pLayout->m_nVAO, 0 );
+		glVertexArrayElementBuffer( pLayout->m_nVAO, nElementBuffer );
+		m_State.m_nElementBuffer = nElementBuffer;
 	}
 }
 
@@ -2071,90 +2147,18 @@ void CGLOpenGLDevice::ApplyBindings( const RenderFrame_t &frame, const RenderDra
 	}
 }
 
-uint32 CGLOpenGLDevice::ExecuteDrawBatch( const RenderFrame_t &frame, const RenderPassDesc_t &pass, uint32 nFirstDraw )
-{
-	const RenderDrawItem_t &first = frame.m_pDraws[nFirstDraw];
-	if (!glMultiDrawElementsBaseVertex || first.m_PrimitiveType != RENDER_PRIM_TRIANGLES ||
-		!RenderHandle_IsValid(first.m_IndexBuffer) || first.m_Pipeline.m_bBlendEnable ||
-		first.m_Pipeline.m_bStencilEnable || first.m_Pipeline.m_bDepthBias || first.m_Pipeline.m_bAlphaTest ||
-		first.m_nPushConstantBytes == 0 || first.m_nVertexStreamCount != 1)
-		return 0;
-	const GLBuffer_t *index = m_Buffers.Get(first.m_IndexBuffer);
-	if (!index || index->m_nStride != 2)
-		return 0;
-	uint32 count = 1;
-	while (count < 256 && nFirstDraw + count < pass.m_nFirstDraw + pass.m_nDrawCount &&
-		   nFirstDraw + count < frame.m_nDrawCount)
-	{
-		const RenderDrawItem_t &candidate = frame.m_pDraws[nFirstDraw + count];
-		if (candidate.m_PrimitiveType != RENDER_PRIM_TRIANGLES || !RenderHandle_Equals(candidate.m_IndexBuffer, first.m_IndexBuffer) ||
-			candidate.m_nVertexStreamCount != 1 || candidate.m_nBindingCount != first.m_nBindingCount ||
-			candidate.m_Pipeline.m_bBlendEnable || candidate.m_Pipeline.m_bStencilEnable ||
-			candidate.m_Pipeline.m_bDepthBias || candidate.m_Pipeline.m_bAlphaTest ||
-			memcmp(&candidate.m_Pipeline, &first.m_Pipeline, sizeof(first.m_Pipeline)) != 0 ||
-			candidate.m_nPushConstantBytes != first.m_nPushConstantBytes ||
-			memcmp(frame.m_pPushConstants + candidate.m_nFirstPushConstant,
-				   frame.m_pPushConstants + first.m_nFirstPushConstant, first.m_nPushConstantBytes) != 0)
-			break;
-		bool sameBindings = true;
-		for (uint32 binding = 0; binding < first.m_nBindingCount; ++binding)
-		{
-			const RenderBinding_t &a = frame.m_pBindings[first.m_nFirstBinding + binding];
-			const RenderBinding_t &b = frame.m_pBindings[candidate.m_nFirstBinding + binding];
-			if (!RenderHandle_Equals(a.m_Handle, b.m_Handle) || a.m_nOffset != b.m_nOffset || a.m_nSize != b.m_nSize ||
-				a.m_nSlot != b.m_nSlot || a.m_StageMask != b.m_StageMask || a.m_Type != b.m_Type ||
-				a.m_nFilter != b.m_nFilter || a.m_nWrapU != b.m_nWrapU || a.m_nWrapV != b.m_nWrapV ||
-				a.m_nWrapW != b.m_nWrapW || a.m_nAniso != b.m_nAniso || a.m_flLodBias != b.m_flLodBias ||
-				memcmp(a.m_flBorderColor, b.m_flBorderColor, sizeof(a.m_flBorderColor)) != 0)
-			{
-				sameBindings = false;
-				break;
-			}
-		}
-		if (!sameBindings)
-			break;
-		const RenderVertexStream_t &a = frame.m_pVertexStreams[first.m_nFirstVertexStream];
-		const RenderVertexStream_t &b = frame.m_pVertexStreams[candidate.m_nFirstVertexStream];
-		if (!RenderHandle_Equals(a.m_Handle, b.m_Handle) || a.m_nOffset != b.m_nOffset || a.m_nStride != b.m_nStride ||
-			candidate.m_nIndexCount > INT_MAX)
-			break;
-		++count;
-	}
-	if (count < 2)
-		return 0;
-	std::vector<GLsizei> counts(count);
-	std::vector<const void *> offsets(count);
-	std::vector<GLint> baseVertices(count);
-	for (uint32 i = 0; i < count; ++i)
-	{
-		const RenderDrawItem_t &draw = frame.m_pDraws[nFirstDraw + i];
-		counts[i] = (GLsizei)draw.m_nIndexCount;
-		offsets[i] = (const void *)(uintp)(draw.m_nFirstIndex * 2u + index->m_nFrameOffset);
-		baseVertices[i] = draw.m_nBaseVertex;
-	}
-	ApplyPipeline(first.m_Pipeline);
-	ApplyVertexStreams(frame, first);
-	ApplyBindings(frame, first);
-	glBindBufferRange(GL_UNIFORM_BUFFER, GL_PUSHCONST_SLOT, m_nStreamUBO,
-		(GLintptr)(m_nStreamUBOFrameOffset + first.m_nFirstPushConstant), (GLsizeiptr)first.m_nPushConstantBytes);
-	glMultiDrawElementsBaseVertex(GL_TRIANGLES, counts.data(), GL_UNSIGNED_SHORT, offsets.data(),
-		(GLsizei)count, baseVertices.data());
-	m_Stats.m_nDraws += count;
-	return count;
-}
-
 void CGLOpenGLDevice::ExecuteDraw( const RenderFrame_t &frame, const RenderDrawItem_t &draw )
 {
 	ApplyPipeline( draw.m_Pipeline );
 	ApplyVertexStreams( frame, draw );
 	ApplyBindings( frame, draw );
 
-	// Per-draw constants: the arena was uploaded once in BeginFrame, so this is
-	// only a range bind.
+	// Per-draw constants: the block was appended to the stream ring in
+	// BeginFrame, so this is only a range bind.
 	if ( draw.m_nPushConstantBytes > 0 )
 	{
 		glBindBufferRange( GL_UNIFORM_BUFFER, GL_PUSHCONST_SLOT, m_nStreamUBO,
-			(GLintptr)( m_nStreamUBOFrameOffset + draw.m_nFirstPushConstant ),
+			(GLintptr)( m_StreamUBORing.m_nFrameOffset + draw.m_nFirstPushConstant ),
 			(GLsizeiptr)draw.m_nPushConstantBytes );
 	}
 
@@ -2174,7 +2178,7 @@ void CGLOpenGLDevice::ExecuteDraw( const RenderFrame_t &frame, const RenderDrawI
 		const bool b32Bit = ( pIndex->m_nStride == 4 );
 		const GLenum nType = b32Bit ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
 		const uint32 nStride = b32Bit ? 4u : 2u;
-		const void *pOffset = (const void *)(uintp)( draw.m_nFirstIndex * nStride + pIndex->m_nFrameOffset );
+		const void *pOffset = (const void *)(uintp)( draw.m_nFirstIndex * nStride + pIndex->m_Ring.m_nFrameOffset );
 
 		if ( draw.m_nBaseVertex != 0 )
 		{
@@ -2203,6 +2207,17 @@ static CGLOpenGLDevice s_GLOpenGLDevice;
 unsigned int RenderDeviceGL_GetNativeTexture( IRenderDevice *pDevice, RenderHandle_t handle )
 {
 	return pDevice == &s_GLOpenGLDevice ? s_GLOpenGLDevice.GetNativeTexture( handle ) : 0;
+}
+
+void RenderDeviceGL_CheckErrors( IRenderDevice *pDevice, const char *pWhere )
+{
+	if ( pDevice == &s_GLOpenGLDevice )
+		s_GLOpenGLDevice.CheckErrors( pWhere );
+}
+
+bool RenderDeviceGL_LinkProgram( IRenderDevice *pDevice, RenderHandle_t vertexShader, RenderHandle_t pixelShader )
+{
+	return pDevice == &s_GLOpenGLDevice ? s_GLOpenGLDevice.LinkProgram( vertexShader, pixelShader ) : false;
 }
 
 IRenderDevice *RenderDevice_CreateGL( const char *pDeviceName )

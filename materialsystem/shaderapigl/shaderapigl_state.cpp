@@ -28,6 +28,19 @@ RenderPipelineKey::RenderPipelineKey()
 	}
 }
 
+// No fog until the view asks for it.  The distances start out as those of the
+// DX9 shader API do (-1), which with a maximum density below zero comes to no
+// fog even if a mode were set without them.
+void GL46FogState_t::Reset()
+{
+	m_Mode = MATERIAL_FOG_NONE;
+	m_flStart = -1.0f;
+	m_flEnd = -1.0f;
+	m_flFogZ = 0.0f;
+	m_flMaxDensity = -1.0f;
+	m_Color[0] = m_Color[1] = m_Color[2] = 0;
+}
+
 GL46State::GL46State()
 {
 	matrixMode = MATERIAL_MODEL;

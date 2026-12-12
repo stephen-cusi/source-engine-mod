@@ -8,13 +8,11 @@ void GL46_ShutdownRenderer();
 void GL46_GetBackBufferSize(int &width, int &height);
 void GL46_SetBackBufferSize(int width, int height);
 void GL46_Clear(bool color, bool depth, bool stencil);
-void GL46_FlushDraws();
 void GL46_PresentFrame();
-void GL46_InvalidateBatchState();
 void GL46_SetClearColor(unsigned char r, unsigned char g, unsigned char b, unsigned char a);
 void GL46_SetHDRState(bool bEnabled, float toneMappingScale);
 // Flashlight state mirrored from CShaderAPIGL for the built-in projected-light
-// and shadow-depth sampling in the draw recorder.
+// and shadow-depth sampling in the draw path.
 struct GL46FlashlightState_t
 {
 	bool m_bEnable = false;
@@ -32,4 +30,16 @@ struct GL46FlashlightState_t
 	ShaderAPITextureHandle_t m_hDepthTexture = 0;
 };
 void GL46_SetFlashlightState(const GL46FlashlightState_t &state);
+
+// Stand-in for an IMaterial, for shaderapigl_selftest (the DLL exports
+// GL46_SelfTestSetMaterial and GL46_SelfTestCompileFamily): the shader family
+// comes from the shader name, and the features, the samplers and their
+// constants are given outright.
+struct GL46SelfTestMaterial_t
+{
+	const char *m_pShaderName;
+	uint32 m_nVariantBits;		// the features to build the program with (GL46VariantBits_t)
+	ShaderAPITextureHandle_t m_Textures[12];	// by sampler slot, 0 for none
+	float m_SelfIllum[4], m_Detail[4], m_Envmap[4], m_Phong[4], m_PhongTint[4];
+};
 #endif

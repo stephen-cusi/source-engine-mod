@@ -307,7 +307,6 @@ ShaderAPITextureHandle_t GL46_CreateTexture(int width, int height, int depth, Im
 }
 void GL46_DeleteTexture(ShaderAPITextureHandle_t id)
 {
-	GL46_FlushDraws();
 	Texture *texture = Find(id);
 	if (!texture)
 		return;
@@ -478,7 +477,6 @@ void GL46_TexImage(int level, int face, int x, int y, int z, int width, int heig
 	s_flTextureDecode += Plat_FloatTime() - flDecodeStart;
 	s_nTextureBytes += (uint64)size;
 	const double flUploadStart = Plat_FloatTime();
-	GL46_FlushDraws();
 	PixelStore unpack(false);
 	if ((texture->flags & TEXTURE_CREATE_CUBEMAP) || texture->depth > 1)
 		glTextureSubImage3D(name, level, x, y, (texture->flags & TEXTURE_CREATE_CUBEMAP) ? face : z, width, height, 1,
@@ -536,7 +534,6 @@ void GL46_LockRect(void **bits, int *pitch, ShaderAPITextureHandle_t id, int lev
 	s_lock.bytes.assign(size, 0);
 	if (read)
 	{
-		GL46_FlushDraws();
 		GLenum components, type;
 		int wideBytes;
 		if (WidePixelFormat(s_lock.format, components, type, wideBytes))
@@ -591,7 +588,6 @@ void GL46_TexUnlock()
 }
 void GL46_SetFilter(ShaderTexFilterMode_t filter, bool minification)
 {
-	GL46_FlushDraws();
 	Texture *texture = Find(s_modified);
 	if (!texture)
 		return;
@@ -615,7 +611,6 @@ void GL46_SetFilter(ShaderTexFilterMode_t filter, bool minification)
 }
 void GL46_SetWrap(ShaderTexCoordComponent_t coord, ShaderTexWrapMode_t wrap)
 {
-	GL46_FlushDraws();
 	Texture *texture = Find(s_modified);
 	if (!texture || (int)coord < 0 || (int)coord > 2)
 		return;
@@ -628,7 +623,6 @@ void GL46_SetWrap(ShaderTexCoordComponent_t coord, ShaderTexWrapMode_t wrap)
 }
 void GL46_SetLod(int finest, float bias, bool setBias)
 {
-	GL46_FlushDraws();
 	Texture *texture = Find(s_modified);
 	if (!texture)
 		return;
@@ -727,7 +721,6 @@ void GL46_FillRenderTargets(RenderPassDesc_t &pass)
 }
 void GL46_ReadPixels(Rect_t *source, Rect_t *dest, unsigned char *data, ImageFormat format, int stride)
 {
-	GL46_FlushDraws();
 	if (!data || !GL46_GetDevice())
 		return;
 	int width, height;
@@ -787,7 +780,6 @@ void GL46_ReadPixels(Rect_t *source, Rect_t *dest, unsigned char *data, ImageFor
 }
 void GL46_CopyTexture(ShaderAPITextureHandle_t srcID, ShaderAPITextureHandle_t dstID, Rect_t *source, Rect_t *dest)
 {
-	GL46_FlushDraws();
 	Texture *src = Find(srcID), *dst = Find(dstID);
 	if (!src || !dst || srcID == dstID)
 		return;
@@ -827,7 +819,6 @@ void GL46_CopyTexture(ShaderAPITextureHandle_t srcID, ShaderAPITextureHandle_t d
 }
 void GL46_ClearStencilRectangle(int left, int top, int right, int bottom, int value)
 {
-	GL46_FlushDraws();
 	if (!GL46_GetDevice())
 		return;
 	int width, height;
@@ -884,7 +875,6 @@ void GL46_ClearStencilRectangle(int left, int top, int right, int bottom, int va
 
 void GL46_CopyRenderTarget(int index, ShaderAPITextureHandle_t textureID, Rect_t *source, Rect_t *dest, bool toTexture)
 {
-	GL46_FlushDraws();
 	if (index < 0 || index >= RD_MAX_COLOR_TARGETS)
 		return;
 	Texture *texture = Find(textureID);

@@ -1,4 +1,4 @@
-// Native OpenGL 4.6 texture resources shared by shader API and draw recorder.
+// Native OpenGL 4.6 texture resources shared by shader API and the draw path.
 #ifndef SHADERAPIGL_TEXTURES_H
 #define SHADERAPIGL_TEXTURES_H
 #pragma once

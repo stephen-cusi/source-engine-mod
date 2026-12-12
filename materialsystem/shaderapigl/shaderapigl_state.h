@@ -73,6 +73,20 @@ struct GL46StencilOverride
 	unsigned int testMask, writeMask;
 };
 
+// Scene fog as the view set it up (FogMode, FogStart, FogEnd, SetFogZ,
+// FogMaxDensity and the fog colour).  It belongs to the scene, not to a
+// material pass, so it survives the dynamic state reset in between; a material
+// says how it fades into it through the fog mode of its state snapshot.
+struct GL46FogState_t
+{
+	MaterialFogMode_t m_Mode;
+	float m_flStart, m_flEnd, m_flFogZ, m_flMaxDensity;
+	unsigned char m_Color[3];		// gamma space, as the view gave it
+
+	GL46FogState_t() { Reset(); }
+	void Reset();
+};
+
 struct GL46State
 {
 	RenderPipelineKey shadowPipeline, pipeline;
@@ -91,6 +105,7 @@ struct GL46State
 	// Highest enabled local-light slot plus one; disabled holes are preserved.
 	int lightCount;
 	bool staticLightVertex;
+	GL46FogState_t fog;
 	IMaterial *boundMaterial;
 	ShaderViewport_t viewport;
 	bool viewportValid;

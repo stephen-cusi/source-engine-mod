@@ -856,6 +856,10 @@ IRenderDevice *RenderDevice_CreateGL( const char *pDeviceName );
 IRenderDevice *RenderDevice_CreateNull( const char *pDeviceName );
 // Native GL interop for copies/readback. Returns zero for stale or foreign handles.
 unsigned int RenderDeviceGL_GetNativeTexture( IRenderDevice *pDevice, RenderHandle_t handle );
+// Reports pending GL errors once, for callers that own the frame boundary.
+void RenderDeviceGL_CheckErrors( IRenderDevice *pDevice, const char *pWhere );
+// Links the shader pair (once; the result is cached) and returns whether it links.
+bool RenderDeviceGL_LinkProgram( IRenderDevice *pDevice, RenderHandle_t vertexShader, RenderHandle_t pixelShader );
 
 #endif // IRENDERDEVICE_H
 

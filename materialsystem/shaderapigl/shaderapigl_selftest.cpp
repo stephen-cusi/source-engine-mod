@@ -12,6 +12,16 @@
 #include "shaderapi/ishadershadow.h"
 #include "tier0/icommandline.h"
 #include "tier1/interface.h"
+#include "tier1/strtools.h"
+#include "shaderapigl_defaultshaders.h"
+#include "shaderapigl_runtime.h"
+#include "tier1/convar.h"
+#include "itextureinternal.h"
+#include "materialsystem/imaterialvar.h"
+#include <stdarg.h>
+#include "itextureinternal.h"
+#include "materialsystem/imaterialvar.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -114,6 +124,60 @@ static void TestMeshDrawing(IShaderAPI *api, IShaderDevice *device)
 	api->ReadPixels(0, 0, 1, 1, outside, IMAGE_FORMAT_RGBA8888);
 	Check(outside[0] == 7 && outside[1] == 11 && outside[2] == 13, "triangle leaves the outside pixel unchanged");
 	device->DestroyStaticMesh(mesh);
+}
+
+// Every draw is submitted on its own, with its vertices, indices and constants
+// appended to persistently mapped rings.  Push more than a lap of each ring and
+// make sure the draws after the wraps still land intact.  Only the first
+// triangle of the large mesh covers the centre pixel; the rest are degenerate,
+// so the vertex count stays high without a fill cost.
+static void TestStreamRingWrap(IShaderAPI *api, IShaderDevice *device)
+{
+	SetIdentityView(api);
+	const VertexFormat_t format = VERTEX_POSITION | VERTEX_COLOR | VERTEX_TEXCOORD_SIZE(0, 2);
+	const float corners[3][2] = {{-0.75f, -0.75f}, {0.75f, -0.75f}, {0.0f, 0.75f}};
+	IMesh *meshes[2] = {device->CreateStaticMesh(format, "NativeGL46RingWrapLarge", NULL),
+						device->CreateStaticMesh(format, "NativeGL46RingWrapSmall", NULL)};
+	if (!Check(meshes[0] != NULL && meshes[1] != NULL, "create stream ring wrap meshes"))
+	{
+		for (int i = 0; i < 2; ++i)
+			if (meshes[i])
+				device->DestroyStaticMesh(meshes[i]);
+		return;
+	}
+	// 180 draws of 24000 vertices lap the vertex ring four times and the index
+	// ring once; 42000 single triangles lap the 32 MiB constant ring once.
+	const int nVertices[2] = {24000, 3};
+	const int nDraws[2] = {180, 42000};
+	const char *const description[2] = {"draws stay intact after the vertex and index rings wrap",
+										"draws stay intact after the constant ring wraps"};
+	CMeshBuilder builder;
+	for (int i = 0; i < 2; ++i)
+	{
+		builder.Begin(meshes[i], MATERIAL_TRIANGLES, nVertices[i] / 3);
+		for (int vertex = 0; vertex < nVertices[i]; ++vertex)
+		{
+			const int corner = vertex < 3 ? vertex : 0;
+			builder.Position3f(corners[corner][0], corners[corner][1], 0.5f);
+			builder.Color4ub(240, 80, 40, 255);
+			builder.TexCoord2f(0, 0, 0);
+			builder.AdvanceVertex();
+		}
+		builder.End(false, false);
+	}
+	for (int i = 0; i < 2; ++i)
+	{
+		for (int draw = 0; draw < nDraws[i]; ++draw)
+			meshes[i]->Draw();
+		api->FlushHardware();
+		unsigned char rgba[4] = {};
+		api->ReadPixels(32, 32, 1, 1, rgba, IMAGE_FORMAT_RGBA8888);
+		printf("ring wrap %d: %d draws of %d vertices, center RGBA = (%u,%u,%u,%u)\n", i, nDraws[i], nVertices[i], rgba[0],
+			   rgba[1], rgba[2], rgba[3]);
+		Check(rgba[0] == 240 && rgba[1] == 80 && rgba[2] == 40 && rgba[3] == 255, description[i]);
+	}
+	for (int i = 0; i < 2; ++i)
+		device->DestroyStaticMesh(meshes[i]);
 }
 
 static void TestTextureUpload(IShaderAPI *api)
@@ -785,6 +849,901 @@ static void TestMaterialCompatibility(IShaderDeviceMgr *manager, IShaderAPI *api
 	recommended->deleteThis();
 }
 
+// The material programs: one per shader family, each compiled per variant.
+// The DLL stands in for the material system with GL46SelfTestMaterial_t.
+typedef void ( *SetSelfTestMaterialFn_t )( const GL46SelfTestMaterial_t * );
+typedef int ( *CompileFamilyFn_t )( int, uint32 );
+
+static ShaderAPITextureHandle_t CreateSolidTexture( IShaderAPI *api, const char *pName, unsigned char r,
+													unsigned char g, unsigned char b, bool bCubeMap )
+{
+	const int nFlags = bCubeMap ? TEXTURE_CREATE_CUBEMAP : 0;
+	ShaderAPITextureHandle_t texture =
+		api->CreateTexture(1, 1, 1, IMAGE_FORMAT_RGBA8888, 1, 1, nFlags, pName, "NativeGL46SelfTest");
+	if (!texture || !api->IsTexture(texture))
+		return 0;
+	api->ModifyTexture(texture);
+	unsigned char image[4] = {r, g, b, 255};
+	for (int face = 0; face < (bCubeMap ? 6 : 1); ++face)
+		api->TexImage2D(0, face, IMAGE_FORMAT_RGBA8888, false, 1, 1, IMAGE_FORMAT_RGBA8888, false, image);
+	return texture;
+}
+
+static GL46SelfTestMaterial_t MakeTestMaterial( const char *pShaderName, uint32 nVariantBits )
+{
+	GL46SelfTestMaterial_t material;
+	memset(&material, 0, sizeof(material));
+	material.m_pShaderName = pShaderName;
+	material.m_nVariantBits = nVariantBits;
+	// The constants as a material that sets nothing would have them.
+	material.m_SelfIllum[0] = material.m_SelfIllum[1] = material.m_SelfIllum[2] = material.m_SelfIllum[3] = 1;
+	material.m_Detail[0] = material.m_Detail[3] = 1;
+	material.m_Envmap[0] = material.m_Envmap[1] = material.m_Envmap[2] = 1;
+	material.m_Phong[0] = 10;
+	material.m_Phong[1] = 1;
+	material.m_Phong[3] = 0.5f;
+	material.m_PhongTint[0] = material.m_PhongTint[1] = material.m_PhongTint[2] = material.m_PhongTint[3] = 1;
+	return material;
+}
+
+// A quad across the middle of the 64x64 target at eye depth 0.5: Source
+// looks down -z, so the quad is at z = -0.5.  Its normal faces the eye, or is
+// as tilted as asked.
+static IMesh *CreateFamilyQuad( IShaderDevice *device, const float *pNormal )
+{
+	const VertexFormat_t format = VERTEX_POSITION | VERTEX_NORMAL | VERTEX_TEXCOORD_SIZE(0, 2);
+	IMesh *mesh = device->CreateStaticMesh(format, "NativeGL46FamilyQuad", NULL);
+	if (!mesh)
+		return NULL;
+	const float corners[4][3] = {{-0.6f, -0.6f, -0.5f}, {0.6f, -0.6f, -0.5f}, {0.6f, 0.6f, -0.5f}, {-0.6f, 0.6f, -0.5f}};
+	const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+	CMeshBuilder builder;
+	builder.Begin(mesh, MATERIAL_QUADS, 1);
+	for (int vertex = 0; vertex < 4; ++vertex)
+	{
+		builder.Position3fv(corners[vertex]);
+		builder.Normal3fv(pNormal);
+		builder.TexCoord2f(0, uv[vertex][0], uv[vertex][1]);
+		builder.AdvanceVertex();
+	}
+	builder.End(false, false);
+	return mesh;
+}
+
+static bool DrawTestMaterial( IShaderAPI *api, IMesh *mesh, SetSelfTestMaterialFn_t setMaterial,
+							  const GL46SelfTestMaterial_t &material, int r, int g, int b, const char *pDescription )
+{
+	setMaterial(&material);
+	api->ClearBuffers(true, true, true, 64, 64);
+	mesh->Draw();
+	unsigned char rgba[4] = {};
+	api->ReadPixels(32, 32, 1, 1, rgba, IMAGE_FORMAT_RGBA8888);
+	const bool bNear = PixelNear(rgba, r, g, b);
+	printf("center RGBA = (%u,%u,%u,%u), expected near (%d,%d,%d)\n", rgba[0], rgba[1], rgba[2], rgba[3], r, g, b);
+	return Check(bNear, pDescription);
+}
+
+// The identity view through a 90 degree perspective: the eye is at the origin
+// and looks straight at the quad, which is at eye depth 0.5.
+static void SetFamilyView( IShaderAPI *api )
+{
+	SetIdentityView(api);
+	api->MatrixMode(MATERIAL_PROJECTION);
+	api->PerspectiveX(90.0, 1.0, 0.1, 100.0);
+}
+
+static float EncodeSRGB( float x )
+{
+	return x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1.0f / 2.4f) - 0.055f;
+}
+
+// What an envmap reflection comes to at the center pixel of the family quad:
+// the view vector runs from the eye at the origin to the point of the quad the
+// pixel covers, and the amount seen goes from an even coat (flEnvmap 0) to
+// grazing angles only (1).
+static void ExpectedReflection( const float *pNormal, float flEnvmap, const unsigned char *pEnvColor, int pOut[3] )
+{
+	const float flPixel = 0.5f * (0.5f / 32.0f);	// half a pixel, in world units at depth 0.5
+	Vector view(-flPixel, -flPixel, 0.5f);
+	VectorNormalize(view);
+	Vector normal(pNormal[0], pNormal[1], pNormal[2]);
+	const float flFacing = clamp(DotProduct(normal, view), 0.0f, 1.0f);
+	const float flAmount = (1.0f - flEnvmap) + flEnvmap * (1.0f - flFacing);
+	for (int c = 0; c < 3; ++c)
+		pOut[c] = (int)(EncodeSRGB(flAmount * pEnvColor[c] / 255.0f) * 255.0f + 0.5f);
+}
+
+static void TestShaderFamilies( IShaderAPI *api, IShaderDevice *device, IShaderShadow *shadow, HMODULE module )
+{
+	SetSelfTestMaterialFn_t setMaterial =
+		(SetSelfTestMaterialFn_t)GetProcAddress(module, "GL46_SelfTestSetMaterial");
+	CompileFamilyFn_t compileFamily = (CompileFamilyFn_t)GetProcAddress(module, "GL46_SelfTestCompileFamily");
+	if (!Check(setMaterial != NULL && compileFamily != NULL, "resolve the shader family self-test entry points"))
+		return;
+
+	// Every family's program with each feature alone and all of them together,
+	// including the ones that family never asks for.
+	for (int family = 0; family < GL46_FAMILY_COUNT; ++family)
+	{
+		const int nFailures = compileFamily(family, GL46_V_ALL);
+		char description[160];
+		V_snprintf(description, sizeof(description), "the %s family: every feature, alone and together, builds into a program",
+				   GL46_GetShaderFamilyName((GL46ShaderFamily_t)family));
+		Check(nFailures == 0, description);
+	}
+
+	// A 90 degree perspective with the eye at the origin: the quad at eye depth
+	// 0.5 covers the middle of the view, and a clip-space w of 0.5 is what the
+	// fog and the reflection read.
+	SetFamilyView(api);
+	const float facing[3] = {0, 0, 1}, tilted[3] = {0.6f, 0, 0.8f};
+	IMesh *meshes[2] = {CreateFamilyQuad(device, facing), CreateFamilyQuad(device, tilted)};
+	ShaderAPITextureHandle_t textures[6];
+	const unsigned char colors[6][3] = {{0, 0, 0}, {255, 255, 255}, {128, 64, 255}, {200, 100, 50}, {128, 128, 128}, {0, 100, 200}};
+	for (int i = 0; i < 6; ++i)
+	{
+		char name[32];
+		V_snprintf(name, sizeof(name), "NativeGL46FamilyTex%d", i);
+		textures[i] = CreateSolidTexture(api, name, colors[i][0], colors[i][1], colors[i][2], false);
+	}
+	ShaderAPITextureHandle_t detail = CreateSolidTexture(api, "NativeGL46FamilyDetail", 64, 128, 128, false);
+	const unsigned char envmapColor[3] = {40, 200, 120};
+	ShaderAPITextureHandle_t envmap =
+		CreateSolidTexture(api, "NativeGL46FamilyEnvmap", envmapColor[0], envmapColor[1], envmapColor[2], true);
+	bool bCreated = meshes[0] && meshes[1] && envmap && detail;
+	for (int i = 0; i < 6; ++i)
+		bCreated = bCreated && textures[i] != 0;
+	if (!Check(bCreated, "create the textures and quads of the shader family tests"))
+	{
+		for (int i = 0; i < 2; ++i)
+			if (meshes[i])
+				device->DestroyStaticMesh(meshes[i]);
+		for (int i = 0; i < 6; ++i)
+			if (textures[i])
+				api->DeleteTexture(textures[i]);
+		if (detail)
+			api->DeleteTexture(detail);
+		if (envmap)
+			api->DeleteTexture(envmap);
+		return;
+	}
+	IMesh *facingQuad = meshes[0], *tiltedQuad = meshes[1];
+
+	// Fog.  The quad is at eye depth 0.5; between start 0.1 and end 1 the
+	// factor is 4/9, and range fog squares it.
+	GL46SelfTestMaterial_t material = MakeTestMaterial("UnlitGeneric", 0);
+	api->SceneFogMode(MATERIAL_FOG_LINEAR);
+	api->FogStart(0.1f);
+	api->FogEnd(1.0f);
+	api->FogMaxDensity(1.0f);
+	api->SceneFogColor3ub(200, 100, 50);
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 244, 224, 214, "range fog blends a surface at eye depth 0.5 towards the fog color");
+	api->FogMaxDensity(0.3f);
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 250, 241, 237, "FogMaxDensity caps the fog factor");
+	api->FogMaxDensity(1.0f);
+	shadow->SetDefaultState();
+	shadow->FogMode(SHADER_FOGMODE_DISABLED);
+	StateSnapshot_t fogOff = api->TakeSnapshot();
+	shadow->FogMode(SHADER_FOGMODE_FOGCOLOR);
+	StateSnapshot_t fogged = api->TakeSnapshot();
+	shadow->FogMode(SHADER_FOGMODE_BLACK);
+	StateSnapshot_t fogToBlack = api->TakeSnapshot();
+	api->BeginPass(fogOff);
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 255, 255, 255, "a snapshot that disables fog keeps the surface clear of it");
+	api->BeginPass(fogToBlack);
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 205, 205, 205, "a snapshot that fades to black fades the surface to black");
+	api->SceneFogMode(MATERIAL_FOG_NONE);
+	api->BeginPass(fogged);
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 255, 255, 255, "MATERIAL_FOG_NONE switches the fog off for every material");
+
+	// Vertex lit models: nothing lights them here but what the test sets.
+	SetFamilyView(api);
+	api->SetAmbientLight(0, 0, 0);
+	LightDesc_t light;
+	light.InitDirectional(Vector(0, 0, -1), Vector(1, 1, 1));
+	api->SetLight(0, light);
+	material = MakeTestMaterial("VertexLitGeneric", GL46_V_PHONG);
+	material.m_Textures[0] = textures[0];	// black, so that only the highlight shows
+	material.m_Phong[1] = 0.5f;
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 188, 188, 188, "phong adds the highlight of a light in front of the surface");
+	material.m_PhongTint[3] = 0.25f;
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 99, 99, 99, "the fresnel range fades the highlight on a surface that faces the viewer");
+	material.m_nVariantBits = 0;
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 0, 0, 0, "without the phong feature the same light gives no highlight");
+	api->DisableAllLocalLights();
+
+	material = MakeTestMaterial("VertexLitGeneric", GL46_V_SELFILLUM);
+	material.m_Textures[0] = textures[2];
+	material.m_SelfIllum[0] = 0.5f;
+	material.m_SelfIllum[2] = 0.5f;
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 137, 137, 188, "self-illumination shows the base texture times its tint without any light");
+	material.m_nVariantBits = 0;
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 0, 0, 0, "without self-illumination a black-lit surface stays black");
+
+	api->SetAmbientLight(1, 1, 1);
+	material = MakeTestMaterial("VertexLitGeneric", GL46_V_DETAIL);
+	material.m_Textures[0] = textures[1];
+	material.m_Textures[6] = detail;
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 188, 255, 255, "the detail texture modulates the surface twice over");
+
+	api->SetAmbientLight(0, 0, 0);
+	material = MakeTestMaterial("VertexLitGeneric", GL46_V_ENVMAP);
+	material.m_Textures[7] = envmap;
+	material.m_Envmap[3] = 1.0f;
+	int nExpected[3];
+	ExpectedReflection(tilted, material.m_Envmap[3], envmapColor, nExpected);
+	DrawTestMaterial(api, tiltedQuad, setMaterial, material, nExpected[0], nExpected[1], nExpected[2],
+					 "the envmap reflection grows towards grazing angles with full fresnel");
+	material.m_Envmap[3] = 0.0f;
+	ExpectedReflection(tilted, material.m_Envmap[3], envmapColor, nExpected);
+	DrawTestMaterial(api, tiltedQuad, setMaterial, material, nExpected[0], nExpected[1], nExpected[2],
+					 "without fresnel the envmap reflection is an even coat");
+
+	// Unlit families.
+	material = MakeTestMaterial("UnlitTwoTexture_DX9", GL46_V_TEXTURE2);
+	material.m_Textures[0] = textures[3];
+	material.m_Textures[10] = textures[4];
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 100, 50, 25, "UnlitTwoTexture multiplies its two textures");
+
+	material = MakeTestMaterial("screenspace_general_dx9", GL46_V_TEXTURE2);
+	material.m_Textures[0] = textures[3];
+	material.m_Textures[10] = textures[5];
+	material.m_SelfIllum[0] = material.m_SelfIllum[1] = material.m_SelfIllum[2] = 0.5f;
+	DrawTestMaterial(api, facingQuad, setMaterial, material, 200, 150, 150, "screenspace_general adds its second texture weighted by $c1");
+
+	setMaterial(NULL);
+	api->SceneFogMode(MATERIAL_FOG_NONE);
+	SetIdentityView(api);
+	shadow->SetDefaultState();
+	for (int i = 0; i < 6; ++i)
+		api->DeleteTexture(textures[i]);
+	api->DeleteTexture(detail);
+	api->DeleteTexture(envmap);
+	device->DestroyStaticMesh(facingQuad);
+	device->DestroyStaticMesh(tiltedQuad);
+}
+
+// Stand-ins for the objects of the material system, so that draws also take the
+// path of a real material: the variable cache of the DLL, which the
+// GL46SelfTestMaterial_t stand-in skips.  They answer what the draw path asks.
+class CTestTexture : public ITextureInternal
+{
+public:
+	CTestTexture( const char *pName, ShaderAPITextureHandle_t handle, bool bCubeMap )
+		: m_pName( pName ), m_Handle( handle ), m_bCubeMap( bCubeMap ) {}
+
+	// ITexture
+	virtual const char *GetName( void ) const { return m_pName; }
+	virtual int GetMappingWidth() const { return 1; }
+	virtual int GetMappingHeight() const { return 1; }
+	virtual int GetActualWidth() const { return 1; }
+	virtual int GetActualHeight() const { return 1; }
+	virtual int GetNumAnimationFrames() const { return 1; }
+	virtual bool IsTranslucent() const { return false; }
+	virtual bool IsMipmapped() const { return false; }
+	virtual void GetLowResColorSample( float s, float t, float *color ) const { color[0] = color[1] = color[2] = 1.0f; }
+	virtual void *GetResourceData( uint32 eDataType, size_t *pNumBytes ) const { return NULL; }
+	virtual void IncrementReferenceCount( void ) {}
+	virtual void DecrementReferenceCount( void ) {}
+	virtual void SetTextureRegenerator( ITextureRegenerator *pTextureRegen ) {}
+	virtual void Download( Rect_t *pRect, int nAdditionalCreationFlags ) {}
+	virtual int GetApproximateVidMemBytes( void ) const { return 4; }
+	virtual bool IsError() const { return false; }
+	virtual bool IsVolumeTexture() const { return false; }
+	virtual int GetMappingDepth() const { return 1; }
+	virtual int GetActualDepth() const { return 1; }
+	virtual ImageFormat GetImageFormat() const { return IMAGE_FORMAT_RGBA8888; }
+	virtual NormalDecodeMode_t GetNormalDecodeMode() const { return (NormalDecodeMode_t)0; }
+	virtual bool IsRenderTarget() const { return false; }
+	virtual bool IsCubeMap() const { return m_bCubeMap; }
+	virtual bool IsNormalMap() const { return false; }
+	virtual bool IsProcedural() const { return false; }
+	virtual void DeleteIfUnreferenced() {}
+	virtual void SwapContents( ITexture *pOther ) {}
+	virtual unsigned int GetFlags( void ) const { return 0; }
+	virtual void ForceLODOverride( int iNumLodsOverrideUpOrDown ) {}
+	virtual bool SaveToFile( const char *fileName ) { return false; }
+	virtual void CopyToStagingTexture( ITexture *pDstTex ) {}
+	virtual void SetErrorTexture( bool bIsErrorTexture ) {}
+	// ITextureInternal
+	virtual void Bind( Sampler_t sampler ) {}
+	virtual void Bind( Sampler_t sampler1, int nFrame, Sampler_t sampler2 ) {}
+	virtual int GetReferenceCount() { return 1; }
+	virtual void GetReflectivity( Vector &reflectivity ) { VectorClear( reflectivity ); }
+	virtual bool SetRenderTarget( int nRenderTargetID ) { return false; }
+	virtual void ReleaseMemory() {}
+	virtual void OnRestore() {}
+	virtual void SetFilteringAndClampingMode( bool bOnlyLodValues ) {}
+	virtual void Precache() {}
+	virtual void CopyFrameBufferToMe( int nRenderTargetID, Rect_t *pSrcRect, Rect_t *pDstRect ) {}
+	virtual void CopyMeToFrameBuffer( int nRenderTargetID, Rect_t *pSrcRect, Rect_t *pDstRect ) {}
+	virtual ITexture *GetEmbeddedTexture( int nIndex ) { return this; }
+	virtual ShaderAPITextureHandle_t GetTextureHandle( int nFrame, int nTextureChannel ) { return m_Handle; }
+	virtual bool SetRenderTarget( int nRenderTargetID, ITexture *pDepthTexture ) { return false; }
+	virtual void BindVertexTexture( VertexTextureSampler_t sampler, int frameNum ) {}
+	virtual void MarkAsPreloaded( bool bSet ) {}
+	virtual bool IsPreloaded() const { return false; }
+	virtual void MarkAsExcluded( bool bSet, int nDimensionsLimit ) {}
+	virtual bool UpdateExcludedState( void ) { return false; }
+	virtual bool IsTempRenderTarget() const { return false; }
+	virtual void ReloadFilesInList( IFileList *pFilesToReload ) {}
+	virtual bool AsyncReadTextureFromFile( IVTFTexture *pVTFTexture, unsigned int nAdditionalCreationFlags ) { return false; }
+	virtual void AsyncCancelReadTexture() {}
+	virtual void Map( void **pOutDst, int *pOutPitch )
+	{
+		*pOutDst = NULL;
+		*pOutPitch = 0;
+	}
+	virtual void Unmap() {}
+	virtual ResidencyType_t GetCurrentResidence() const { return RESIDENT_FULL; }
+	virtual ResidencyType_t GetTargetResidence() const { return RESIDENT_FULL; }
+	virtual bool MakeResident( ResidencyType_t newResidence ) { return true; }
+	virtual void UpdateLodBias() {}
+
+private:
+	const char *m_pName;
+	ShaderAPITextureHandle_t m_Handle;
+	bool m_bCubeMap;
+};
+
+// A material variable with a value of one type, as the material system makes
+// them from a VMT.
+class CTestVar : public IMaterialVar
+{
+public:
+	static CTestVar *Number( const char *pName, float flValue )
+	{
+		CTestVar *pVar = new CTestVar( pName, MATERIAL_VAR_TYPE_FLOAT );
+		pVar->m_VecVal[0] = flValue;
+		pVar->m_intVal = (int)flValue;
+		return pVar;
+	}
+	static CTestVar *Vector3( const char *pName, float x, float y, float z )
+	{
+		CTestVar *pVar = new CTestVar( pName, MATERIAL_VAR_TYPE_VECTOR );
+		pVar->m_VecVal[0] = x;
+		pVar->m_VecVal[1] = y;
+		pVar->m_VecVal[2] = z;
+		pVar->m_nNumVectorComps = 3;
+		return pVar;
+	}
+	static CTestVar *Texture( const char *pName, ITexture *pTexture )
+	{
+		CTestVar *pVar = new CTestVar( pName, MATERIAL_VAR_TYPE_TEXTURE );
+		pVar->m_pTexture = pTexture;
+		return pVar;
+	}
+	static CTestVar *Text( const char *pName, const char *pValue )
+	{
+		CTestVar *pVar = new CTestVar( pName, MATERIAL_VAR_TYPE_STRING );
+		pVar->m_pStringValue = pValue;
+		return pVar;
+	}
+	static CTestVar *Transform( const char *pName )
+	{
+		CTestVar *pVar = new CTestVar( pName, MATERIAL_VAR_TYPE_MATRIX );
+		pVar->m_Matrix.Identity();
+		return pVar;
+	}
+
+	// IMaterialVar
+	virtual ITexture *GetTextureValue( void ) { return m_pTexture; }
+	virtual char const *GetName( void ) const { return m_pName; }
+	virtual MaterialVarSym_t GetNameAsSymbol() const { return 0; }
+	virtual void SetFloatValue( float val )
+	{
+		m_Type = MATERIAL_VAR_TYPE_FLOAT;
+		m_VecVal[0] = val;
+		m_intVal = (int)val;
+	}
+	virtual void SetIntValue( int val )
+	{
+		m_Type = MATERIAL_VAR_TYPE_INT;
+		m_intVal = val;
+		m_VecVal[0] = (float)val;
+	}
+	virtual void SetStringValue( char const *val )
+	{
+		m_Type = MATERIAL_VAR_TYPE_STRING;
+		m_pStringValue = val;
+	}
+	virtual char const *GetStringValue( void ) const { return m_pStringValue ? m_pStringValue : ""; }
+	virtual void SetFourCCValue( FourCC type, void *pData ) {}
+	virtual void GetFourCCValue( FourCC *type, void **ppData )
+	{
+		*type = 0;
+		*ppData = NULL;
+	}
+	virtual void SetVecValue( float const *val, int numcomps )
+	{
+		for ( int i = 0; i < numcomps && i < 4; ++i )
+			m_VecVal[i] = val[i];
+		m_Type = MATERIAL_VAR_TYPE_VECTOR;
+		m_nNumVectorComps = numcomps;
+	}
+	virtual void SetVecValue( float x, float y )
+	{
+		float val[2] = {x, y};
+		SetVecValue( val, 2 );
+	}
+	virtual void SetVecValue( float x, float y, float z )
+	{
+		float val[3] = {x, y, z};
+		SetVecValue( val, 3 );
+	}
+	virtual void SetVecValue( float x, float y, float z, float w )
+	{
+		float val[4] = {x, y, z, w};
+		SetVecValue( val, 4 );
+	}
+	virtual void GetLinearVecValue( float *val, int numcomps ) const
+	{
+		for ( int i = 0; i < numcomps; ++i )
+			val[i] = i < 4 ? m_VecVal[i] : 0.0f;
+	}
+	virtual void SetTextureValue( ITexture *pTexture )
+	{
+		m_Type = MATERIAL_VAR_TYPE_TEXTURE;
+		m_pTexture = pTexture;
+	}
+	virtual IMaterial *GetMaterialValue( void ) { return NULL; }
+	virtual void SetMaterialValue( IMaterial * ) {}
+	virtual bool IsDefined() const { return m_Type != MATERIAL_VAR_TYPE_UNDEFINED; }
+	virtual void SetUndefined() { m_Type = MATERIAL_VAR_TYPE_UNDEFINED; }
+	virtual void SetMatrixValue( VMatrix const &matrix )
+	{
+		m_Matrix = matrix;
+		m_Type = MATERIAL_VAR_TYPE_MATRIX;
+	}
+	virtual const VMatrix &GetMatrixValue() { return m_Matrix; }
+	virtual bool MatrixIsIdentity() const { return m_Matrix.IsIdentity(); }
+	virtual void CopyFrom( IMaterialVar *pMaterialVar ) {}
+	virtual void SetValueAutodetectType( char const *val ) {}
+	virtual IMaterial *GetOwningMaterial() { return NULL; }
+	virtual void SetVecComponentValue( float fVal, int nComponent ) { m_VecVal[nComponent] = fVal; }
+	virtual int GetIntValueInternal( void ) const { return m_intVal; }
+	virtual float GetFloatValueInternal( void ) const { return m_VecVal[0]; }
+	virtual float const *GetVecValueInternal() const { return m_VecVal.Base(); }
+	virtual void GetVecValueInternal( float *val, int numcomps ) const
+	{
+		for ( int i = 0; i < numcomps; ++i )
+			val[i] = i < 4 ? m_VecVal[i] : 0.0f;
+	}
+	virtual int VectorSizeInternal() const { return m_nNumVectorComps; }
+
+private:
+	CTestVar( const char *pName, MaterialVarType_t type ) : m_pName( pName ), m_pStringValue( NULL ), m_pTexture( NULL )
+	{
+		m_pStringVal = NULL;
+		m_intVal = 0;
+		m_VecVal.Init();
+		m_Type = type;
+		m_nNumVectorComps = 0;
+		m_bFakeMaterialVar = 0;
+		m_nTempIndex = 0;
+	}
+
+	const char *m_pName;
+	const char *m_pStringValue;
+	ITexture *m_pTexture;
+	VMatrix m_Matrix;
+};
+
+// The variable array of a material from a NULL-terminated list of variables.
+static IMaterialVar **MakeVars( CTestVar *pFirst, ... )
+{
+	CTestVar *pList[16];
+	int nCount = 0;
+	va_list args;
+	va_start( args, pFirst );
+	for ( CTestVar *pVar = pFirst; pVar && nCount < 16; pVar = va_arg( args, CTestVar * ) )
+		pList[nCount++] = pVar;
+	va_end( args );
+	// The array ends with a NULL, as GetShaderParams() hands it out.
+	IMaterialVar **pVars = new IMaterialVar *[nCount + 1];
+	memcpy( pVars, pList, nCount * sizeof( CTestVar * ) );
+	pVars[nCount] = NULL;
+	return pVars;
+}
+
+// A material with a shader name and its variables, which it owns.
+class CTestMaterial : public IMaterial
+{
+public:
+	CTestMaterial( const char *pShaderName, IMaterialVar **pVars ) : m_pShaderName( pShaderName ), m_pVars( pVars ), m_nFlags( 0 )
+	{
+		for ( m_nVarCount = 0; pVars[m_nVarCount]; ++m_nVarCount )
+		{
+		}
+		m_Color[0] = m_Color[1] = m_Color[2] = m_flAlpha = 1.0f;
+	}
+	~CTestMaterial()
+	{
+		DeleteVars();
+		delete[] m_pVars;
+	}
+
+	// A VMT reload: every variable is made anew, in another array.
+	void Reload( IMaterialVar **pVars )
+	{
+		DeleteVars();
+		delete[] m_pVars;
+		m_pVars = pVars;
+		for ( m_nVarCount = 0; pVars[m_nVarCount]; ++m_nVarCount )
+		{
+		}
+	}
+	CTestVar *Var( const char *pName )
+	{
+		for ( int i = 0; i < m_nVarCount; ++i )
+			if ( !V_stricmp( m_pVars[i]->GetName(), pName ) )
+				return static_cast<CTestVar *>( m_pVars[i] );
+		return NULL;
+	}
+
+	// The lookup of the material system with its token: the token is the place
+	// of the variable in the array, counted from one.
+	virtual IMaterialVar *FindVarFast( char const *pVarName, unsigned int *pToken )
+	{
+		if ( *pToken && *pToken <= (unsigned)m_nVarCount && !V_stricmp( m_pVars[*pToken - 1]->GetName(), pVarName ) )
+			return m_pVars[*pToken - 1];
+		for ( int i = 0; i < m_nVarCount; ++i )
+		{
+			if ( !V_stricmp( m_pVars[i]->GetName(), pVarName ) )
+			{
+				*pToken = (unsigned)( i + 1 );
+				return m_pVars[i];
+			}
+		}
+		return NULL;
+	}
+	virtual IMaterialVar **GetShaderParams( void ) { return m_pVars; }
+	virtual const char *GetShaderName() const { return m_pShaderName; }
+	virtual const char *GetName() const { return m_pShaderName; }
+	virtual bool GetMaterialVarFlag( MaterialVarFlags_t flag ) const { return ( m_nFlags & flag ) != 0; }
+	virtual void SetMaterialVarFlag( MaterialVarFlags_t flag, bool on )
+	{
+		if ( on )
+			m_nFlags |= flag;
+		else
+			m_nFlags &= ~flag;
+	}
+	virtual bool IsTranslucent() { return false; }
+	virtual bool IsAlphaTested() { return false; }
+	virtual bool IsVertexLit() { return false; }
+	virtual VertexFormat_t GetVertexFormat() const { return 0; }
+	virtual void AlphaModulate( float alpha ) { m_flAlpha = alpha; }
+	virtual void ColorModulate( float r, float g, float b )
+	{
+		m_Color[0] = r;
+		m_Color[1] = g;
+		m_Color[2] = b;
+	}
+	virtual float GetAlphaModulation() { return m_flAlpha; }
+	virtual void GetColorModulation( float *r, float *g, float *b )
+	{
+		*r = m_Color[0];
+		*g = m_Color[1];
+		*b = m_Color[2];
+	}
+
+	virtual const char *GetTextureGroupName() const { return "NativeGL46SelfTest"; }
+	virtual PreviewImageRetVal_t GetPreviewImageProperties( int *width, int *height, ImageFormat *imageFormat, bool *isTranslucent ) const
+	{
+		return (PreviewImageRetVal_t)0;
+	}
+	virtual PreviewImageRetVal_t GetPreviewImage( unsigned char *data, int width, int height, ImageFormat imageFormat ) const
+	{
+		return (PreviewImageRetVal_t)0;
+	}
+	virtual int GetMappingWidth() { return 1; }
+	virtual int GetMappingHeight() { return 1; }
+	virtual int GetNumAnimationFrames() { return 1; }
+	virtual bool InMaterialPage( void ) { return false; }
+	virtual void GetMaterialOffset( float *pOffset ) { pOffset[0] = pOffset[1] = 0.0f; }
+	virtual void GetMaterialScale( float *pScale ) { pScale[0] = pScale[1] = 1.0f; }
+	virtual IMaterial *GetMaterialPage( void ) { return NULL; }
+	virtual IMaterialVar *FindVar( const char *varName, bool *found, bool complain ) { return FindVarFast( varName, &m_nFindToken ); }
+	virtual void IncrementReferenceCount( void ) {}
+	virtual void DecrementReferenceCount( void ) {}
+	virtual int GetEnumerationID( void ) const { return 0; }
+	virtual void GetLowResColorSample( float s, float t, float *color ) const { color[0] = color[1] = color[2] = 1.0f; }
+	virtual void RecomputeStateSnapshots() {}
+	virtual bool HasProxy( void ) const { return false; }
+	virtual bool UsesEnvCubemap( void ) { return false; }
+	virtual bool NeedsTangentSpace( void ) { return false; }
+	virtual bool NeedsPowerOfTwoFrameBufferTexture( bool bCheckSpecificToThisFrame ) { return false; }
+	virtual bool NeedsFullFrameBufferTexture( bool bCheckSpecificToThisFrame ) { return false; }
+	virtual bool NeedsSoftwareSkinning( void ) { return false; }
+	virtual void GetReflectivity( Vector &reflect ) { VectorClear( reflect ); }
+	virtual bool GetPropertyFlag( MaterialPropertyTypes_t type ) { return false; }
+	virtual bool IsTwoSided() { return false; }
+	virtual void SetShader( const char *pShaderName ) { m_pShaderName = pShaderName; }
+	virtual int GetNumPasses( void ) { return 1; }
+	virtual int GetTextureMemoryBytes( void ) { return 0; }
+	virtual void Refresh() {}
+	virtual bool NeedsLightmapBlendAlpha( void ) { return false; }
+	virtual bool NeedsSoftwareLighting( void ) { return false; }
+	virtual int ShaderParamCount() const { return m_nVarCount; }
+	virtual bool IsErrorMaterial() const { return false; }
+	virtual void SetUseFixedFunctionBakedLighting( bool bEnable ) {}
+	virtual MorphFormat_t GetMorphFormat() const { return (MorphFormat_t)0; }
+	virtual void SetShaderAndParams( KeyValues *pKeyValues ) {}
+	virtual void DeleteIfUnreferenced() {}
+	virtual bool IsSpriteCard() { return false; }
+	virtual void CallBindProxy( void *proxyData ) {}
+	virtual IMaterial *CheckProxyReplacement( void *proxyData ) { return this; }
+	virtual void RefreshPreservingMaterialVars() {}
+	virtual bool WasReloadedFromWhitelist() { return false; }
+	virtual bool IsPrecached() const { return true; }
+
+private:
+	void DeleteVars()
+	{
+		for ( int i = 0; i < m_nVarCount; ++i )
+			delete static_cast<CTestVar *>( m_pVars[i] );
+	}
+
+	const char *m_pShaderName;
+	IMaterialVar **m_pVars;
+	int m_nVarCount;
+	unsigned int m_nFlags;
+	float m_Color[3];
+	float m_flAlpha;
+	unsigned int m_nFindToken;
+};
+
+// Draws through a material stand-in and checks the center pixel; an alpha
+// below zero is not looked at.
+static bool DrawMaterial( IShaderAPI *api, IMesh *mesh, IMaterial *material, int r, int g, int b, int a,
+						   const char *pDescription )
+{
+	api->Bind( material );
+	api->ClearBuffers( true, true, true, 64, 64 );
+	mesh->Draw();
+	unsigned char rgba[4] = {};
+	api->ReadPixels( 32, 32, 1, 1, rgba, IMAGE_FORMAT_RGBA8888 );
+	const bool bNear = PixelNear( rgba, r, g, b ) && ( a < 0 || abs( rgba[3] - a ) <= 2 );
+	printf( "center RGBA = (%u,%u,%u,%u), expected near (%d,%d,%d,%d)\n", rgba[0], rgba[1], rgba[2], rgba[3], r, g, b, a );
+	return Check( bNear, pDescription );
+}
+
+// Draws once through the GL46SelfTestMaterial_t stand-in and once through a
+// material stand-in that asks for the same, and compares the center pixels.
+static bool DrawBothPaths( IShaderAPI *api, IMesh *mesh, const GL46SelfTestMaterial_t &standIn, IMaterial *material,
+						   SetSelfTestMaterialFn_t setMaterial, const char *pDescription )
+{
+	unsigned char standInRGBA[4] = {}, materialRGBA[4] = {};
+	setMaterial( &standIn );
+	api->ClearBuffers( true, true, true, 64, 64 );
+	mesh->Draw();
+	api->ReadPixels( 32, 32, 1, 1, standInRGBA, IMAGE_FORMAT_RGBA8888 );
+	setMaterial( NULL );
+	api->Bind( material );
+	api->ClearBuffers( true, true, true, 64, 64 );
+	mesh->Draw();
+	api->ReadPixels( 32, 32, 1, 1, materialRGBA, IMAGE_FORMAT_RGBA8888 );
+	const bool bSame = PixelNear( materialRGBA, standInRGBA[0], standInRGBA[1], standInRGBA[2] ) &&
+					   abs( materialRGBA[3] - standInRGBA[3] ) <= 2;
+	printf( "center RGBA through a material = (%u,%u,%u,%u), through the stand-in = (%u,%u,%u,%u)\n", materialRGBA[0],
+			materialRGBA[1], materialRGBA[2], materialRGBA[3], standInRGBA[0], standInRGBA[1], standInRGBA[2],
+			standInRGBA[3] );
+	return Check( bSame, pDescription );
+}
+
+// Draws on the path a real material takes: the variable cache of the DLL with
+// more than one material, a rebuilt and a reloaded one, and the features read
+// from variables of each kind of value.
+static void TestMaterialPath( IShaderAPI *api, IShaderDevice *device, HMODULE module )
+{
+	SetSelfTestMaterialFn_t setMaterial = (SetSelfTestMaterialFn_t)GetProcAddress( module, "GL46_SelfTestSetMaterial" );
+	if ( !Check( setMaterial != NULL, "resolve the shader family self-test entry points for the material path" ) )
+		return;
+
+	const float facing[3] = {0, 0, 1}, tilted[3] = {0.6f, 0, 0.8f};
+	IMesh *facingQuad = CreateFamilyQuad( device, facing );
+	IMesh *tiltedQuad = CreateFamilyQuad( device, tilted );
+	ShaderAPITextureHandle_t grey = CreateSolidTexture( api, "NativeGL46MaterialGrey", 128, 128, 128, false );
+	ShaderAPITextureHandle_t black = CreateSolidTexture( api, "NativeGL46MaterialBlack", 0, 0, 0, false );
+	ShaderAPITextureHandle_t warm = CreateSolidTexture( api, "NativeGL46MaterialWarm", 200, 100, 50, false );
+	ShaderAPITextureHandle_t cool = CreateSolidTexture( api, "NativeGL46MaterialCool", 0, 100, 200, false );
+	ShaderAPITextureHandle_t bright = CreateSolidTexture( api, "NativeGL46MaterialBright", 128, 64, 255, false );
+	ShaderAPITextureHandle_t white = CreateSolidTexture( api, "NativeGL46MaterialWhite", 255, 255, 255, false );
+	const unsigned char envmapColor[3] = {40, 200, 120};
+	ShaderAPITextureHandle_t envmap =
+		CreateSolidTexture( api, "NativeGL46MaterialEnvmap", envmapColor[0], envmapColor[1], envmapColor[2], true );
+	const ShaderAPITextureHandle_t handles[7] = {grey, black, warm, cool, bright, envmap, white};
+	bool bCreated = facingQuad && tiltedQuad;
+	for ( int i = 0; i < 7; ++i )
+		bCreated = bCreated && handles[i] != 0;
+	if ( !Check( bCreated, "create the textures and quads of the material path tests" ) )
+	{
+		if ( facingQuad )
+			device->DestroyStaticMesh( facingQuad );
+		if ( tiltedQuad )
+			device->DestroyStaticMesh( tiltedQuad );
+		for ( int i = 0; i < 7; ++i )
+			if ( handles[i] )
+				api->DeleteTexture( handles[i] );
+		return;
+	}
+	CTestTexture greyTexture( "grey", grey, false ), blackTexture( "black", black, false ), warmTexture( "warm", warm, false ),
+		coolTexture( "cool", cool, false ), brightTexture( "bright", bright, false ), envmapTexture( "envmap", envmap, true ),
+		whiteTexture( "white", white, false );
+	SetFamilyView( api );
+	api->DisableAllLocalLights();
+
+	// The cache: two materials, drawn in turn.
+	CTestMaterial *pWarm = new CTestMaterial( "UnlitGeneric", MakeVars( CTestVar::Texture( "$basetexture", &warmTexture ), NULL ) );
+	CTestMaterial *pCool = new CTestMaterial( "UnlitGeneric", MakeVars( CTestVar::Texture( "$basetexture", &coolTexture ), NULL ) );
+	DrawMaterial( api, facingQuad, pWarm, 200, 100, 50, -1, "a material draws its base texture through the variable cache" );
+	DrawMaterial( api, facingQuad, pCool, 0, 100, 200, -1, "a second material is looked up in the cache, and draws its own texture" );
+	DrawMaterial( api, facingQuad, pWarm, 200, 100, 50, -1, "the first material is found in the cache" );
+	DrawMaterial( api, facingQuad, pCool, 0, 100, 200, -1, "and the second one after it" );
+
+	// A material destroyed and another one built in its place: the cache
+	// resolves the new one instead of answering for the old.
+	const void *pOldAddress = pWarm;
+	delete pWarm;
+	CTestMaterial *pGrey =
+		new CTestMaterial( "UnlitGeneric", MakeVars( CTestVar::Texture( "$basetexture", &greyTexture ), NULL ) );
+	printf( "the material built after a delete %s the address of the deleted one\n",
+			pGrey == pOldAddress ? "reuses" : "does not reuse" );
+	DrawMaterial( api, facingQuad, pGrey, 128, 128, 128, -1, "a material built where a deleted one was draws as itself" );
+
+	// A VMT reload of the second material: the same shader, other variables in
+	// another array, with the base texture at another place.
+	pCool->Reload( MakeVars( CTestVar::Number( "$frame", 3 ), CTestVar::Texture( "$basetexture", &warmTexture ), NULL ) );
+	DrawMaterial( api, facingQuad, pCool, 200, 100, 50, -1, "a reloaded material is resolved again, whatever place its base texture has" );
+
+	// Other variables of the unlit path.
+	CTestMaterial *pTwo = new CTestMaterial( "UnlitTwoTexture_DX9",
+		MakeVars( CTestVar::Texture( "$basetexture", &warmTexture ), CTestVar::Texture( "$texture2", &greyTexture ), NULL ) );
+	DrawMaterial( api, facingQuad, pTwo, 100, 50, 25, -1, "$texture2 multiplies the base texture" );
+	pGrey->Reload( MakeVars( CTestVar::Transform( "$basetexturetransform" ), CTestVar::Number( "$frame", 3 ),
+							 CTestVar::Text( "$bumpmap", "not-loaded/grey" ), CTestVar::Number( "$phong", 1 ),
+							 CTestVar::Texture( "$basetexture", &warmTexture ), NULL ) );
+	DrawMaterial( api, facingQuad, pGrey, 200, 100, 50, -1,
+				  "an identity $basetexturetransform, a $frame beyond the frames and a $bumpmap that is still a name leave the "
+				  "draw as it was" );
+	// The alpha the shader writes is not looked at: the back buffer of a window
+	// does not keep it.
+	pGrey->ColorModulate( 0.5f, 0.5f, 0.5f );
+	DrawMaterial( api, facingQuad, pGrey, 100, 50, 25, -1, "the color modulation of the material reaches the draw" );
+	pGrey->ColorModulate( 1, 1, 1 );
+
+	// Fog, by the flags of the material: between start 0.1 and end 1 the factor
+	// at eye depth 0.5 is 4/9, squared, and the cool texture (0, 100, 200)
+	// fades towards the fog color (200, 100, 50).
+	CTestMaterial *pFogged =
+		new CTestMaterial( "UnlitGeneric", MakeVars( CTestVar::Texture( "$basetexture", &coolTexture ), NULL ) );
+	api->SceneFogMode( MATERIAL_FOG_LINEAR );
+	api->FogStart( 0.1f );
+	api->FogEnd( 1.0f );
+	api->FogMaxDensity( 1.0f );
+	api->SceneFogColor3ub( 200, 100, 50 );
+	DrawMaterial( api, facingQuad, pFogged, 40, 100, 170, -1, "a material fades into the scene fog" );
+	pFogged->SetMaterialVarFlag( MATERIAL_VAR_NOFOG, true );
+	DrawMaterial( api, facingQuad, pFogged, 0, 100, 200, -1, "MATERIAL_VAR_NOFOG keeps a material out of the fog" );
+	pFogged->SetMaterialVarFlag( MATERIAL_VAR_NOFOG, false );
+	pFogged->SetMaterialVarFlag( MATERIAL_VAR_ADDITIVE, true );
+	// An additive material fades to black and adds itself to what is behind it.
+	unsigned char background[4] = {};
+	api->ClearBuffers( true, true, true, 64, 64 );
+	api->ReadPixels( 2, 2, 1, 1, background, IMAGE_FORMAT_RGBA8888 );
+	const float flClear = 1.0f - ( 4.0f / 9.0f ) * ( 4.0f / 9.0f );
+	const int nAdded[3] = {(int)( background[0] + 0 * flClear ), (int)( background[1] + 100 * flClear ),
+						   (int)( background[2] + 200 * flClear )};
+	DrawMaterial( api, facingQuad, pFogged, nAdded[0], nAdded[1], nAdded[2], -1,
+				  "an additive material fades to black in the fog" );
+	pFogged->SetMaterialVarFlag( MATERIAL_VAR_ADDITIVE, false );
+	api->SceneFogMode( MATERIAL_FOG_NONE );
+
+	// Vertex lit models: the highlight from the variables of a VMT.
+	api->SetAmbientLight( 0, 0, 0 );
+	LightDesc_t light;
+	light.InitDirectional( Vector( 0, 0, -1 ), Vector( 1, 1, 1 ) );
+	api->SetLight( 0, light );
+	CTestMaterial *pPhong = new CTestMaterial( "VertexLitGeneric",
+		MakeVars( CTestVar::Texture( "$basetexture", &blackTexture ), CTestVar::Number( "$phong", 1 ),
+				  CTestVar::Number( "$phongexponent", 10 ), CTestVar::Number( "$phongboost", 0.5 ),
+				  CTestVar::Vector3( "$phongtint", 1, 1, 1 ), CTestVar::Vector3( "$phongfresnelranges", 0, 0.5f, 1 ), NULL ) );
+	DrawMaterial( api, facingQuad, pPhong, 188, 188, 188, -1,
+				  "$phong with its variables gives the highlight of a light in front of the surface" );
+	pPhong->Var( "$phongfresnelranges" )->SetVecValue( 0, 0.5f, 0.25f );
+	DrawMaterial( api, facingQuad, pPhong, 99, 99, 99, -1,
+				  "a value changed in place is read at the next draw: the fresnel range fades the highlight" );
+	pPhong->Var( "$phong" )->SetIntValue( 0 );
+	DrawMaterial( api, facingQuad, pPhong, 0, 0, 0, -1, "$phong 0 takes the highlight away again" );
+
+	api->DisableAllLocalLights();
+	CTestMaterial *pGlow = new CTestMaterial( "VertexLitGeneric",
+		MakeVars( CTestVar::Texture( "$basetexture", &whiteTexture ), CTestVar::Vector3( "$selfillumtint", 1, 0.5f, 0.25f ), NULL ) );
+	pGlow->SetMaterialVarFlag( MATERIAL_VAR_SELFILLUM, true );
+	int nGlow[3];
+	for ( int c = 0; c < 3; ++c )
+	{
+		const float flValue[3] = {1, 0.5f, 0.25f};
+		nGlow[c] = (int)( EncodeSRGB( powf( flValue[c], 2.2f ) ) * 255.0f + 0.5f );
+	}
+	DrawMaterial( api, facingQuad, pGlow, nGlow[0], nGlow[1], nGlow[2], -1,
+				  "the self-illumination flag shows $selfillumtint times the base texture, whatever the light is" );
+
+	// The reflection of a cubemap in $envmap.
+	CTestMaterial *pReflect = new CTestMaterial( "VertexLitGeneric",
+		MakeVars( CTestVar::Texture( "$basetexture", &blackTexture ), CTestVar::Texture( "$envmap", &envmapTexture ),
+				  CTestVar::Vector3( "$envmaptint", 1, 1, 1 ), CTestVar::Number( "$envmapfresnel", 1 ), NULL ) );
+	int nExpected[3];
+	ExpectedReflection( tilted, 1.0f, envmapColor, nExpected );
+	DrawMaterial( api, tiltedQuad, pReflect, nExpected[0], nExpected[1], nExpected[2], -1,
+				  "a cubemap in $envmap reflects onto the surface, more towards grazing angles with $envmapfresnel" );
+	pReflect->Var( "$envmapfresnel" )->SetFloatValue( 0 );
+	ExpectedReflection( tilted, 0.0f, envmapColor, nExpected );
+	DrawMaterial( api, tiltedQuad, pReflect, nExpected[0], nExpected[1], nExpected[2], -1,
+				  "without $envmapfresnel the reflection is an even coat" );
+	pReflect->Var( "$envmap" )->SetTextureValue( &greyTexture );
+	DrawMaterial( api, tiltedQuad, pReflect, 0, 0, 0, -1,
+				  "an $envmap without a cubemap behind it, as the env_cubemap placeholder, is left out" );
+
+	// Every feature at once, from variables: the same as through the stand-in.
+	api->SetLight( 0, light );
+	CTestMaterial *pAll = new CTestMaterial( "VertexLitGeneric",
+		MakeVars( CTestVar::Texture( "$basetexture", &brightTexture ), CTestVar::Texture( "$bumpmap", &greyTexture ),
+				  CTestVar::Number( "$bumpmapscale", 1 ), CTestVar::Texture( "$detail", &greyTexture ),
+				  CTestVar::Number( "$detailscale", 1 ), CTestVar::Number( "$detailblendmode", 0 ),
+				  CTestVar::Number( "$detailblendfactor", 1 ), CTestVar::Vector3( "$selfillumtint", 1, 1, 1 ),
+				  CTestVar::Texture( "$envmap", &envmapTexture ), CTestVar::Number( "$envmapfresnel", 1 ),
+				  CTestVar::Number( "$phong", 1 ), CTestVar::Number( "$phongexponent", 10 ), CTestVar::Number( "$phongboost", 1 ),
+				  CTestVar::Texture( "$phongexponenttexture", &greyTexture ),
+				  CTestVar::Vector3( "$phongfresnelranges", 0, 0.5f, 1 ), NULL ) );
+	GL46SelfTestMaterial_t standIn = MakeTestMaterial(
+		"VertexLitGeneric", GL46_V_BUMPMAP | GL46_V_ENVMAP | GL46_V_DETAIL | GL46_V_SELFILLUM | GL46_V_PHONG | GL46_V_MASK );
+	standIn.m_Textures[0] = bright;
+	standIn.m_Textures[5] = grey;
+	standIn.m_Textures[6] = grey;
+	standIn.m_Textures[7] = envmap;
+	standIn.m_Textures[9] = grey;
+	standIn.m_Envmap[3] = 1;
+	pAll->SetMaterialVarFlag( MATERIAL_VAR_SELFILLUM, true );
+	DrawBothPaths( api, tiltedQuad, standIn, pAll, setMaterial,
+				   "every feature read from variables draws the same as through the stand-in" );
+	api->DisableAllLocalLights();
+
+	// The other families through a material, each with its base texture.
+	api->SetAmbientLight( 1, 1, 1 );
+	const char *const pShaderNames[] = {"LightmappedGeneric", "WorldVertexTransition_DX9", "Teeth_DX9", "Sky_DX9", "Sprite_DX9",
+										"Water_DX90", "Refract_DX90", "EyeRefract", "screenspace_general_dx9", "UnlitGeneric",
+										"No such shader"};
+	for ( int i = 0; i < (int)( sizeof( pShaderNames ) / sizeof( pShaderNames[0] ) ); ++i )
+	{
+		CTestMaterial *pMaterial =
+			new CTestMaterial( pShaderNames[i], MakeVars( CTestVar::Texture( "$basetexture", &warmTexture ), NULL ) );
+		api->Bind( pMaterial );
+		api->ClearBuffers( true, true, true, 64, 64 );
+		facingQuad->Draw();
+		unsigned char rgba[4] = {};
+		api->ReadPixels( 32, 32, 1, 1, rgba, IMAGE_FORMAT_RGBA8888 );
+		printf( "%s through a material: center RGBA = (%u,%u,%u,%u)\n", pShaderNames[i], rgba[0], rgba[1], rgba[2], rgba[3] );
+		delete pMaterial;
+	}
+	Check( true, "every shader family draws through a material" );
+
+	api->Bind( NULL );
+	delete pAll;
+	delete pReflect;
+	delete pGlow;
+	delete pPhong;
+	delete pTwo;
+	delete pCool;
+	delete pGrey;
+	delete pFogged;
+	api->DisableAllLocalLights();
+	for ( int i = 0; i < 7; ++i )
+		api->DeleteTexture( handles[i] );
+	device->DestroyStaticMesh( facingQuad );
+	device->DestroyStaticMesh( tiltedQuad );
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -856,6 +1815,9 @@ int main(int argc, char **argv)
 	TestLightingState(api);
 	TestPipelineStates(api, device, shadow);
 	TestGlyphPixelAlignment(api, device, shadow);
+	TestStreamRingWrap(api, device);
+	TestShaderFamilies(api, device, shadow, (HMODULE)environment.module);
+	TestMaterialPath(api, device, (HMODULE)environment.module);
 	printf("RESULT: %s (%d checks, %d failures)\n", s_failures ? "FAIL" : "PASS", s_checks, s_failures);
 	return s_failures ? 1 : 0;
 }

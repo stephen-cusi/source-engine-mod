@@ -1046,6 +1046,17 @@ static int getSDLDisplayIndexFullscreen()
 #endif // USE_SDL
 
 //-----------------------------------------------------------------------------
+// Purpose: #GameUI_WindowedNoBorder is missing from some translations
+// (HL2SB's simplified Chinese one among them), which would leave the raw
+// token in the display mode list.
+//-----------------------------------------------------------------------------
+static const wchar_t *WindowedNoBorderText()
+{
+	const wchar_t *pText = g_pVGuiLocalize->Find( "#GameUI_WindowedNoBorder" );
+	return pText ? pText : L"Windowed (No Border)";
+}
+
+//-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
 COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, NULL)
@@ -1098,7 +1109,7 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 	if ( numVideoDisplays <= 1 )
 	{
 		m_pWindowed->AddItem( "#GameUI_Fullscreen", NULL );
-		m_pWindowed->AddItem( "#GameUI_WindowedNoBorder", NULL );
+		m_pWindowed->AddItem( WindowedNoBorderText(), NULL );
 		m_pWindowed->AddItem( "#GameUI_Windowed", NULL );
 	}
 	else
@@ -1118,16 +1129,16 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 			m_pWindowed->AddItem( ItemText, NULL );
 		}
 
-		m_pWindowed->AddItem( "#GameUI_WindowedNoBorder", NULL );
+		m_pWindowed->AddItem( WindowedNoBorderText(), NULL );
 		m_pWindowed->AddItem( "#GameUI_Windowed", NULL );
 	}
 
 #else
 	m_pWindowed = new vgui::ComboBox( this, "DisplayModeCombo", 6, false );
 
-	m_pWindowed->AddItem( "#GameUI_Fullscreen", NULL );
-	m_pWindowed->AddItem( "#GameUI_WindowedNoBorder", NULL );
-	m_pWindowed->AddItem( "#GameUI_Windowed", NULL );
+		m_pWindowed->AddItem( "#GameUI_Fullscreen", NULL );
+		m_pWindowed->AddItem( WindowedNoBorderText(), NULL );
+		m_pWindowed->AddItem( "#GameUI_Windowed", NULL );
 #endif
 
 #ifdef ANDROID

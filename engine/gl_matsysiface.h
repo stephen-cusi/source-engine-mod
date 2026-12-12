@@ -68,6 +68,16 @@ void HandleServerAllowColorCorrection();
 
 void InitMaterialSystemConfig( bool bInEditMode );
 
+#if defined( RENDERBACKEND_OPENGL46 ) && !defined( USE_SDL )
+// HL2SB: the game window can be resized while the game runs.  The renderer
+// follows the window, so the smallest client area the engine accepts is this.
+enum { VIDEO_MODE_MIN_WIDTH = 640, VIDEO_MODE_MIN_HEIGHT = 480 };
+
+// The game window's client area became this size (the user dragged an edge):
+// the video mode follows without moving the window.
+void VideoMode_OnWindowResized( int nWidth, int nHeight );
+#endif
+
 #ifndef SWDS
 #	ifdef NEWMESH
 extern CUtlVector<IVertexBuffer *> g_WorldStaticMeshes;

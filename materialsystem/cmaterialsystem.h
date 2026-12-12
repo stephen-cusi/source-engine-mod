@@ -142,6 +142,10 @@ public:
 	// Get the current config for this video card (as last set by control panel or the default if not)
 	virtual bool							UpdateConfig( bool forceUpdate );
 	virtual bool							OverrideConfig( const MaterialSystem_Config_t &config, bool bForceUpdate );
+#if defined( RENDERBACKEND_OPENGL46 )
+	// Applies a video mode change that OverrideConfig deferred, at the start of a frame.
+	void								ApplyPendingVideoModeChange();
+#endif
 	const MaterialSystem_Config_t &			GetCurrentConfigForVideoCard() const;
 
 	// Gets *recommended* configuration information associated with the display card, 
@@ -703,6 +707,9 @@ private:
 	bool									m_bInStubMode;
 	bool									m_bGeneratedConfig;
 	bool									m_bInFrame;
+#if defined( RENDERBACKEND_OPENGL46 )
+	bool									m_bPendingVideoModeChange;
+#endif
 	bool									m_bForcedSingleThreaded;
 	bool									m_bAllowQueuedRendering;
 	volatile bool							m_bThreadHasOwnership;

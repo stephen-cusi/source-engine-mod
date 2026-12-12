@@ -1997,7 +1997,11 @@ void ClientDLL_Unload()
 //-----------------------------------------------------------------------------
 void ClientDLL_HudVidInit( void )
 {
-	g_ClientDLL->HudVidInit();
+	// A video mode change can also happen before the client is loaded.
+	if ( g_ClientDLL )
+	{
+		g_ClientDLL->HudVidInit();
+	}
 }
 
 //-----------------------------------------------------------------------------

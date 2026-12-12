@@ -548,6 +548,9 @@ CMaterialSystem::CMaterialSystem()
 	m_bCanUseEditorMaterials = false;
 	m_StandardTexturesAllocated = false;
 	m_bInFrame = false;
+#if defined( RENDERBACKEND_OPENGL46 )
+	m_bPendingVideoModeChange = false;
+#endif
 	m_bThreadHasOwnership = false;
 	m_ThreadOwnershipID = 0;
 	m_pShaderDLL = NULL;
@@ -1322,6 +1325,13 @@ bool CMaterialSystem::SetMode( void* hwnd, const MaterialSystem_Config_t &config
 	bool bOk = g_pShaderAPI->SetMode( hwnd, m_nAdapter, info );
 	if ( !bOk )
 		return false;
+
+#if defined( RENDERBACKEND_OPENGL46 )
+	// The device comes up in this very mode: whatever OverrideConfig deferred
+	// before it existed is settled here and must not run the mode change
+	// callbacks on the first frame.
+	m_bPendingVideoModeChange = false;
+#endif
 	
 #if defined( USE_SDL )
 	uint width = info.m_DisplayMode.m_nWidth;
@@ -2614,13 +2624,20 @@ bool CMaterialSystem::OverrideConfig( const MaterialSystem_Config_t &_config, bo
 
 	if ( bVideoModeChange )
 	{
-		if ( mat_debugalttab.GetBool() )
+		if( mat_debugalttab.GetBool() )
 		{
 			Warning( "mat_debugalttab: ChangeVideoMode\n" );
 		}
+#if defined( RENDERBACKEND_OPENGL46 )
+		// The native backend resizes the back buffer and runs the mode change
+		// callbacks, which re-enter the engine, the client and this system.  It
+		// is applied at the start of the next frame instead of from in here.
+		m_bPendingVideoModeChange = true;
+#else
 		ShaderDeviceInfo_t info;
 		ConvertModeStruct( &info, config );
 		g_pShaderAPI->ChangeVideoMode( info );
+#endif
 
 #if defined( USE_SDL )
 		uint width = info.m_DisplayMode.m_nWidth;
@@ -3547,11 +3564,41 @@ void CMaterialSystem::ReleaseStandardTextures()
 //-----------------------------------------------------------------------------
 // 
 //-----------------------------------------------------------------------------
+#if defined( RENDERBACKEND_OPENGL46 )
+//-----------------------------------------------------------------------------
+// Applies a video mode change deferred by OverrideConfig
+//-----------------------------------------------------------------------------
+void CMaterialSystem::ApplyPendingVideoModeChange()
+{
+	// The device may be deactivated; the change then waits for it.
+	if ( !m_bPendingVideoModeChange || !g_pShaderAPI->CanDownloadTextures() )
+		return;
+
+	m_bPendingVideoModeChange = false;
+	// The resize touches the device and the callbacks reach the engine and the
+	// client, so nothing queued may still be waiting to run.
+	if ( GetThreadMode() != MATERIAL_SINGLE_THREADED )
+		ForceSingleThreaded();
+
+	ShaderDeviceInfo_t info;
+	ConvertModeStruct( &info, g_config );
+	g_pShaderAPI->ChangeVideoMode( info );
+
+	// Full-frame render targets are sized from the back buffer, so they follow
+	// the new mode once the engine and the client have been told about it.
+	TextureManager()->RestoreRenderTargets();
+}
+#endif
+
 void CMaterialSystem::BeginFrame( float frameTime )
 {
 	// Safety measure (calls should only come from the main thread, also check correct pairing)
 	if ( !ThreadInMainThread() || IsInFrame() )
 		return;
+
+#if defined( RENDERBACKEND_OPENGL46 )
+	ApplyPendingVideoModeChange();
+#endif
 
 	// check debug vars. we will use these to setup g_nDebugVarsSignature so that materials will
 	// rebuild their draw lists when debug modes changed.

@@ -6,6 +6,7 @@
 //===========================================================================//
 
 #include "shaderapigl_shaderpack.h"
+#include "shaderapigl_defaultshaders.h"
 
 #include "tier0/platform.h"
 #include "tier0/icommandline.h"
@@ -14,6 +15,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,9 @@
 #include <direct.h>
 #include <io.h>
 #endif
+
+// The pack the default programs are written into when no addon ships GLSL.
+static const char *const s_defaultPackName = "shaderpack_default";
 
 //-----------------------------------------------------------------------------
 // Loaded state
@@ -58,6 +63,20 @@ static bool DirExists( const char *pPath )
 	const bool isDirectory = ( findData.attrib & _A_SUBDIR ) != 0;
 	_findclose( handle );
 	return isDirectory;
+#else
+	return false;
+#endif
+}
+
+static bool FileExists( const char *pPath )
+{
+#ifdef PLATFORM_WINDOWS_PC
+	struct _finddata_t findData;
+	const intptr_t handle = _findfirst( pPath, &findData );
+	if ( handle == -1 )
+		return false;
+	_findclose( handle );
+	return ( findData.attrib & _A_SUBDIR ) == 0;
 #else
 	return false;
 #endif
@@ -457,11 +476,17 @@ bool GL46_ShaderPack_Load( const char *pPackName )
 	else
 	{
 		ListSubdirectories( addonsDirectory, candidates );
-		// Deterministic choice when several packs are installed.
+		// Deterministic choice when several packs are installed.  The default
+		// pack is only there because nothing else was, so a pack that came
+		// with an addon is tried before it.
 		for ( size_t i = 0; i + 1 < candidates.size(); ++i )
 			for ( size_t j = 0; j + 1 < candidates.size() - i; ++j )
-				if ( V_stricmp( candidates[j].c_str(), candidates[j + 1].c_str() ) > 0 )
+			{
+				const bool bDefault = !V_stricmp( candidates[j].c_str(), s_defaultPackName );
+				const bool bNextDefault = !V_stricmp( candidates[j + 1].c_str(), s_defaultPackName );
+				if ( bDefault > bNextDefault || ( bDefault == bNextDefault && V_stricmp( candidates[j].c_str(), candidates[j + 1].c_str() ) > 0 ) )
 					std::swap( candidates[j], candidates[j + 1] );
+			}
 	}
 
 	for ( size_t i = 0; i < candidates.size(); ++i )
@@ -560,4 +585,169 @@ bool GL46_ShaderPack_GetMaterialProgram( const char *pShaderName, GL46ShaderPack
 		return program.m_pVertex != NULL || program.m_pFragment != NULL;
 	}
 	return false;
+}
+
+//-----------------------------------------------------------------------------
+// Generating a pack from the default programs
+//
+// Nothing in addons ships GLSL until someone writes it, so the programs the
+// renderer has built in are put on disk as the pack to start from.
+//-----------------------------------------------------------------------------
+// Creates a folder, or finds it there already.  On failure pError says why.
+static bool MakeDirectory( const char *pPath, char *pError, size_t nErrorSize )
+{
+#ifdef PLATFORM_WINDOWS_PC
+	if ( _mkdir( pPath ) == 0 || DirExists( pPath ) )
+		return true;
+	V_snprintf( pError, nErrorSize, "%s (%s)", pPath, strerror( errno ) );
+	return false;
+#else
+	V_snprintf( pError, nErrorSize, "%s (not supported on this platform)", pPath );
+	return false;
+#endif
+}
+
+static bool WriteTextFile( const char *pPath, const char *pText )
+{
+	FILE *pFile = fopen( pPath, "wb" );
+	if ( !pFile )
+		return false;
+	const size_t nLength = strlen( pText );
+	const size_t nWritten = fwrite( pText, 1, nLength, pFile );
+	const bool bClosed = fclose( pFile ) == 0;
+	return bClosed && nWritten == nLength;
+}
+
+// A pack or shader name doubles as a folder or file name here, so it may not
+// be a path.
+static bool IsPlainName( const char *pName )
+{
+	if ( !pName || !pName[0] || pName[0] == '.' )
+		return false;
+	for ( ; *pName; ++pName )
+	{
+		if ( strchr( "\\/:*?\"<>|", *pName ) )
+			return false;
+	}
+	return true;
+}
+
+// One <ShaderName>.vert / .frag pair, from the default program of the
+// shader's family.
+static int WriteShaderFiles( const char *pShaderDirectory, const char *pShaderName, GL46ShaderFamily_t family,
+							 bool bOverwrite )
+{
+	int nWritten = 0;
+	for ( int bVertex = 1; bVertex >= 0; --bVertex )
+	{
+		char path[MAX_PATH];
+		AppendPath( path, sizeof( path ), pShaderDirectory, pShaderName );
+		V_strncat( path, bVertex ? ".vert" : ".frag", sizeof( path ), COPY_ALL_CHARACTERS );
+		if ( !bOverwrite && FileExists( path ) )
+			continue;
+		if ( WriteTextFile( path, GL46_GetFamilySource( family, bVertex != 0 ) ) )
+			++nWritten;
+		else
+			Warning( "[shaderapigl] could not write %s\n", path );
+	}
+	return nWritten;
+}
+
+int GL46_ShaderPack_Generate( const char *pPackName, const char *pShaderName, bool bOverwrite )
+{
+	const bool bOne = pShaderName && pShaderName[0];
+	if ( !IsPlainName( pPackName ) || ( bOne && !IsPlainName( pShaderName ) ) )
+	{
+		Warning( "[shaderapigl] '%s' is not a name a shader pack file can have\n", pPackName ? pPackName : "" );
+		return -1;
+	}
+	char addonsDirectory[MAX_PATH];
+	if ( !ResolveAddonsDirectory( addonsDirectory, sizeof( addonsDirectory ) ) )
+	{
+		Warning( "[shaderapigl] no addons directory next to the game; the default programs stay built in\n" );
+		return -1;
+	}
+	char packDirectory[MAX_PATH], shaderDirectory[MAX_PATH];
+	AppendPath( packDirectory, sizeof( packDirectory ), addonsDirectory, pPackName );
+	AppendPath( shaderDirectory, sizeof( shaderDirectory ), packDirectory, "shaders" );
+	char error[MAX_PATH + 64];
+	if ( !MakeDirectory( packDirectory, error, sizeof( error ) ) || !MakeDirectory( shaderDirectory, error, sizeof( error ) ) )
+	{
+		Warning( "[shaderapigl] cannot create %s; the default programs stay built in\n", error );
+		return -1;
+	}
+
+	int nWritten = 0;
+	bool bKnown = false;
+	for ( int i = 0; i < GL46_GetDefaultShaderCount(); ++i )
+	{
+		const char *pName = GL46_GetDefaultShaderName( i );
+		if ( bOne && V_stricmp( pName, pShaderName ) != 0 )
+			continue;
+		bKnown = true;
+		nWritten += WriteShaderFiles( shaderDirectory, pName, GL46_GetDefaultShaderFamily( i ), bOverwrite );
+	}
+	// A shader the table does not know gets the program its name suggests.
+	if ( bOne && !bKnown )
+		nWritten += WriteShaderFiles( shaderDirectory, pShaderName, GL46_GetShaderFamily( pShaderName ), bOverwrite );
+	return nWritten;
+}
+
+bool GL46_ShaderPack_GenerateDefault( void )
+{
+	char addonsDirectory[MAX_PATH];
+	if ( !ResolveAddonsDirectory( addonsDirectory, sizeof( addonsDirectory ) ) )
+		return false;	// nowhere to write to; GL46_ShaderPack_Load has said so
+	// Only files that are missing: what was edited is left alone.
+	const int nWritten = GL46_ShaderPack_Generate( s_defaultPackName, NULL, false );
+	if ( nWritten < 0 )
+		return false;
+	if ( nWritten > 0 )
+		Msg( "[shaderapigl] no addon ships GLSL: %d file(s) of the default programs written to addons/%s/shaders\n",
+			 nWritten, s_defaultPackName );
+	return true;
+}
+
+const char *GL46_ShaderPack_GetDefaultPackName( void )
+{
+	return s_defaultPackName;
+}
+
+void GL46_ShaderPack_List( void )
+{
+	char addonsDirectory[MAX_PATH];
+	if ( !ResolveAddonsDirectory( addonsDirectory, sizeof( addonsDirectory ) ) )
+	{
+		Msg( "[shaderapigl] no addons directory next to the game\n" );
+		return;
+	}
+	std::vector<std::string> packs;
+	ListSubdirectories( addonsDirectory, packs );
+	for ( size_t i = 0; i + 1 < packs.size(); ++i )
+		for ( size_t j = 0; j + 1 < packs.size() - i; ++j )
+			if ( V_stricmp( packs[j].c_str(), packs[j + 1].c_str() ) > 0 )
+				std::swap( packs[j], packs[j + 1] );
+
+	Msg( "[shaderapigl] shader packs under %s%s:\n", addonsDirectory,
+		 s_bLoaded ? "" : "; none active, the built-in default programs are in use" );
+	for ( size_t i = 0; i < packs.size(); ++i )
+	{
+		const std::string &name = packs[i];
+		char directory[MAX_PATH];
+		AppendPath( directory, sizeof( directory ), addonsDirectory, name.c_str() );
+		std::vector<std::string> files;
+		ListSourceFiles( directory, files );	// a flat pack folder
+		char shaders[MAX_PATH];
+		AppendPath( shaders, sizeof( shaders ), directory, "shaders" );
+		if ( DirExists( shaders ) )
+		{
+			ListSourceFiles( shaders, files );
+			V_strncpy( directory, shaders, sizeof( directory ) );
+		}
+		Msg( "  %s%s: %u GLSL file(s) in %s\n", name.c_str(),
+			 s_bLoaded && !V_stricmp( name.c_str(), s_PackName.c_str() ) ? " (active)" : "", (unsigned)files.size(),
+			 directory );
+	}
+	if ( packs.empty() )
+		Msg( "  (none)\n" );
 }

@@ -173,66 +173,76 @@ public:
 		return const_cast< CRenderHandleTable<T> * >( this )->Get( handle );
 	}
 
-	// Marks the slot for destruction once nCompletedFrame reaches the deadline.
-	bool Release( RenderHandle_t handle, uint64 nCurrentFrame, uint32 nFramesInFlight )
-	{
-		if ( !RenderHandle_IsValid( handle ) || handle.m_nIndex >= (uint32)m_Entries.Count() )
-			return false;
-		if ( m_nTypeTag != 0xFFFFFFFF && handle.m_nType != m_nTypeTag )
-			return false;
-
-		Entry_t &entry = m_Entries[handle.m_nIndex];
-		if ( !entry.m_bLive || entry.m_nGeneration != handle.m_nGeneration )
-			return false;
-
-		entry.m_bPendingDelete = 1;
-		entry.m_nDeleteFrame = nCurrentFrame + nFramesInFlight;
-		return true;
-	}
-
-	// Frees every slot whose deadline has passed.  Safe to call once per frame.
-	void CollectGarbage( uint64 nCompletedFrame )
-	{
-		for ( int i = 0; i < m_Entries.Count(); i++ )
+		// Marks the slot for destruction once nCompletedFrame reaches the deadline.
+		bool Release( RenderHandle_t handle, uint64 nCurrentFrame, uint32 nFramesInFlight )
 		{
-			Entry_t &entry = m_Entries[i];
-			if ( !entry.m_bPendingDelete || entry.m_nDeleteFrame > nCompletedFrame )
-				continue;
+			if ( !RenderHandle_IsValid( handle ) || handle.m_nIndex >= (uint32)m_Entries.Count() )
+				return false;
+			if ( m_nTypeTag != 0xFFFFFFFF && handle.m_nType != m_nTypeTag )
+				return false;
 
-			if ( m_pfnDestroy )
-			{
-				m_pfnDestroy( entry.m_Value );
-			}
+			Entry_t &entry = m_Entries[handle.m_nIndex];
+			if ( !entry.m_bLive || entry.m_nGeneration != handle.m_nGeneration )
+				return false;
 
-			entry.m_bPendingDelete = 0;
-			entry.m_bLive = 0;
-			entry.m_nDeleteFrame = 0;
-			if ( m_nLiveCount > 0 )
-			{
-				m_nLiveCount--;
-			}
+			entry.m_bPendingDelete = 1;
+			entry.m_nDeleteFrame = nCurrentFrame + nFramesInFlight;
+			m_PendingDelete.AddToTail( handle.m_nIndex );
+			return true;
 		}
-	}
 
-	// Immediate release, used by Shutdown() only.
-	void ReleaseAll()
-	{
-		for ( int i = 0; i < m_Entries.Count(); i++ )
+		// Frees every slot whose deadline has passed.  Only the pending list is
+		// visited, so a device may call this once per submission: the list is in
+		// release order and every release gets the same grace period, which
+		// makes the deadlines monotonic and lets the scan stop early.
+		void CollectGarbage( uint64 nCompletedFrame )
 		{
-			Entry_t &entry = m_Entries[i];
-			if ( !entry.m_bLive )
-				continue;
-
-			if ( m_pfnDestroy )
+			int nFreed = 0;
+			while ( nFreed < m_PendingDelete.Count() )
 			{
-				m_pfnDestroy( entry.m_Value );
+				Entry_t &entry = m_Entries[m_PendingDelete[nFreed]];
+				if ( entry.m_nDeleteFrame > nCompletedFrame )
+					break;
+
+				if ( m_pfnDestroy )
+				{
+					m_pfnDestroy( entry.m_Value );
+				}
+
+				entry.m_bPendingDelete = 0;
+				entry.m_bLive = 0;
+				entry.m_nDeleteFrame = 0;
+				if ( m_nLiveCount > 0 )
+				{
+					m_nLiveCount--;
+				}
+				nFreed++;
 			}
 
-			entry.m_bLive = 0;
-			entry.m_bPendingDelete = 0;
+			if ( nFreed > 0 )
+				m_PendingDelete.RemoveMultiple( 0, nFreed );
 		}
-		m_nLiveCount = 0;
-	}
+
+		// Immediate release, used by Shutdown() only.
+		void ReleaseAll()
+		{
+			for ( int i = 0; i < m_Entries.Count(); i++ )
+			{
+				Entry_t &entry = m_Entries[i];
+				if ( !entry.m_bLive )
+					continue;
+
+				if ( m_pfnDestroy )
+				{
+					m_pfnDestroy( entry.m_Value );
+				}
+
+				entry.m_bLive = 0;
+				entry.m_bPendingDelete = 0;
+			}
+			m_nLiveCount = 0;
+			m_PendingDelete.RemoveAll();
+		}
 
 	uint32 Count() const			{ return m_nLiveCount; }
 	uint32 PendingDeleteCount() const
@@ -258,6 +268,7 @@ private:
 	}
 
 	CUtlVector< Entry_t >	m_Entries;
+	CUtlVector< uint32 >	m_PendingDelete;		// indices of entries awaiting their deadline
 	uint32					m_nLiveCount;
 	DestroyFunc_t			m_pfnDestroy;
 	uint32					m_nTypeTag;

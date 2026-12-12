@@ -340,8 +340,10 @@ I:\MyGames\HL2_SandBox\hl2_launcher.exe -game hl2sb -window -w 1920 -h 1080 -mai
 | 文件 | 职责 |
 |---|---|
 | `shaderapigl.cpp` / `shaderapigl_backend.h` | 严格 WGL 4.6 Core context、窗口交换、独立 CPU 网格、Lock/Modify/Append、静态/动态 buffer、颜色/flex stream |
-| `shaderapigl_runtime.cpp` | 顶点转换、蒙皮与模型光照、原生 GLSL、纹理/光照贴图采样、完整 draw packet、clear pass |
-| `shaderapigl_state.{h,cpp}` | 矩阵栈、快照、深度/混合/颜色 mask、骨骼、灯光、scissor 和 stencil 状态 |
+| `shaderapigl_runtime.cpp` | 顶点转换、蒙皮、按族/变种选出材质程序、纹理/光照贴图/材质特性采样、雾、完整 draw packet、clear pass |
+| `shaderapigl_defaultshaders.{h,cpp}` | 着色器族表（105 个 shader 名 → 族）、每个族的内嵌默认 GLSL、变种（`#define`）的扫描 |
+| `shaderapigl_shaderpack.{h,cpp}` | `addons/<pack>/shaders` 的发现、加载、热重载轮询，以及把默认程序写成 `shaderpack_default` |
+| `shaderapigl_state.{h,cpp}` | 矩阵栈、快照、深度/混合/颜色 mask、骨骼、灯光、场景雾、scissor 和 stencil 状态 |
 | `shaderapigl_textures.{h,cpp}` | 管理纹理 handles、VTF/RGBA 上传、mip/cubemap/volume、RT 深度附件、拷贝与回读 |
 | `shaderapigl_selftest.cpp` | 不启动游戏的原生 API/GPU 回读测试 |
 
@@ -356,20 +358,25 @@ cd /d I:\MyGames\HL2_SandBox\bin
 shaderapigl_selftest.exe
 ```
 
-已在 RTX 4070 / NVIDIA OpenGL 4.6 上验证 **73 项检查、0 失败**：真实三角形像素、清屏、纹理上传与更新的精确 RGBA
+已在 RTX 4070 / NVIDIA OpenGL 4.6 上验证 **135 项检查、0 失败**：真实三角形像素、清屏、纹理上传与更新的精确 RGBA
 回读、独立顶点/索引缓冲、非零 byte offset/first index/min vertex、灯光状态、快照 alpha 混合、
 渲染目标上下方向采样、纹理 alpha 往返（0/85/170/255）、
-scissor 内外像素、动态 stencil reference 切换，以及真实游戏
-窗口中的世界、武器模型和 HUD。运行进程模块检查只出现 `shaderapigl.dll` / `OPENGL32.dll`，
+scissor 内外像素、动态 stencil reference 切换、流式环形缓冲回绕、每个着色器族的全部变种、
+雾/Phong/self-illum/detail/envmap 的像素回读，以及用 `IMaterial` 等接口的替身走一遍真实材质的
+路径（变量缓存、材质开关、从变量读出的全部特性）。真实游戏窗口里核对过的是世界、武器模型和
+HUD，那是着色器族与变种加入之前的事。运行进程模块检查只出现 `shaderapigl.dll` / `OPENGL32.dll`，
 未出现 `shaderapidx9.dll`、`d3d9.dll`、`d3dx9.dll` 或 `togl.dll`。
 
 ### 当前画质范围
 
 这是原生全画面绘制链路的基础实现，尚未实现所有 stdshader 特效的视觉等价。
-当前原生材质程序支持 base texture、lightmap、顶点颜色/alpha、材质颜色、alpha test、
-透明/加色混合、UV transform 和动画帧；模型支持骨骼、flex position 增量、ambient cube 和局部灯；
-世界与模型另有投影手电（含深度阴影比较，见下方"画质能力"表）。
-法线贴图、PBR/Phong、反射折射、水面特效、完整 fog/clip plane、硬件 morph、
+当前原生材质程序按族区分（见 14.4）：base texture、lightmap、顶点颜色/alpha、材质颜色、
+alpha test、透明/加色混合、UV transform 和动画帧；模型支持骨骼、flex position 增量、逐像素的
+ambient cube 和局部灯；按材质生效的有法线贴图（屏幕导数求切线帧，用于手电、环境反射和高光）、
+环境 cubemap 反射、detail、self-illum、Phong 高光和 half-Lambert；场景雾（范围雾与雾平面以下）
+按快照的 fog mode 混入；世界与模型另有投影手电（含深度阴影比较，见下方"画质能力"表）。
+水面、折射、眼睛和屏幕空间材质是近似实现（没有屏幕拷贝的反射/折射）；Bloom/模糊等后处理仍是透传。
+PBR 材质按 VertexLit 近似着色，三采样的 bumped lightmap、clip plane、硬件 morph、
 32 位索引及多 color attachment 的 MRT 仍需后续实现。
 纹理 min/mag 过滤分别通过原生 texture 参数设置。不能据此宣称画面与旧渲染器逐像素一致。
 
@@ -383,7 +390,7 @@ scissor 内外像素、动态 stencil reference 切换，以及真实游戏
 | FLOAT HDR / fp16 RT | 未实现 | UI 不出现该档；`SupportsHDRMode(HDR_TYPE_FLOAT)` 保持 false。 |
 | 硬件 morph、CSAA | 未实现 | 维持原状。 |
 
-### 14.1 场景亮度、批量提交和字体对齐
+### 14.1 场景亮度、逐 draw 提交和字体对齐
 
 - LDR lightmap 是预缩放的 gamma 编码数据，上传为 sRGB 纹理。硬件采样解码后须乘
   `pow(2, 2.2)`（约 4.594793），与 Source 原材质链一致。整数 HDR 采样乘 16，浮点 HDR 乘 1。
@@ -391,21 +398,20 @@ scissor 内外像素、动态 stencil reference 切换，以及真实游戏
   `pow(color * 2, 2.2)`，ambient cube 和局部灯已经在线性空间中。场景结果在原生片元程序末尾执行
   一次 sRGB 编码；关闭额外的 framebuffer sRGB 编码，GUI 非 sRGB 字体图集保持字节颜色不变。
 - half/float/UNORM16 纹理不再先转 RGBA8，浮点上传、锁定与回读保留大于 1 的值和高精度。
-- 连续 draw 的顶点、索引、绑定和按 UBO 对齐的常量暂存在批次中，统一上传并执行。只转换 draw
-  实际引用的 min/max 顶点范围，避免每个材质 draw 重复上传整个大静态网格；转换直接写入批次池，
-  不经过临时 vector，也不再让 `resize` 对每个顶点清零。目标相同（RT + viewport + depth）的相邻
-  draw 合并进同一个 pass，不再一 draw 一 pass。
-- 流式 VBO/IB/常量 UBO 使用 8 槽持久映射环形缓冲（fence 保护）直接 memcpy，代替每批
-  orphan + subdata；写入前先轮询槽 fence，优先复用 GPU 已完成的槽（非阻塞
-  `glGetSynciv` 探测），只有整圈都在途才阻塞等待——CPU 可以领先 GPU 多个提交，
-  不会被环形回绕锁死帧节奏。提交不再逐个 `glFlush`，present 时统一 flush
-  （SwapBuffers 自带 flush，present 前的显式 `glFlush` 已移除）。
+- **每个 draw 立即提交，没有批次。** `GL46_DrawMesh` 只转换 draw 实际引用的 min/max 顶点范围
+  （避免每个材质 draw 重复上传整个大静态网格），直接写进暂存池开头，组装单 pass、单 draw 的
+  `RenderFrame_t` 后马上 `BeginFrame/RenderFrame/EndFrame`。因此也没有提交边界：清屏、改纹理、
+  回读、present 都不会越过尚未提交的 draw。单个 draw 超过流式容量或绑定无效时只丢它自己
+  （失效的手电筒贴图回退白图并关闭阴影比较）。
+- 流式 VBO/IB/常量 UBO 是按字节分配的持久映射环形缓冲（各 8 圈），每次提交只在写指针处追加并
+  memcpy。fence 不按提交插入，而是每写入 1/4 圈插一次；写指针绕回到 GPU 可能仍在读的字节时
+  才等 fence，等的是约四分之三圈之前插入的那个，通常早已 signaled。
+- 延迟销毁按提交计数：句柄表只遍历待回收列表（按释放顺序排列，到第一个未到期的就停），
+  释放的资源在 4096 次提交之后才删除。
 - scissor 与 stencil 随每个 draw 的管线键下发给设备（`ApplyPipeline` 里脏检查应用，
-  scissor 矩形由后端按 pass 目标高度做 y 翻转），变化不再触发整批提交；
-  只有 depth range 仍是提交边界（每视图一次，与 viewport/clear 同步变化）。
-  clear、纹理修改/销毁、copy/readback、上下文释放和窗口 present 维持提交边界。
-  状态刷新只发生在 draw 写入批次之前，不会在中途冲掉已经写入的顶点/索引。
-  `SetViewports` / `SetScissorRect` 记录状态，不提前改动待绘制批次的 GL 状态。
+  scissor 矩形由后端按 pass 目标高度做 y 翻转）；depth range 在每个 draw 之前按需直接设置。
+  提交不再逐个 `glFlush`，present 时统一 flush（SwapBuffers 自带 flush，present 前的显式
+  `glFlush` 已移除）。GL 错误也只在 present 之后每帧检查一次：`glGetError` 比一次 draw 还贵。
 - vsync 通过 `wglSwapIntervalEXT` 接线：`SetMode` 按引擎的 `m_bWaitForVSync`
   （来自 `mat_vsync` 配置）显式设置交换间隔（首次调用必定写入一次，不再依赖驱动
   默认值），`ChangeVideoMode` 运行时热切换。此前 vsync 从未被配置，帧节奏完全
@@ -420,8 +426,11 @@ scissor 内外像素、动态 stencil reference 切换，以及真实游戏
 shaderapigl_selftest.exe I:\MyGames\HL2_SandBox\bin\shaderapigl.dll --benchmark
 ```
 
-同一 RTX 4070、2000 次 draw、一次预热后测量并在末尾同步：修复前 36.264 ms，修复后 1.875 ms，
-中心像素均为 `(240,80,40,255)`。这是提交微基准，不代表完整游戏帧率等比例提升。
+同一 RTX 4070、2000 次 draw、一次预热后测量并在末尾同步：修复前 36.264 ms，批量提交版本
+2.124 ms，改为逐 draw 提交后 1.44–1.83 ms（8 次取样），加入着色器族与变种后 1.70–2.15 ms
+（13 次取样；每个 draw 的常量从 800 字节增加到 944 字节），中心像素均为 `(240,80,40,255)`。
+若每次提交后都调用 `glGetError`，同一基准会退回到 4.1–4.5 ms，所以错误检查只在 present
+之后做一次。这是提交微基准，不代表完整游戏帧率等比例提升。
 实际 `sb_field` / 1280×720 截图显示 161 FPS；不同视角和游戏状态不能直接作严格 FPS 对照。
 
 ### 14.2 贴花批次和 Source 材质兼容等级
@@ -449,10 +458,49 @@ shaderapigl_selftest.exe I:\MyGames\HL2_SandBox\bin\shaderapigl.dll --benchmark
   alpha test 的阈值优先取快照（由 shader DLL 决定），材质 `$alphatestreference` 作为回退；
   `EnableVertexAlpha` 同样并入顶点 alpha 调制。未开启 separate alpha blend 时按 D3D9 语义
   用颜色因子作用到 alpha 通道（原来会落到 ONE/ZERO）。
-- **重对象场景**：顶点光照（ambient cube + 4 个局部灯、静态色 gamma 恢复）移到顶点程序，
-  CPU 只做属性搬运；法线只在顶点光照/骨骼路径读取。流式缓冲改为持久映射后，同一
+- **重对象场景**：顶点光照（ambient cube + 4 个局部灯、静态色 gamma 恢复）在 GPU 里算，
+  CPU 只做属性搬运；法线只在程序需要法线时读取（逐像素光照、骨骼，或变种含
+  BUMPMAP/ENVMAP/PHONG/FLASHLIGHT，见 14.4）。流式缓冲改为持久映射后，同一
   `gm_1993` 视角从 CPU `draw≈19 ms + flush≈9 ms`、约 15–24 FPS，降到
   `draw≈5–9 ms + flush≈2–5 ms`、约 38–85 FPS（RTX 4070 / 1280×720，视视角而定）。
   剩余开销主要随 draw 数和上传字节线性增长，尚不是逐像素等价 DX9 的完整性能模型。
-- 自检新增 64×64 颜色目标的上/下方向采样和 1×1 alpha 往返（alpha 0/85/170/255 逐字节），
-  当前 73 项检查全部通过。
+- 自检覆盖 64×64 颜色目标的上/下方向采样、1×1 alpha 往返（alpha 0/85/170/255 逐字节）、
+  流式环形缓冲回绕（顶点环 4 圈、索引环与常量环各 1 圈之后中心像素仍逐字节一致），
+  以及着色器族与变种（见 14.4），当前 135 项检查全部通过。
+
+### 14.4 着色器族与变种
+
+详见 `docs/shaderpacks.md`，这里只记后端侧的机制。
+
+- **族**：`shaderapigl_defaultshaders.cpp` 把 105 个 shader 名映射到 11 个族，共用 7 套程序
+  （Generic、Unlit、Lightmapped、VertexLit、TwoTexture、Water、ScreenSpace）。每个族的片元源码
+  按它的能力拼装：某个特性的采样器声明和辅助函数只会出现在用得到它的族里，所以一份源码
+  "测试"的宏恰好就是它的 draw 可能要求的特性。
+- **变种**：draw 路径算出特性位（材质的 `$bumpmap`/`$envmap`/`$detail`/`$phong`/… 是否**设置**，
+  `$selfillum` 这类材质开关是否打开，网格是否有 lightmap，场景是否有手电和雾），与族的能力、源码实际测试的宏取交集，
+  在 `#version` 行之后插入 `#define` 后编译。程序按（源码对，特性位）缓存；启动时预编译
+  无特性/手电/lightmap 及其组合，雾在第一次遇到时编译。`GL46_GetSourceVariantMask` 只认
+  预处理测试（`#ifdef`/`#ifndef`/`defined( NAME`），所以旧 pack 的单程序源码仍然只有一个程序。
+- **契约**：采样器 0–4 不变，新增 5–11；`DrawConstants` 从 800 字节追加到 944 字节
+  （`selfIllum, detail, envmap, phong, phongTint, fogParams, fogColor, cameraPos`），
+  std140 顺序与 GLSL 声明一致，旧 pack 源码照常工作。每个程序声明的采样器都保证有贴图
+  （缺的是白图；cubemap 采样器只在 `$envmap` 确实是 cubemap 时才声明）。
+- **材质变量**：`CMaterial::FindVar` 是对所有变量的线性扫描，所以每个材质把用到的变量
+  （37 个名字）用 `FindVarFast` 解析一次并缓存裸指针，之后就地读值。每帧用 `$basetexture`
+  的热缓存和材质的参数数组指针确认材质没有被重建，VMT 重载或指针复用都会触发重新解析。
+- **雾**：`CShaderAPIGL` 的 `FogMode/FogStart/FogEnd/SetFogZ/FogMaxDensity/SceneFogColor3ub/
+  SceneFogMode/GetSceneFogMode/GetFogDistances` 现在把状态记进 `GL46State::fog`。它是场景状态，
+  不随 pass 之间的动态状态重置而丢失，只在 `ResetRenderState` 时清零。淡出的颜色取自材质快照的
+  fog mode（场景雾色 / 黑 / 灰 / 白），线性空间输出的 draw 会把雾色做 gamma → linear。
+- **回退**：某个变种编译或链接失败时只编译一次、不再提交，该 draw 改用本族的默认程序，
+  再不行用 Generic 程序。为此设备新增 `RenderDeviceGL_LinkProgram`（预先链接并报告结果），
+  并在销毁某个 shader 句柄时同时删除链接了它的 program，否则每次热重载都会泄漏 program。
+- **自检**：DLL 导出 `GL46_SelfTestSetMaterial` / `GL46_SelfTestCompileFamily` 供
+  `shaderapigl_selftest` 使用（它没有材质系统）。自检把 11 个族的每个特性单独及全部一起
+  都编译链接一遍，并回读像素核对雾（范围、最大密度、快照 fog mode）、Phong 高光与 fresnel、
+  self-illum、detail、envmap（fresnel / 均匀）、双贴图和屏幕空间加权。
+  `GL46SelfTestMaterial_t` 跳过了材质变量缓存，所以自检另有 `IMaterial` / `IMaterialVar` /
+  `ITextureInternal` 的替身，让 draw 走真实材质的路径：多个材质交替、删除后原址重建、VMT 重载、
+  材质开关（`NOFOG` / `ADDITIVE` / `SELFILLUM`），以及全部特性从变量读出时与替身的像素一致。
+  （缓存的 `CUtlMap` 起初没有比较函数，游戏里第二个材质就调了空指针，替身就是为了堵上这个盲区。）
+  窗口后备缓冲不保留 alpha，alpha 调制因此没有回读。

@@ -220,6 +220,12 @@ protected:
     bool                m_bWindowed;
     bool                m_bSetModeOnce;
 	bool				m_bVROverride;
+	// The next AdjustWindow updates the frame only: the window is already at
+	// the size and position the user gave it by resizing it.
+	bool				m_bKeepWindowPosition;
+	// The window follows the user's drag several times a second; that is no
+	// reason to fill the console with mode change reports.
+	bool				m_bQuietResizeLog;
 
     // Client view rectangle
     vrect_t             m_ClientViewRect;
@@ -270,6 +276,8 @@ CVideoMode_Common::CVideoMode_Common( void )
     m_nModeWidth           = IsPC() ? 1024 : 640;
     m_nModeHeight          = IsPC() ? 768 : 480;
 	m_bVROverride = false;
+	m_bKeepWindowPosition = false;
+	m_bQuietResizeLog = false;
 }
 
 //-----------------------------------------------------------------------------
@@ -1706,10 +1714,18 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 	DWORD style = GetWindowLong( (HWND)game->GetMainWindow(), GWL_STYLE );
 	DWORD exStyle = GetWindowLong( (HWND)game->GetMainWindow(), GWL_EXSTYLE );
 
+#if defined( RENDERBACKEND_OPENGL46 )
+	// HL2SB: both windowed forms are resizable.  The borderless one keeps
+	// WS_THICKFRAME only for the sizing frame; WM_NCCALCSIZE in CGame::WindowProc
+	// hides the border it would draw, so the window has no non-client area and
+	// its window rect is its client rect.
+	const bool bBorderlessResizable = bWindowed && !m_bVROverride && g_pMaterialSystemConfig->NoWindowBorder();
+#endif
+
 	if ( bWindowed )
 	{
 		// Give it a frame (pretty much WS_OVERLAPPEDWINDOW except for we do not modify the
-		// flags corresponding to resizing-frame and maximize-box)
+		// flags corresponding to maximize-box)
 		if ( !g_pMaterialSystemConfig->NoWindowBorder() && !m_bVROverride )
 		{
 			style |= WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -1718,6 +1734,10 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 		{
 			style &= ~WS_OVERLAPPEDWINDOW;
 		}
+#if defined( RENDERBACKEND_OPENGL46 )
+		if ( !m_bVROverride )
+			style |= WS_THICKFRAME;
+#endif
 
 		// remove topmost flag
 		exStyle &= ~WS_EX_TOPMOST;
@@ -1732,7 +1752,10 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 	SetWindowLong( (HWND)game->GetMainWindow(), GWL_STYLE, style );
 
 	// Compute rect needed for that size client area based on window style
-	AdjustWindowRectEx( &WindowRect, style, FALSE, exStyle );
+#if defined( RENDERBACKEND_OPENGL46 )
+	if ( !bBorderlessResizable )
+#endif
+		AdjustWindowRectEx( &WindowRect, style, FALSE, exStyle );
 #endif
 
 	// Prepare to set window pos, which is required when toggling between topmost and not window flags
@@ -1756,6 +1779,16 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 	}
 #endif
 
+#if defined( RENDERBACKEND_OPENGL46 )
+	// The window was resized by hand and already is this size where the user
+	// put it: only the frame is brought up to date, and it is not centered.
+	const bool bKeepPosition = m_bKeepWindowPosition;
+	m_bKeepWindowPosition = false;
+	if ( bKeepPosition )
+		SetWindowPos( (HWND)game->GetMainWindow(), hWndAfter, 0, 0, 0, 0,
+			SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW | dwSwpFlags );
+	else
+#endif
 	// Move the window to 0, 0 and the new true size
 	SetWindowPos( (HWND)game->GetMainWindow(),
 		hWndAfter,
@@ -1768,17 +1801,25 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 		RECT wr = { 0, 0, 0, 0 }, cr = { 0, 0, 0, 0 };
 		::GetWindowRect( (HWND)game->GetMainWindow(), &wr );
 		::GetClientRect( (HWND)game->GetMainWindow(), &cr );
-		Msg( "[HL2SB-video] AdjustWindow %dx%d windowed=%d borderless=%d style=0x%08X -> window %dx%d at %d,%d client %dx%d\n",
-			nWidth, nHeight, (int)bWindowed, (int)VideoMode_UseBorderlessFullscreen(), (unsigned)style,
-			wr.right - wr.left, wr.bottom - wr.top, wr.left, wr.top, cr.right, cr.bottom );
+		if ( !m_bQuietResizeLog )
+			Msg( "[HL2SB-video] AdjustWindow %dx%d windowed=%d borderless=%d style=0x%08X -> window %dx%d at %d,%d client %dx%d\n",
+				nWidth, nHeight, (int)bWindowed, (int)VideoMode_UseBorderlessFullscreen(), (unsigned)style,
+				wr.right - wr.left, wr.bottom - wr.top, wr.left, wr.top, cr.right, cr.bottom );
 	}
 #endif // !_X360
 #endif // !USE_SDL
 
+#if defined( RENDERBACKEND_OPENGL46 )
+	if ( !bKeepPosition )
+		CenterEngineWindow( game->GetMainWindow(),
+			WindowRect.right - WindowRect.left,
+			WindowRect.bottom - WindowRect.top );
+#else
 	// Now center
 	CenterEngineWindow( game->GetMainWindow(),
 		WindowRect.right - WindowRect.left,
 		WindowRect.bottom - WindowRect.top );
+#endif
 #if defined( USE_SDL )
 	g_pLauncherMgr->SetWindowFullScreen( !bWindowed, WindowRect.right - WindowRect.left, WindowRect.bottom - WindowRect.top );
 
@@ -2619,6 +2660,9 @@ public:
     virtual void        RestoreVideo( void );
     virtual void        AdjustForModeChange( void );
     virtual void        ReadScreenPixels( int x, int y, int w, int h, void *pBuffer, ImageFormat format );
+#if defined( RENDERBACKEND_OPENGL46 ) && !defined( USE_SDL )
+    void                OnWindowResized( int nWidth, int nHeight );
+#endif
 
 private:
     virtual void        ReleaseFullScreen( void );
@@ -2637,6 +2681,14 @@ static void VideoMode_AdjustForModeChange( void )
     ( ( CVideoMode_MaterialSystem * )videomode )->AdjustForModeChange();
 }
 
+
+#if defined( RENDERBACKEND_OPENGL46 ) && !defined( USE_SDL )
+void VideoMode_OnWindowResized( int nWidth, int nHeight )
+{
+    if ( videomode )
+        ( ( CVideoMode_MaterialSystem * )videomode )->OnWindowResized( nWidth, nHeight );
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Constructor, destructor
@@ -2763,13 +2815,24 @@ bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed
 	const int nRequestedWidth = nWidth, nRequestedHeight = nHeight;
 	VideoMode_ClampToDesktopIfBorderless( nWidth, nHeight, bWindowed );
 
+#if defined( RENDERBACKEND_OPENGL46 )
+	// A window can be resized to any size, so the size asked for is always the
+	// "requested window size" and never snaps to the nearest display mode.
+	if ( bWindowed )
+	{
+		RequestedWindowVideoMode().width = nWidth;
+		RequestedWindowVideoMode().height = nHeight;
+	}
+#endif
+
     // Necessary for mode selection to work
     int nFoundMode = FindVideoMode( nWidth, nHeight, bWindowed );
     vmode_t *pMode = GetMode( nFoundMode );
 
-	Msg( "[HL2SB-video] SetMode: requested %dx%d windowed=%d borderless=%d -> mode %dx%d\n",
-		nRequestedWidth, nRequestedHeight, (int)bWindowed,
-		(int)VideoMode_UseBorderlessFullscreen(), pMode->width, pMode->height );
+	if ( !m_bQuietResizeLog )
+		Msg( "[HL2SB-video] SetMode: requested %dx%d windowed=%d borderless=%d -> mode %dx%d\n",
+			nRequestedWidth, nRequestedHeight, (int)bWindowed,
+			(int)VideoMode_UseBorderlessFullscreen(), pMode->width, pMode->height );
 
     // update current video state
     MaterialSystem_Config_t config = *g_pMaterialSystemConfig;
@@ -2828,7 +2891,16 @@ bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed
     }
 
     // update the config 
+#if defined( RENDERBACKEND_OPENGL46 )
+    // A resize keeps the window where it is, but only if a mode change really
+    // follows from it; otherwise the request is dropped with the flag.
+    const bool bKeepWindowPosition = m_bKeepWindowPosition;
+    m_bKeepWindowPosition = false;
+#endif
     OverrideMaterialSystemConfig( config );
+#if defined( RENDERBACKEND_OPENGL46 )
+    m_bKeepWindowPosition = bKeepWindowPosition;
+#endif
 
     // A decoration change alone does not schedule a video mode callback.
     if ( bWindowBorderChanged && bWindowed && IsWindowedMode() && !InEditMode() &&
@@ -2866,11 +2938,41 @@ void CVideoMode_MaterialSystem::AdjustForModeChange( void )
     pRenderContext->Viewport( 0, 0, GetModeStereoWidth(), GetModeStereoHeight() );
 
     // fixup vgui
-    vgui::surface()->OnScreenSizeChanged( nOldUIWidth, nOldUIHeight );
-    
-    // Re-init the HUD
-    ClientDLL_HudVidInit();
+    if ( vgui::surface() )
+    {
+        vgui::surface()->OnScreenSizeChanged( nOldUIWidth, nOldUIHeight );
+    }
+
+	// Re-init the HUD
+	ClientDLL_HudVidInit();
 }
+
+#if defined( RENDERBACKEND_OPENGL46 ) && !defined( USE_SDL )
+//-----------------------------------------------------------------------------
+// HL2SB: the user dragged an edge of the window.  The window already is this
+// size where the user put it, so the video mode is brought in line with it
+// without moving the window; the back buffer, the UI layout and the HUD follow
+// as for any other mode change.
+//-----------------------------------------------------------------------------
+void CVideoMode_MaterialSystem::OnWindowResized( int nWidth, int nHeight )
+{
+    if ( !m_bSetModeOnce || !IsWindowedMode() || InEditMode() || m_bVROverride )
+        return;
+
+    // Tiny sizes only occur while the window is being squeezed; the minimum is
+    // enforced by the window itself.
+    if ( nWidth < VIDEO_MODE_MIN_WIDTH || nHeight < VIDEO_MODE_MIN_HEIGHT )
+        return;
+
+    if ( nWidth == GetModeWidth() && nHeight == GetModeHeight() )
+        return;
+
+    m_bKeepWindowPosition = true;
+    m_bQuietResizeLog = true;
+    SetMode( nWidth, nHeight, true, g_pMaterialSystemConfig->NoWindowBorder() );
+    m_bQuietResizeLog = false;
+}
+#endif
 
 
 //-----------------------------------------------------------------------------
