@@ -226,6 +226,73 @@ static CBaseAnimatingOverlay *GetLuaAnimationOverlay( lua_State *L )
     return dynamic_cast<CBaseAnimatingOverlay *>( HL2SB_AnimatingArg( L, 1 ) );
 }
 
+static CBaseAnimatingOverlay *CheckLuaAnimationOverlay( lua_State *L )
+{
+    CBaseEntity *entity = luaL_checkentity( L, 1 );
+    if ( entity->IsMarkedForDeletion() )
+        return NULL;
+
+    return dynamic_cast<CBaseAnimatingOverlay *>( entity );
+}
+
+static int GetLuaAnimationLayerIndex( lua_State *L )
+{
+    const double index = lua_tonumber( L, 2 );
+    return ( index > -1.0 && index < CBaseAnimatingOverlay::MAX_OVERLAYS ) ? static_cast<int>( index ) : -1;
+}
+
+int HL2SB_EntityGetLayerDuration( lua_State *L )
+{
+    CBaseAnimatingOverlay *overlay = CheckLuaAnimationOverlay( L );
+    float duration = 0.0f;
+    if ( overlay )
+    {
+        const int index = GetLuaAnimationLayerIndex( L );
+#ifdef CLIENT_DLL
+        const LuaAnimationLayer *layer = GetLuaAnimationLayer( overlay, index );
+        if ( layer )
+        {
+            duration = overlay->SequenceDuration( layer->m_nSequence );
+            const float rate = layer->m_flPlaybackRate;
+            if ( rate != 0.0f )
+                duration = ( 1.0f - layer->m_flCycle ) * duration / rate;
+        }
+#else
+        duration = overlay->GetLayerDuration( index );
+#endif
+    }
+    lua_pushnumber( L, duration );
+    return 1;
+}
+
+int HL2SB_EntitySetLayerDuration( lua_State *L )
+{
+    CBaseAnimatingOverlay *overlay = CheckLuaAnimationOverlay( L );
+    if ( !overlay )
+        return 0;
+
+    const int index = GetLuaAnimationLayerIndex( L );
+    const float duration = lua_tonumber( L, 3 );
+#ifdef CLIENT_DLL
+    LuaAnimationLayer *layer = GetLuaAnimationLayer( overlay, index );
+    if ( layer && duration > 0.0f )
+        layer->m_flPlaybackRate = overlay->SequenceDuration( layer->m_nSequence ) / duration;
+#else
+    overlay->SetLayerDuration( index, duration );
+#endif
+    return 0;
+}
+
+#ifndef CLIENT_DLL
+int HL2SB_EntitySetLayerLooping( lua_State *L )
+{
+    CBaseAnimatingOverlay *overlay = CheckLuaAnimationOverlay( L );
+    if ( overlay )
+        overlay->SetLayerLooping( GetLuaAnimationLayerIndex( L ), lua_toboolean( L, 3 ) != 0 );
+    return 0;
+}
+#endif
+
 LUA_BINDING_BEGIN( CBaseAnimating, GetLayerSequence, "class", "Gets the sequence of an animation layer." )
 {
     CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );

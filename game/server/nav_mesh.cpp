@@ -59,6 +59,7 @@ bool FindGroundForNode( Vector *pos, Vector *normal );
 CNavMesh::CNavMesh( void )
 {
 	m_spawnName = NULL;
+	m_editCursorPos.Init();
 	m_gridCellSize = 300.0f;
 	m_editMode = NORMAL;
 	m_bQuitWhenFinished = false;
