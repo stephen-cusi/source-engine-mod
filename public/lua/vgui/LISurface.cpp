@@ -872,9 +872,7 @@ static int HL2SB_gui_ScreenHeight (lua_State *L) {
 }
 
 static int HL2SB_gui_IsConsoleVisible (lua_State *L) {
-  // GMod scripts use this to stop drawing while the console is up; the engine
-  // console's visibility is not exposed through ISurface, so answer "no".
-  lua_pushboolean(L, 0);
+  lua_pushboolean(L, engine && engine->Con_IsVisible());
   return 1;
 }
 
