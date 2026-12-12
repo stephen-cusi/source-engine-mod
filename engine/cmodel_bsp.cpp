@@ -302,11 +302,13 @@ void CollisionBSPData_LoadTextures( CCollisionBSPData *pBSPData )
 
 	CMapLoadHelper lhStringData( LUMP_TEXDATA_STRING_DATA );
 	const char *pStringData = ( const char * )lhStringData.LumpBase();
+	const int stringDataSize = lhStringData.LumpSize();
 
 	CMapLoadHelper lhStringTable( LUMP_TEXDATA_STRING_TABLE );
 	if( lhStringTable.LumpSize() % sizeof( int ) )
 		Sys_Error( "CMod_LoadTextures: funny lump size");
-	int *pStringTable = ( int * )lhStringTable.LumpBase();
+	const int *pStringTable = ( const int * )lhStringTable.LumpBase();
+	const int stringTableCount = lhStringTable.LumpSize() / sizeof( int );
 
 	dtexdata_t	*in;
 	int			i, count;
@@ -332,16 +334,21 @@ void CollisionBSPData_LoadTextures( CCollisionBSPData *pBSPData )
 
 	pBSPData->numtextures = count;
 
-	pBSPData->map_texturenames = (char *)Hunk_Alloc( lhStringData.LumpSize() * sizeof(char), false );
-	memcpy( pBSPData->map_texturenames, pStringData, lhStringData.LumpSize() );
+	if ( stringDataSize <= 0 )
+		Sys_Error( "CMod_LoadTextures: map has no texture strings" );
+	pBSPData->map_texturenames = (char *)Hunk_Alloc( stringDataSize, false );
+	memcpy( pBSPData->map_texturenames, pStringData, stringDataSize );
  
 	for ( i=0 ; i<count ; i++, in++ )
 	{
-		Assert( in->nameStringTableID >= 0 );
-		Assert( pStringTable[in->nameStringTableID] >= 0 );
+		const int tableIndex = in->nameStringTableID;
+		if ( tableIndex < 0 || tableIndex >= stringTableCount )
+			Sys_Error( "CMod_LoadTextures: invalid texture string index %d", tableIndex );
 
-		const char *pInName = &pStringData[pStringTable[in->nameStringTableID]];
-		int index = pInName - pStringData;
+		const int index = pStringTable[tableIndex];
+		if ( index < 0 || index >= stringDataSize ||
+			!memchr( pStringData + index, '\0', stringDataSize - index ) )
+			Sys_Error( "CMod_LoadTextures: invalid texture string offset %d", index );
 		
 		csurface_t *out = &pBSPData->map_surfaces[i];
 		out->name = &pBSPData->map_texturenames[index];

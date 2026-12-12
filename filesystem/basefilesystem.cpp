@@ -10,6 +10,7 @@
 #endif
 
 #include "basefilesystem.h"
+#include "bsploadformat.h"
 #include "tier0/vprof.h"
 #include "tier1/characterset.h"
 #include "tier1/utlbuffer.h"
@@ -1523,11 +1524,20 @@ void CBaseFileSystem::AddMapPackFile( const char *pPath, const char *pPathID, Se
 	
 		// Get the .bsp file header
 		dheader_t header;
-		memset( &header, 0, sizeof(dheader_t) );
-		m_Stats.nBytesRead += FS_fread( &header, sizeof( header ), fp );
+		const size_t headerBytes = FS_fread( &header, sizeof( header ), fp );
+		m_Stats.nBytesRead += headerBytes;
 		m_Stats.nReads++;
 	
-		if ( header.ident != IDBSPHEADER || header.version < MINBSPVERSION || header.version > BSPVERSION )
+		if ( headerBytes != sizeof( header ) || header.ident != IDBSPHEADER ||
+			header.version < MINBSPVERSION || header.version > BSPVERSION )
+		{
+			Trace_FClose( fp );
+			return;
+		}
+
+		FS_fseek( fp, 0, FILESYSTEM_SEEK_TAIL );
+		const long fileSize = FS_ftell( fp );
+		if ( fileSize < 0 || !BSP_NormalizeLumpDirectory( header, fileSize ) )
 		{
 			Trace_FClose( fp );
 			return;

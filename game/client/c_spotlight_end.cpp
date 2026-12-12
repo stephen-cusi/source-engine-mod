@@ -10,6 +10,7 @@
 #include "iefx.h"
 #ifdef HL2SB
 #include "beam_shared.h"
+#include "cliententitylist.h"
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -274,7 +275,17 @@ void C_BeamSpotlight::ClientThink()
 
 	if ( !m_hBeam )
 	{
-		m_hBeam = CBeam::BeamCreate( "sprites/glow_test02.vmt", flWidth );
+		// BeamCreate only initializes the beam. A client-only beam needs an
+		// entity-list slot before it can be stored in a CHandle.
+		CBeam *pBeam = CBeam::BeamCreate( "sprites/glow_test02.vmt", flWidth );
+		if ( !ClientEntityList().AddNonNetworkableEntity( pBeam ).IsValid() )
+		{
+			pBeam->Release();
+			SetNextClientThink( flNow + 1.0f );
+			return;
+		}
+		m_hBeam = pBeam;
+		SetNextClientThink( CLIENT_THINK_ALWAYS );
 		m_hBeam->SetHaloTexture( m_nHaloSprite );
 		m_hBeam->SetHaloScale( 60.0f );
 		m_hBeam->SetBeamFlags( FBEAM_SHADEOUT | FBEAM_NOTILE );
