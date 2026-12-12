@@ -379,6 +379,12 @@ void emit_lib(BuildCtx *ctx)
       /* Simplistic pre-processor. Only handles top-level #if/#endif. */
       if (buf[0] == '#' && buf[1] == 'i' && buf[2] == 'f') {
 	int ok = 1;
+	/* POSIX hosts preserve CRLF when reading a Windows checkout. */
+	size_t len = strlen(buf);
+	if (len >= 2 && buf[len-2] == '\r' && buf[len-1] == '\n') {
+	  buf[len-2] = '\n';
+	  buf[len-1] = '\0';
+	}
 	if (!strcmp(buf, "#if LJ_52\n"))
 	  ok = LJ_52;
 	else if (!strcmp(buf, "#if LJ_HASJIT\n"))
