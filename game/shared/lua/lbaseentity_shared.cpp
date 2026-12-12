@@ -890,6 +890,10 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 
 	CBaseCombatWeapon *pWeapon = pSoundEnt->MyCombatWeaponPointer();
 	CBaseEntity *pSoundSource = GetLuaEntitySoundSource( pSoundEnt, pWeapon );
+	// A client-only entity has entindex -1, which audio treats as the local
+	// player. Keep its own source slot so its sounds stay at the effect and
+	// cannot replace the player's sounds on the same channel.
+	const int nSoundSource = pSoundSource->GetSoundSourceIndex();
 	bool bUsePredictionRules = pWeapon && pWeapon->IsPredicted();
 #ifdef CLIENT_DLL
 	bUsePredictionRules = bUsePredictionRules && prediction->InPrediction();
@@ -980,10 +984,10 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 			static int soundDiagnostics = 0;
 			if (soundDiagnostics++ < 3)
 				Msg("[HL2SB tool sound] script=%s wave=%s entity=%d recipients=%d volume=%.2f level=%d\n",
-					pszSoundName, params.soundname, pSoundEnt->entindex(), soundFilter.GetRecipientCount(),
+					pszSoundName, params.soundname, nSoundSource, soundFilter.GetRecipientCount(),
 					emit.m_flVolume, (int)emit.m_SoundLevel);
 		}
-		pSoundSource->EmitSound( soundFilter, pSoundSource->entindex(), emit );
+		pSoundSource->EmitSound( soundFilter, nSoundSource, emit );
 	}
 	else
 	{
@@ -1027,7 +1031,7 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		CPASAttenuationFilter soundFilter( pSoundSource, pszSoundName );
 		if ( bUsePredictionRules )
 			soundFilter.UsePredictionRules();
-		pSoundSource->EmitSound( soundFilter, pSoundSource->entindex(), emit );
+		pSoundSource->EmitSound( soundFilter, nSoundSource, emit );
 	}
 	// GMod Entity:EmitSound does not return the duration. Avoid a redundant sound query.
 	return 0;
@@ -2634,17 +2638,13 @@ static int CBaseEntity_StopSound (lua_State *L) {
   CBaseEntity *pSoundSource = GetLuaEntitySoundSource( pEntity, pEntity->MyCombatWeaponPointer() );
   if ( pSoundSource != pEntity )
   {
-    CBaseEntity::StopSound( pSoundSource->entindex(), CHAN_WEAPON, pszSound );
+    CBaseEntity::StopSound( pSoundSource->GetSoundSourceIndex(), CHAN_WEAPON, pszSound );
   }
   else if ( Q_stristr( pszSound, ".wav" ) || Q_stristr( pszSound, ".mp3" ) ||
     Q_stristr( pszSound, ".ogg" ) || pszSound[0] == '!' )
   {
     // Raw sounds have no script entry to identify the channel they played on.
-#ifdef CLIENT_DLL
     const int nSource = pEntity->GetSoundSourceIndex();
-#else
-    const int nSource = pEntity->entindex();
-#endif
     for ( int nChannel = CHAN_REPLACE; nChannel < CHAN_VOICE_BASE; ++nChannel )
       CBaseEntity::StopSound( nSource, nChannel, pszSound );
   }
@@ -6381,15 +6381,12 @@ static int CBaseEntity_IsConstraint (lua_State *L) {
 //-----------------------------------------------------------------------------
 // HL2SB GMod compat: Entity:SendLua( code ).
 //
-// GMod runs the string on that player's client.  The transport is the same
-// one GMod's own trio (SendLua / BroadcastLua / lua_run_cl) shares: the code
-// is stuffed to the client as a lua_run_cl console command, and the client's
-// own lua_run_cl handler runs it against its local state.  The single-line
-// and console-size limits are ours (the stufftext pipe); the reference
-// carries the code in a binary message, so multi-line and larger payloads
-// are fine there.  A non-player target errors, like the reference, and any
-// code containing the reference's anti-freeze substring is dropped unsent.
+// SendLua and BroadcastLua share the same per-recipient transport.
 //-----------------------------------------------------------------------------
+#ifndef CLIENT_DLL
+void HL2SB_SendLuaCommand( CBasePlayer *player, const char *code );
+#endif
+
 static int CBaseEntity_SendLua (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
 
@@ -6404,7 +6401,7 @@ static int CBaseEntity_SendLua (lua_State *L) {
     return 0;
 
   if (engine != NULL)
-    engine->ClientCommand(pEntity->edict(), "lua_run_cl %s", pszCode);
+    HL2SB_SendLuaCommand( ToBasePlayer( pEntity ), pszCode );
 #endif
 
   return 0;
@@ -6427,7 +6424,7 @@ static int luasrc_BroadcastLua (lua_State *L) {
   for (int i = 1; i <= gpGlobals->maxClients; ++i) {
     CBasePlayer *pPlayer = ToBasePlayer(CBaseEntity::Instance(i));
     if (pPlayer != NULL)
-      engine->ClientCommand(pPlayer->edict(), "lua_run_cl %s", pszCode);
+      HL2SB_SendLuaCommand( pPlayer, pszCode );
   }
 #endif
   return 0;
@@ -8662,7 +8659,7 @@ static const luaL_Reg CBaseEntity_funcs[] = {
   {"MainEyeAngles", luasrc_MainEyeAngles},
 #endif
   // HL2SB: GMod's BroadcastLua( code ) -- server realm broadcasts to every
-  // connected player through the same lua_run_cl transport; client realm
+  // connected player through the same transport as SendLua; client realm
   // is a no-op (see the function above).
   {"BroadcastLua", luasrc_BroadcastLua},
   /* SetEyeTarget used to be here.  It is an Entity METHOD in GMod
