@@ -1845,7 +1845,7 @@ void CServerGameDLL::CreateNetworkStringTables( void )
 	// replicates the table to clients automatically, so both realms agree on
 	// the numeric id of every pooled name (reference behavior: GMod pools net
 	// message names in a network string table too).
-	networkstringtable->CreateStringTable( "LuaNetStrings", 1024 );
+	networkstringtable->CreateStringTable( "LuaNetStrings", 4096 );
 	INetworkStringTable *pClientLuaFiles = networkstringtable->CreateStringTable( "client_lua_files", 8192 );
 	if ( pClientLuaFiles )
 		pClientLuaFiles->AddString( true, "paths" );

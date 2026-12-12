@@ -100,6 +100,7 @@ bool HL2SB_IsEntityUserdata( lua_State *L, int index );
 // The global Lua state (declared extern in luamanager.h).  On the client this
 // is the shared client lua_State used by the HUD hooks.
 extern lua_State *L;
+extern ConVar hl2sb_dev_msgs;
 
 // Reference behavior: GMod allocates a 64 kB buffer for every net message and
 // caps net.WriteData at 65536 / net.ReadData at 65535 bytes.
@@ -166,9 +167,19 @@ unsigned short HL2SB_AddNetworkString( const char *pszName )
 #ifdef CLIENT_DLL
 	return 0;
 #else
+	// GMod reserves ID zero in its 4096-slot table. Our wire IDs already
+	// add one, so leave the last slot unused instead of shifting old IDs.
+	if ( pTable->GetNumStrings() >= pTable->GetMaxStrings() - 1 )
+	{
+		Warning( "Table networkstring is full, can't add %s\n", pszName );
+		return 0;
+	}
 	iIndex = pTable->AddString( true, pszName );
 	if ( iIndex < 0 || iIndex == INVALID_STRING_INDEX )
 		return 0;
+	if ( hl2sb_dev_msgs.GetBool() && gpGlobals && gpGlobals->maxClients == 1 && UTIL_GetLocalPlayer() != NULL )
+		Msg( "[HL2SB] net pool SERVER add '%s' id=%d tick=%d time=%.6f\n",
+			pszName, iIndex + 1, gpGlobals->tickcount, gpGlobals->curtime );
 	return (unsigned short)( iIndex + 1 );
 #endif
 }
@@ -683,6 +694,14 @@ static int net_Start( lua_State *L )
 	unsigned short nID = HL2SB_NetStringToID( pszName );
 	if ( nID == 0 )
 	{
+		const ConVar *devMessages = cvar->FindVar( "hl2sb_dev_msgs" );
+		if ( devMessages && devMessages->GetBool() && gpGlobals )
+		{
+			INetworkStringTable *table = Net_NameTable();
+			Msg( "[HL2SB] net pool CLIENT missing '%s' count=%d tick=%d time=%.6f last_server=%.6f\n",
+				pszName, table ? table->GetNumStrings() : -1, gpGlobals->tickcount,
+				gpGlobals->curtime, engine->GetLastTimeStamp() );
+		}
 		// reference behavior: same error text for an unpooled name
 		return luaL_error( L, "Calling net.Start with unpooled message name! (Did you forget to call util.AddNetworkString serverside?)" );
 	}

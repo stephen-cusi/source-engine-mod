@@ -44,6 +44,9 @@ extern "C" {
 
 #include <atomic>
 #include <cstring>
+#include <deque>
+#include <string>
+#include <utility>
 
 /* Data-export spelling per toolchain (same rule as hl2sb_lua51.c): the
  * DECLARATION carries the attribute, the definition stays clean -- an
@@ -97,10 +100,14 @@ IFileSystem *g_pFullFileSystem = NULL;
 
 namespace
 {
-constexpr unsigned kMaxLocalErrors = 128;
-HL2SBLocalLuaError s_localErrors[kMaxLocalErrors];
-unsigned s_localErrorHead = 0;
-unsigned s_localErrorCount = 0;
+struct PendingError
+{
+	HL2SBLuaErrorRealm realm;
+	std::string message;
+	std::string traceback;
+	unsigned repeats;
+};
+std::deque<PendingError> s_localErrors;
 std::atomic_flag s_localErrorLock = ATOMIC_FLAG_INIT;
 
 class LocalErrorLock
@@ -124,22 +131,48 @@ void CopyErrorText( char (&buffer)[N], const char *text )
 extern "C" HL2SB_DATAEXPORT void HL2SB_QueueLocalLuaError( HL2SBLuaErrorRealm realm, const char *message, const char *traceback )
 {
 	LocalErrorLock lock;
-	if ( s_localErrorCount == kMaxLocalErrors )
-		return;
-	HL2SBLocalLuaError &error = s_localErrors[( s_localErrorHead + s_localErrorCount ) % kMaxLocalErrors];
-	error.realm = realm;
-	CopyErrorText( error.message, message );
-	CopyErrorText( error.traceback, traceback );
-	++s_localErrorCount;
+	message = message ? message : "";
+	traceback = traceback ? traceback : "";
+	if ( !s_localErrors.empty() )
+	{
+		PendingError &last = s_localErrors.back();
+		if ( last.realm == realm && last.message == message && last.traceback == traceback )
+		{
+			++last.repeats;
+			return;
+		}
+	}
+	s_localErrors.push_back( { realm, message, traceback, 1 } );
 }
 
+extern "C" HL2SB_DATAEXPORT bool HL2SB_ConsumeLocalLuaError( HL2SBLocalErrorConsumer consume, void *context )
+{
+	PendingError error;
+	{
+		LocalErrorLock lock;
+		if ( s_localErrors.empty() )
+			return false;
+		PendingError &first = s_localErrors.front();
+		if ( --first.repeats )
+			error = first;
+		else
+		{
+			error = std::move( first );
+			s_localErrors.pop_front();
+		}
+	}
+	consume( context, error.realm, error.message.c_str(), error.traceback.c_str() );
+	return true;
+}
+
+// Retain the fixed-size interface for clients built against the old bridge.
 extern "C" HL2SB_DATAEXPORT bool HL2SB_DequeueLocalLuaError( HL2SBLocalLuaError *error )
 {
-	LocalErrorLock lock;
-	if ( !s_localErrorCount )
-		return false;
-	*error = s_localErrors[s_localErrorHead];
-	s_localErrorHead = ( s_localErrorHead + 1 ) % kMaxLocalErrors;
-	--s_localErrorCount;
-	return true;
+	return HL2SB_ConsumeLocalLuaError( []( void *context, HL2SBLuaErrorRealm realm, const char *message, const char *traceback )
+	{
+		HL2SBLocalLuaError *out = static_cast<HL2SBLocalLuaError *>( context );
+		out->realm = realm;
+		CopyErrorText( out->message, message );
+		CopyErrorText( out->traceback, traceback );
+	}, error );
 }

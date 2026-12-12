@@ -21,6 +21,8 @@ struct HL2SBLocalLuaError
 #endif
 
 extern "C" HL2SB_LOCAL_LUA_ERROR_API void HL2SB_QueueLocalLuaError( HL2SBLuaErrorRealm realm, const char *message, const char *traceback );
+typedef void (*HL2SBLocalErrorConsumer)( void *, HL2SBLuaErrorRealm, const char *, const char * );
+extern "C" HL2SB_LOCAL_LUA_ERROR_API bool HL2SB_ConsumeLocalLuaError( HL2SBLocalErrorConsumer consume, void *context );
 extern "C" HL2SB_LOCAL_LUA_ERROR_API bool HL2SB_DequeueLocalLuaError( HL2SBLocalLuaError *error );
 
 #endif

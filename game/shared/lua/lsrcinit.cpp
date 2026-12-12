@@ -38,8 +38,8 @@ extern CSteamGameServerAPIContext *steamgameserverapicontext;
 // accessors it and sent_ball need.
 #include "luamanager.h"
 #include "hl2sb_lua_errors.h"
-#ifndef CLIENT_DLL
 #include "lua_saverestore.h"
+#ifndef CLIENT_DLL
 #include "multiplay_gamerules.h"
 #endif
 
@@ -1233,9 +1233,7 @@ static const luaL_Reg luasrclibs[] = {
   // Commit, LastError -- is Lua in lua/includes/util/sql.lua, which
   // includes/init.lua loads right after util.lua, so this must open first.
   {"sql", luaopen_Sql},
-#ifndef CLIENT_DLL
   {"SaveRestore", luaopen_SaveRestore},
-#endif
   // HL2SB: ported from Experiment: Source.  `Entities` is merged onto the same
   // global table as the Team Sandbox era `ents` (Create/GetByIndex).
   {LUA_ENTITIESLIBNAME, luaopen_Entities},
@@ -2214,10 +2212,8 @@ static int lua_Warning (lua_State *L) {
 // Lua traceback, which is the reason GMod scripts reach for it.
 //-----------------------------------------------------------------------------
 static int lua_ErrorNoHalt (lua_State *L) {
-  char szText[4096];
   LuaPushMessageArgs( L, "ErrorNoHalt tostring ERROR" );
-  Q_strncpy( szText, lua_tostring( L, -1 ), sizeof( szText ) );
-  lua_pop( L, 1 );
+  const char *szText = lua_tostring( L, -1 );
   luasrc_LuaConsoleMsg( L, szText, 'E', true );
 
   // HL2SB (2026-09-21): ErrorNoHalt is how GMod addons report soft failures;
@@ -2226,21 +2222,20 @@ static int lua_ErrorNoHalt (lua_State *L) {
   luaL_traceback( L, L, szText, 1 );
   const char *pszReport = lua_tostring( L, -1 );
   HL2SB_DispatchLuaErrorHooks( L, szText, pszReport );
-  lua_pop( L, 1 );
+  lua_pop( L, 2 );
   return 0;
 }
 
 static int lua_ErrorNoHaltWithStack (lua_State *L) {
-  lua_ErrorNoHalt( L );
-
-  // luaL_traceback( L, L, NULL, 1 ) writes "stack traceback:" plus the frames
-  // into a new string on the stack.  NULL for the message is legal in 5.4.
-  luaL_traceback( L, L, NULL, 1 );
-  const char *pszTrace = lua_tostring( L, -1 );
-  if ( pszTrace != NULL )
-    luasrc_LuaConsoleMsg( L, pszTrace, 'E', true );
-  lua_pop( L, 1 );
-
+  // GMod routes this through ErrorFromLua. Capture once and keep hook delivery
+  // independent of the console's repeat limit.
+  LuaPushMessageArgs( L, "ErrorNoHaltWithStack tostring ERROR" );
+  const char *message = lua_tostring( L, -1 );
+  luaL_traceback( L, L, message, 1 );
+  const char *report = lua_tostring( L, -1 );
+  luasrc_LuaErrorMsg( report );
+  HL2SB_DispatchLuaErrorHooks( L, message, report );
+  lua_pop( L, 2 );
   return 0;
 }
 

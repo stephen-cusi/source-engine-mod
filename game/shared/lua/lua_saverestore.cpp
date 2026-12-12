@@ -4,7 +4,9 @@
 #include "saverestoretypes.h"
 #include "luamanager.h"
 #include "lbaseentity_shared.h"
+#ifndef CLIENT_DLL
 #include "basescripted.h"
+#endif
 #include "mathlib/lvector.h"
 
 #include "tier0/memdbgon.h"
@@ -12,7 +14,12 @@
 namespace
 {
 	const int MAX_LUA_SAVE_BLOCK_DEPTH = 64;
+	// Lua tables can exceed the 16-bit Source record size. Prefix only those
+	// records with the high length bits and a symbol outside the token table.
+	const unsigned short LUA_EXTENDED_BLOCK = 0xffff;
+#ifndef CLIENT_DLL
 	const unsigned LUA_ENTITY_TABLE_TAG = 0x4253544c;
+#endif
 
 	struct LuaSave
 	{
@@ -63,10 +70,24 @@ namespace
 		LuaSave &context = CheckSave( state );
 		if ( context.depth == 0 )
 			return luaL_error( state, "ISave has no open block" );
-		if ( context.stream->GetWritePos() - context.blockStart[context.depth - 1] > 0xffff )
-			return luaL_error( state, "ISave block is too large" );
+		const int begin = context.blockStart[context.depth - 1];
+		const int length = context.stream->GetWritePos() - begin;
 		context.stream->EndBlock();
 		--context.depth;
+		if ( length > 0xffff )
+		{
+			CSaveRestoreData *data = static_cast<CSaveRestoreData *>( context.stream->GetGameSaveRestoreInfo() );
+			const SaveRestoreRecordHeader_t prefix = { static_cast<unsigned short>( length >> 16 ), LUA_EXTENDED_BLOCK };
+			if ( data->SizeSymbolTable() > LUA_EXTENDED_BLOCK || data->BytesAvailable() <= static_cast<int>( sizeof( prefix ) ) )
+				return luaL_error( state, "ISave cannot extend Lua block" );
+
+			// EndBlock has patched the low 16 bits. Open parents still count
+			// from their original positions, so their lengths include this prefix.
+			char *header = data->GetBuffer() + begin - sizeof( SaveRestoreRecordHeader_t );
+			memmove( header + sizeof( prefix ), header, length + sizeof( SaveRestoreRecordHeader_t ) );
+			memcpy( header, &prefix, sizeof( prefix ) );
+			data->MoveCurPos( sizeof( prefix ) );
+		}
 		return 0;
 	}
 
@@ -125,8 +146,20 @@ namespace
 			return luaL_error( state, "IRestore blocks are nested too deeply" );
 		SaveRestoreRecordHeader_t header;
 		context.stream->ReadHeader( &header );
-		CheckRestore( state, header.size );
-		context.blockEnd[context.depth++] = context.stream->GetReadPos() + header.size;
+		int length = header.size;
+		CSaveRestoreData *data = static_cast<CSaveRestoreData *>( context.stream->GetGameSaveRestoreInfo() );
+		if ( header.symbol == LUA_EXTENDED_BLOCK && data->SizeSymbolTable() <= LUA_EXTENDED_BLOCK )
+		{
+			if ( !length || length > 0x7fff )
+				return luaL_error( state, "Invalid extended Lua block length" );
+			CheckRestore( state, sizeof( header ) );
+			context.stream->ReadHeader( &header );
+			length = ( length << 16 ) | header.size;
+		}
+		if ( header.symbol >= data->SizeSymbolTable() )
+			return luaL_error( state, "Invalid Lua block symbol" );
+		CheckRestore( state, length );
+		context.blockEnd[context.depth++] = context.stream->GetReadPos() + length;
 		lua_pushstring( state, context.stream->StringFromHeaderSymbol( header.symbol ) );
 		return 1;
 	}
@@ -315,10 +348,12 @@ namespace
 
 		void Restore( IRestore *restore, bool createPlayers ) OVERRIDE
 		{
+#ifndef CLIENT_DLL
 			// The incoming level supplies campaign globals. Its destination's old
 			// map state must not replace those globals on a return visit.
 			if ( gpGlobals->eLoadType == MapLoad_Transition && createPlayers )
 				return;
+#endif
 			CSaveRestoreData *data = static_cast<CSaveRestoreData *>( restore->GetGameSaveRestoreInfo() );
 			if ( data->BytesAvailable() < static_cast<int>( sizeof( int ) ) )
 				return;
@@ -360,6 +395,7 @@ ISaveRestoreBlockHandler *HL2SB_GetLuaSaveRestoreBlockHandler()
 	return &handler;
 }
 
+#ifndef CLIENT_DLL
 void HL2SB_SaveLuaEntity( CBaseEntity *entity, ISave &save )
 {
 	if ( !L || entity->m_nTableReference < 0 || !lua_isrefvalid( L, entity->m_nTableReference ) )
@@ -387,3 +423,4 @@ void HL2SB_RestoreLuaEntity( CBaseEntity *entity, IRestore &restore, int entityE
 		scripted->BindAfterRestore();
 	RestoreLuaData( "LoadEntity", restore, entityEnd, entity );
 }
+#endif

@@ -34,8 +34,7 @@
 	#include "lbaseplayer_shared.h"
 	#include "ltakedamageinfo.h"
 	#include "mathlib/lvector.h"
-	// HL2SB: engine timer pump (game/shared/lua/ltimer.cpp), see Think() below.
-	// Local prototype on purpose -- luasrclib.h touch would force a full rebuild.
+	#include "igamesystem.h"
 	LUA_API void HL2SB_TimerTick( void );
 #endif
 
@@ -205,6 +204,46 @@ static const char *s_PreserveEnts[] =
 extern bool HL2SB_CleanupFilterMatches( const char *classname );
 extern bool HL2SB_IsNativeCleanupInProgress();
 extern void HL2SB_CleanupTick();
+
+// Server Lua runs before entities. The timer queue is serviced between
+// Think and Tick even if the game clock did not advance during a pause.
+class CServerLuaFrameSystem : public CAutoGameSystemPerFrame
+{
+public:
+	void LevelInitPreEntity() override
+	{
+		m_lastTime = -1.0;
+		m_lastTick = -1;
+	}
+
+	void FrameUpdatePreEntityThink() override
+	{
+		if ( !L )
+			return;
+
+		if ( m_lastTime != gpGlobals->curtime )
+		{
+			m_lastTime = gpGlobals->curtime;
+			BEGIN_LUA_CALL_HOOK( "Think" );
+			END_LUA_CALL_HOOK( 0, 0 );
+		}
+
+		HL2SB_TimerTick();
+
+		if ( m_lastTick != gpGlobals->tickcount )
+		{
+			m_lastTick = gpGlobals->tickcount;
+			BEGIN_LUA_CALL_HOOK( "Tick" );
+			END_LUA_CALL_HOOK( 0, 0 );
+		}
+	}
+
+private:
+	double m_lastTime = -1.0;
+	int m_lastTick = -1;
+};
+
+static CServerLuaFrameSystem s_ServerLuaFrameSystem;
 #endif
 
 
@@ -601,28 +640,8 @@ void CHL2MPRules::Think( void )
 	if ( timeScale )
 		timeScale->SetGameTimeScale( m_fTimeScale );
 #endif
-#if defined ( LUA_SDK )
-	BEGIN_LUA_CALL_HOOK( "Think" );
-	END_LUA_CALL_HOOK( 0, 0 );
-
-	// HL2SB GMod compat (2026-09-24): GM:Tick - "called every game tick"
-	// (GMod wiki), server side this rides the gamerules think, which is the
-	// per-tick cadence.  The client half of Tick fires from
-	// ClientModeShared::Update.  Same local-prototype rule as the timer pump
-	// below: keep luasrclib.h untouched (no header dependency propagation).
-	BEGIN_LUA_CALL_HOOK( "Tick" );
-	END_LUA_CALL_HOOK( 0, 0 );
-
-#ifndef CLIENT_DLL
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
 	if ( L != NULL ) HL2SB_CleanupTick();
-	// HL2SB (2026-09-21): the engine timer library (game/shared/lua/ltimer.cpp)
-	// is pumped here, one frame per call -- the same deal GMod makes with its
-	// engine-internal DoSimpleTimers.  Local prototype on purpose: putting it
-	// in luasrclib.h would force a full-tree rebuild (waf has no header
-	// dependency propagation), and only the two pump sites need it.
-	if ( L != NULL )
-		HL2SB_TimerTick();
-#endif
 #endif
 
 #ifndef CLIENT_DLL
