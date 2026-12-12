@@ -339,7 +339,11 @@ void CGravControllerPoint::AttachEntity( CBasePlayer *pPlayer, CBaseEntity *pEnt
 	else if ( m_saveMass != 45678.0f )
 		pPhys->SetMass( 45678.0f );
 
+#ifdef GAME_DLL
+	HL2SB_SetPhysicsObjectMotion( pPhys, true );
+#else
 	pPhys->EnableMotion( true );
+#endif
 	pPhys->Wake();
 	m_controller = physenv->CreateMotionController( this );
 	m_controller->AttachObject( pPhys, true );

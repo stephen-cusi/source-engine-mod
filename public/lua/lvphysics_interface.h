@@ -16,6 +16,10 @@
 
 /* type for IPhysicsObject functions */
 typedef IPhysicsObject lua_IPhysicsObject;
+
+#ifdef GAME_DLL
+void HL2SB_SetPhysicsObjectMotion( IPhysicsObject *object, bool enable );
+#endif
 typedef surfacephysicsparams_t lua_surfacephysicsparams_t;
 typedef surfaceaudioparams_t lua_surfaceaudioparams_t;
 typedef surfacesoundnames_t lua_surfacesoundnames_t;
