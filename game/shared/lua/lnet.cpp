@@ -47,6 +47,7 @@
 #include <lColor.h>
 #include "usermessages.h"
 #include "tier1/bitbuf.h"
+#include "inetchannelinfo.h"
 
 static void HL2SB_RegisterNetConstants( lua_State *L )
 {
@@ -107,6 +108,11 @@ extern ConVar hl2sb_dev_msgs;
 #define HL2SB_NET_MAX_SIZE		65536
 // Bits on the wire taken by the pooled name id.
 #define HL2SB_NET_HEADER_BITS	16
+
+// The pooled id zero is reserved. Use it to carry the native LuaCmd envelope
+// over our existing reliable, ordered LuaNet transport on the local host.
+static const int kLuaCmdType = 5;
+static const int kLuaCmdBufferSize = 0x1800;
 
 //-----------------------------------------------------------------------------
 // Shared: the pooled message-name table ("LuaNetStrings").
@@ -281,6 +287,8 @@ static CUtlString g_cnetName;
 static bool g_cnetActive = false;
 static bool g_cnetReliable = true;
 
+void HL2SB_RunLocalLuaCommand( const char *code );
+
 namespace
 {
 const char kUserMessageReader[] = "bf_read";
@@ -384,6 +392,34 @@ void RegisterUserMessageReader( lua_State *state )
 	lua_pop( state, 1 );
 }
 
+bool DispatchLocalLuaCommand( bf_read &message )
+{
+	if ( message.GetNumBitsLeft() < HL2SB_NET_HEADER_BITS + 8 )
+		return false;
+	bf_read payload = message;
+	if ( payload.ReadUBitLong( HL2SB_NET_HEADER_BITS ) != 0 || payload.ReadByte() != kLuaCmdType )
+		return false;
+
+	// This is only for the in-process single-player link. A server with one
+	// slot, a remote client and a demo must never be treated as a local host.
+	if ( !g_bLuaInitialized || !engine || engine->IsPlayingDemo() || gpGlobals->maxClients != 1 )
+		return true;
+	const INetChannelInfo *channel = engine->GetNetChannelInfo();
+	if ( !channel || !channel->IsLoopback() )
+		return true;
+
+	char code[kLuaCmdBufferSize];
+	payload.SetAssertOnOverflow( false );
+	if ( payload.GetNumBitsLeft() > ( kLuaCmdBufferSize - 1 ) * 8 ||
+		 !payload.ReadString( code, sizeof( code ) ) || payload.GetNumBitsLeft() != 0 )
+		return true;
+
+	// Run while processing this packet. The sound mixer consumes the other
+	// sounds in the same packet at PacketEnd, before the next command frame.
+	HL2SB_RunLocalLuaCommand( code );
+	return true;
+}
+
 bool DispatchLegacyUserMessage( lua_State *state, bf_read &message )
 {
 	if ( message.GetNumBitsLeft() < HL2SB_NET_HEADER_BITS )
@@ -438,7 +474,7 @@ static void MsgFunc_LuaNet( bf_read &msg )
 		return;
 	}
 
-	if ( DispatchLegacyUserMessage( L, msg ) )
+	if ( DispatchLocalLuaCommand( msg ) || DispatchLegacyUserMessage( L, msg ) )
 		return;
 
 	Net_SetRead( &msg );
@@ -1378,6 +1414,60 @@ static int net_BytesWritten( lua_State *L )
 // real-network unreliable semantics are the one reference behavior traded
 // away (documented fork deviation).
 //-----------------------------------------------------------------------------
+static void SendLuaPayload( CRecipientFilter &filter, const bf_write &payload )
+{
+	filter.MakeReliable();
+	const int nBits = payload.GetNumBitsWritten();
+	const int nPayloadBytes = ( nBits + 7 ) >> 3;
+	const unsigned char *data = (const unsigned char *)payload.GetData();
+	if ( nPayloadBytes <= MAX_USER_MSG_DATA )
+	{
+		UserMessageBegin( filter, "LuaNet" );
+		MessageWriteBits( data, nBits );
+		MessageEnd();
+		return;
+	}
+
+	for ( int offset = 0; offset < nPayloadBytes; offset += 240 )
+	{
+		const int size = MIN( 240, nPayloadBytes - offset );
+		UserMessageBegin( filter, "LuaNetFragment" );
+		WRITE_LONG( nBits );
+		WRITE_LONG( offset );
+		MessageWriteBits( data + offset, size * 8 );
+		MessageEnd();
+	}
+}
+
+void HL2SB_SendLuaCommand( CBasePlayer *player, const char *code )
+{
+	// Keep the previous transport during sign-on and for network clients.
+	// A real user command means the host has loaded its per-level Lua state.
+	const INetChannelInfo *channel = engine->GetPlayerNetInfo( player->entindex() );
+	if ( gpGlobals->maxClients != 1 || engine->IsDedicatedServer() ||
+		 !channel || !channel->IsLoopback() || player->GetLastUserCommand()->command_number <= 0 )
+	{
+		engine->ClientCommand( player->edict(), "lua_run_cl %s", code );
+		return;
+	}
+
+	if ( Q_strlen( code ) > kLuaCmdBufferSize - 2 )
+	{
+		Warning( "BroadcastLua failed to write code!\n" );
+		return;
+	}
+
+	// SendLua can be called between net.Start and net.Send. Leave the
+	// unfinished message and its recipient list untouched.
+	uint32 buffer[( kLuaCmdBufferSize + 4 ) / 4];
+	bf_write payload( buffer, sizeof( buffer ) );
+	payload.WriteUBitLong( 0, HL2SB_NET_HEADER_BITS );
+	payload.WriteByte( kLuaCmdType );
+	payload.WriteString( code );
+	CSingleUserRecipientFilter filter( player );
+	SendLuaPayload( filter, payload );
+}
+
 static void SendNetMessage( CRecipientFilter &filter )
 {
 	if ( !g_netActive )
@@ -1390,36 +1480,8 @@ static void SendNetMessage( CRecipientFilter &filter )
 		luasrc_LuaWarnMsgF( "Trying to send an overflowed net message!\n" );
 	}
 
-	int nPayloadBytes = ( g_netWrite.GetNumBitsWritten() + 7 ) >> 3;
-	if ( nPayloadBytes > MAX_USER_MSG_DATA )
-	{
-		filter.MakeReliable();
-		const int nBits = g_netWrite.GetNumBitsWritten();
-		const unsigned char *data = (const unsigned char *)g_netWrite.GetData();
-		for ( int offset = 0; offset < nPayloadBytes; offset += 240 )
-		{
-			const int size = MIN( 240, nPayloadBytes - offset );
-			UserMessageBegin( filter, "LuaNetFragment" );
-			WRITE_LONG( nBits );
-			WRITE_LONG( offset );
-			MessageWriteBits( data + offset, size * 8 );
-			MessageEnd();
-		}
-		g_netActive = false;
-		g_netUnreliable = false;
-		return;
-	}
-
-	filter.MakeReliable();
-
-	UserMessageBegin( filter, "LuaNet" );
-	// Reference behavior: Lua sees exactly ONE 16-bit pooled id per message -
-	// net.Incoming reads it through net.ReadHeader and the receiver starts on
-	// the payload.  net.Start already wrote that id into the buffer, so send
-	// the buffer as-is; prepending it a second time shifts every sv->cl
-	// payload by 16 bits and desyncs all receivers.
-	MessageWriteBits( g_netWrite.GetData(), g_netWrite.GetNumBitsWritten() );
-	MessageEnd();
+	// net.Start already wrote the pooled id. Send the buffer as-is.
+	SendLuaPayload( filter, g_netWrite );
 
 	g_netActive = false;
 	g_netUnreliable = false;
@@ -1847,6 +1909,7 @@ LUA_API void luasrc_net_reset( void )
 	Net_SetRead( NULL );
 #ifdef CLIENT_DLL
 	g_cnetActive = false;
+	s_LuaNetFragmentBytes = s_LuaNetFragmentBits = 0;
 #else
 	g_netActive = false;
 	g_netUnreliable = false;

@@ -16,6 +16,16 @@
 
 #ifdef LUA_SDK
 #ifdef CLIENT_DLL
+	void HL2SB_RunLocalLuaCommand( const char *code )
+	{
+		if ( !L || !g_bLuaInitialized || HL2SB_ClientLuaRequiresServerApproval( L ) )
+			return;
+
+		const int top = lua_gettop( L );
+		HL2SB_RunStringCore( L, code, "LuaCmd", true );
+		lua_settop( L, top );
+	}
+
 	CON_COMMAND( lua_dostring_cl, "Run a Lua string" )
 	{
 		if ( !g_bLuaInitialized )
