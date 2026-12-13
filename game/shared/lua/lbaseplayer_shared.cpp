@@ -501,11 +501,6 @@ static int CBasePlayer_GetCurrentCommand (lua_State *L) {
 #endif
 }
 
-static int CBasePlayer_DoMuzzleFlash (lua_State *L) {
-  luaL_checkplayer(L, 1)->DoMuzzleFlash();
-  return 0;
-}
-
 // HL2SB GMod SWEP compat: GMod SWEPs call owner:MuzzleFlash().
 static int CBasePlayer_MuzzleFlash (lua_State *L) {
   luaL_checkplayer(L, 1)->DoMuzzleFlash();
@@ -3528,7 +3523,6 @@ static const luaL_Reg CBasePlayermeta[] = {
 #ifndef CLIENT_DLL
   {"SelectWeapon", CBasePlayer_SelectWeapon},
 #endif
-  {"DoMuzzleFlash", CBasePlayer_DoMuzzleFlash},
   {"MuzzleFlash", CBasePlayer_MuzzleFlash},
   {"ExitLadder", CBasePlayer_ExitLadder},
   {"EyeAngles", CBasePlayer_EyeAngles},

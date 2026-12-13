@@ -598,6 +598,12 @@ void CHL2MP_Player::Spawn(void)
 	PickDefaultSpawnTeam();
 
 	BaseClass::Spawn();
+
+#ifdef LUA_SDK
+	// Base spawn creates slot zero. Scripted weapons can attach additional viewmodels.
+	for ( int i = 1; i < MAX_VIEWMODELS; ++i )
+		CreateViewModel( i );
+#endif
 	
 	if ( !IsObserver() )
 	{
@@ -1610,7 +1616,8 @@ bool CHL2MP_Player::ShouldRunRateLimitedCommand( const CCommand &args )
 
 void CHL2MP_Player::CreateViewModel( int index /*=0*/ )
 {
-	Assert( index >= 0 && index < MAX_VIEWMODELS );
+	if ( index < 0 || index >= MAX_VIEWMODELS )
+		return;
 
 	if ( GetViewModel( index ) )
 		return;

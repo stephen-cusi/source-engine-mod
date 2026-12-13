@@ -1565,10 +1565,11 @@ void CHL2MPScriptedWeapon::SecondaryAttack( void )
 void CHL2MPScriptedWeapon::FireBullets( const FireBulletsInfo_t &info )
 {
 	m_flLastShootTime = gpGlobals->curtime;
-	if(CBasePlayer *pPlayer = ToBasePlayer ( GetOwner() ) )
-	{
-		pPlayer->FireBullets(info);
-	}
+	// Keep the Lua receiver as the trace filter's pass entity. The bullet
+	// table supplies the attacker independently.
+	FireBulletsInfo_t modInfo = info;
+	modInfo.m_iPlayerDamage = 0;
+	CBaseEntity::FireBullets( modInfo );
 }
 
 //-----------------------------------------------------------------------------
@@ -2526,6 +2527,26 @@ bool CHL2MPScriptedWeapon::AcceptInput( const char *szInputName, CBaseEntity *pA
 //-----------------------------------------------------------------------------
 void CHL2MPScriptedWeapon::Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatCharacter *pOperator )
 {
+#if defined( LUA_SDK )
+	// The server dispatches the event from the animating entity before native handling.
+	if ( L && lua_isrefvalid( L, m_nTableReference ) )
+	{
+		CBaseAnimating *pSource = pEvent->pSource ? pEvent->pSource : this;
+		BEGIN_LUA_CALL_WEAPON_METHOD( "FireAnimationEvent" );
+			lua_pushvector( L, pSource->GetAbsOrigin() );
+			lua_pushangle( L, pSource->GetAbsAngles() );
+			lua_pushinteger( L, pEvent->event );
+			lua_pushstring( L, pEvent->options ? pEvent->options : "" );
+			lua_pushentity( L, pSource );
+		END_LUA_CALL_WEAPON_METHOD( 5, 1 );
+
+		const bool bHandled = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
+		lua_pop( L, 1 );
+		if ( bHandled )
+			return;
+	}
+#endif
+
 	if ( !( pEvent->type & AE_TYPE_NEWEVENTSYSTEM ) )
 	{
 		switch ( pEvent->event )
