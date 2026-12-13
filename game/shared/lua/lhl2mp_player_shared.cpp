@@ -676,14 +676,7 @@ static int CHL2MP_Player___newindex (lua_State *L) {
   }
   else {
 #endif
-    // HL2SB: < 0, not == LUA_NOREF -- LUA_REFNIL (-1) is not LUA_NOREF (-2);
-    // with the old test lua_getref(-1) pushed nil and lua_setfield dropped the
-    // write silently (same root cause as the CBaseEntity___newindex fix).
-    if (pPlayer->m_nTableReference < 0) {
-      lua_newtable(L);
-      pPlayer->m_nTableReference = luaL_ref(L, LUA_REGISTRYINDEX);
-    }
-    lua_getref(L, pPlayer->m_nTableReference);
+    HL2SB_PushEntityInstanceTable( L, pPlayer );
     lua_pushvalue(L, 3);
     lua_setfield(L, -2, field);
 	lua_pop(L, 1);
@@ -747,16 +740,7 @@ static int CHL2MP_Player_ShouldDropWeapon( lua_State *L )
 {
 	CHL2MP_Player *player = luaL_checkhl2mpplayer( L, 1 );
 	const bool enabled = lua_toboolean( L, 2 ) != 0;
-	lua_getref( L, player->m_nTableReference );
-	if ( !lua_istable( L, -1 ) )
-	{
-		lua_pop( L, 1 );
-		if ( player->m_nTableReference >= 0 )
-			luaL_unref( L, LUA_REGISTRYINDEX, player->m_nTableReference );
-		lua_newtable( L );
-		lua_pushvalue( L, -1 );
-		player->m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
-	}
+	HL2SB_PushEntityInstanceTable( L, player );
 	lua_pushliteral( L, "__hl2sbDropWeaponOnDeath" );
 	lua_pushboolean( L, enabled );
 	lua_rawset( L, -3 );

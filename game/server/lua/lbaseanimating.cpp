@@ -1108,14 +1108,7 @@ static int CBaseAnimating___newindex (lua_State *L) {
   else if (Q_strcmp(field, "m_nSkin") == 0)
     pEntity->m_nSkin = luaL_checkint(L, 3);
   else {
-    // HL2SB: < 0, not == LUA_NOREF -- LUA_REFNIL (-1) is a legal "no table"
-    // state; the old test let lua_getref(-1) push nil and silently drop the
-    // field write (see CBaseEntity___newindex).
-    if (pEntity->m_nTableReference < 0) {
-      lua_newtable(L);
-      pEntity->m_nTableReference = luaL_ref(L, LUA_REGISTRYINDEX);
-    }
-    lua_getref(L, pEntity->m_nTableReference);
+    HL2SB_PushEntityInstanceTable( L, pEntity );
     lua_pushvalue(L, 3);
     lua_setfield(L, -2, field);
 	lua_pop(L, 1);

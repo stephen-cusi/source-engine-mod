@@ -2039,10 +2039,8 @@ static int CBaseAnimating___newindex (lua_State *L) {
                field, pEntity->entindex(), pScripted->GetScriptedClassname() );
         }
       }
-      lua_newtable(L);
-      pEntity->m_nTableReference = luaL_ref(L, LUA_REGISTRYINDEX);
     }
-    lua_getref(L, pEntity->m_nTableReference);
+    HL2SB_PushEntityInstanceTable( L, pEntity );
     lua_pushvalue(L, 3);
     lua_setfield(L, -2, field);
 	lua_pop(L, 1);

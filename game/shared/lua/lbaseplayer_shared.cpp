@@ -2105,17 +2105,7 @@ static int CBasePlayer___newindex (lua_State *L) {
   else if (Q_strcmp(field, "m_szAnimExtension") == 0)
     Q_strcpy(pPlayer->m_szAnimExtension, luaL_checkstring(L, 3));
   else {
-    // HL2SB: < 0, not == LUA_NOREF.  LUA_REFNIL (-1) is a legal value here
-    // (entity.get() had no table when the ref was first taken), and with the
-    // old == test the write below went through lua_getref(-1), which pushes
-    // nil, so lua_setfield stored the value on itself and the field write was
-    // silently dropped.  That kept Owner.C4s nil and broke the cod_c4 addon
-    // explosion chain (shared.lua:255 "#Owner.C4s" on a nil field).
-    if (pPlayer->m_nTableReference < 0) {
-      lua_newtable(L);
-      pPlayer->m_nTableReference = luaL_ref(L, LUA_REGISTRYINDEX);
-    }
-    lua_getref(L, pPlayer->m_nTableReference);
+    HL2SB_PushEntityInstanceTable( L, pPlayer );
     lua_pushvalue(L, 3);
     lua_setfield(L, -2, field);
 	lua_pop(L, 1);

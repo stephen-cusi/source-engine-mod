@@ -1999,6 +1999,23 @@ static int CBaseEntity_GetRangeTo (lua_State *L) {
   return 1;
 }
 
+// Only the table belongs to this entity. A recycled slot may now hold a
+// different Lua object, so never unref a slot that failed the type check.
+void HL2SB_PushEntityInstanceTable( lua_State *L, CBaseEntity *pEntity )
+{
+  if ( pEntity->m_nTableReference > 0 )
+  {
+    lua_getref( L, pEntity->m_nTableReference );
+    if ( lua_istable( L, -1 ) )
+      return;
+    lua_pop( L, 1 );
+  }
+
+  lua_newtable( L );
+  lua_pushvalue( L, -1 );
+  pEntity->m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
+}
+
 static int CBaseEntity_GetRefTable (lua_State *L) {
   if (lua_isnoneornil(L, 1)) return 0;
   bool isEntity = false;
@@ -2011,20 +2028,7 @@ static int CBaseEntity_GetRefTable (lua_State *L) {
   if (!isEntity) return luaL_argerror(L, 1, "Entity expected");
   CBaseEntity *pEntity = lua_toentity(L, 1);
   if (!pEntity) return 0;
-  // HL2SB: < 0 catches LUA_REFNIL(-1) as well as LUA_NOREF(-2).  GMod's
-  // Entity:GetTable() always answers a table, so create the per-entity table
-  // here the same way the engine __newindex does - callers that only ever READ
-  // through GetTable() (construct.lua indexes ent:GetTable().toggle) still get
-  // working storage instead of nil.
-  if ( pEntity->m_nTableReference < 0 ||
-       !lua_isrefvalid( L, pEntity->m_nTableReference ) )
-  {
-    if ( pEntity->m_nTableReference > 0 )
-      lua_unref( L, pEntity->m_nTableReference );
-    lua_newtable( L );
-    pEntity->m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
-  }
-  lua_getref( L, pEntity->m_nTableReference );
+  HL2SB_PushEntityInstanceTable( L, pEntity );
   return 1;
 }
 
@@ -2034,7 +2038,8 @@ static int CBaseEntity_SetTable(lua_State *L)
   luaL_checktype(L, 2, LUA_TTABLE);
   lua_pushvalue(L, 2);
   int reference = luaL_ref(L, LUA_REGISTRYINDEX);
-  if (entity->m_nTableReference >= 0) luaL_unref(L, LUA_REGISTRYINDEX, entity->m_nTableReference);
+  if ( entity->m_nTableReference > 0 && entity->m_nTableReference != reference && lua_isrefvalid( L, entity->m_nTableReference ) )
+    luaL_unref( L, LUA_REGISTRYINDEX, entity->m_nTableReference );
   entity->m_nTableReference = reference;
   lua_pushvalue(L, 1);
   lua_setfield(L, 2, "Entity");
@@ -5905,23 +5910,7 @@ static int CBaseEntity___newindex (lua_State *L) {
   else if (Q_strcmp(field, "touchStamp") == 0)
     pEntity->touchStamp = luaL_checkint(L, 3);
   else {
-    // HL2SB: < 0, not == LUA_NOREF.  luaL_ref() returns LUA_REFNIL (-1) when
-    // entity.get() produced no table; LUA_NOREF is -2.  The old == test left
-    // the reference at -1, and lua_getref(-1) is not a valid table -- so any
-    // field write after a failed first load was silently dropped (Owner.C4s
-    // never stuck, the C4 list stayed nil).
-    if ( pEntity->m_nTableReference < 0 ||
-         !lua_isrefvalid( L, pEntity->m_nTableReference ) )
-    {
-      // HL2SB: a stale reference points at a freed registry slot (its
-      // tombstone is a NUMBER) or at some other holder's object -- release
-      // it and start a fresh instance table instead of writing through it.
-      if ( pEntity->m_nTableReference > 0 )
-        lua_unref( L, pEntity->m_nTableReference );
-      lua_newtable( L );
-      pEntity->m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
-    }
-    lua_getref( L, pEntity->m_nTableReference );
+    HL2SB_PushEntityInstanceTable( L, pEntity );
     lua_pushvalue( L, 3 );
     lua_setfield( L, -2, field );
 	lua_pop( L, 1 );

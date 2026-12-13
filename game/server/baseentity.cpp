@@ -548,7 +548,8 @@ CBaseEntity::~CBaseEntity( )
 #if defined( LUA_SDK )
 	extern void HL2SB_EntityClearAngleCallbacks( CBaseEntity *entity );
 	HL2SB_EntityClearAngleCallbacks( this );
-	lua_unref( L, m_nTableReference );
+	if ( L && m_nTableReference > 0 && lua_isrefvalid( L, m_nTableReference ) )
+		lua_unref( L, m_nTableReference );
 	// HL2SB: the released slot becomes a tombstone NUMBER until the registry
 	// reuses it - a resurrected or pooled successor must not inherit it.
 	m_nTableReference = LUA_NOREF;

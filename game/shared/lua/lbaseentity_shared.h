@@ -35,6 +35,9 @@ LUA_API void  (lua_pushentity) (lua_State *L, lua_CBaseEntity *pEntity);
 ** on every read (which killed IsValid() callers like the pickup HUD hook). */
 void HL2SB_PushNullEntityIndex (lua_State *L, const char *pszField);
 
+// Push the instance table, creating one on the first field write.
+void HL2SB_PushEntityInstanceTable( lua_State *L, CBaseEntity *pEntity );
+
 /* HL2SB (2026-10-08): pushes the per-entity SetVar/GetVar storage table
 ** ("__hl2sb_vars" subtable of the instance table).  Shared with the
 ** per-class __index copies so Entity:SetVar( name, v ) reads back through

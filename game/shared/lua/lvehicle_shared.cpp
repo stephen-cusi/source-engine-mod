@@ -185,14 +185,7 @@ static void Vehicle_SetExtraField (lua_State *L, CBaseEntity *pEntity, const cha
     return;
   }
 
-  /* < 0 covers LUA_NOREF and the LUA_REFNIL luaL_ref() answers for a nil value;
-  ** testing "== LUA_NOREF" alone is the bug described in AGENTS.md 5.4.1. */
-  if (pEntity->m_nTableReference < 0) {
-    lua_newtable(L);
-    pEntity->m_nTableReference = luaL_ref(L, LUA_REGISTRYINDEX);
-  }
-
-  lua_getref(L, pEntity->m_nTableReference);  /* [value table] */
+  HL2SB_PushEntityInstanceTable( L, pEntity );  /* [value table] */
   lua_insert(L, -2);                          /* [table value] */
   lua_setfield(L, -2, pszKey);                /* [table] */
   lua_pop(L, 1);

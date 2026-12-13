@@ -1147,15 +1147,6 @@ C_BaseEntity::~C_BaseEntity()
 #endif
 	RemoveFromInterpolationList();
 	RemoveFromTeleportList();
-#if defined( LUA_SDK )
-	if ( L != NULL )
-	{
-		lua_unref( L, m_nTableReference );
-	}
-	// HL2SB: the released slot becomes a tombstone NUMBER until the registry
-	// reuses it - a resurrected or pooled successor must not inherit it.
-	m_nTableReference = LUA_NOREF;
-#endif
 }
 
 void C_BaseEntity::Clear( void )
@@ -1385,6 +1376,13 @@ void C_BaseEntity::Term()
 	RemoveFromLeafSystem();
 
 	RemoveFromAimEntsList();
+#if defined( LUA_SDK )
+	// C_World::Release terminates the entity but keeps it for the next map.
+	// Its old registry index must not survive the current Lua state.
+	if ( L && m_nTableReference > 0 && lua_isrefvalid( L, m_nTableReference ) )
+		lua_unref( L, m_nTableReference );
+	m_nTableReference = LUA_NOREF;
+#endif
 }
 
 
