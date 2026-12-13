@@ -16,7 +16,7 @@
 
 #ifdef CLIENT_DLL
 #else
-#include "hl1_basegrenade.h"
+#include "hl1/hl1_basegrenade.h"
 #endif
 #include "hl1mp_basecombatweapon_shared.h"
 
@@ -48,6 +48,22 @@ public:
 //	DECLARE_SERVERCLASS();
 	DECLARE_DATADESC();
 #ifndef CLIENT_DLL
+#ifdef HL2SB
+	int CapabilitiesGet() override { return bits_CAP_WEAPON_RANGE_ATTACK1; }
+	float GetFireRate() override { return 0.75f; }
+	int GetMinBurst() override { return 2; }
+	int GetMaxBurst() override { return 5; }
+	float GetMinRestTime() override { return GetFireRate(); }
+	float GetMaxRestTime() override { return GetFireRate(); }
+	void Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatCharacter *pOperator ) override
+	{
+		if ( pEvent->pSource == this && ( pEvent->event == EVENT_WEAPON_SMG1 ||
+			pEvent->event == EVENT_WEAPON_AR2 || pEvent->event == EVENT_WEAPON_PISTOL_FIRE ) )
+			FireNPCEvent( pOperator, false );
+		else
+			BaseClass::Operator_HandleAnimEvent( pEvent, pOperator );
+	}
+#endif
 	DECLARE_ACTTABLE();
 #endif
 };

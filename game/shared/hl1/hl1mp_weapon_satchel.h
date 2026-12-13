@@ -12,29 +12,32 @@
 
 
 #ifndef CLIENT_DLL
-#include "hl1_basegrenade.h"
+#include "hl1/hl1_basegrenade.h"
 #include "hl1_basecombatweapon_shared.h"
 #endif
 
 
 #ifdef CLIENT_DLL
-#define CWeaponSatchel_HL1 C_WeaponSatchel_HL1
+#define CWeaponSatchel C_WeaponSatchel
 #endif
 
 
 //-----------------------------------------------------------------------------
-// CWeaponSatchel_HL1
+// CWeaponSatchel
 //-----------------------------------------------------------------------------
 
-class CWeaponSatchel_HL1 : public CBaseHL1CombatWeapon
+class CWeaponSatchel : public CBaseHL1CombatWeapon
 {
-	DECLARE_CLASS( CWeaponSatchel_HL1, CBaseHL1CombatWeapon );
+	DECLARE_CLASS( CWeaponSatchel, CBaseHL1CombatWeapon );
 
 	DECLARE_NETWORKCLASS();
 	DECLARE_PREDICTABLE();
 public:
 
-	CWeaponSatchel_HL1( void );
+	CWeaponSatchel( void );
+#ifdef HL2SB
+	bool CanBePickedUpByNPCs( void ) override { return false; }
+#endif
 
 	void	Equip( CBaseCombatCharacter *pOwner );
 	bool	HasAnyAmmo( void );

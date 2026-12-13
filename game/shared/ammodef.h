@@ -83,6 +83,7 @@ public:
 	int					PlrDamage(int nAmmoIndex);
 	int					NPCDamage(int nAmmoIndex);
 	int					MaxCarry(int nAmmoIndex);
+	int					MaxCarryForType( int nAmmoIndex );
 	int					DamageType(int nAmmoIndex);
 	int					TracerType(int nAmmoIndex);
 	float				DamageForce(int nAmmoIndex);

@@ -19,8 +19,13 @@
 #define	HUMAN_GIB_COUNT			6
 #define ALIEN_GIB_COUNT			4
 
+#ifdef LUA_SDK
+static const char *pHumanGibsModel = "models/gibs/hghl1.mdl";
+static const char *pAlienGibsModel = "models/gibs/aghl1.mdl";
+#else
 const char *pHumanGibsModel = "models/gibs/hgibs.mdl";
 const char *pAlienGibsModel = "models/gibs/agibs.mdl";
+#endif
 
 void GetBloodColorHL1( int bloodtype, unsigned char &r, unsigned char &g, unsigned char &b )
 {
@@ -78,7 +83,7 @@ public:
 			index = decalsystem->GetDecalIndexForName( "YellowBlood" );
 		}
 
-		if ( index >= 0 )
+		if ( index >= 0 && pOther && pOther->GetModel() )
 		{
 			effects->DecalShoot( index, pOther->entindex(), pOther->GetModel(), pOther->GetAbsOrigin(), pOther->GetAbsAngles(), GetAbsOrigin(), 0, 0 );
 		}
@@ -111,7 +116,7 @@ void C_HL1Gib::ClientThink( void )
 	SetRenderMode( kRenderTransAlpha );
 	m_nRenderFX		= kRenderFxFadeSlow;
 
-	if ( m_clrRender->a == 5 )
+	if ( m_clrRender->a <= 5 )
 	{
 		Release();
 		return;
@@ -134,7 +139,7 @@ void FX_HL1Gib( const Vector &origin, const Vector &direction, float scale, int 
 	if ( iType == HUMAN_GIBS )
 	{
 		Vector vVelocity;
-		AngularImpulse aImpulse;
+		AngularImpulse aImpulse( 0, 0, 0 );
 
 		// mix in some noise
 		vVelocity.x = random->RandomFloat( -100,100 );
@@ -178,7 +183,7 @@ void FX_HL1Gib( const Vector &origin, const Vector &direction, float scale, int 
 
 		//TODO
 		Vector vVelocity = direction;
-		AngularImpulse aAImpulse;
+		AngularImpulse aAImpulse( 0, 0, 0 );
 
 		// mix in some noise
 		vVelocity.x += random->RandomFloat( -0.25, 0.25 );

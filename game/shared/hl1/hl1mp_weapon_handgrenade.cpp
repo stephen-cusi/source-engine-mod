@@ -8,12 +8,14 @@
 #include "cbase.h"
 #include "npcevent.h"
 #include "hl1mp_basecombatweapon_shared.h"
+#ifndef HL2SB
 //#include "basecombatcharacter.h"
 //#include "AI_BaseNPC.h"
 #ifdef CLIENT_DLL
 #include "hl1/hl1_c_player.h"
 #else
 #include "hl1_player.h"
+#endif
 #endif
 #include "gamerules.h"
 #include "in_buttons.h"
@@ -26,7 +28,7 @@
 #include "engine/IEngineSound.h"
 #ifdef CLIENT_DLL
 #else
-#include "hl1_basegrenade.h"
+#include "hl1/hl1_basegrenade.h"
 #endif
 
 
@@ -35,6 +37,9 @@
 
 #ifndef CLIENT_DLL
 
+#ifdef HL2SB
+#define sk_plr_dmg_grenade sk_plr_dmg_hl1grenade
+#endif
 extern ConVar sk_plr_dmg_grenade;
 
 //-----------------------------------------------------------------------------
@@ -209,6 +214,9 @@ public:
 	DECLARE_PREDICTABLE();
 
 	CWeaponHandGrenade( void );
+#ifdef HL2SB
+	bool CanBePickedUpByNPCs( void ) override { return false; }
+#endif
 
 	void	Precache( void );
 	void	PrimaryAttack( void );
@@ -416,18 +424,18 @@ void CWeaponHandGrenade::WeaponIdle( void )
 			return;
 		}
 
-		SetWeaponIdleTime( gpGlobals->curtime + random->RandomFloat( 10, 15 ) );
+		SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10.0f, 15.0f ) );
 		m_flReleaseThrow = -1;
 		return;
 	}
 
 	if ( pPlayer->GetAmmoCount( m_iPrimaryAmmoType ) > 0 )
 	{
-		float flRand = random->RandomFloat( 0, 1 );
+		float flRand = SharedRandomFloat( "hl1_idle_anim", 0.0f, 1.0f );
 		if ( flRand <= 0.75 )
 		{
 			SendWeaponAnim( ACT_VM_IDLE );
-			SetWeaponIdleTime( gpGlobals->curtime + random->RandomFloat( 10, 15 ) );// how long till we do this again.
+			SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10.0f, 15.0f ) );// how long till we do this again.
 		}
 		else 
 		{

@@ -7,7 +7,7 @@
 
 #include "cbase.h"
 #include "npcevent.h"
-#include "hl1_basecombatweapon_shared.h"
+#include "hl1/hl1_basecombatweapon_shared.h"
 #include "basecombatcharacter.h"
 #include "ai_basenpc.h"
 #include "player.h"
@@ -17,7 +17,7 @@
 #include "game.h"
 #include "vstdlib/random.h"
 #include "engine/IEngineSound.h"
-#include "hl1_npc_snark.h"
+#include "hl1/hl1_npc_snark.h"
 #include "beam_shared.h"
 
 
@@ -35,6 +35,9 @@ class CWeaponSnark : public CBaseHL1CombatWeapon
 public:
 
 	CWeaponSnark( void );
+#ifdef HL2SB
+	bool CanBePickedUpByNPCs( void ) override { return false; }
+#endif
 
 	void	Precache( void );
 	void	PrimaryAttack( void );
@@ -159,12 +162,20 @@ void CWeaponSnark::WeaponIdle( void )
 		else
 		{
 			SendWeaponAnim( ACT_VM_DRAW );
+#ifdef HL2SB
+			SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10, 15 ) );
+#else
 			SetWeaponIdleTime( gpGlobals->curtime + random->RandomFloat( 10, 15 ) );
+#endif
 		}
 	}
 	else
 	{
+#ifdef HL2SB
+		if ( SharedRandomFloat( "hl1_idle_anim", 0, 1 ) <= 0.75 )
+#else
 		if ( random->RandomFloat( 0, 1 ) <= 0.75 )
+#endif
 		{
 			SendWeaponAnim( ACT_VM_IDLE );
 		}

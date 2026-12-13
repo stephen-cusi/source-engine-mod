@@ -37,8 +37,13 @@
 #include    "te.h"
 #include "hl1_ai_basenpc.h"
 
+#if defined( HL2SB )
+ConVar sk_agrunt_health( "sk_agrunt_health", "90" );
+ConVar sk_agrunt_dmg_punch( "sk_agrunt_dmg_punch", "20" );
+#else
 ConVar sk_agrunt_health( "sk_agrunt_health", "0" );
 ConVar sk_agrunt_dmg_punch( "sk_agrunt_dmg_punch", "0" );
+#endif
 
 //=========================================================
 // Monster's Anim Events Go Here

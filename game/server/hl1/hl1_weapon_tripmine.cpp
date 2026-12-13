@@ -7,7 +7,7 @@
 
 #include "cbase.h"
 #include "npcevent.h"
-#include "hl1_basecombatweapon_shared.h"
+#include "hl1/hl1_basecombatweapon_shared.h"
 #include "basecombatcharacter.h"
 #include "ai_basenpc.h"
 #include "player.h"
@@ -17,10 +17,12 @@
 #include "game.h"
 #include "vstdlib/random.h"
 #include "engine/IEngineSound.h"
-#include "hl1_player.h"
 #include "hl1_basegrenade.h"
 #include "beam_shared.h"
 
+#ifdef HL2SB
+#define sk_plr_dmg_tripmine sk_plr_dmg_hl1tripmine
+#endif
 extern ConVar sk_plr_dmg_tripmine;
 
 
@@ -38,6 +40,9 @@ class CWeaponTripMine_HL1 : public CBaseHL1CombatWeapon
 public:
 
 	CWeaponTripMine_HL1( void );
+#ifdef HL2SB
+	bool CanBePickedUpByNPCs( void ) override { return false; }
+#endif
 
 	void	Spawn( void );
 	void	Precache( void );
@@ -54,11 +59,22 @@ private:
 	int		m_iPickedUpIndex;
 };
 
+#ifdef HL2SB
+LINK_ENTITY_TO_CLASS( weapon_tripmine, CWeaponTripMine_HL1 );
+
+PRECACHE_WEAPON_REGISTER( weapon_tripmine );
+#else
 LINK_ENTITY_TO_CLASS( weapon_tripmine_hl1, CWeaponTripMine_HL1 );
 
 PRECACHE_WEAPON_REGISTER( weapon_tripmine_hl1 );
+#endif
 
+#ifdef HL2SB
+typedef CWeaponTripMine_HL1 CWeaponTripMine;
+IMPLEMENT_SERVERCLASS_ST( CWeaponTripMine, DT_WeaponTripMine )
+#else
 IMPLEMENT_SERVERCLASS_ST( CWeaponTripMine_HL1, DT_WeaponTripMine_HL1 )
+#endif
 END_SEND_TABLE()
 
 BEGIN_DATADESC( CWeaponTripMine_HL1 )
@@ -115,7 +131,7 @@ void CWeaponTripMine_HL1::Equip( CBaseCombatCharacter *pOwner )
 //-----------------------------------------------------------------------------
 void CWeaponTripMine_HL1::PrimaryAttack( void )
 {
-	CHL1_Player *pPlayer = ToHL1Player( GetOwner() );
+	CBasePlayer *pPlayer = ToBasePlayer( GetOwner() );
 	if ( !pPlayer )
 	{
 		return;
@@ -153,7 +169,11 @@ void CWeaponTripMine_HL1::PrimaryAttack( void )
 			else
 			{
 				SendWeaponAnim( ACT_VM_DRAW );
+#ifdef HL2SB
+				SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10, 15 ) );
+#else
 				SetWeaponIdleTime( gpGlobals->curtime + random->RandomFloat( 10, 15 ) );
+#endif
 			}
 
 			m_flNextPrimaryAttack = gpGlobals->curtime + 0.5;
@@ -163,7 +183,11 @@ void CWeaponTripMine_HL1::PrimaryAttack( void )
 	}
 	else
 	{
+#ifdef HL2SB
+		SetWeaponIdleTime( m_flTimeWeaponIdle = gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10, 15 ) );
+#else
 		SetWeaponIdleTime( m_flTimeWeaponIdle = gpGlobals->curtime + random->RandomFloat( 10, 15 ) );
+#endif
 	}
 }
 
@@ -181,7 +205,11 @@ void CWeaponTripMine_HL1::WeaponIdle( void )
 
 	int iAnim;
 
+#ifdef HL2SB
+	if ( SharedRandomFloat( "hl1_idle_anim", 0, 1 ) <= 0.75 )
+#else
 	if ( random->RandomFloat( 0, 1 ) <= 0.75 )
+#endif
 	{
 		iAnim = ACT_VM_IDLE;
 	}

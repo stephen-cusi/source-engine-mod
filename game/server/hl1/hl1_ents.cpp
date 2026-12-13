@@ -22,7 +22,7 @@
 #include "actanimating.h"
 #include "npcevent.h"
 #include "func_break.h"
-#include "hl1_shareddefs.h"
+#include "hl1/hl1_shareddefs.h"
 #include "eventqueue.h"
 
 // This trigger will fire when the level spawns (or respawns if not fire once)

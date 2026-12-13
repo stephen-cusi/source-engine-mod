@@ -882,7 +882,7 @@ void CWeaponRPG_HL1::WeaponIdle( void )
 		return;
 
 	int iAnim;
-	float flRand = random->RandomFloat( 0, 1 );
+	float flRand = SharedRandomFloat( "hl1_idle_anim", 0.0f, 1.0f );
 	if ( flRand <= 0.75 || IsGuiding() )
 	{
 		if ( m_iClip1 <= 0 )

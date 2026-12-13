@@ -37,6 +37,9 @@
 
 #define N_SCALE		15
 #define N_SPHERES	20
+#ifdef HL2SB
+#define SF_NIHILANTH_SPAWNMENU ( 1 << 18 )
+#endif
 
 ConVar sk_nihilanth_health( "sk_nihilanth_health", "800" );
 ConVar sk_nihilanth_zap( "sk_nihilanth_zap", "30" );
@@ -136,6 +139,9 @@ public:
 	EHANDLE m_hFriend[3];
 
 	bool m_bDead;
+#ifdef HL2SB
+	float m_flDeathRemoveTime;
+#endif
 
 	DECLARE_DATADESC();
 };
@@ -174,6 +180,9 @@ BEGIN_DATADESC( CNPC_Nihilanth )
 	DEFINE_FIELD( m_flShootTime, FIELD_TIME ),
 	DEFINE_ARRAY( m_hFriend, FIELD_EHANDLE, 3 ),
 	DEFINE_FIELD( m_bDead, FIELD_BOOLEAN ),
+#ifdef HL2SB
+	DEFINE_FIELD( m_flDeathRemoveTime, FIELD_TIME ),
+#endif
 	DEFINE_THINKFUNC( NullThink ),
 	DEFINE_THINKFUNC( StartupThink ),
 	DEFINE_THINKFUNC( HuntThink ),
@@ -503,6 +512,10 @@ void CNPC_Nihilanth::StartupThink( void )
 	SetThink( &CNPC_Nihilanth::HuntThink);
 	
 	SetNextThink( gpGlobals->curtime + 0.1 );
+#ifdef HL2SB
+	if ( !m_irritation && HasSpawnFlags( SF_NIHILANTH_SPAWNMENU ) )
+		m_irritation = 1;
+#endif
 }
 
 void CNPC_Nihilanth::InputTurnBabyOn( inputdata_t &inputdata )
@@ -548,6 +561,10 @@ void CNPC_Nihilanth::HuntThink( void )
 	// if dead, force cancelation of current animation
 	if ( m_bDead )
 	{
+#ifdef HL2SB
+		if ( HasSpawnFlags( SF_NIHILANTH_SPAWNMENU ) )
+			m_flDeathRemoveTime = gpGlobals->curtime + 25.0f;
+#endif
 		SetThink( &CNPC_Nihilanth::DyingThink );
 		SetCycle( 1.0f );
 
@@ -986,6 +1003,13 @@ void CNPC_Nihilanth::FloatSequence( void )
 
 void CNPC_Nihilanth::DyingThink( void )
 {
+#ifdef HL2SB
+	if ( HasSpawnFlags( SF_NIHILANTH_SPAWNMENU ) && gpGlobals->curtime > m_flDeathRemoveTime )
+	{
+		RemoveDeferred();
+		return;
+	}
+#endif
 	SetNextThink( gpGlobals->curtime + 0.1 );
 	DispatchAnimEvents( this );
 	StudioFrameAdvance( );

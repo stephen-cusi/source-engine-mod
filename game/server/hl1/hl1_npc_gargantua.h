@@ -17,6 +17,7 @@ public:
 
 	void Spawn( void );
 	void Precache( void );
+	void UpdateOnRemove( void ) OVERRIDE;
 	Class_T  Classify ( void );
 	
 	float MaxYawSpeed ( void );
@@ -70,7 +71,7 @@ private:
 	CBaseEntity* GargantuaCheckTraceHullAttack(float flDist, int iDamage, int iDmgType);
 
 	CSprite		*m_pEyeGlow;		// Glow around the eyes
-	CBeam		*m_pFlame[4];		// Flame beams
+	CHandle<CBeam> m_pFlame[4];		// Flame beams
 
 	int			m_eyeBrightness;	// Brightness target
 	float		m_seeTime;			// Time to attack (when I see the enemy, I set this)

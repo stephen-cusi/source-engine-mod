@@ -29,6 +29,12 @@
 #include	"vstdlib/random.h"
 #include "ai_baseactor.h"
 
+#ifdef HL2SB
+static const char s_szGmanModel[] = "models/hl1gman.mdl";
+#else
+static const char s_szGmanModel[] = "models/gman.mdl";
+#endif
+
 //=========================================================
 // Monster's Anim Events Go Here
 //=========================================================
@@ -118,7 +124,7 @@ void CNPC_GMan_HL1::Spawn()
 
 	BaseClass::Spawn();
 
-	SetModel( "models/gman.mdl" );
+	SetModel( s_szGmanModel );
 
 	SetHullType(HULL_HUMAN);
 	SetHullSizeNormal();
@@ -131,7 +137,11 @@ void CNPC_GMan_HL1::Spawn()
 	m_flFieldOfView		= 0.5;// indicates the width of this NPC's forward view cone ( as a dotproduct result )
 	m_NPCState			= NPC_STATE_NONE;
 	
+#ifdef HL2SB
+	CapabilitiesAdd( bits_CAP_MOVE_GROUND | bits_CAP_OPEN_DOORS | bits_CAP_ANIMATEDFACE | bits_CAP_TURN_HEAD );
+#else
 	CapabilitiesAdd( bits_CAP_MOVE_GROUND | bits_CAP_OPEN_DOORS | bits_CAP_USE_WEAPONS | bits_CAP_ANIMATEDFACE | bits_CAP_TURN_HEAD);
+#endif
 
 	NPCInit();
 }
@@ -141,7 +151,7 @@ void CNPC_GMan_HL1::Spawn()
 //=========================================================
 void CNPC_GMan_HL1::Precache()
 {
-	PrecacheModel( "models/gman.mdl" );
+	PrecacheModel( s_szGmanModel );
 }	
 
 

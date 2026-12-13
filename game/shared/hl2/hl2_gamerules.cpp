@@ -184,6 +184,40 @@ ConVar  sk_max_sticky_bomb			("sk_max_sticky_bomb", "0", FCVAR_REPLICATED );
 
 ConVar sk_plr_dmg_crowbar			( "sk_plr_dmg_crowbar",			"0", FCVAR_REPLICATED );
 
+#ifdef HL2SB
+ConVar sk_max_357_bullet( "sk_max_357_bullet", "36", FCVAR_REPLICATED );
+ConVar sk_max_9mm_bullet( "sk_max_9mm_bullet", "250", FCVAR_REPLICATED );
+ConVar sk_max_hl1buckshot( "sk_max_hl1buckshot", "125", FCVAR_REPLICATED );
+ConVar sk_max_hl1grenade( "sk_max_hl1grenade", "10", FCVAR_REPLICATED );
+ConVar sk_max_hl1satchel( "sk_max_hl1satchel", "5", FCVAR_REPLICATED );
+ConVar sk_max_hl1tripmine( "sk_max_hl1tripmine", "5", FCVAR_REPLICATED );
+ConVar sk_max_hornet( "sk_max_hornet", "8", FCVAR_REPLICATED );
+ConVar sk_max_mp5_grenade( "sk_max_mp5_grenade", "10", FCVAR_REPLICATED );
+ConVar sk_max_rpg_rocket( "sk_max_rpg_rocket", "5", FCVAR_REPLICATED );
+ConVar sk_max_snark( "sk_max_snark", "15", FCVAR_REPLICATED );
+ConVar sk_max_uranium( "sk_max_uranium", "100", FCVAR_REPLICATED );
+ConVar sk_max_xbow_bolt( "sk_max_xbow_bolt", "50", FCVAR_REPLICATED );
+ConVar sk_mp5_grenade_radius( "sk_mp5_grenade_radius", "100", FCVAR_REPLICATED );
+ConVar sk_npc_dmg_12mm_bullet( "sk_npc_dmg_12mm_bullet", "10", FCVAR_REPLICATED );
+ConVar sk_npc_dmg_9mmAR_bullet( "sk_npc_dmg_9mmAR_bullet", "4", FCVAR_REPLICATED );
+ConVar sk_npc_dmg_9mm_bullet( "sk_npc_dmg_9mm_bullet", "5", FCVAR_REPLICATED );
+ConVar sk_npc_dmg_hornet( "sk_npc_dmg_hornet", "5", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_357_bullet( "sk_plr_dmg_357_bullet", "40", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_9mm_bullet( "sk_plr_dmg_9mm_bullet", "8", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_egon_narrow( "sk_plr_dmg_egon_narrow", "6", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_egon_wide( "sk_plr_dmg_egon_wide", "14", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_gauss( "sk_plr_dmg_gauss", "20", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_hl1buckshot( "sk_plr_dmg_hl1buckshot", "5", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_hl1crowbar( "sk_plr_dmg_hl1crowbar", "10", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_hl1grenade( "sk_plr_dmg_hl1grenade", "100", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_hl1satchel( "sk_plr_dmg_hl1satchel", "150", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_hl1tripmine( "sk_plr_dmg_hl1tripmine", "150", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_hornet( "sk_plr_dmg_hornet", "7", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_mp5_grenade( "sk_plr_dmg_mp5_grenade", "100", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_rpg( "sk_plr_dmg_rpg", "100", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_xbow_bolt_npc( "sk_plr_dmg_xbow_bolt_npc", "50", FCVAR_REPLICATED );
+ConVar sk_plr_dmg_xbow_bolt_plr( "sk_plr_dmg_xbow_bolt_plr", "10", FCVAR_REPLICATED );
+#else
 ConVar sk_npc_dmg_9mm_bullet		( "sk_npc_dmg_9mm_bullet",		"0", FCVAR_REPLICATED );
 ConVar sk_plr_dmg_9mm_bullet		( "sk_plr_dmg_9mm_bullet",		"0", FCVAR_REPLICATED );
 ConVar sk_max_9mm_bullet			( "sk_max_9mm_bullet",			"0", FCVAR_REPLICATED );
@@ -217,6 +251,8 @@ ConVar sk_max_hornet				( "sk_max_hornet",				"0", FCVAR_REPLICATED );
 ConVar sk_max_snark					( "sk_max_snark",				"0", FCVAR_REPLICATED );
 
 ConVar sk_npc_dmg_12mm_bullet		( "sk_npc_dmg_12mm_bullet",		"0", FCVAR_REPLICATED );
+
+#endif
 
 ConVar sk_mp_dmg_multiplier ( "sk_mp_dmg_multiplier", "2.0" );
 

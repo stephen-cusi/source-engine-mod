@@ -10,13 +10,22 @@
 #include "gamerules.h"
 #include "items.h"
 #include "hl1_items.h"
+#ifndef HL2SB
 #include "hl1_player.h"
+#endif
 
 
+#ifdef HL2SB
+class CItemLongJump : public CItem
+{
+public:
+	DECLARE_CLASS( CItemLongJump, CItem );
+#else
 class CItemLongJump : public CHL1Item
 {
 public:
 	DECLARE_CLASS( CItemLongJump, CHL1Item );
+#endif
 
 	void Spawn( void )
 	{ 
@@ -24,7 +33,9 @@ public:
 		SetModel( "models/w_longjump.mdl" );
 		BaseClass::Spawn( );
 
+#ifndef HL2SB
 		CollisionProp()->UseTriggerBounds( true, 16.0f );
+#endif
 	}
 	void Precache( void )
 	{
@@ -32,6 +43,17 @@ public:
 	}
 	bool MyTouch( CBasePlayer *pPlayer )
 	{
+#ifdef HL2SB
+		CSingleUserRecipientFilter user( pPlayer );
+		user.MakeReliable();
+		UserMessageBegin( user, "ItemPickup" );
+			WRITE_STRING( GetClassname() );
+		MessageEnd();
+
+		CPASAttenuationFilter filter( pPlayer, "Item.Pickup" );
+		EmitSound( filter, pPlayer->entindex(), "Item.Pickup" );
+		return true;
+#else
 		CHL1_Player *pHL1Player = (CHL1_Player*)pPlayer;
 
 		if ( pHL1Player->m_bHasLongJump == true )
@@ -54,6 +76,7 @@ public:
 			return true;		
 		}
 		return false;
+#endif
 	}
 };
 

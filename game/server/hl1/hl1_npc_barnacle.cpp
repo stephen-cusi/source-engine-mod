@@ -19,6 +19,12 @@
 #include "vcollide_parse.h"
 #include "engine/IEngineSound.h"
 
+#ifdef HL2SB
+static const char s_szBarnacleModel[] = "models/hl1barnacle.mdl";
+#else
+static const char s_szBarnacleModel[] = "models/barnacle.mdl";
+#endif
+
 extern ConVar	sk_barnacle_health;
 
 //-----------------------------------------------------------------------------
@@ -103,7 +109,7 @@ void CNPC_Barnacle_HL1::Spawn()
 {
 	Precache( );
 
-	SetModel( "models/barnacle.mdl" );
+	SetModel( s_szBarnacleModel );
 	UTIL_SetSize( this, Vector(-16, -16, -32), Vector(16, 16, 0) );
 
 	SetSolid( SOLID_BBOX );
@@ -446,7 +452,7 @@ void CNPC_Barnacle_HL1::WaitTillDead ( void )
 //=========================================================
 void CNPC_Barnacle_HL1::Precache()
 {
-	PrecacheModel("models/barnacle.mdl");
+	PrecacheModel(s_szBarnacleModel);
 
 	PrecacheScriptSound( "Barnacle.Bite" );
 	PrecacheScriptSound( "Barnacle.Chew" );

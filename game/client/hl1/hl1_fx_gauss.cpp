@@ -13,6 +13,7 @@
 #include "c_te_basebeam.h"
 #include "iviewrender_beams.h"
 #include "c_baseplayer.h"
+#include "baseviewmodel_shared.h"
 #include "beam_shared.h"
 
 
@@ -20,8 +21,8 @@
 #define GAUSS_BEAM_SPRITE	"sprites/smoke.vmt"
 
 
-int	m_nGlowIndex;
-int	m_nBeamIndex;
+static int m_nGlowIndex;
+static int m_nBeamIndex;
 
 
 void PrecacheGaussEffects(void *pUser)
@@ -39,15 +40,17 @@ void HL1GaussBeam( const CEffectData &data )
 
 	C_BaseEntity * pEnt = cl_entitylist->GetEnt( BEAMENT_ENTITY(nStartEntity) );
 
-	if ( !pEnt->IsPlayer() )
+	if ( !pEnt || !pEnt->IsPlayer() )
 		return;
 
 	C_BasePlayer * pPlayer = static_cast<C_BasePlayer*>(pEnt);
-	int nStartAttachment = -1;
 
 	if ( pPlayer->IsLocalPlayer() )
 	{
-		nStartEntity = pPlayer->GetViewModel()->entindex();
+		C_BaseViewModel *pViewModel = pPlayer->GetViewModel();
+		if ( !pViewModel )
+			return;
+		nStartEntity = pViewModel->entindex();
 	}
 	else
 	{
@@ -55,7 +58,6 @@ void HL1GaussBeam( const CEffectData &data )
 			return;
 
 		nStartEntity = pPlayer->GetActiveWeapon()->entindex();
-		nStartAttachment = 2;
 	}
 
 	nStartEntity |= ((1 & 0xF)<<12);
@@ -113,6 +115,21 @@ void HL1GaussBeam( const CEffectData &data )
 }
 DECLARE_CLIENT_EFFECT( "HL1GaussBeam", HL1GaussBeam );
 
+
+#ifdef HL2SB
+extern Vector GetTracerOrigin( const CEffectData &data );
+
+static void HL1GaussBeam_GMOD( const CEffectData &data )
+{
+	const bool bPrimary = ( data.m_fFlags & 1 ) != 0;
+	const float flWidth = bPrimary ? 1.0f : 2.5f;
+	const Vector vecStart = GetTracerOrigin( data );
+	beams->CreateBeamEntPoint( 0, &vecStart, 0, &data.m_vOrigin, m_nBeamIndex, 0,
+		0.0f, 0.1f, flWidth, flWidth, 0.0f, 0.0f, 255.0f, 0.0f, 0, 0.0f,
+		255.0f, 255.0f, bPrimary ? 0.0f : 255.0f );
+}
+DECLARE_CLIENT_EFFECT( "HL1GaussBeam_GMOD", HL1GaussBeam_GMOD );
+#endif
 
 void HL1GaussBeamReflect( const CEffectData &data )
 {

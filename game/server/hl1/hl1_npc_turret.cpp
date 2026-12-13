@@ -48,6 +48,9 @@ typedef enum
 
 #define SF_MONSTER_TURRET_AUTOACTIVATE	32
 #define SF_MONSTER_TURRET_STARTINACTIVE	64
+#ifdef HL2SB
+#define SF_MONSTER_TURRET_KEEP_ANGLES	2048
+#endif
 
 #define TURRET_GLOW_SPRITE "sprites/flare3.vmt"
 
@@ -454,11 +457,17 @@ void CNPC_BaseTurret::Initialize(void)
 	m_flStartYaw = angles.y;
 	if (m_iOrientation == TURRET_ORIENTATION_CEILING)
 	{
-		angles.x = 180;
-		angles.y += 180;
-		if( angles.y > 360 )
-			angles.y -= 360;
-		SetAbsAngles( angles );
+#ifdef HL2SB
+		// Ceiling duplicates already carry the flipped world angles.
+		if ( !HasSpawnFlags( SF_MONSTER_TURRET_KEEP_ANGLES ) )
+#endif
+		{
+			angles.x = 180;
+			angles.y += 180;
+			if ( angles.y > 360 )
+				angles.y -= 360;
+			SetAbsAngles( angles );
+		}
 
 //		pev->idealpitch = 180;			//not used?
 

@@ -35,7 +35,11 @@ public:
 	}
 	bool MyTouch( CBasePlayer *pPlayer )
 	{
+#ifdef HL2SB
+		if (pPlayer->GiveAmmo( AMMO_CROSSBOW_GIVE, "XBowBoltHL1" ) )
+#else
 		if (pPlayer->GiveAmmo( AMMO_CROSSBOW_GIVE, "XBowBolt" ) )
+#endif
 		{
 			if ( g_pGameRules->ItemShouldRespawn( this ) == GR_ITEM_RESPAWN_NO )
 			{
@@ -395,7 +399,11 @@ public:
 	}
 	bool MyTouch( CBasePlayer *pPlayer )
 	{
+#ifdef HL2SB
+		if (pPlayer->GiveAmmo( AMMO_SHOTGUN_GIVE, "BuckshotHL1" ) )
+#else
 		if (pPlayer->GiveAmmo( AMMO_SHOTGUN_GIVE, "Buckshot" ) )
+#endif
 		{
 			if ( g_pGameRules->ItemShouldRespawn( this ) == GR_ITEM_RESPAWN_NO )
 			{

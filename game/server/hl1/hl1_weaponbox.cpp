@@ -143,7 +143,11 @@ bool CWeaponBox::PackAmmo( char *szName, int iCount )
 	Q_snprintf( szConvertedName, sizeof( szConvertedName ), "%s", szName );
 	if ( !stricmp( szName, "bolts" ) )
 	{
+#ifdef HL2SB
+		Q_snprintf( szConvertedName, sizeof( szConvertedName ), "XBowBoltHL1" );
+#else
 		Q_snprintf( szConvertedName, sizeof( szConvertedName ), "XBowBolt" );
+#endif
 	}
 	if ( !stricmp( szName, "uranium" ) )
 	{
@@ -155,7 +159,11 @@ bool CWeaponBox::PackAmmo( char *szName, int iCount )
 	}
 	if ( !stricmp( szName, "Hand Grenade" ) )
 	{
+#ifdef HL2SB
+		Q_snprintf( szConvertedName, sizeof( szConvertedName ), "GrenadeHL1" );
+#else
 		Q_snprintf( szConvertedName, sizeof( szConvertedName ), "Grenade" );
+#endif
 	}
 	if ( !stricmp( szName, "Hornets" ) )
 	{
@@ -179,7 +187,11 @@ bool CWeaponBox::PackAmmo( char *szName, int iCount )
 	}
 	if ( !stricmp( szName, "buckshot" ) )
 	{
+#ifdef HL2SB
+		Q_snprintf( szConvertedName, sizeof( szConvertedName ), "BuckshotHL1" );
+#else
 		Q_snprintf( szConvertedName, sizeof( szConvertedName ), "Buckshot" );
+#endif
 	}
 	if ( !stricmp( szName, "Snarks" ) )
 	{

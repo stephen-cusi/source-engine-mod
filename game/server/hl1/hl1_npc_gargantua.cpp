@@ -37,7 +37,7 @@
 #include	"particle_smokegrenade.h"
 #include	"gib.h"
 #include	"func_break.h"
-#include "hl1_shareddefs.h"
+#include "hl1/hl1_shareddefs.h"
 
 
 extern short	g_sModelIndexFireball;
@@ -98,7 +98,7 @@ BEGIN_DATADESC( CNPC_Gargantua )
 	DEFINE_FIELD( m_seeTime, FIELD_TIME ),
 	DEFINE_FIELD( m_flameTime, FIELD_TIME ),
 	DEFINE_FIELD( m_streakTime, FIELD_TIME ),
-	DEFINE_ARRAY( m_pFlame, FIELD_CLASSPTR, 4 ),
+	DEFINE_ARRAY( m_pFlame, FIELD_EHANDLE, 4 ),
 	DEFINE_FIELD( m_flameX, FIELD_FLOAT ),
 	DEFINE_FIELD( m_flameY, FIELD_FLOAT ),
 	DEFINE_FIELD( m_flDmgTime, FIELD_TIME ),
@@ -808,7 +808,8 @@ void CNPC_Gargantua::FlameUpdate( void )
 			UTIL_TraceLine ( vecStart, vecEnd, MASK_SOLID, this, COLLISION_GROUP_NONE, &trace);
 
 			m_pFlame[i]->SetStartPos( trace.endpos );
-			m_pFlame[i+2]->SetStartPos( (vecStart * 0.6) + (trace.endpos * 0.4) );
+			if ( m_pFlame[i+2] )
+				m_pFlame[i+2]->SetStartPos( (vecStart * 0.6) + (trace.endpos * 0.4) );
 
 			if ( trace.fraction != 1.0 && gpGlobals->curtime > m_streakTime )
 			{
@@ -911,20 +912,29 @@ void CNPC_Gargantua::FlameDamage( Vector vecStart, Vector vecEnd, CBaseEntity *p
 }
 
 
+void CNPC_Gargantua::UpdateOnRemove( void )
+{
+	FlameDestroy();
+	BaseClass::UpdateOnRemove();
+}
+
 void CNPC_Gargantua::FlameDestroy( void )
 {
-	int i;
-
-	CPASAttenuationFilter filter4( this );
-	EmitSound( filter4, entindex(), "Garg.BeamAttackOff" );
-	
-	for ( i = 0; i < 4; i++ )
+	bool bHadFlames = false;
+	for ( int i = 0; i < ARRAYSIZE( m_pFlame ); i++ )
 	{
 		if ( m_pFlame[i] )
 		{
+			bHadFlames = true;
 			UTIL_Remove( m_pFlame[i] );
 			m_pFlame[i] = NULL;
 		}
+	}
+
+	if ( bHadFlames )
+	{
+		CPASAttenuationFilter filter( this );
+		EmitSound( filter, entindex(), "Garg.BeamAttackOff" );
 	}
 }
 

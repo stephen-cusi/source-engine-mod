@@ -7,7 +7,9 @@
 #include "cbase.h"
 #include "hl1_basecombatweapon_shared.h"
 
+#ifndef HL2SB
 #include "hl1_player_shared.h"
+#endif
 
 LINK_ENTITY_TO_CLASS( basehl1combatweapon, CBaseHL1CombatWeapon );
 

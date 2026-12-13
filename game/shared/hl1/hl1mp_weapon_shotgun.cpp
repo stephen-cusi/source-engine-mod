@@ -62,6 +62,18 @@ public:
 	CWeaponShotgun_HL1(void);
 
 #ifndef CLIENT_DLL
+#ifdef HL2SB
+	int CapabilitiesGet() override { return bits_CAP_WEAPON_RANGE_ATTACK1; }
+	float GetFireRate() override { return 0.7f; }
+	int GetMaxBurst() override { return 3; }
+	void Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatCharacter *pOperator ) override
+	{
+		if ( pEvent->event == EVENT_WEAPON_SHOTGUN_FIRE )
+			FireNPCEvent( pOperator, true );
+		else
+			BaseClass::Operator_HandleAnimEvent( pEvent, pOperator );
+	}
+#endif
 	DECLARE_ACTTABLE();
 #endif
 };
@@ -455,7 +467,7 @@ void CWeaponShotgun_HL1::WeaponIdle( void )
 		else
 		{
 			int		iAnim;
-			float	flRand = random->RandomFloat( 0, 1 );
+			float	flRand = SharedRandomFloat( "hl1_idle_anim", 0.0f, 1.0f );
 
 			if ( flRand <= 0.8 )
 			{

@@ -5192,7 +5192,7 @@ void CServerRagdollTrigger::EndTouch(CBaseEntity *pOther)
 	}
 }
 
-#ifdef HL1_DLL
+#if defined( HL1_DLL ) || defined( HL2SB )
 //----------------------------------------------------------------------------------
 // func_friction
 //----------------------------------------------------------------------------------

@@ -1816,7 +1816,35 @@ void CTempEnts::MuzzleFlash( const Vector& pos1, const QAngle& angles, int type,
 #else
 
 #if defined ( LUA_SDK )
-	CBasePlayer *pPlayer = dynamic_cast<CBasePlayer *>((CBaseEntity*)hEntity.Get());
+	CBaseEntity *pSource = (CBaseEntity *)hEntity.Get();
+	if ( !firstPerson && pSource && pSource->IsNPC() )
+	{
+		// Legacy NPC animation events encode sprite and scale in the same integer.
+		if ( type < 0 )
+			return;
+		const int nSprite = ( type % 10 ) % 3;
+		const model_t *pModel = m_pSpriteMuzzleFlash[nSprite];
+		if ( !pModel )
+			return;
+		const int nFrames = modelinfo->GetModelFrameCount( pModel );
+		if ( nFrames < 1 )
+			return;
+
+		C_LocalTempEntity *pFlash = TempEntAlloc( pos1, pModel );
+		if ( !pFlash )
+			return;
+		pFlash->SetRenderMode( kRenderTransAdd );
+		pFlash->SetRenderColor( 255, 255, 255, 255 );
+		pFlash->m_flSpriteScale = type < 10 ? 0.5f : ( type / 10 ) * 0.1f;
+		pFlash->SetAbsOrigin( pos1 );
+		pFlash->die = gpGlobals->curtime + 0.01f;
+		pFlash->m_flFrame = random->RandomInt( 0, nFrames - 1 );
+		pFlash->m_flFrameMax = nFrames - 1;
+		pFlash->SetAbsAngles( QAngle( 0, 0, random->RandomInt( 0, nSprite ? 359 : 20 ) ) );
+		return;
+	}
+
+	CBasePlayer *pPlayer = dynamic_cast<CBasePlayer *>( pSource );
 	if ( pPlayer != NULL )
 	{
 		CBaseCombatWeapon *pWeapon = dynamic_cast<CHL2MPScriptedWeapon *>(pPlayer->GetActiveWeapon());
@@ -2419,9 +2447,15 @@ void CTempEnts::Update(void)
 void CTempEnts::LevelInit()
 {
 #ifndef TF_CLIENT_DLL
+#ifdef LUA_SDK
+	m_pSpriteMuzzleFlash[0] = (model_t *)engine->LoadModel( "sprites/muzzleflash1_hl1.vmt" );
+	m_pSpriteMuzzleFlash[1] = (model_t *)engine->LoadModel( "sprites/muzzleflash2_hl1.vmt" );
+	m_pSpriteMuzzleFlash[2] = (model_t *)engine->LoadModel( "sprites/muzzleflash3_hl1.vmt" );
+#else
 	m_pSpriteMuzzleFlash[0] = (model_t *)engine->LoadModel( "sprites/ar2_muzzle1.vmt" );
 	m_pSpriteMuzzleFlash[1] = (model_t *)engine->LoadModel( "sprites/muzzleflash4.vmt" );
 	m_pSpriteMuzzleFlash[2] = (model_t *)engine->LoadModel( "sprites/muzzleflash4.vmt" );
+#endif
 
 	m_pSpriteAR2Flash[0] = (model_t *)engine->LoadModel( "sprites/ar2_muzzle1b.vmt" );
 	m_pSpriteAR2Flash[1] = (model_t *)engine->LoadModel( "sprites/ar2_muzzle2b.vmt" );
@@ -3313,6 +3347,9 @@ void CTempEnts::HL1EjectBrass( const Vector &vecPosition, const QAngle &angAngle
 		pModel = m_pHL1ShotgunShell;
 		break;
 	}
+#elif defined( LUA_SDK )
+	// HL:S content can be mounted after the temporary entity system starts.
+	pModel = engine->LoadModel( nType == 1 ? "models/shotgunshell.mdl" : "models/shell.mdl" );
 #endif
 	if ( pModel == NULL )
 		return;

@@ -38,6 +38,12 @@
 #include	"AI_Criteria.h"
 #include	"SoundEmitterSystem/isoundemittersystembase.h"
 
+#ifdef HL2SB
+static const char s_szBarneyModel[] = "models/hl1bar.mdl";
+#else
+static const char s_szBarneyModel[] = "models/barney.mdl";
+#endif
+
 #define BA_ATTACK	"BA_ATTACK"
 #define BA_MAD		"BA_MAD"
 #define BA_SHOT		"BA_SHOT"
@@ -102,7 +108,7 @@ void CNPC_Barney_HL1::Spawn()
 {
 	Precache( );
 
-	SetModel( "models/barney.mdl");
+	SetModel( s_szBarneyModel);
 
 	SetRenderColor( 255, 255, 255, 255 );
 	
@@ -138,7 +144,7 @@ void CNPC_Barney_HL1::Precache()
 {
 	m_iAmmoType = GetAmmoDef()->Index("9mmRound");
 
-	PrecacheModel("models/barney.mdl");
+	PrecacheModel(s_szBarneyModel);
 
 	PrecacheScriptSound( "Barney.FirePistol" );
 	PrecacheScriptSound( "Barney.Pain" );
@@ -917,8 +923,8 @@ END_DATADESC()
 //=========================================================
 void CNPC_DeadBarney::Spawn( void )
 {
-	PrecacheModel("models/barney.mdl");
-	SetModel( "models/barney.mdl");
+	PrecacheModel(s_szBarneyModel);
+	SetModel( s_szBarneyModel);
 
 	ClearEffects();
 	SetSequence( 0 );

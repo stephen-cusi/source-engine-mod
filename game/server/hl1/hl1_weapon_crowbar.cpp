@@ -6,7 +6,7 @@
 //=============================================================================//
 
 #include "cbase.h"
-#include "hl1mp_basecombatweapon_shared.h"
+#include "hl1/hl1mp_basecombatweapon_shared.h"
 
 #ifdef CLIENT_DLL
 #include "c_baseplayer.h"
@@ -24,6 +24,9 @@
 
 #include "vstdlib/random.h"
 
+#ifdef HL2SB
+#define sk_plr_dmg_crowbar sk_plr_dmg_hl1crowbar
+#endif
 extern ConVar sk_plr_dmg_crowbar;
 
 #define	CROWBAR_RANGE		64.0f

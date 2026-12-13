@@ -10,6 +10,9 @@
 
 #include "cbase.h"
 #include "clientmode_shared.h"
+#ifdef HL2SB
+#include "hl1/hl1_basecombatweapon_shared.h"
+#endif
 #include "iinput.h"
 #include "view_shared.h"
 #include "iviewrender.h"
@@ -1356,6 +1359,11 @@ float ClientModeShared::GetViewModelFOV( void )
 			extern float HL2SB_ScriptedViewModelFOV( CBaseCombatWeapon *pWeapon, float flDefault );
 			return HL2SB_ScriptedViewModelFOV( pWep, v_viewmodel_fov.GetFloat() );
 		}
+#ifdef HL2SB
+		// Native HL:S viewmodels use a fixed FOV before the usual zoom offset.
+		if ( dynamic_cast<C_BaseHL1CombatWeapon *>( pWep ) != NULL )
+			return 90.0f;
+#endif
 	}
 	return v_viewmodel_fov.GetFloat();
 }

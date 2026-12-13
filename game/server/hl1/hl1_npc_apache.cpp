@@ -157,7 +157,11 @@ BEGIN_DATADESC( CNPC_Apache )
 	DEFINE_FIELD( m_hSmoke, FIELD_EHANDLE ),
 END_DATADESC()
 
+#if defined( HL2SB )
+ConVar sk_apache_health( "sk_apache_health", "250" );
+#else
 ConVar	sk_apache_health( "sk_apache_health","100");
+#endif
 
 static Vector s_vecSurroundingMins( -300, -300, -172);
 static Vector s_vecSurroundingMaxs(300, 300, 8);

@@ -193,6 +193,7 @@ void VOX_Init( void )
 	VOX_ListClear();
 
 	VOX_ReadSentenceFile( "scripts/sentences.txt" );
+	VOX_ReadSentenceFile( "scripts/sentences-hl1.txt" );
 	VOX_LookupMapnames();
 }
 
@@ -2629,18 +2630,22 @@ void VOX_CompactSentenceFile()
 		int dataLen = Q_strlen( pData ) + 1;
 		totalMem += len + dataLen;
 	}
-	g_SentenceFile.EnsureCount( totalMem );
+	// Earlier files' sentence names still point into g_SentenceFile.
+	// Keep that buffer alive until all names have been copied.
+	CUtlVector<char> compact;
+	compact.EnsureCount( totalMem );
 	totalMem = 0;
 	for ( i = 0; i < g_Sentences.Count(); i++ )
 	{
 		int len = Q_strlen( g_Sentences[i].pName ) + 1;
 		const char *pData = g_Sentences[i].pName + len;
 		int dataLen = Q_strlen( pData ) + 1;
-		char *pDest = &g_SentenceFile[totalMem];
+		char *pDest = &compact[totalMem];
 		memcpy( pDest, g_Sentences[i].pName, len + dataLen );
 		g_Sentences[i].pName = pDest;
 		totalMem += len + dataLen;
 	}
+	g_SentenceFile.Swap( compact );
 }
 
 // Load sentence file into memory, insert null terminators to

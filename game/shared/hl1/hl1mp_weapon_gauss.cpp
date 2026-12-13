@@ -410,7 +410,11 @@ void CWeaponGauss::StartFire( void )
 	pPlayer->SetAnimation( PLAYER_ATTACK1 );
 
 	// time until aftershock 'static discharge' sound
+#ifdef HL2SB
+	pPlayer->m_flPlayAftershock = gpGlobals->curtime + SharedRandomFloat( "hl1_gauss_shock", 0.3f, 0.8f );
+#else
 	pPlayer->m_flPlayAftershock = gpGlobals->curtime + random->RandomFloat( 0.3, 0.8 );
+#endif
 
 	Fire( vecSrc, vecAiming, flDamage );
 }
@@ -463,6 +467,17 @@ void CWeaponGauss::Fire( Vector vecOrigSrc, Vector vecDir, float flDamage )
 			fFirstBeam = false;
 	
 			data6.m_vOrigin		= tr.endpos;
+#ifdef HL2SB
+#ifdef CLIENT_DLL
+			data6.m_hEntity = this;
+#else
+			data6.m_nEntIndex = entindex();
+#endif
+			data6.m_vStart = pPlayer->Weapon_ShootPosition();
+			data6.m_nAttachmentIndex = 1;
+			data6.m_fFlags = TRACER_FLAG_USEATTACHMENT | ( m_bPrimaryFire ? 1 : 0 );
+			te->DispatchEffect( filter, 0.0, data6.m_vOrigin, "HL1GaussBeam_GMOD", data6 );
+#else
 //			data6.m_nEntIndex	= pPlayer->GetViewModel()->entindex();
 #ifdef CLIENT_DLL
 			data6.m_hEntity	= pPlayer;
@@ -471,6 +486,7 @@ void CWeaponGauss::Fire( Vector vecOrigSrc, Vector vecDir, float flDamage )
 #endif
 			data6.m_fFlags		= m_bPrimaryFire;
 			te->DispatchEffect( filter, 0.0, data6.m_vOrigin, "HL1GaussBeam", data6 );
+#endif
 		}
 		else
 		{
@@ -675,11 +691,11 @@ void CWeaponGauss::WeaponIdle( void )
 	}
 	else
 	{
-		float flRand = random->RandomFloat( 0, 1 );
+		float flRand = SharedRandomFloat( "hl1_idle_anim", 0.0f, 1.0f );
 		if ( flRand <= 0.75 )
 		{
 			SendWeaponAnim( ACT_VM_IDLE );
-			SetWeaponIdleTime( gpGlobals->curtime + random->RandomFloat( 10, 15 ) );
+			SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10.0f, 15.0f ) );
 		}
 		else
 		{

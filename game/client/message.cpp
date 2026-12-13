@@ -626,6 +626,9 @@ void CHudMessage::Paint()
 			m_gameTitleTime = gpGlobals->curtime;
 		}
 
+		if ( !m_pGameTitle )
+			return;
+
 		if ( localTime > (m_pGameTitle->fadein + m_pGameTitle->holdtime + m_pGameTitle->fadeout) )
 		{
 			m_gameTitleTime = 0;
@@ -633,6 +636,10 @@ void CHudMessage::Paint()
 		else
 		{
 			brightness = FadeBlend( m_pGameTitle->fadein, m_pGameTitle->fadeout, m_pGameTitle->holdtime, localTime );
+
+			// Mounted maps may request GameTitle without the matching HUD sprites.
+			if ( !m_iconTitleHalf || !m_iconTitleLife )
+				return;
 
 			int halfWidth = m_iconTitleHalf->Width();
 			int fullWidth = halfWidth + m_iconTitleLife->Width();

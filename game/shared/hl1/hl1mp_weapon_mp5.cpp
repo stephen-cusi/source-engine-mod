@@ -12,7 +12,7 @@
 //#include "basecombatcharacter.h"
 //#include "AI_BaseNPC.h"
 #ifdef CLIENT_DLL
-#include "hl1/hl1_c_player.h"
+#include "c_baseplayer.h"
 #else
 #include "player.h"
 #endif
@@ -20,7 +20,7 @@
 //#include "hl1_weapon_mp5.h"
 #ifdef CLIENT_DLL
 #else
-#include "hl1_grenade_mp5.h"
+#include "hl1/hl1_grenade_mp5.h"
 #endif
 #include "gamerules.h"
 #ifdef CLIENT_DLL
@@ -196,7 +196,7 @@ void CWeaponMP5::PrimaryAttack( void )
 
 	EjectShell( pPlayer, 0 );
 
-	pPlayer->ViewPunch( QAngle( random->RandomFloat( -0.5f, 0.5f ), 0, 0 ) );
+	pPlayer->ViewPunch( QAngle( SharedRandomFloat( "hl1_mp5_kick", -2.0f, 2.0f ), 0, 0 ) );
 #ifdef CLIENT_DLL
 	pPlayer->DoMuzzleFlash();
 #else
@@ -214,7 +214,7 @@ void CWeaponMP5::PrimaryAttack( void )
 		pPlayer->SetSuitUpdate("!HEV_AMO0", FALSE, 0);
 	}
 
-	SetWeaponIdleTime( gpGlobals->curtime + random->RandomFloat( 10, 15 ) );
+	SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10.0f, 15.0f ) );
 }
 
 
@@ -304,5 +304,5 @@ void CWeaponMP5::WeaponIdle( void )
 	BaseClass::WeaponIdle();
 	
 	if( bElapsed )
-		SetWeaponIdleTime( gpGlobals->curtime + random->RandomInt( 3, 5 ) );
+		SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 3.0f, 5.0f ) );
 }

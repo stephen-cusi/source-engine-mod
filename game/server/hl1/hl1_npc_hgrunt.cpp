@@ -39,10 +39,17 @@
 #include	"hl1_basegrenade.h"
 #include	"hl1_grenade_mp5.h"
 
+#if defined( HL2SB )
+ConVar sk_hgrunt_health( "sk_hgrunt_health", "50" );
+ConVar sk_hgrunt_kick( "sk_hgrunt_kick", "10" );
+ConVar sk_hgrunt_pellets( "sk_hgrunt_pellets", "5" );
+ConVar sk_hgrunt_gspeed( "sk_hgrunt_gspeed", "600" );
+#else
 ConVar	sk_hgrunt_health( "sk_hgrunt_health","0");
 ConVar  sk_hgrunt_kick ( "sk_hgrunt_kick", "0" );
 ConVar  sk_hgrunt_pellets ( "sk_hgrunt_pellets", "0" );
 ConVar  sk_hgrunt_gspeed ( "sk_hgrunt_gspeed", "0" );
+#endif
 
 extern ConVar sk_plr_dmg_grenade;
 extern ConVar sk_plr_dmg_mp5_grenade;

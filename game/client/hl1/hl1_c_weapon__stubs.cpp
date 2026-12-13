@@ -8,10 +8,12 @@
 
 #include "cbase.h"
 #include "c_weapon__stubs.h"
-#include "hl1_basecombatweapon_shared.h"
+#include "hl1/hl1_basecombatweapon_shared.h"
 
 
+#ifndef HL2SB
 STUB_WEAPON_CLASS( foo_weapon_basebludgeonweapon, BaseBludgeonWeapon, C_BaseCombatWeapon );
+#endif
 
 // HL1 stuff
 //STUB_WEAPON_CLASS( weapon_357,			Weapon357,			C_BaseHL1CombatWeapon );
@@ -27,4 +29,8 @@ STUB_WEAPON_CLASS( foo_weapon_basebludgeonweapon, BaseBludgeonWeapon, C_BaseComb
 //STUB_WEAPON_CLASS( weapon_satchel,		WeaponSatchel,		C_BaseHL1CombatWeapon );
 //STUB_WEAPON_CLASS( weapon_shotgun,		WeaponShotgun,		C_BaseHL1CombatWeapon );
 STUB_WEAPON_CLASS( weapon_snark,		WeaponSnark,		C_BaseHL1CombatWeapon );
+#ifdef HL2SB
+STUB_WEAPON_CLASS( weapon_tripmine,		WeaponTripMine,		C_BaseHL1CombatWeapon );
+#else
 STUB_WEAPON_CLASS( weapon_tripmine,		WeaponTripMine_HL1,		C_BaseHL1CombatWeapon );
+#endif

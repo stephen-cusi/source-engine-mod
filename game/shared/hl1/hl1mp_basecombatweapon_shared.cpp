@@ -13,9 +13,35 @@
 	#include "c_te_effect_dispatch.h"
 #else
 	#include "te_effect_dispatch.h"
+#ifdef HL2SB
+	#include "ai_basenpc.h"
+	#include "soundent.h"
+#endif
 #endif
 
+#ifndef HL2SB
 #include "hl1_player_shared.h"
+#endif
+
+#if defined( HL2SB ) && defined( GAME_DLL )
+void CBaseHL1MPCombatWeapon::FireNPCEvent( CBaseCombatCharacter *pOperator, bool bShotgun )
+{
+	CAI_BaseNPC *pNPC = pOperator ? pOperator->MyNPCPointer() : NULL;
+	if ( !pNPC )
+		return;
+
+	const Vector vecOrigin = pOperator->Weapon_ShootPosition();
+	const Vector vecDirection = pNPC->GetActualShootTrajectory( vecOrigin );
+	CSoundEnt::InsertSound( SOUND_COMBAT | SOUND_CONTEXT_GUNFIRE, pOperator->GetAbsOrigin(),
+		SOUNDENT_VOLUME_PISTOL, 0.2f, pOperator, SOUNDENT_CHANNEL_WEAPON, pOperator->GetEnemy() );
+	WeaponSound( SINGLE );
+	pOperator->FireBullets( bShotgun ? 8 : 1, vecOrigin, vecDirection,
+		bShotgun ? Vector( 0.17365f, 0.17365f, 0 ) : Vector( 0.01f, 0.01f, 0.01f ),
+		MAX_TRACE_LENGTH, m_iPrimaryAmmoType, 4 );
+	pOperator->DoMuzzleFlash();
+	--m_iClip1;
+}
+#endif
 
 LINK_ENTITY_TO_CLASS( basehl1mpcombatweapon, CBaseHL1MPCombatWeapon );
 
@@ -128,7 +154,9 @@ void CBaseHL1MPCombatWeapon::WeaponSound( WeaponSound_t sound_type, float soundt
 	if ( !te->CanPredict() )
 		return;
 				
-	CBaseEntity::EmitSound( filter, GetPlayerOwner()->entindex(), shootsound, &GetPlayerOwner()->GetAbsOrigin() ); 
+	CBasePlayer *pPlayer = GetPlayerOwner();
+	if ( pPlayer )
+		CBaseEntity::EmitSound( filter, pPlayer->entindex(), shootsound, &pPlayer->GetAbsOrigin() );
 #else
 	BaseClass::WeaponSound( sound_type, soundtime );
 #endif

@@ -29,17 +29,21 @@
 
 
 //-----------------------------------------------------------------------------
-// CWeaponSatchel_HL1
+// CWeaponSatchel
 //-----------------------------------------------------------------------------
 
 
 #define SATCHEL_VIEW_MODEL			"models/v_satchel.mdl"
-#define SATCHEL_WORLD_MODEL			"models/w_satchel.mdl"
 #define SATCHELRADIO_VIEW_MODEL		"models/v_satchel_radio.mdl"
-#define SATCHELRADIO_WORLD_MODEL	"models/w_satchel.mdl"	// this needs fixing if we do multiplayer
+#ifdef HL2SB
+#define SATCHEL_WORLD_MODEL			"models/weapons/w_satchel_hls.mdl"
+#else
+#define SATCHEL_WORLD_MODEL			"models/w_satchel.mdl"
+#endif
+#define SATCHELRADIO_WORLD_MODEL	SATCHEL_WORLD_MODEL
 
 #ifndef CLIENT_DLL
-acttable_t	CWeaponSatchel_HL1::m_acttable[] = 
+acttable_t	CWeaponSatchel::m_acttable[] =
 {
 	{ ACT_RANGE_ATTACK1, 				ACT_RANGE_ATTACK_SLAM, 					 true },
 	{ ACT_HL2MP_IDLE,					ACT_HL2MP_IDLE_SLAM,					false },
@@ -51,12 +55,12 @@ acttable_t	CWeaponSatchel_HL1::m_acttable[] =
 	{ ACT_HL2MP_JUMP,					ACT_HL2MP_JUMP_SLAM,					false },
 };
 
-IMPLEMENT_ACTTABLE(CWeaponSatchel_HL1);
+IMPLEMENT_ACTTABLE(CWeaponSatchel);
 #endif
 
-IMPLEMENT_NETWORKCLASS_ALIASED( WeaponSatchel_HL1, DT_WeaponSatchel_HL1 );
+IMPLEMENT_NETWORKCLASS_ALIASED( WeaponSatchel, DT_WeaponSatchel );
 
-BEGIN_NETWORK_TABLE( CWeaponSatchel_HL1, DT_WeaponSatchel_HL1 )
+BEGIN_NETWORK_TABLE( CWeaponSatchel, DT_WeaponSatchel )
 #ifdef CLIENT_DLL
 	RecvPropInt( RECVINFO( m_iRadioViewIndex ) ),
 	RecvPropInt( RECVINFO( m_iRadioWorldIndex ) ),
@@ -72,15 +76,21 @@ BEGIN_NETWORK_TABLE( CWeaponSatchel_HL1, DT_WeaponSatchel_HL1 )
 #endif
 END_NETWORK_TABLE()
 
-LINK_ENTITY_TO_CLASS( weapon_satchel_hl1, CWeaponSatchel_HL1 );
+#ifdef HL2SB
+LINK_ENTITY_TO_CLASS( weapon_satchel, CWeaponSatchel );
+
+PRECACHE_WEAPON_REGISTER( weapon_satchel );
+#else
+LINK_ENTITY_TO_CLASS( weapon_satchel_hl1, CWeaponSatchel );
 
 PRECACHE_WEAPON_REGISTER( weapon_satchel_hl1 );
+#endif
 
-//IMPLEMENT_SERVERCLASS_ST( CWeaponSatchel_HL1, DT_WeaponSatchel_HL1 )
+//IMPLEMENT_SERVERCLASS_ST( CWeaponSatchel, DT_WeaponSatchel )
 //END_SEND_TABLE()
 
 
-BEGIN_PREDICTION_DATA( CWeaponSatchel_HL1 )
+BEGIN_PREDICTION_DATA( CWeaponSatchel )
 #ifdef CLIENT_DLL
 	DEFINE_PRED_FIELD( m_iRadioViewIndex, FIELD_INTEGER, FTYPEDESC_INSENDTABLE | FTYPEDESC_MODELINDEX ),
 	DEFINE_PRED_FIELD( m_iRadioWorldIndex, FIELD_INTEGER, FTYPEDESC_INSENDTABLE | FTYPEDESC_MODELINDEX ),
@@ -91,7 +101,7 @@ BEGIN_PREDICTION_DATA( CWeaponSatchel_HL1 )
 END_PREDICTION_DATA()
 
 
-BEGIN_DATADESC( CWeaponSatchel_HL1 )
+BEGIN_DATADESC( CWeaponSatchel )
 	DEFINE_FIELD( m_iChargeReady, FIELD_INTEGER ),
 
 //	DEFINE_FIELD( m_iRadioViewIndex, FIELD_INTEGER ),
@@ -103,20 +113,20 @@ END_DATADESC()
 //-----------------------------------------------------------------------------
 // Purpose: Constructor
 //-----------------------------------------------------------------------------
-CWeaponSatchel_HL1::CWeaponSatchel_HL1( void )
+CWeaponSatchel::CWeaponSatchel( void )
 {
 	m_bReloadsSingly	= false;
 	m_bFiresUnderwater	= true;
 }
 
-void CWeaponSatchel_HL1::Equip( CBaseCombatCharacter *pOwner )
+void CWeaponSatchel::Equip( CBaseCombatCharacter *pOwner )
 {
 	BaseClass::Equip( pOwner );
 
 	m_iChargeReady = 0;	// this satchel charge weapon now forgets that any satchels are deployed by it.
 }
 
-bool CWeaponSatchel_HL1::HasAnyAmmo( void )
+bool CWeaponSatchel::HasAnyAmmo( void )
 {
 	CBasePlayer *pPlayer = ToBasePlayer( GetOwner() );
 	if ( !pPlayer )
@@ -139,7 +149,7 @@ bool CWeaponSatchel_HL1::HasAnyAmmo( void )
 	return BaseClass::HasAnyAmmo();
 }
 
-bool CWeaponSatchel_HL1::CanDeploy( void )
+bool CWeaponSatchel::CanDeploy( void )
 {
 	if ( HasAnyAmmo() )
 	{
@@ -154,7 +164,7 @@ bool CWeaponSatchel_HL1::CanDeploy( void )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void CWeaponSatchel_HL1::Precache( void )
+void CWeaponSatchel::Precache( void )
 {
 	m_iSatchelViewIndex		= PrecacheModel( SATCHEL_VIEW_MODEL );
 	m_iSatchelWorldIndex	= PrecacheModel( SATCHEL_WORLD_MODEL );
@@ -168,7 +178,7 @@ void CWeaponSatchel_HL1::Precache( void )
 	BaseClass::Precache();
 }
 
-void CWeaponSatchel_HL1::ItemPostFrame( void )
+void CWeaponSatchel::ItemPostFrame( void )
 {
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
 	if (!pOwner)
@@ -193,7 +203,7 @@ void CWeaponSatchel_HL1::ItemPostFrame( void )
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
-void CWeaponSatchel_HL1::PrimaryAttack( void )
+void CWeaponSatchel::PrimaryAttack( void )
 {
 	switch ( m_iChargeReady )
 	{
@@ -240,7 +250,7 @@ void CWeaponSatchel_HL1::PrimaryAttack( void )
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
-void CWeaponSatchel_HL1::SecondaryAttack( void )
+void CWeaponSatchel::SecondaryAttack( void )
 {
 	if ( m_iChargeReady != 2 )
 	{
@@ -248,7 +258,7 @@ void CWeaponSatchel_HL1::SecondaryAttack( void )
 	}
 }
 
-void CWeaponSatchel_HL1::Throw( void )
+void CWeaponSatchel::Throw( void )
 {
 	CBasePlayer *pPlayer = ToBasePlayer( GetOwner() );
 	if ( !pPlayer )
@@ -292,7 +302,7 @@ void CWeaponSatchel_HL1::Throw( void )
 	}
 }
 
-void CWeaponSatchel_HL1::WeaponIdle( void )
+void CWeaponSatchel::WeaponIdle( void )
 {
 	if ( !HasWeaponIdleTimeElapsed() )
 		return;
@@ -329,12 +339,12 @@ void CWeaponSatchel_HL1::WeaponIdle( void )
 		}
 	}
 
-	SetWeaponIdleTime( gpGlobals->curtime + random->RandomFloat( 10, 15 ) );// how long till we do this again.
+	SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10.0f, 15.0f ) );// how long till we do this again.
 }
 
-bool CWeaponSatchel_HL1::Deploy( void )
+bool CWeaponSatchel::Deploy( void )
 {
-	SetWeaponIdleTime( gpGlobals->curtime + random->RandomFloat( 10, 15 ) );
+	SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10.0f, 15.0f ) );
 
 	if ( HasChargeDeployed() )
 	{
@@ -360,7 +370,7 @@ bool CWeaponSatchel_HL1::Deploy( void )
 
 }
 
-bool CWeaponSatchel_HL1::Holster( CBaseCombatWeapon *pSwitchingTo )
+bool CWeaponSatchel::Holster( CBaseCombatWeapon *pSwitchingTo )
 {
 	if ( !BaseClass::Holster( pSwitchingTo ) )
 	{
@@ -375,7 +385,7 @@ bool CWeaponSatchel_HL1::Holster( CBaseCombatWeapon *pSwitchingTo )
 		if ( (pPlayer->GetAmmoCount( m_iPrimaryAmmoType ) <= 0) && !HasChargeDeployed() )
 		{
 #ifndef CLIENT_DLL
-			SetThink( &CWeaponSatchel_HL1::DestroyItem );
+			SetThink( &CWeaponSatchel::DestroyItem );
 			SetNextThink( gpGlobals->curtime + 0.1 );
 #endif
 		}
@@ -384,21 +394,21 @@ bool CWeaponSatchel_HL1::Holster( CBaseCombatWeapon *pSwitchingTo )
 	return true;
 }
 
-void CWeaponSatchel_HL1::ActivateSatchelModel( void )
+void CWeaponSatchel::ActivateSatchelModel( void )
 {
 	m_iViewModelIndex	= m_iSatchelViewIndex;
 	m_iWorldModelIndex	= m_iSatchelWorldIndex;
 	SetModel( GetViewModel() );
 }
 
-void CWeaponSatchel_HL1::ActivateRadioModel( void )
+void CWeaponSatchel::ActivateRadioModel( void )
 {
 	m_iViewModelIndex	= m_iRadioViewIndex;
 	m_iWorldModelIndex	= m_iRadioWorldIndex;
 	SetModel( GetViewModel() );
 }
 
-const char *CWeaponSatchel_HL1::GetViewModel( int ) const
+const char *CWeaponSatchel::GetViewModel( int ) const
 {
 	if ( m_iViewModelIndex == m_iSatchelViewIndex )
 	{
@@ -413,7 +423,7 @@ const char *CWeaponSatchel_HL1::GetViewModel( int ) const
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-const char *CWeaponSatchel_HL1::GetWorldModel( void ) const
+const char *CWeaponSatchel::GetWorldModel( void ) const
 {
 	if ( m_iViewModelIndex == m_iSatchelViewIndex )
 	{
@@ -425,7 +435,7 @@ const char *CWeaponSatchel_HL1::GetWorldModel( void ) const
 	}
 }
 
-void CWeaponSatchel_HL1::OnRestore( void )
+void CWeaponSatchel::OnRestore( void )
 {
 	BaseClass::OnRestore();
 	if ( HasChargeDeployed() )
@@ -446,6 +456,9 @@ void CWeaponSatchel_HL1::OnRestore( void )
 #define SATCHEL_CHARGE_MODEL "models/w_satchel.mdl"
 
 
+#ifdef HL2SB
+#define sk_plr_dmg_satchel sk_plr_dmg_hl1satchel
+#endif
 extern ConVar sk_plr_dmg_satchel;
 
 

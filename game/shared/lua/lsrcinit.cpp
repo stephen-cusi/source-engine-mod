@@ -114,6 +114,7 @@ struct HL2SB_GameDepot {
   const char *extraFolders;
 };
 
+static const int kHalfLifeDeathmatchSourceAppID = 360;
 static const int kLeft4Dead2AppID = 550;
 
 static const HL2SB_GameDepot s_GameDepots[] = {
@@ -123,7 +124,7 @@ static const HL2SB_GameDepot s_GameDepots[] = {
   { "dod", "Day of Defeat: Source", 300, "" },
   { "hl2mp", "Half-Life 2: Deathmatch", 320, "" },
   { "hl1", "Half-Life: Source", 280, "" },
-  { "hl1mp", "Half-Life Deathmatch: Source", 360, "hl1" },
+  { "hl1mp", "Half-Life Deathmatch: Source", kHalfLifeDeathmatchSourceAppID, "hl1" },
   { "zeno_clash", "Zeno Clash (Model Pack)", 22208, "" },
   { "portal", "Portal", 400, "" },
   { "diprip", "D.I.P.R.I.P.", 17530, "" },
@@ -180,7 +181,11 @@ static void HL2SB_AddContentSource( std::vector<HL2SB_ContentSource> &sources,
                                   const std::string &root ) {
   std::string path = root + "/" + folder;
   V_FixSlashes( &path[0], '/' );
-  if ( !filesystem->FileExists( (path + "/gameinfo.txt").c_str(), NULL ) ) return;
+  if ( !filesystem->FileExists( (path + "/gameinfo.txt").c_str(), NULL ) ) {
+    // Depot 361 ships the shared HL:S pack without a second gameinfo.txt.
+    if ( appID != kHalfLifeDeathmatchSourceAppID || Q_stricmp( folder, "hl1" ) ||
+         !filesystem->FileExists( (path + "/hl1_pak_dir.vpk").c_str(), NULL ) ) return;
+  }
   HL2SB_ContentSource source = { appID, title, folder, path };
   HL2SB_AppendContentSource( sources, source );
 }
@@ -189,7 +194,7 @@ static void HL2SB_AddInstalledDepotContent( std::vector<HL2SB_ContentSource> &so
                                          const HL2SB_GameDepot &game, const std::string &root ) {
   // Match the depot mount order by adding the game's DLC and updates before the base.
   // Require the parent game before treating sibling directories (such as update) as its content.
-  if ( game.appID == kLeft4Dead2AppID &&
+  if ( ( game.appID == kLeft4Dead2AppID || game.appID == kHalfLifeDeathmatchSourceAppID ) &&
        filesystem->FileExists( (root + "/" + game.folder + "/gameinfo.txt").c_str(), NULL ) ) {
     const char *position = game.extraFolders;
     while ( *position ) {
@@ -365,6 +370,13 @@ static bool HL2SB_GameFolderMatches( const HL2SB_GameDepot &game, const char *fo
 }
 
 static bool HL2SB_DepotIncludesSource( const HL2SB_GameDepot &depot, const HL2SB_ContentSource &source ) {
+  // HLDM:S shares hl1 only inside its own installation.
+  if ( depot.appID == kHalfLifeDeathmatchSourceAppID && Q_stricmp( depot.folder, source.folder.c_str() ) ) {
+    if ( !HL2SB_GameFolderMatches( depot, source.folder.c_str() ) ) return false;
+    if ( source.appID == depot.appID ) return true;
+    const std::string strRoot = source.path.substr( 0, source.path.find_last_of( '/' ) );
+    return filesystem->FileExists( (strRoot + "/hl1mp/gameinfo.txt").c_str(), NULL );
+  }
   return source.appID == depot.appID ||
     ( depot.appID != kLeft4Dead2AppID && Q_stricmp( depot.folder, source.folder.c_str() ) &&
       HL2SB_GameFolderMatches( depot, source.folder.c_str() ) );
@@ -385,7 +397,7 @@ static bool HL2SB_ContentSourceContainsPath( const std::string &source, const st
 static bool HL2SB_IsLocalDepotPath( const HL2SB_GameDepot &game, const std::string &path,
                                   const std::vector<HL2SB_ContentSource> &localSources ) {
   for ( const HL2SB_ContentSource &source : localSources )
-    if ( HL2SB_DepotIncludesSource( game, source ) && HL2SB_ContentSourceContainsPath( source.path, path ) )
+    if ( HL2SB_ContentSourceContainsPath( source.path, path ) && HL2SB_DepotIncludesSource( game, source ) )
       return true;
   return false;
 }
@@ -472,7 +484,9 @@ int HL2SB_EngineGetGames( lua_State *L ) {
   const std::vector<HL2SB_ContentSource> &localSources = HL2SB_WindowsLocalContentSources();
   lua_newtable( L );
   for ( int i = 0; i < ARRAYSIZE(s_GameDepots); ++i ) {
-    const HL2SB_GameDepot &game = s_GameDepots[i];
+    HL2SB_GameDepot game = s_GameDepots[i];
+    // A mounted Half-Life: Source directory does not imply HLDM:S is mounted.
+    if ( game.appID == kHalfLifeDeathmatchSourceAppID ) game.extraFolders = "";
     const bool localInstalled = std::any_of( localSources.begin(), localSources.end(),
       [&game](const HL2SB_ContentSource &source) { return HL2SB_DepotIncludesSource( game, source ); } );
     // Offline, the menu treats a usable local installation as available.
@@ -523,11 +537,6 @@ int HL2SB_EngineGetGames( lua_State *L ) {
   }
   return 1;
 }
-
-struct HL2SB_ManagedContentPath {
-  std::string folder, path;
-};
-static std::vector<HL2SB_ManagedContentPath> s_ManagedContentPaths;
 
 static bool HL2SB_ContentPathMounted( const std::string &path ) {
   const std::vector<std::string> mounted = HL2SB_GameSearchPaths( "GAME" );
@@ -612,7 +621,7 @@ int HL2SB_EngineGetContentSources( lua_State *L ) {
   return 1;
 }
 
-static void HL2SB_AddManagedContentPath( const HL2SB_ContentSource &source, const std::string &path ) {
+static void HL2SB_AddManagedContentPath( const std::string &path ) {
     if ( HL2SB_ContentPathMounted( path ) ) return;
     filesystem->AddSearchPath( path.c_str(), "GAME", PATH_ADD_TO_TAIL );
     if ( !HL2SB_ContentPathMounted( path ) ) {
@@ -621,8 +630,6 @@ static void HL2SB_AddManagedContentPath( const HL2SB_ContentSource &source, cons
     }
     filesystem->AddSearchPath( path.c_str(), "HL2SB_CONTENT", PATH_ADD_TO_TAIL );
     filesystem->MarkPathIDByRequestOnly( "HL2SB_CONTENT", true );
-    HL2SB_ManagedContentPath entry = { source.folder, path };
-    s_ManagedContentPaths.push_back( entry );
 }
 
 static void HL2SB_MountContentSource( const HL2SB_ContentSource &source ) {
@@ -644,9 +651,9 @@ static void HL2SB_MountContentSource( const HL2SB_ContentSource &source ) {
       std::string pack = packs[j];
       if ( pack.size() > 8 && !Q_stricmp( pack.c_str() + pack.size() - 8, "_dir.vpk" ) )
         pack.erase( pack.size() - 8, 4 );
-      HL2SB_AddManagedContentPath( source, source.path + "/" + pack );
+      HL2SB_AddManagedContentPath( source.path + "/" + pack );
     }
-    HL2SB_AddManagedContentPath( source, source.path );
+    HL2SB_AddManagedContentPath( source.path );
     HL2SB_RefreshGameContentPaths();
 }
 
@@ -672,6 +679,8 @@ static bool HL2SB_LoadMountDepots( KeyValues *settings ) {
 }
 
 static bool HL2SB_MountDepotsSelectsSource( KeyValues *settings, const HL2SB_ContentSource &source ) {
+  if ( source.appID == kHalfLifeDeathmatchSourceAppID )
+    return settings->GetBool( "hl1mp" );
   if ( source.appID > 0 && settings->GetBool( source.folder.c_str() ) ) return true;
   for ( int i = 0; i < ARRAYSIZE(s_GameDepots); ++i ) {
     if ( HL2SB_DepotIncludesSource( s_GameDepots[i], source ) && settings->GetBool( s_GameDepots[i].folder ) )
@@ -742,44 +751,34 @@ void HL2SB_MountSelectedGameContent() {
       }
 }
 
-static bool HL2SB_SetContentFolderMounted( const std::vector<HL2SB_ContentSource> &sources,
-                                           const char *folder, bool enabled ) {
-  bool found = false;
+static bool HL2SB_SetContentSourceMounted( const HL2SB_ContentSource &source, bool enabled ) {
   if ( enabled ) {
-    for ( size_t i = 0; i < sources.size(); ++i )
-      if ( !Q_stricmp( folder, sources[i].folder.c_str() ) ) {
-        HL2SB_MountContentSource( sources[i] );
-        found = HL2SB_ContentSourceMounted( sources[i].path ) || found;
-      }
+    HL2SB_MountContentSource( source );
   } else {
-    for ( size_t i = 0; i < sources.size(); ++i )
-      if ( !Q_stricmp( folder, sources[i].folder.c_str() ) ) found = true;
+    // Different Steam installs can expose the same folder name (hl1).
+    // Only unmount paths managed by this system under the selected root.
     const std::vector<std::string> managed = HL2SB_GameSearchPaths( "HL2SB_CONTENT" );
-    for ( size_t i = 0; i < sources.size(); ++i ) {
-      if ( Q_stricmp( folder, sources[i].folder.c_str() ) ) continue;
-      const std::string &root = sources[i].path;
-      for ( size_t j = 0; j < managed.size(); ++j ) {
-        const std::string &path = managed[j];
-        if ( !HL2SB_ContentSourceContainsPath( root, path ) ) continue;
-        filesystem->RemoveSearchPath( path.c_str(), "GAME" );
-        filesystem->RemoveSearchPath( path.c_str(), "HL2SB_CONTENT" );
-      }
-    }
-    for ( size_t i = s_ManagedContentPaths.size(); i > 0; --i ) {
-      if ( Q_stricmp( folder, s_ManagedContentPaths[i-1].folder.c_str() ) ) continue;
-      s_ManagedContentPaths.erase( s_ManagedContentPaths.begin() + i - 1 );
+    for ( const std::string &path : managed ) {
+      if ( !HL2SB_ContentSourceContainsPath( source.path, path ) ) continue;
+      filesystem->RemoveSearchPath( path.c_str(), "GAME" );
+      filesystem->RemoveSearchPath( path.c_str(), "HL2SB_CONTENT" );
     }
     HL2SB_RefreshGameContentPaths();
-    for ( size_t i = 0; i < sources.size(); ++i )
-      if ( !Q_stricmp( folder, sources[i].folder.c_str() ) && HL2SB_ContentSourceMounted( sources[i].path ) ) found = false;
   }
-  return found;
+  return HL2SB_ContentSourceMounted( source.path ) == enabled;
 }
 
 int HL2SB_EngineSetContentMounted( lua_State *L ) {
   const char *folder = luaL_checkstring( L, 1 );
   const bool enabled = lua_toboolean( L, 2 ) != 0;
-  lua_pushboolean( L, HL2SB_SetContentFolderMounted( HL2SB_ContentSources(), folder, enabled ) );
+  bool found = false, success = !enabled;
+  for ( const HL2SB_ContentSource &source : HL2SB_ContentSources() ) {
+    if ( Q_stricmp( folder, source.folder.c_str() ) ) continue;
+    found = true;
+    const bool changed = HL2SB_SetContentSourceMounted( source, enabled );
+    success = enabled ? ( success || changed ) : ( success && changed );
+  }
+  lua_pushboolean( L, found && success );
   return 1;
 }
 
@@ -843,8 +842,8 @@ int HL2SB_EngineSetMounted( lua_State *L ) {
     return 0;
   }
   for ( size_t i = 0; i < sources.size(); ++i ) {
-    if ( HL2SB_DepotIncludesSource( *depot, sources[i] ) )
-      HL2SB_SetContentFolderMounted( sources, sources[i].folder.c_str(), HL2SB_MountDepotsSelectsSource( settings, sources[i] ) );
+    if ( !HL2SB_DepotIncludesSource( *depot, sources[i] ) ) continue;
+    HL2SB_SetContentSourceMounted( sources[i], HL2SB_MountDepotsSelectsSource( settings, sources[i] ) );
   }
   HL2SB_NotifyGameContentChanged( L );
   return 0;

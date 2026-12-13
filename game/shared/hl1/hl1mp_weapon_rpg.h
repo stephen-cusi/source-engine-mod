@@ -24,7 +24,7 @@
 #include "Sprite.h"
 #include "npcevent.h"
 #include "beam_shared.h"
-#include "hl1_basegrenade.h"
+#include "hl1/hl1_basegrenade.h"
 
 class CWeaponRPG_HL1;
 

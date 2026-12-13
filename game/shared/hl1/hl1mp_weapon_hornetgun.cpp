@@ -11,6 +11,7 @@
 //#include "basecombatcharacter.h"
 //#include "AI_BaseNPC.h"
 #include "gamerules.h"
+#include "ammodef.h"
 #include "in_buttons.h"
 #ifdef CLIENT_DLL
 #include "c_hl2mp_player.h"
@@ -22,7 +23,7 @@
 #include "vstdlib/random.h"
 #include "engine/IEngineSound.h"
 #if !defined(CLIENT_DLL)
-#include "hl1_npc_hornet.h"
+#include "hl1/hl1_npc_hornet.h"
 #endif
 
 
@@ -186,7 +187,7 @@ void CWeaponHgun::PrimaryAttack( void )
 		m_flNextPrimaryAttack = gpGlobals->curtime + 0.25;
 	}
 
-	SetWeaponIdleTime( random->RandomFloat( 10, 15 ) );
+	SetWeaponIdleTime( SharedRandomFloat( "hl1_idle", 10.0f, 15.0f ) );
 }
 
 //-----------------------------------------------------------------------------
@@ -273,7 +274,7 @@ void CWeaponHgun::SecondaryAttack( void )
 	pPlayer->RemoveAmmo( 1, m_iPrimaryAmmoType );
 
 	m_flNextPrimaryAttack = m_flNextSecondaryAttack = gpGlobals->curtime + 0.1;
-	SetWeaponIdleTime( random->RandomFloat( 10, 15 ) );
+	SetWeaponIdleTime( SharedRandomFloat( "hl1_idle", 10.0f, 15.0f ) );
 }
 
 void CWeaponHgun::WeaponIdle( void )
@@ -282,7 +283,7 @@ void CWeaponHgun::WeaponIdle( void )
 		return;
 
 	int iAnim;
-	float flRand = random->RandomFloat( 0, 1 );
+	float flRand = SharedRandomFloat( "hl1_idle_anim", 0.0f, 1.0f );
 	if ( flRand <= 0.75 )
 	{
 		iAnim = ACT_VM_IDLE;
@@ -333,8 +334,23 @@ bool CWeaponHgun::Reload( void )
 		return true;
 	}
 
-#ifdef CLIENT_DLL
-#else
+#if defined( HL2SB ) && !defined( CLIENT_DLL )
+	// Regeneration uses the ammo definition, independently of sandbox pickup limits.
+	while ( m_flRechargeTime < gpGlobals->curtime )
+	{
+		const int nType = m_iPrimaryAmmoType;
+		const int nLimit = MIN( GetAmmoDef()->MaxCarryForType( nType ), GetAmmoDef()->MaxCarry( nType ) );
+		if ( nLimit <= 0 )
+			break;
+
+		const int nAmmo = pPlayer->GetAmmoCount( nType );
+		if ( nAmmo >= nLimit )
+			break;
+
+		pPlayer->SetAmmoCount( nAmmo + 1, nType, true );
+		m_flRechargeTime += 0.5f;
+	}
+#elif !defined( CLIENT_DLL )
 	if ( !g_pGameRules->CanHaveAmmo( pPlayer, m_iPrimaryAmmoType ) )
 		return true;
 

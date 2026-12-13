@@ -528,12 +528,12 @@ void CWeaponEgon::WeaponIdle( void )
 	
 	int iAnim;
 
-	float flRand = random->RandomFloat( 0,1 );
+	float flRand = SharedRandomFloat( "hl1_idle_anim", 0.0f, 1.0f );
 	float flIdleTime;
 	if ( flRand <= 0.5 )
 	{
 		iAnim = ACT_VM_IDLE;
-		flIdleTime = gpGlobals->curtime + random->RandomFloat( 10, 15 );
+		flIdleTime = gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10.0f, 15.0f );
 	}
 	else 
 	{

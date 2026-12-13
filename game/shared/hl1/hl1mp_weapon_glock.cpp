@@ -41,6 +41,20 @@ public:
 	CWeaponGlock(void);
 
 #ifndef CLIENT_DLL
+#ifdef HL2SB
+	int CapabilitiesGet() override { return bits_CAP_WEAPON_RANGE_ATTACK1; }
+	float GetFireRate() override { return 0.5f; }
+	int GetMaxBurst() override { return 3; }
+	float GetMinRestTime() override { return GetFireRate(); }
+	float GetMaxRestTime() override { return GetFireRate(); }
+	void Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatCharacter *pOperator ) override
+	{
+		if ( pEvent->pSource == this && pEvent->event == EVENT_WEAPON_PISTOL_FIRE )
+			FireNPCEvent( pOperator, false );
+		else
+			BaseClass::Operator_HandleAnimEvent( pEvent, pOperator );
+	}
+#endif
 	DECLARE_ACTTABLE();
 #endif
 
@@ -204,7 +218,7 @@ void CWeaponGlock::GlockFire( float flSpread , float flCycleTime, bool fUseAutoA
 		pPlayer->SetSuitUpdate("!HEV_AMO0", FALSE, 0);
 	}
 
-	SetWeaponIdleTime( gpGlobals->curtime + random->RandomFloat( 10, 15 ) );
+	SetWeaponIdleTime( gpGlobals->curtime + SharedRandomFloat( "hl1_idle", 10.0f, 15.0f ) );
 }
 
 

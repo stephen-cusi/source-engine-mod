@@ -4633,8 +4633,14 @@ void C_BaseAnimating::FireObsoleteEvent( const Vector& origin, const QAngle& ang
 
 			if ( iAttachment != -1 && m_Attachments.Count() > iAttachment )
 			{
-				GetAttachment( iAttachment+1, attachOrigin, attachAngles );
+				if ( !GetAttachment( iAttachment + 1, attachOrigin, attachAngles ) )
+					break;
+
 				int entId = render->GetViewEntity();
+#ifdef LUA_SDK
+				if ( !bFirstPerson && IsNPC() )
+					entId = entindex();
+#endif
 				ClientEntityHandle_t hEntity = ClientEntityList().EntIndexToHandle( entId );
 				tempents->MuzzleFlash( attachOrigin, attachAngles, atoi( options ), hEntity, bFirstPerson );
 			}

@@ -49,6 +49,26 @@ $Project "Client (HL2SB)"
 		$File "hl2/hud_radar.h"
 	}
 
+	$Folder "Half-Life Source"
+	{
+		$File "$SRCDIR/game/shared/hl1/hl1_basecombatweapon_shared.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_basecombatweapon_shared.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_357.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_crossbow.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_egon.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_gauss.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_glock.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_handgrenade.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_hornetgun.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_mp5.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_rpg.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_sachel.cpp"
+		$File "$SRCDIR/game/shared/hl1/hl1mp_weapon_shotgun.cpp"
+		$File "$SRCDIR/game/server/hl1/hl1_weapon_crowbar.cpp"
+		$File "hl1/hl1_c_rpg_rocket.cpp"
+		$File "hl1/hl1_c_weapon__stubs.cpp"
+	}
+
 	$Folder "Client Lua"
 	{
 		$File "episodic/c_prop_scalable.cpp"

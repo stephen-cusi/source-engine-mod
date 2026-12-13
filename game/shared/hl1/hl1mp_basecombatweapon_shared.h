@@ -16,13 +16,16 @@
 class CBaseHL1MPCombatWeapon : public CBaseHL1CombatWeapon
 {
 	DECLARE_CLASS( CBaseHL1MPCombatWeapon, CBaseHL1CombatWeapon );
-public :
+#if defined( HL2SB ) && defined( GAME_DLL )
+protected:
+	void FireNPCEvent( CBaseCombatCharacter *pOperator, bool bShotgun );
+#endif
+
+public:
 	CBaseHL1MPCombatWeapon();
 
 	DECLARE_NETWORKCLASS();
 	DECLARE_PREDICTABLE();
-
-public :
 	void EjectShell( CBaseEntity *pPlayer, int iType );
 
 	CBasePlayer* GetPlayerOwner() const;

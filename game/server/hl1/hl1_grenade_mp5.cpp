@@ -7,7 +7,9 @@
 
 #include "cbase.h"
 #include "hl1_grenade_mp5.h"
+#ifndef HL2SB
 #include "hl1mp_weapon_mp5.h"
+#endif
 #include "soundent.h"
 #include "decals.h"
 #include "shake.h"

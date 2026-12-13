@@ -142,6 +142,14 @@ int	CAmmoDef::MaxCarry(int nAmmoIndex)
 	if ( gmod_maxammo.GetInt() > 0 )
 		return gmod_maxammo.GetInt();
 
+	return MaxCarryForType( nAmmoIndex );
+}
+
+int CAmmoDef::MaxCarryForType( int nAmmoIndex )
+{
+	if ( nAmmoIndex < 1 || nAmmoIndex >= m_nAmmoIndex )
+		return 0;
+
 	if ( m_AmmoType[nAmmoIndex].pMaxCarry == USE_CVAR )
 	{
 		// HL2SB: lazy re-resolve, see PlrDamage.

@@ -77,7 +77,13 @@ public:
 private:
     bool m_bExplode;
 };
+#ifdef HL2SB
+LINK_ENTITY_TO_CLASS( crossbow_bolt_hl1, CCrossbowBolt_HL1 );
+#define HL1_BOLT_CLASS "crossbow_bolt_hl1"
+#else
 LINK_ENTITY_TO_CLASS( crossbow_bolt, CCrossbowBolt_HL1 );
+#define HL1_BOLT_CLASS "crossbow_bolt"
+#endif
 
 BEGIN_DATADESC( CCrossbowBolt_HL1 )
 	// Function Pointers
@@ -89,7 +95,7 @@ END_DATADESC()
 CCrossbowBolt_HL1 *CCrossbowBolt_HL1::BoltCreate( const Vector &vecOrigin, const QAngle &angAngles, CBasePlayer *pentOwner )
 {
 	// Create a new entity with CCrossbowBolt_HL1 private data
-	CCrossbowBolt_HL1 *pBolt = (CCrossbowBolt_HL1 *)CreateEntityByName( "crossbow_bolt" );
+	CCrossbowBolt_HL1 *pBolt = (CCrossbowBolt_HL1 *)CreateEntityByName( HL1_BOLT_CLASS );
 	UTIL_SetOrigin( pBolt, vecOrigin );
 	pBolt->SetAbsAngles( angAngles );
 	pBolt->Spawn();
@@ -400,7 +406,7 @@ CWeaponCrossbow_HL1::CWeaponCrossbow_HL1( void )
 void CWeaponCrossbow_HL1::Precache( void )
 {
 #ifndef CLIENT_DLL
-	UTIL_PrecacheOther( "crossbow_bolt" );
+	UTIL_PrecacheOther( HL1_BOLT_CLASS );
 #endif
 
 	PrecacheScriptSound( "Weapon_Crossbow.BoltHitBody" );
@@ -576,7 +582,7 @@ void CWeaponCrossbow_HL1::WeaponIdle( void )
 		return;
 
 	int iAnim;
-	float flRand = random->RandomFloat( 0, 1 );
+	float flRand = SharedRandomFloat( "hl1_idle_anim", 0.0f, 1.0f );
 	if ( flRand <= 0.75 )
 	{
 		if ( m_iClip1 <= 0 )

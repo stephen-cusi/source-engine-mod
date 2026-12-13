@@ -22,6 +22,12 @@
 #include "movevars_shared.h"
 #include "SoundEmitterSystem/isoundemittersystembase.h"
 
+#ifdef HL2SB
+static const char s_szHeadcrabModel[] = "models/hl1hcrab.mdl";
+#else
+static const char s_szHeadcrabModel[] = "models/headcrab.mdl";
+#endif
+
 extern void ClearMultiDamage(void);
 extern void ApplyMultiDamage( void );
 
@@ -76,7 +82,7 @@ void CNPC_Headcrab::Spawn( void )
 
 	SetRenderColor( 255, 255, 255, 255 );
 
-	SetModel( "models/headcrab.mdl" );
+	SetModel( s_szHeadcrabModel );
 	m_iHealth = sk_headcrab_health.GetFloat();
 
 	SetHullType(HULL_TINY);
@@ -105,7 +111,7 @@ void CNPC_Headcrab::Spawn( void )
 //-----------------------------------------------------------------------------
 void CNPC_Headcrab::Precache( void )
 {
-	PrecacheModel( "models/headcrab.mdl" );
+	PrecacheModel( s_szHeadcrabModel );
 //	PrecacheModel( "models/hc_squashed01.mdl" );
 //	PrecacheModel( "models/gibs/hc_gibs.mdl" );
 

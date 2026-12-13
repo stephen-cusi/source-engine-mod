@@ -32,12 +32,25 @@
 
 class CWeapon357_HL1 : public CBaseHL1MPCombatWeapon
 {
-	DECLARE_CLASS( CWeapon357_HL1, CBaseHL1CombatWeapon );
+	DECLARE_CLASS( CWeapon357_HL1, CBaseHL1MPCombatWeapon );
 public:
 	DECLARE_NETWORKCLASS(); 
 	DECLARE_PREDICTABLE();
 
 #ifndef CLIENT_DLL
+#ifdef HL2SB
+	int CapabilitiesGet() override { return bits_CAP_WEAPON_RANGE_ATTACK1; }
+	float GetFireRate() override { return 0.1f; }
+	float GetMinRestTime() override { return 1.0f; }
+	float GetMaxRestTime() override { return 2.0f; }
+	void Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatCharacter *pOperator ) override
+	{
+		if ( pEvent->event == EVENT_WEAPON_PISTOL_FIRE )
+			FireNPCEvent( pOperator, false );
+		else
+			BaseClass::Operator_HandleAnimEvent( pEvent, pOperator );
+	}
+#endif
 	DECLARE_ACTTABLE();
 #endif
 
@@ -257,7 +270,7 @@ void CWeapon357_HL1::WeaponIdle( void )
 	if ( !HasWeaponIdleTimeElapsed() )
 		return;
 
-	if ( random->RandomFloat( 0, 1 ) <= 0.9 )
+	if ( SharedRandomFloat( "hl1_idle_anim", 0.0f, 1.0f ) <= 0.9 )
 	{
 		SendWeaponAnim( ACT_VM_IDLE );
 	}

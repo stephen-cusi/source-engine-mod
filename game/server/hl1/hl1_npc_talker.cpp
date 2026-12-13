@@ -63,18 +63,20 @@ void CHL1NPCTalker::RunTask( const Task_t *pTask )
 		case TASK_TALKER_CLIENT_STARE:
 		case TASK_TALKER_LOOK_AT_CLIENT:
 		{
-			CBasePlayer *pPlayer = UTIL_GetLocalPlayer();
-			
+			CBasePlayer *pPlayer = UTIL_GetNearestPlayer( GetAbsOrigin() );
+			if ( !pPlayer )
+			{
+				TaskFail( FAIL_NO_PLAYER );
+				return;
+			}
+
 			// track head to the client for a while.
 			if ( m_NPCState == NPC_STATE_IDLE		&& 
 				 !IsMoving()								&&
 				 !GetExpresser()->IsSpeaking() )
 			{
 			
-				if ( pPlayer )
-				{
-					IdleHeadTurn( pPlayer );
-				}
+				IdleHeadTurn( pPlayer );
 			}
 			else
 			{
@@ -128,7 +130,7 @@ void CHL1NPCTalker::RunTask( const Task_t *pTask )
 
 		case TASK_FACE_PLAYER:
 		{
-			CBasePlayer *pPlayer = UTIL_GetLocalPlayer();
+			CBasePlayer *pPlayer = UTIL_GetNearestPlayer( GetAbsOrigin() );
 			
 			if ( pPlayer )
 			{

@@ -32,10 +32,21 @@
 
 #define		SQUID_SPRINT_DIST	256 // how close the squid has to get before starting to sprint and refusing to swerve
 
+#if defined( HL2SB )
+ConVar sk_bullsquid_health( "sk_bullsquid_health", "40" );
+ConVar sk_bullsquid_dmg_bite( "sk_bullsquid_dmg_bite", "25" );
+ConVar sk_bullsquid_dmg_whip( "sk_bullsquid_dmg_whip", "35" );
+#else
 ConVar sk_bullsquid_health ( "sk_bullsquid_health", "0" );
 ConVar sk_bullsquid_dmg_bite ( "sk_bullsquid_dmg_bite", "0" );
 ConVar sk_bullsquid_dmg_whip ( "sk_bullsquid_dmg_whip", "0" );
+#endif
+#ifdef HL2SB
+// The HL2 spit entity owns a different set of skill variables.
+ConVar sk_bullsquid_dmg_spit( "sk_bullsquid_dmg_spit", "10" );
+#else
 extern ConVar sk_bullsquid_dmg_spit;
+#endif
 
 //=========================================================
 // monster-specific schedule types
