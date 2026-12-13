@@ -1166,7 +1166,7 @@ public:
 		// 700 and one line later GetDesiredSpeed() says 0" on a single object.
 		const float flReadBack = NextBotGroundLocomotion::GetDesiredSpeed();
 
-		if ( flReadBack != speed )
+		if ( hl2sb_dev_msgs.GetBool() && flReadBack != speed )
 		{
 			static int s_nUnstuckLogs = 0;
 

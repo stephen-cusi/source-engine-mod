@@ -12,6 +12,8 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern ConVar hl2sb_dev_msgs;
+
 // GMod-style model switching: when ON (default), a requested player model
 // change only takes effect after the player dies/respawns. When OFF, it applies
 // immediately (the old instant behavior).
@@ -119,7 +121,8 @@ static void HL2SB_ApplyClientAppearance( CBasePlayer *pPlayer )
 
 	// HL2SB diagnostic (2026-09-17): "the clothing colour only ever applies once" needs
 	// the raw userinfo values next to what was written.  One line per spawn/respawn.
-	Msg( "[HL2SB] appearance: bodygroups='%s' skin='%s' color='%s' weapon='%s'\n",
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] appearance: bodygroups='%s' skin='%s' color='%s' weapon='%s'\n",
 		pszBodygroups ? pszBodygroups : "", pszSkin ? pszSkin : "",
 		engine->GetClientConVarValue( iClient, "cl_playercolor" ),
 		engine->GetClientConVarValue( iClient, "cl_weaponcolor" ) );

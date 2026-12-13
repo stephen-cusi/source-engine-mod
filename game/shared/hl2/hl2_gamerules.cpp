@@ -254,7 +254,9 @@ ConVar sk_npc_dmg_12mm_bullet		( "sk_npc_dmg_12mm_bullet",		"0", FCVAR_REPLICATE
 
 #endif
 
+#if !defined( HL2SB ) || defined( GAME_DLL )
 ConVar sk_mp_dmg_multiplier ( "sk_mp_dmg_multiplier", "2.0" );
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: 

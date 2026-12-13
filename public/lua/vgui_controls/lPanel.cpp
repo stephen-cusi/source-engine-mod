@@ -2702,6 +2702,7 @@ static bool HL2SB_InitializeCEF()
 #if HL2SB_MAC_CEF
   s_htmlCefCreateAttempted = true;
 #endif
+  Msg( "Attempting to load Chromium...\n" );
   s_htmlCefRuntime = s_htmlCefAPI->create(cache, helperArg);
   if (!s_htmlCefRuntime) {
     Warning("CEF HTML: backend initialization failed.\n");

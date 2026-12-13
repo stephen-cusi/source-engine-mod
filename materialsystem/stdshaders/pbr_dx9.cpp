@@ -30,7 +30,6 @@ const Sampler_t SAMPLER_SPECULAR = SHADER_SAMPLER12;
 
 // Convars
 static ConVar mat_fullbright("mat_fullbright", "0", FCVAR_CHEAT);
-static ConVar mat_specular("mat_specular", "1", FCVAR_CHEAT);
 static ConVar mat_pbr_force_20b("mat_pbr_force_20b", "0", FCVAR_CHEAT);
 static ConVar mat_pbr_parallaxmap("mat_pbr_parallaxmap", "1");
 
@@ -549,6 +548,7 @@ BEGIN_VS_SHADER(PBR, "PBR shader")
             }
 
             // Handle mat_specular 0 (no envmap reflections)
+            static ConVarRef mat_specular( "mat_specular" );
             if (!mat_specular.GetBool())
             {
                 pShaderAPI->BindStandardTexture(SAMPLER_ENVMAP, TEXTURE_BLACK); // Envmap

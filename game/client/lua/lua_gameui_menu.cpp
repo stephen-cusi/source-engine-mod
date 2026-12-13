@@ -373,7 +373,8 @@ static int HL2SB_StockMenuDocumentLoaded( lua_State *state )
 		lua_setfield( state, -3, "OnRemove" );
 		s_MenuOverrideActive = true;
 		gameUI->SetMainMenuOverride( panel->GetVPanel() );
-		DevMsg( "[HL2SB] HTML main menu loaded from %s\n", url );
+		if ( hl2sb_dev_msgs.GetBool() )
+			Msg( "[HL2SB] HTML main menu loaded from %s\n", url );
 	}
 	return 0;
 }
@@ -804,7 +805,8 @@ static void HL2SB_PumpManifest( lua_State *state )
 	std::string body;
 	{ std::lock_guard<std::mutex> lock( s_ManifestMutex ); body.swap( s_ManifestResponse ); }
 	if ( HL2SB_ManifestValid( state, body ) ) {
-		Msg( "GetAPIManifest: loaded online manifest.\n" );
+		if ( hl2sb_dev_msgs.GetBool() )
+			Msg( "GetAPIManifest: loaded online manifest.\n" );
 		filesystem->CreateDirHierarchy( "settings", "MOD" );
 		CUtlBuffer data( 0, 0, 0 ); data.Put( body.data(), body.size() );
 		if ( !filesystem->WriteFile( kManifestCache, "MOD", data ) ) Warning( "GetAPIManifest: could not write cache.\n" );
@@ -815,7 +817,9 @@ static void HL2SB_PumpManifest( lua_State *state )
 		if ( !HL2SB_ManifestValid( state, body ) ) {
 			body.clear();
 			Warning( "GetAPIManifest: online request failed and no valid cache exists.\n" );
-		} else Msg( "GetAPIManifest: using cached manifest.\n" );
+		} else if ( hl2sb_dev_msgs.GetBool() ) {
+			Msg( "GetAPIManifest: using cached manifest.\n" );
+		}
 	}
 	std::vector<int> callbacks; callbacks.swap( s_ManifestCallbacks );
 	for ( size_t i = 0; i < callbacks.size(); ++i ) {

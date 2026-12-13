@@ -41,6 +41,8 @@ static ConVar hl2sb_pickup_hud( "hl2sb_pickup_hud", "0", FCVAR_ARCHIVE,
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern ConVar hl2sb_dev_msgs;
+
 ConVar hud_showemptyweaponslots( "hud_showemptyweaponslots", "1", FCVAR_ARCHIVE, "Shows slots for missing weapons when recieving weapons out of order" );
 
 #define SELECTION_TIMEOUT_THRESHOLD		0.5f	// Seconds
@@ -881,6 +883,8 @@ static int HL2SB_FindWeaponIconTextureID( const char *pIconName )
 // spamming every frame the HUD paints.
 static void HL2SB_WeaponIconWarn( const char *pIconName, const char *pWhy )
 {
+	if ( !hl2sb_dev_msgs.GetBool() )
+		return;
 	static char s_Warned[8][MAX_PATH];
 	static int s_nWarned = 0;
 

@@ -1692,9 +1692,12 @@ void CHL2MPRules::Precache( void )
 
 #ifdef HL2SB
 	// Load model configs only (no precache - engine handles custom models)
-	Msg( "[HL2SB] Loading configs...\n" );
+	extern ConVar hl2sb_dev_msgs;
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] Loading configs...\n" );
 	HL2SB_EnsureModelConfigsLoaded();
-	Msg( "[HL2SB] Loaded %d configs\n", g_nHL2SB_ModelConfigCount );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] Loaded %d configs\n", g_nHL2SB_ModelConfigCount );
 #endif
 }
 

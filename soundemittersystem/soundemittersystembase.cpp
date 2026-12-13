@@ -925,9 +925,10 @@ void CSoundEmitterSystemBase::AddSoundsFromFile( const char *filename, bool bPre
 	}
 	else
 	{
-		if ( !bIsOverride )
+		// The shared manifest also lists scripts from optional game mounts.
+		if ( !bIsOverride && filesystem->FileExists( filename, "GAME" ) )
 		{
-			Warning( "CSoundEmitterSystem::AddSoundsFromFile:  No such file %s\n", filename );
+			Warning( "CSoundEmitterSystem::AddSoundsFromFile:  Could not load %s\n", filename );
 		}
 
 		// Discard

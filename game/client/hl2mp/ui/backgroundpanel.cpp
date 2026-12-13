@@ -308,8 +308,10 @@ void CreateBackground( EditablePanel *pWindow )
 	new CBitmapImagePanel( pWindow, "LeftClear", "gfx/vgui/trans_background" );
 	new CBitmapImagePanel( pWindow, "RightClear", "gfx/vgui/trans_background" );
 
+#ifndef HL2SB
 	// Logo -----------------------------------------------
 	new CBitmapImagePanel( pWindow, "ExclamationPanel", "gfx/vgui/hl2mp_logo" );
+#endif
 
 	// Title caption --------------------------------------
 	Panel *pPanel = dynamic_cast< Label * >(pWindow->FindChildByName( "CaptionLabel" ));

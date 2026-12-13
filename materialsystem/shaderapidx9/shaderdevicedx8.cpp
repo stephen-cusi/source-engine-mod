@@ -219,7 +219,8 @@ static IDirect3D9 *CreateDXVKD3D9( bool forceDisableD3D9Ex, bool &d3d9ExAvailabl
 		return NULL;
 	}
 
-	Msg( "Using DXVK Direct3D 9 backend (Vulkan).\n" );
+	if ( CommandLine()->ParmValue( "+hl2sb_dev_msgs", 0 ) )
+		Msg( "Using DXVK Direct3D 9 backend (Vulkan).\n" );
 	return d3d;
 }
 #endif

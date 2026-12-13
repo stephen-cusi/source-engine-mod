@@ -20,8 +20,7 @@
 #include "coordsize.h"
 #include "vphysics/performance.h"
 
-// HL2SB: diagnostic helper (defined in lutil_shared.cpp)
-void HL2SB_WarnOnce( const char *pszKey, const char *pszFormat, ... );
+extern ConVar hl2sb_dev_msgs;
 
 // HL2SB: luamanager.h is not on this file's include path; the per-shot tracer
 // diagnostic below needs the unbounded console message, not the one-shot one.
@@ -2571,30 +2570,26 @@ void CBaseEntity::MakeTracer( const Vector &vecTracerSrc, const trace_t &tr, int
 	// the client's GetActiveWeapon() can lag prediction and publish onto the
 	// wrong weapon entirely.  The TE path already ships the shot name to other
 	// clients; this is the local shooter's half of the same contract.
-	const char *pszTracerName = GetTracerType();
+	const char *pszDefaultTracer = GetTracerType();
+	const char *pszTracerName = pszDefaultTracer;
 
 	if ( HL2SB_HasShotTracerName() )
 	{
 		pszTracerName = CScopedBulletTracer::current->name;
 	}
 
-	// HL2SB diagnostic: per-shot, unbounded InfoMsg (NOT WarnOnce -- in the
-	// 2026-09-19 Nyan Gun session this exact line never reached ds_debug.log
-	// even though the branch provably ran: impacts on the same bDoServerEffects
-	// gate drew, while every WarnOnce on the tracer path stayed invisible).
-	// Separates "MakeTracer never ran" from "ran with an empty name" from
-	// "ran and handed the name to UTIL_Tracer".
+	if ( hl2sb_dev_msgs.GetBool() )
+	{
 #ifdef CLIENT_DLL
-	luasrc_LuaInfoMsgF(
-		"[HL2SB] cl MakeTracer type=%d name='%s' shot='%s' get='%s'\n",
+		const char *pszRealm = "cl";
 #else
-	luasrc_LuaInfoMsgF(
-		"[HL2SB] sv MakeTracer type=%d name='%s' shot='%s' get='%s'\n",
+		const char *pszRealm = "sv";
 #endif
-		iTracerType,
-		( pszTracerName != NULL ) ? pszTracerName : "(null)",
-		HL2SB_HasShotTracerName() ? CScopedBulletTracer::current->name : "",
-		( GetTracerType() != NULL ) ? GetTracerType() : "(null)" );
+		luasrc_LuaInfoMsgF( "[HL2SB] %s MakeTracer type=%d name='%s' shot='%s' get='%s'\n",
+			pszRealm, iTracerType, pszTracerName ? pszTracerName : "(null)",
+			HL2SB_HasShotTracerName() ? CScopedBulletTracer::current->name : "",
+			pszDefaultTracer ? pszDefaultTracer : "(null)" );
+	}
 
 	// Native NPC and map-entity shots fall back to the ammo's tracer style.
 	if ( pszTracerName == NULL || pszTracerName[0] == '\0' )

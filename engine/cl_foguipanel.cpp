@@ -403,6 +403,11 @@ void CFogUIPanel::OnMessage( const KeyValues *params, VPANEL fromPanel )
 	
 	if ( !Q_strcmp( "SliderMoved", params->GetName() ) )
 	{
+		// Loading the panel layout can move sliders before override is enabled.
+		const ConVarRef fogOverride( "fog_override", true );
+		if ( fogOverride.IsValid() && !fogOverride.GetBool() )
+			return;
+
 		// World
 		if ( fromPanel == m_pFogStart->GetVPanel() )
 		{

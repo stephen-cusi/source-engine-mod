@@ -111,7 +111,9 @@ IMaterialInternal* CMaterialDict::AddMaterial( char const* pName, const char *pT
 	// properly precached) can be traced to the exact creation.
 	if ( !Q_strnicmp( pName, "gwenskin", 8 ) )
 	{
-		Msg( "[HL2SB] AddMaterial( '%s' ) -> %p\n", pName, pMaterial );
+		const ConVarRef devMsgs( "hl2sb_dev_msgs", true );
+		if ( devMsgs.IsValid() && devMsgs.GetBool() )
+			Msg( "[HL2SB] AddMaterial( '%s' ) -> %p\n", pName, pMaterial );
 	}
 
 	return pMaterial;

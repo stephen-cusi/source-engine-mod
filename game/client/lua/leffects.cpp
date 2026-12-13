@@ -44,6 +44,8 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern ConVar hl2sb_dev_msgs;
+
 #define HL2SB_EFFECTS_BUBBLE_MODEL "sprites/bubble.vmt"
 #define HL2SB_EFFECTS_BEAM_MODEL "sprites/lgtning.vmt"
 
@@ -65,8 +67,9 @@ static int leffects_Bubbles( lua_State *L )
 	int iModel = C_BaseEntity::PrecacheModel( HL2SB_EFFECTS_BUBBLE_MODEL );
 	if ( iModel < 0 )
 	{
-		luasrc_LuaInfoMsgF( "[HL2SB] effects.Bubbles: model '%s' has no client model index\n",
-			HL2SB_EFFECTS_BUBBLE_MODEL );
+		if ( hl2sb_dev_msgs.GetBool() )
+			luasrc_LuaInfoMsgF( "[HL2SB] effects.Bubbles: model '%s' has no client model index\n",
+				HL2SB_EFFECTS_BUBBLE_MODEL );
 		return 0;
 	}
 
@@ -87,8 +90,9 @@ static int leffects_BubbleTrail( lua_State *L )
 	int iModel = C_BaseEntity::PrecacheModel( HL2SB_EFFECTS_BUBBLE_MODEL );
 	if ( iModel < 0 )
 	{
-		luasrc_LuaInfoMsgF( "[HL2SB] effects.BubbleTrail: model '%s' has no client model index\n",
-			HL2SB_EFFECTS_BUBBLE_MODEL );
+		if ( hl2sb_dev_msgs.GetBool() )
+			luasrc_LuaInfoMsgF( "[HL2SB] effects.BubbleTrail: model '%s' has no client model index\n",
+				HL2SB_EFFECTS_BUBBLE_MODEL );
 		return 0;
 	}
 
@@ -145,8 +149,9 @@ static int leffects_BeamRingPoint( lua_State *L )
 	int iModel = C_BaseEntity::PrecacheModel( material );
 	if ( iModel < 0 )
 	{
-		luasrc_LuaInfoMsgF( "[HL2SB] effects.BeamRingPoint: material '%s' has no client model index\n",
-			material );
+		if ( hl2sb_dev_msgs.GetBool() )
+			luasrc_LuaInfoMsgF( "[HL2SB] effects.BeamRingPoint: material '%s' has no client model index\n",
+				material );
 		return 0;
 	}
 

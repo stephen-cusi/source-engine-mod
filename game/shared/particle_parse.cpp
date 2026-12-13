@@ -58,8 +58,15 @@ int GetAttachTypeFromString( const char *pszString )
 void GetParticleManifest( CUtlVector<CUtlString>& list )
 {
 	// Open the manifest file, and read the particles specified inside it
-	KeyValues *manifest = new KeyValues( PARTICLES_MANIFEST_FILE );
-	if ( manifest->LoadFromFile( filesystem, PARTICLES_MANIFEST_FILE, "GAME" ) )
+	const char *pszManifestPathID = "GAME";
+#ifdef HL2SB
+	// Mounted games supply particle assets, but their startup manifests must
+	// not replace the mod's. Legacy game directories may only have a base manifest.
+	if ( filesystem->FileExists( PARTICLES_MANIFEST_FILE, "MOD" ) )
+		pszManifestPathID = "MOD";
+#endif
+	KeyValuesAD manifest( PARTICLES_MANIFEST_FILE );
+	if ( manifest->LoadFromFile( filesystem, PARTICLES_MANIFEST_FILE, pszManifestPathID ) )
 	{
 		for ( KeyValues *sub = manifest->GetFirstSubKey(); sub != NULL; sub = sub->GetNextKey() )
 		{
@@ -76,8 +83,6 @@ void GetParticleManifest( CUtlVector<CUtlString>& list )
 	{
 		Warning( "PARTICLE SYSTEM: Unable to load manifest file '%s'\n", PARTICLES_MANIFEST_FILE );
 	}
-
-	manifest->deleteThis();
 
 #ifdef HL2SB
 	// The base manifest can come from HL2 while the GMod particle definitions
@@ -102,6 +107,18 @@ void GetParticleManifest( CUtlVector<CUtlString>& list )
 		{
 			while ( pszFile )
 			{
+				// VPK wildcard matching stops at the first '*', so *_mmod.pcf
+				// also returns unrelated .pcf files from mounted games.
+				const char suffix[] = "_mmod.pcf";
+				const int suffixLen = sizeof( suffix ) - 1;
+				const int nameLen = Q_strlen( pszFile );
+				if ( nameLen < suffixLen || Q_stricmp( pszFile + nameLen - suffixLen, suffix ) ||
+					filesystem->FindIsDirectory( hFind ) )
+				{
+					pszFile = filesystem->FindNext( hFind );
+					continue;
+				}
+
 				char szFull[MAX_PATH];
 				Q_snprintf( szFull, sizeof(szFull), "particles/%s", pszFile );
 
@@ -225,7 +242,7 @@ void ParseParticleEffectsMap( const char *pMapName, bool bLoadSheets, IFileList 
 	}
 
 	// Open the manifest file, and read the particles specified inside it
-	KeyValues *manifest = new KeyValues( szMapManifestFilename );
+	KeyValuesAD manifest( szMapManifestFilename );
 	if ( manifest->LoadFromFile( filesystem, szMapManifestFilename, "GAME" ) )
 	{
 		DevMsg( "Successfully loaded particle effects manifest '%s' for map '%s'\n", szMapManifestFilename, pMapName );

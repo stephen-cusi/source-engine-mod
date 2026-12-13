@@ -2095,7 +2095,9 @@ ITextureInternal *CTextureManager::LoadTexture( const char *pTextureName, const 
 
 			if ( pImageTexture )
 			{
-				DevMsg( "[HL2SB] image texture \"%s\" (%dx%d)\n", pTextureName, nImageWidth, nImageHeight );
+				const ConVarRef devMsgs( "hl2sb_dev_msgs", true );
+				if ( devMsgs.IsValid() && devMsgs.GetBool() )
+					Msg( "[HL2SB] image texture \"%s\" (%dx%d)\n", pTextureName, nImageWidth, nImageHeight );
 
 				// HL2SB (2026-10-02): insert into the dictionary right here, not
 				// only in the caller.  FindOrLoadTexture inserts after we return,

@@ -41,6 +41,8 @@ extern vgui::IInputInternal *g_InputInternal;
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern ConVar hl2sb_dev_msgs;
+
 using namespace vgui;
 
 // GMod HUDs pass Lua numbers even when ISurface needs pixels or byte colors.
@@ -339,7 +341,7 @@ static int surface_CreateFont (lua_State *L) {
     bSet = surface()->SetFontGlyphSet( hFont, szFace, iTall, 400, iBlur, iScanlines,
                                        iFlags & ~vgui::ISurface::FONTFLAG_ANTIALIAS );
 
-    if ( bSet )
+    if ( bSet && hl2sb_dev_msgs.GetBool() )
     {
       Msg( "[HL2SB] surface.CreateFont( \"%s\" ): face \"%s\" only resolved without "
            "antialias/weight\n", szName, szFace );

@@ -1256,7 +1256,9 @@ void CBaseFileSystem::AddGmaFile( const char *pPath, const char *pPathID, Search
 	sp->SetPath( pathSym );
 	sp->m_pPathIDInfo = FindOrAddPathIDInfo( pathIDSym, -1 );
 
-	Msg( "Mounted GMA addon '%s' on the %s search path\n", pPath, pPathID );
+	const ConVarRef devMsgs( "hl2sb_dev_msgs", true );
+	if ( devMsgs.IsValid() && devMsgs.GetBool() )
+		Msg( "Mounted GMA addon '%s' on the %s search path\n", pPath, pPathID );
 }
 
 //-----------------------------------------------------------------------------

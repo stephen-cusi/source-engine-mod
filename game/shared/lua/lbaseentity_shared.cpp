@@ -582,14 +582,14 @@ static int CBaseEntity_ApplyAbsVelocityImpulse (lua_State *L) {
 **
 ** So the binding exists, validates its argument like GMod does, and says once on the
 ** console that it has no effect - GMod Lua keeps running instead of raising
-** "attempt to call a nil value", and the gap is never silent.
+** "attempt to call a nil value", and developers can inspect the gap.
 */
 static bool g_bHL2SBEyeTargetNoteShown = false;
 
 static int CBaseEntity_SetEyeTarget (lua_State *L) {
   Vector vecTarget = luaL_checkvector(L, 2);
 
-  if ( !g_bHL2SBEyeTargetNoteShown ) {
+  if ( hl2sb_dev_msgs.GetBool() && !g_bHL2SBEyeTargetNoteShown ) {
     g_bHL2SBEyeTargetNoteShown = true;
     Msg( "[HL2SB] Entity:SetEyeTarget( %f %f %f ) was accepted but does nothing: "
          "CIKContext::SetEyeTarget does not exist in this engine (public/bone_setup.h), "
@@ -1394,20 +1394,22 @@ static int CBaseEntity_FireBullets (lua_State *L) {
         ** here (a ported SWEP gates that on IsFirstTimePredicted()).  A missing
         ** "client" line = the rainbow tracer had no name to draw with.
         */
-        if (bPublished) {
-          // Keyed by weapon class: with one key for everything, a shot fired
-          // with another weapon in hand hid the interesting line (measured).
-          char szKey[160];
-          Q_snprintf(szKey, sizeof(szKey), "firebullets-tracername-ok:%s", pWeapon->GetClassname());
-          HL2SB_WarnOnce(szKey,
-            "FireBullets: %s learned TracerName '%s' for '%s'\n",
-            pszRealm, pszTracerName, pWeapon->GetClassname());
-        } else {
-          HL2SB_WarnOnce("firebullets-tracername-noprimary",
-            "FireBullets: %s could not publish TracerName '%s' on '%s' (no Primary subtable)\n",
-            pszRealm, pszTracerName, pWeapon->GetClassname());
+        if (hl2sb_dev_msgs.GetBool()) {
+          if (bPublished) {
+            // Keyed by weapon class: with one key for everything, a shot fired
+            // with another weapon in hand hid the interesting line (measured).
+            char szKey[160];
+            Q_snprintf(szKey, sizeof(szKey), "firebullets-tracername-ok:%s", pWeapon->GetClassname());
+            HL2SB_WarnOnce(szKey,
+              "FireBullets: %s learned TracerName '%s' for '%s'\n",
+              pszRealm, pszTracerName, pWeapon->GetClassname());
+          } else {
+            HL2SB_WarnOnce("firebullets-tracername-noprimary",
+              "FireBullets: %s could not publish TracerName '%s' on '%s' (no Primary subtable)\n",
+              pszRealm, pszTracerName, pWeapon->GetClassname());
+          }
         }
-      } else {
+      } else if (hl2sb_dev_msgs.GetBool()) {
         HL2SB_WarnOnce("firebullets-tracername-skip",
           "FireBullets: %s could not publish TracerName '%s' (weapon=%s, lua table ref=%d)\n",
           pszRealm, pszTracerName,

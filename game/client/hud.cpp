@@ -529,7 +529,13 @@ void CHud::Init( void )
 				}
 
 				KeyValues *key = kv->FindKey( pPanel->GetName(), false );
+#ifdef HL2SB
+				// Sandbox panels may supply their layout without a HudLayout.res key.
+				extern ConVar hl2sb_dev_msgs;
+				if ( !key && hl2sb_dev_msgs.GetBool() )
+#else
 				if ( !key )
+#endif
 				{
 					Msg( "Hud element '%s' doesn't have an entry '%s' in scripts/HudLayout.res\n", m_HudList[i]->GetName(), pPanel->GetName() );
 				}

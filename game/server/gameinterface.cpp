@@ -1770,8 +1770,10 @@ static void SMenu_PublishEntityList( void )
 			g_pStringTableSMenuEntityList->AddString( true, pszClass );
 	}
 
-	Msg( "[HL2SB] SMenu: published %d spawnable class names to the client\n",
-		 g_pStringTableSMenuEntityList->GetNumStrings() );
+	const ConVarRef devMsgs( "hl2sb_dev_msgs", true );
+	if ( devMsgs.IsValid() && devMsgs.GetBool() )
+		Msg( "[HL2SB] SMenu: published %d spawnable class names to the client\n",
+			g_pStringTableSMenuEntityList->GetNumStrings() );
 }
 
 static void ReportStringTableUsage( INetworkStringTable *pTable, bool bEntries )

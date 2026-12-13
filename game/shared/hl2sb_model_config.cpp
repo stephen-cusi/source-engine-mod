@@ -12,6 +12,8 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern ConVar hl2sb_dev_msgs;
+
 HL2SB_ModelConfig_t g_HL2SB_ModelConfigs[HL2SB_MAX_MODELS];
 int g_nHL2SB_ModelConfigCount = 0;
 // Guard so the table is only scanned once on each side unless someone explicitly
@@ -110,7 +112,8 @@ bool HL2SB_LoadModelConfigFromKV( const char *pszFilePath, const char *pszConfig
 
 	HL2SB_PrecacheModelConfig( config );
 
-	Msg( "[HL2SB] Loaded: %s -> %s\n", config.szName, config.szPlayerModel );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] Loaded: %s -> %s\n", config.szName, config.szPlayerModel );
 	return true;
 }
 
@@ -136,7 +139,8 @@ void HL2SB_LoadAllModelConfigs( void )
 	g_nHL2SB_ModelConfigCount = 0;
 	g_bModelConfigsLoaded = false;
 
-	Msg( "[HL2SB] Loading model configs...\n" );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] Loading model configs...\n" );
 
 	const char *pszPath = "cfg/playermodel";
 	const char *pszPattern = "*.cfg";
@@ -149,7 +153,8 @@ void HL2SB_LoadAllModelConfigs( void )
 
 	if ( !pszFilename )
 	{
-		Msg( "[HL2SB] No model configs found in %s/\n", pszPath );
+		if ( hl2sb_dev_msgs.GetBool() )
+			Msg( "[HL2SB] No model configs found in %s/\n", pszPath );
 	}
 	else
 	{
@@ -166,7 +171,8 @@ void HL2SB_LoadAllModelConfigs( void )
 				szConfigName[len - 4] = '\0';
 			}
 
-			Msg( "[HL2SB] Loading: %s\n", szFullPath );
+			if ( hl2sb_dev_msgs.GetBool() )
+				Msg( "[HL2SB] Loading: %s\n", szFullPath );
 			HL2SB_LoadModelConfigFromKV( szFullPath, szConfigName );
 
 			pszFilename = filesystem->FindNext( findHandle );
@@ -203,7 +209,8 @@ void HL2SB_LoadAllModelConfigs( void )
 		++nRestored;
 	}
 
-	Msg( "[HL2SB] Loaded %d configs (%d registered from Lua)\n", g_nHL2SB_ModelConfigCount, nRestored );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] Loaded %d configs (%d registered from Lua)\n", g_nHL2SB_ModelConfigCount, nRestored );
 }
 
 //-----------------------------------------------------------------------------

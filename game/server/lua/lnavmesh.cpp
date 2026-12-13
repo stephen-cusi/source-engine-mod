@@ -45,6 +45,8 @@ extern ConVar hl2sb_nextbot_debug;
 
 #include "tier0/memdbgon.h"
 
+extern ConVar hl2sb_dev_msgs;
+
 #ifdef LUA_SDK
 
 //-----------------------------------------------------------------------------
@@ -1218,7 +1220,8 @@ void LuaNavMesh_Install( void )
 	lua_pushcfunction( L, lua_Path );
 	lua_setglobal( L, "Path" );
 
-	Msg( "[HL2SB] navmesh + Path() Lua surface installed\n" );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] navmesh + Path() Lua surface installed\n" );
 }
 
 #endif // LUA_SDK

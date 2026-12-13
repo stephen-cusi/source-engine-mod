@@ -1220,10 +1220,13 @@ LUALIB_API int luaopen_ACTIVITY( lua_State *L )
     // REGISTER_SHARED_ACTIVITY macro (activitylist.h) indexes slot -3, so if
     // the two values BEGIN left (_E and the new enum table) are not what we
     // think, THIS line says so before the first registration runs.
-    Msg( "[HL2SB] ACT pre-reg: top=%d _E=%s T=%s\n",
-        lua_gettop( L ), luaL_typename( L, -2 ), luaL_typename( L, -1 ) );
+    extern ConVar hl2sb_dev_msgs;
+    if ( hl2sb_dev_msgs.GetBool() )
+        Msg( "[HL2SB] ACT pre-reg: top=%d _E=%s T=%s\n",
+            lua_gettop( L ), luaL_typename( L, -2 ), luaL_typename( L, -1 ) );
     ActivityList_RegisterSharedActivities();
-    Msg( "[HL2SB] ACT post-reg: top=%d\n", lua_gettop( L ) );
+    if ( hl2sb_dev_msgs.GetBool() )
+        Msg( "[HL2SB] ACT post-reg: top=%d\n", lua_gettop( L ) );
 
     // HL2SB: the registry above is the curated HL2 shared-activity list (877
     // entries), and a handful of members of the ai_activity.h enum are NOT part

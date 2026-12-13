@@ -21,10 +21,8 @@
 // Implementation: game/client/lua/lua_effects.cpp
 bool HL2SB_CreateLuaEffect( const char *pszName, const CEffectData &data );
 
-// HL2SB: unbounded, dual-channel (console + hl2sb_lua.log) diagnostic -- the
-// 2026-09-19 Nyan Gun round showed WarnOnce lines on this exact path can be
-// absent from ds_debug.log while InfoMsg lines on the same path always arrive.
 void luasrc_LuaInfoMsgF( const char *pszFormat, ... );
+extern ConVar hl2sb_dev_msgs;
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -93,6 +91,7 @@ void HL2SB_DispatchLocalEffect( const char *pEffectName, const CEffectData &m_Ef
 
 	// HL2SB debug: one-shot per effect name so we can see whether a custom
 	// tracer (rb655_nyan_tracer) is reaching the client at all.
+	if ( hl2sb_dev_msgs.GetBool() )
 	{
 		static char s_szSeen[8][128];
 		static int s_nSeen = 0;
@@ -105,7 +104,7 @@ void HL2SB_DispatchLocalEffect( const char *pEffectName, const CEffectData &m_Ef
 		{
 			Q_strncpy( s_szSeen[s_nSeen], pEffectName, sizeof( s_szSeen[0] ) );
 			++s_nSeen;
-			DevMsg( "[HL2SB] DispatchEffect '%s' -> no Lua effect, trying engine callbacks\n", pEffectName );
+			Msg( "[HL2SB] DispatchEffect '%s' -> no Lua effect, trying engine callbacks\n", pEffectName );
 		}
 	}
 
@@ -250,7 +249,7 @@ void DispatchEffect( const char *pName, const CEffectData &data )
 			break;
 		}
 	}
-	if ( bDispatchNew && s_nDispatchSeen < 64 )
+	if ( hl2sb_dev_msgs.GetBool() && bDispatchNew && s_nDispatchSeen < 64 )
 	{
 		Q_strncpy( s_szDispatchSeen[ s_nDispatchSeen ], pName, sizeof( s_szDispatchSeen[ 0 ] ) );
 		++s_nDispatchSeen;

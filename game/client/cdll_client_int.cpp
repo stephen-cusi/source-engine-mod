@@ -195,6 +195,8 @@ bool HL2SB_LoadClientDerma( struct lua_State *state );
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern ConVar hl2sb_dev_msgs;
+
 extern IClientMode *GetClientModeNormal();
 
 // IF YOU ADD AN INTERFACE, EXTERN IT IN THE HEADER FILE.
@@ -1114,7 +1116,8 @@ static void OPGMOS_CleanTempFiles( void )
 	ConVarRef refDeleteTempFiles( "gmod_delete_temp_files" );
 	if ( refDeleteTempFiles.IsValid() && refDeleteTempFiles.GetBool() )
 	{
-		Msg( "Clearning temporary files...\n" );
+		if ( hl2sb_dev_msgs.GetBool() )
+			Msg( "Clearing temporary files...\n" );
 		OPGMOS_DeleteTempTree( "materials/temp/" );
 		OPGMOS_DeleteTempTree( "sound/temp/" );
 		OPGMOS_DeleteTempTree( "download/user_custom/" );

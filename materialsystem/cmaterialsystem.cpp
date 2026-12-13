@@ -803,7 +803,9 @@ InitReturnVal_t CMaterialSystem::Init()
 	// test sessions must be able to prove WHICH materialsystem.dll they ran -
 	// file mtimes have been ambiguous twice now (a deployed DLL is not
 	// necessarily the binary that produced a given engine.log).
-	Msg( "[HL2SB] materialsystem image-cache build %s %s rev %d\n", __DATE__, __TIME__, HL2SB_IMAGECACHE_BUILD_REV );
+	const ConVarRef devMsgs( "hl2sb_dev_msgs", true );
+	if ( devMsgs.IsValid() && devMsgs.GetBool() )
+		Msg( "[HL2SB] materialsystem image-cache build %s %s rev %d\n", __DATE__, __TIME__, HL2SB_IMAGECACHE_BUILD_REV );
 
 	// NOTE! : Overbright is 1.0 so that Hammer will work properly with the white bumped and unbumped lightmaps.
 	MathLib_Init( 2.2f, 2.2f, 0.0f, 2.0f );
@@ -2084,6 +2086,11 @@ void CMaterialSystem::WriteConfigurationInfoToConVars( bool bOverwriteCommandLin
 			ConVar *pConVar = g_pCVar->FindVar( pConfigName );
 			if ( !pConVar )
 			{
+				// A non-replicated placeholder would prevent the game DLLs
+				// from linking their replicated vehicle setting.
+				if ( !Q_stricmp( pConfigName, "r_VehicleViewDampen" ) )
+					continue;
+
 				// NOTE: This is essential for dealing with convars that
 				// are not specified in either the app that uses the materialsystem
 				// or the materialsystem itself

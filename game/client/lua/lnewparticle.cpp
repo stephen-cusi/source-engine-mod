@@ -42,6 +42,8 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern ConVar hl2sb_dev_msgs;
+
 // ---------------------------------------------------------------------------
 // The particle manager owns the effect's lifetime. Its reference list clears
 // Lua handles when the effect is destroyed.
@@ -114,7 +116,8 @@ static CNewParticleEffect *HL2SB_CreateAt( const char *pszName,
 	CSmartPtr<CNewParticleEffect> pEffect = CNewParticleEffect::Create( NULL, pszName );
 	if ( pEffect.GetObject() == NULL || !pEffect->IsValid() )
 	{
-		luasrc_LuaInfoMsgF( "[HL2SB] ParticleEffect('%s'): the particle system is unknown -- was it loaded with game.AddParticles and registered with PrecacheParticleSystem?\n", pszName );
+		if ( hl2sb_dev_msgs.GetBool() )
+			luasrc_LuaInfoMsgF( "[HL2SB] ParticleEffect('%s'): the particle system is unknown -- was it loaded with game.AddParticles and registered with PrecacheParticleSystem?\n", pszName );
 		return pEffect.GetObject();   // may still be non-NULL; IsValid() answers it
 	}
 	pEffect->SetSortOrigin( vecPos );
@@ -154,7 +157,8 @@ CNewParticleEffect *HL2SB_ClientAttachParticleEffect( const char *pszName,
 		(ParticleAttachment_t)iAttachType, iAttachmentPoint );
 	if ( pEffect != NULL && !pEffect->IsValid() )
 	{
-		luasrc_LuaInfoMsgF( "[HL2SB] ParticleEffectAttach('%s'): the particle system is unknown -- was it loaded with game.AddParticles and registered with PrecacheParticleSystem?\n", pszName );
+		if ( hl2sb_dev_msgs.GetBool() )
+			luasrc_LuaInfoMsgF( "[HL2SB] ParticleEffectAttach('%s'): the particle system is unknown -- was it loaded with game.AddParticles and registered with PrecacheParticleSystem?\n", pszName );
 	}
 	return pEffect;
 }
@@ -483,7 +487,8 @@ static int LuaGlobal_CreateParticleSystem( lua_State *Lstate )
 		(ParticleAttachment_t)iAttachType, iAttachment, vecOffset );
 	if ( pEffect != NULL && !pEffect->IsValid() )
 	{
-		luasrc_LuaInfoMsgF( "[HL2SB] CreateParticleSystem('%s'): the particle system is unknown -- was it loaded with game.AddParticles and registered with PrecacheParticleSystem?\n", pszName );
+		if ( hl2sb_dev_msgs.GetBool() )
+			luasrc_LuaInfoMsgF( "[HL2SB] CreateParticleSystem('%s'): the particle system is unknown -- was it loaded with game.AddParticles and registered with PrecacheParticleSystem?\n", pszName );
 	}
 	HL2SB_PushNewParticleEffect( Lstate, pEffect );
 	return 1;

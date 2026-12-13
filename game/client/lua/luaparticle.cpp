@@ -38,6 +38,8 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern ConVar hl2sb_dev_msgs;
+
 // ---------------------------------------------------------------------------
 // The particle memory lives in the particle manager's pool and is recycled the
 // moment the sim iterator removes it.  So a Lua particle wrapper carries two
@@ -426,7 +428,7 @@ LUA_BINDING_BEGIN( CSEmitterReg, Add, "method", "Creates a new CLuaParticle with
 		{
 			if ( !Q_stricmp( s_FailedMaterials[i], pszMaterial ) ) { bSeen = true; break; }
 		}
-		if ( !bSeen && s_FailedMaterials.Count() < 16 )
+		if ( hl2sb_dev_msgs.GetBool() && !bSeen && s_FailedMaterials.Count() < 16 )
 		{
 			s_FailedMaterials.AddToTail( pszMaterial );
 			luasrc_LuaInfoMsgF( "[HL2SB] ParticleEmitter:Add('%s'): particle allocation failed (material not loadable or effect removed) -- returning an inert particle, like GMod\n",

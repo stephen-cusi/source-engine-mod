@@ -56,6 +56,8 @@
 
 #if defined( _WIN32 ) || ( defined( LINUX ) && !defined( ANDROID ) )
 
+extern ConVar hl2sb_dev_msgs;
+
 //-----------------------------------------------------------------------------
 // engine.log writer.  Shared by every platform so the format is identical.
 //-----------------------------------------------------------------------------
@@ -889,7 +891,8 @@ void HL2SB_InstallCrashHandler( void )
 
 	g_bHL2SBCrashHandlerInstalled = true;
 
-	Msg( "[HL2SB] Crash handler installed (SEH + SIGABRT + terminate/invalid-parameter/purecall + minidump chain; logs: engine.log + hl2sb_crash.log)\n" );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] Crash handler installed (SEH + SIGABRT + terminate/invalid-parameter/purecall + minidump chain; logs: engine.log + hl2sb_crash.log)\n" );
 }
 
 void HL2SB_UninstallCrashHandler( void )
@@ -923,7 +926,8 @@ void HL2SB_UninstallCrashHandler( void )
 	g_pHL2SBInnerMiniDumpFunction = NULL;
 	HL2SB_StopCrashReporter();
 
-	Msg( "[HL2SB] Crash handler removed (client.dll unload pending)\n" );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] Crash handler removed (client.dll unload pending)\n" );
 }
 
 #elif defined( LINUX ) && !defined( ANDROID )
@@ -1019,8 +1023,9 @@ void HL2SB_InstallCrashHandler( void )
 
 	g_pHL2SBPrevTerminate = std::set_terminate( HL2SB_PosixTerminateHandler );
 
-	Msg( "[HL2SB] Crash handler installed (SIGSEGV/SIGBUS/SIGFPE/SIGILL/SIGABRT -> %s)\n",
-		HL2SB_ENGINE_LOG_NAME );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] Crash handler installed (SIGSEGV/SIGBUS/SIGFPE/SIGILL/SIGABRT -> %s)\n",
+			HL2SB_ENGINE_LOG_NAME );
 }
 
 void HL2SB_UninstallCrashHandler( void )
@@ -1047,7 +1052,8 @@ void HL2SB_UninstallCrashHandler( void )
 	std::set_terminate( g_pHL2SBPrevTerminate );
 	g_pHL2SBPrevTerminate = NULL;
 
-	Msg( "[HL2SB] Crash handler removed (client.so unload pending)\n" );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] Crash handler removed (client.so unload pending)\n" );
 }
 
 #else

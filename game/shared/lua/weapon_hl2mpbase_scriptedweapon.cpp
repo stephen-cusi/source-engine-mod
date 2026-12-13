@@ -876,7 +876,7 @@ void HL2SB_ReconcileScriptedViewModel( CBasePlayer *pOwner )
 		return;
 
 	if ( hl2sb_dev_msgs.GetBool() )
-		DevMsg( "[HL2SB wp] CLIENT viewmodel handoff ent=%d class='%s' oldOwner=%d oldModel=%d expected=%d effects=%d seq=%d\n",
+		Msg( "[HL2SB wp] CLIENT viewmodel handoff ent=%d class='%s' oldOwner=%d oldModel=%d expected=%d effects=%d seq=%d\n",
 			pSelected->entindex(), pSelected->GetClassname(),
 			pViewModel->GetOwningWeapon() ? pViewModel->GetOwningWeapon()->entindex() : -1,
 			nLastModel, nExpectedModel, pViewModel->GetEffects(), pViewModel->GetSequence() );
@@ -1663,6 +1663,7 @@ const char *CHL2MPScriptedWeapon::GetTracerType( void )
 	** Gun lost its rainbow tracer while its impacts kept working.  One line per
 	** class per DLL load.
 	*/
+	if ( hl2sb_dev_msgs.GetBool() )
 	{
 		char szKey[128];
 		Q_snprintf( szKey, sizeof( szKey ), "tracer-name-missing:%s", GetClassname() );

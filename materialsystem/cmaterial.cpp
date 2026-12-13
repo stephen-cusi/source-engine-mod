@@ -823,7 +823,16 @@ void CMaterial::InitializeMaterialProxy( KeyValues* pFallbackKeyValues )
 				if ( !s_WarnedProxyNames.Defined( pProxyKey->GetName() ) )
 				{
 					s_WarnedProxyNames[ pProxyKey->GetName() ] = true;
-					Warning( "Error: Material \"%s\" : proxy \"%s\" not found! (recorded; a Lua-registered proxy binds once the game Lua registers it)\n", GetName(), pProxyKey->GetName() );
+					if ( !Q_stricmp( pProxyKey->GetName(), "SkyPaint" ) &&
+						g_pFullFileSystem->FileExists( "lua/matproxy/sky_paint.lua", "GAME" ) )
+					{
+						if ( HL2SB_DevMsgsEnabled() )
+							Msg( "[HL2SB] Material '%s': deferring SkyPaint until Lua registration\n", GetName() );
+					}
+					else
+					{
+						Warning( "Error: Material \"%s\" : proxy \"%s\" not found! (recorded; a Lua-registered proxy binds once the game Lua registers it)\n", GetName(), pProxyKey->GetName() );
+					}
 				}
 				// HL2SB (2026-10-08): remember it -- the factory may gain the
 				// answer later (the Lua matproxy registry boots after world
