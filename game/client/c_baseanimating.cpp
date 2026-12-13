@@ -1491,7 +1491,7 @@ bool C_BaseAnimating::IsBoneMatrixAvailable( int iBone, bool bForWrite )
 		iBone >= m_CachedBoneData.Count() || !m_BoneAccessor.GetBoneArrayForWrite() )
 		return false;
 	const int mask = bForWrite ? m_BoneAccessor.GetWritableBones() : m_BoneAccessor.GetReadableBones();
-	return ( mask & hdr->boneFlags( iBone ) ) != 0;
+	return ( mask & hdr->pBone( iBone )->flags ) != 0;
 }
 
 extern int HL2SB_GetBoneJiggle(CBaseEntity *entity, int bone);

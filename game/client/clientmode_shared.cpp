@@ -59,6 +59,7 @@ extern ConVar replay_rendersetting_renderglow;
 #include "luamanager.h"
 #include "lbaseentity_shared.h"
 #include "lbaseplayer_shared.h"
+#include "lbasecombatweapon_shared.h"
 
 #if defined USES_ECON_ITEMS
 #include "econ_item_view.h"
@@ -691,10 +692,16 @@ bool ClientModeShared::OverrideViewAngles( void )
 bool ClientModeShared::ShouldDrawViewModel()
 {
 #ifdef LUA_SDK
-	BEGIN_LUA_CALL_HOOK( "ShouldDrawViewModel" );
-	END_LUA_CALL_HOOK( 0, 1 );
-
-	RETURN_LUA_BOOLEAN();
+	C_BaseCombatWeapon *pWeapon = GetActiveWeapon();
+	if ( L && pWeapon && pWeapon->IsScripted() )
+	{
+		const int top = lua_gettop( L );
+		BEGIN_LUA_CALL_WEAPON_HOOK( "ShouldDrawViewModel", pWeapon );
+		END_LUA_CALL_WEAPON_HOOK( 0, 1 );
+		const bool bDraw = lua_gettop( L ) <= top || !lua_isboolean( L, -1 ) || lua_toboolean( L, -1 );
+		lua_settop( L, top );
+		return bDraw;
+	}
 #endif
 
 	return true;

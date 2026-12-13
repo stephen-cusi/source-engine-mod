@@ -19,6 +19,10 @@
 #include "lbaseentity_shared.h"	// lua_pushentity
 #else
 #include "vguiscreen.h"
+#if defined( LUA_SDK )
+#include "luamanager.h"
+#include "lbaseentity_shared.h"
+#endif
 #endif
 
 #if defined( CLIENT_DLL ) && defined( SIXENSE )
@@ -313,11 +317,37 @@ void CBaseViewModel::RemoveEffects( int nEffects )
 // Purpose: 
 // Input  : *modelname - 
 //-----------------------------------------------------------------------------
+#if defined( LUA_SDK )
+static void NotifyViewModelChanged( CBaseViewModel *pViewModel, const char *pszCurrent, const char *pszRequested )
+{
+	if ( !L )
+		return;
+
+	BEGIN_LUA_CALL_HOOK( "OnViewModelChanged" );
+		lua_pushentity( L, pViewModel );
+		lua_pushstring( L, pszCurrent );
+		lua_pushstring( L, pszRequested );
+	END_LUA_CALL_HOOK( 3, 0 );
+}
+#endif
+
 void CBaseViewModel::SetWeaponModel( const char *modelname, CBaseCombatWeapon *weapon )
 {
 	m_hWeapon = weapon;
 
 #if defined( CLIENT_DLL )
+#if defined( LUA_SDK )
+	// A network model update is not a local weapon model change.
+	const char *pszOld = GetModel() ? modelinfo->GetModelName( GetModel() ) : NULL;
+	const char *pszNew = modelname ? modelname : "";
+	if ( g_bLevelInitialized && Q_strcmp( pszOld ? pszOld : "", pszNew ) != 0 )
+	{
+		CHandle<CBaseViewModel> hSelf = this;
+		NotifyViewModelChanged( this, pszOld ? pszOld : "", pszNew );
+		if ( !hSelf.Get() )
+			return;
+	}
+#endif
 	SetModel( modelname );
 #else
 	string_t str;
@@ -341,6 +371,10 @@ void CBaseViewModel::SetWeaponModel( const char *modelname, CBaseCombatWeapon *w
 
 		bool showControlPanels = weapon && weapon->ShouldShowControlPanels();
 		SetControlPanelsActive( showControlPanels );
+#if defined( LUA_SDK )
+		// The server reports the installed name and the requested name after the swap.
+		NotifyViewModelChanged( this, STRING( m_sVMName ), STRING( str ) );
+#endif
 	}
 #endif
 }

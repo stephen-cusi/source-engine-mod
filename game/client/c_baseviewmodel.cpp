@@ -20,7 +20,7 @@
 #include "hltvcamera.h"
 #include "gamestringpool.h"
 #include "luamanager.h"
-#include "lbaseentity_shared.h"	// HL2SB: lua_pushentity (OnViewModelChanged hook dispatch)
+#include "lbaseentity_shared.h"
 #include "lbaseplayer_shared.h"
 #include "lbasecombatweapon_shared.h"
 
@@ -577,41 +577,12 @@ void C_BaseViewModel::PostDataUpdate( DataUpdateType_t updateType )
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Model swap (weapon change).  The old hands-attachment rebuild that
-//          used to live here is gone with the legacy c_hands renderer; what
-//          remains is GMod's OnViewModelChanged hook so the gmod_hands entity
-//          re-parents onto the fresh viewmodel.
+// Model notifications are dispatched by SetWeaponModel, not by model streaming.
 //-----------------------------------------------------------------------------
 CStudioHdr *C_BaseViewModel::OnNewModel( void )
 {
-	CStudioHdr *pResult = BaseClass::OnNewModel();
-#if defined( LUA_SDK )
-	// SetModelPointer installs the new pointer before OnNewModel. Keep the
-	// previous ready model name, including across a deferred model load.
-	if ( IsDynamicModelLoading() )
-		return pResult;
-	const char *pszNewModel = GetModel() ? modelinfo->GetModelName( GetModel() ) : NULL;
-	const string_t newModel = pszNewModel && pszNewModel[0] ? AllocPooledString( pszNewModel ) : NULL_STRING;
-	const string_t oldModel = m_sVMName;
-	if ( newModel == oldModel )
-		return pResult;
-	m_sVMName = newModel;
-
-	// LevelShutdown releases entities before closing Lua.
-	if ( g_bLevelInitialized && L != NULL )
-	{
-		BEGIN_LUA_CALL_HOOK( "OnViewModelChanged" );
-			lua_pushentity( L, this );
-			lua_pushstring( L, oldModel != NULL_STRING ? STRING( oldModel ) : "" );
-			lua_pushstring( L, newModel != NULL_STRING ? STRING( newModel ) : "" );
-		END_LUA_CALL_HOOK( 3, 0 );
-	}
-#endif
-	return pResult;
+	return BaseClass::OnNewModel();
 }
-
-
-
 
 //-----------------------------------------------------------------------------
 // Purpose: Add entity to visible view models list

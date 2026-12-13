@@ -80,11 +80,6 @@ static int CBaseAnimating_ComputeHitboxSurroundingBox (lua_State *L) {
   return 3;
 }
 
-static int CBaseAnimating_DoMuzzleFlash (lua_State *L) {
-  luaL_checkanimating(L, 1)->DoMuzzleFlash();
-  return 0;
-}
-
 static int CBaseAnimating_FindBodygroupByName (lua_State *L) {
   lua_pushinteger(L, luaL_checkanimating(L, 1)->FindBodygroupByName(luaL_checkstring(L, 2)));
   return 1;
@@ -1291,7 +1286,6 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"Extinguish", CBaseAnimating_Extinguish},
   {"ComputeEntitySpaceHitboxSurroundingBox", CBaseAnimating_ComputeEntitySpaceHitboxSurroundingBox},
   {"ComputeHitboxSurroundingBox", CBaseAnimating_ComputeHitboxSurroundingBox},
-  {"DoMuzzleFlash", CBaseAnimating_DoMuzzleFlash},
   {"FindBodygroupByName", CBaseAnimating_FindBodygroupByName},
   {"FindTransitionSequence", CBaseAnimating_FindTransitionSequence},
   {"GetAnimTimeInterval", CBaseAnimating_GetAnimTimeInterval},
