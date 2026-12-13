@@ -24,6 +24,9 @@
 #include <lColor.h>
 #include <renderparm.h>
 #include <view.h>
+#define STB_IMAGE_RESIZE_STATIC
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include "../../../thirdparty/stb/stb_image_resize.h"
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -539,7 +542,11 @@ public:
                         info.m_flSrcGamma = 1.0f;
                         info.m_flDestGamma = 1.0f;
                         info.m_nFlags = ImageLoader::RESAMPLE_NICE_FILTER | ImageLoader::RESAMPLE_CLAMPS | ImageLoader::RESAMPLE_CLAMPT;
-                        if ( !ImageLoader::ResampleRGBA8888( info ) )
+                        // The Source resampler only downsamples power-of-two images.
+                        // Menu JPEGs can be NPOT or larger/smaller than a reused texture.
+                        if ( !ImageLoader::ResampleRGBA8888( info ) &&
+                             !stbir_resize_uint8( pixels.Base(), sourceWidth, sourceHeight, 0,
+                                                 scaled.Base(), width, height, 0, 4 ) )
                             Q_memset( scaled.Base(), 0xff, scaled.Count() );
                     } else {
                         Q_memset( scaled.Base(), 0xff, scaled.Count() );
@@ -602,11 +609,10 @@ static int HL2SB_DynamicMaterial( lua_State *L )
     static unsigned int serial = 0;
     char name[80];
     Q_snprintf( name, sizeof(name), "__hl2sb_dynamic_%u", ++serial );
-    int flags = TEXTUREFLAGS_SINGLECOPY | TEXTUREFLAGS_PROCEDURAL | TEXTUREFLAGS_NOLOD |
-                TEXTUREFLAGS_NOMIP | TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE;
-    if ( digits[3] != '0' ) flags &= ~(TEXTUREFLAGS_NOMIP | TEXTUREFLAGS_NOLOD);
-    if ( digits[4] != '0' ) flags &= ~(TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT);
-    if ( digits[5] != '0' ) flags &= ~(TEXTUREFLAGS_POINTSAMPLE | TEXTUREFLAGS_NOLOD);
+    int flags = TEXTUREFLAGS_SINGLECOPY | TEXTUREFLAGS_PROCEDURAL;
+    if ( digits[3] == '0' ) flags |= TEXTUREFLAGS_NOMIP | TEXTUREFLAGS_NOLOD;
+    if ( digits[4] == '0' ) flags |= TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT;
+    if ( digits[5] == '0' ) flags |= TEXTUREFLAGS_POINTSAMPLE | TEXTUREFLAGS_NOLOD;
     ITexture *texture = materials->CreateProceduralTexture( name, TEXTURE_GROUP_VGUI, width, height, IMAGE_FORMAT_RGBA8888, flags );
     if ( !texture || IsErrorTexture(texture) ) return 0;
     texture->IncrementReferenceCount();
