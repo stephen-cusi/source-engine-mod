@@ -692,6 +692,9 @@ public:
 	void				TaskMovementComplete( void );
 	inline int			TaskIsComplete( void ) 						{ return (GetTaskStatus() == TASKSTATUS_COMPLETE); }
 
+	void				SetTaskStatus( TaskStatus_e status )	{ m_ScheduleState.fTaskStatus = status; }
+	TaskStatus_e		GetTaskStatus() const					{ return m_ScheduleState.fTaskStatus; }
+
 	virtual const char *TaskName(int taskID);
 
 	float				GetTimeTaskStarted() const					{ return m_ScheduleState.timeCurTaskStarted; }
@@ -751,8 +754,6 @@ private:
 	int					SelectInteractionSchedule();
 
 	void				OnStartTask( void ) 					{ SetTaskStatus( TASKSTATUS_RUN_MOVE_AND_TASK ); }
-	void 				SetTaskStatus( TaskStatus_e status )	{ m_ScheduleState.fTaskStatus = status; 	}
-	TaskStatus_e 		GetTaskStatus() const					{ return m_ScheduleState.fTaskStatus; 	}
 
 	void				DiscardScheduleState();
 

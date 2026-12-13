@@ -2540,6 +2540,9 @@ void CBasePlayer::LuaSpectate(int mode)
     SetObserverMode(mode);
     m_Local.m_iHideHUD = HIDEHUD_HEALTH;
     m_takedamage = DAMAGE_NO;
+    // Spectate reapplies the requested mode after observer setup stops movement.
+    SetMoveType( MOVETYPE_NONE );
+    SetObserverMode( mode );
     SetMoveType(MOVETYPE_OBSERVER);
 }
 
@@ -3012,6 +3015,14 @@ bool CBasePlayer::SetObserverTarget(CBaseEntity *target)
 
 bool CBasePlayer::IsValidObserverTarget(CBaseEntity * target)
 {
+#ifdef LUA_SDK
+	// A live scripted observer can enter chase before assigning its camera.
+	// Keep the local player eligible during that handoff. Falling back to
+	// roaming would snap the player's aim to the camera prop on assignment.
+	if ( target == this && IsAlive() && ( m_afPhysicsFlags & PFLAG_OBSERVER ) &&
+		 m_iObserverMode == OBS_MODE_CHASE )
+		return true;
+#endif
     if (target && target != this && LuaObserverTargetFor(this) == target)
         return !target->IsMarkedForDeletion();
 	if ( target == NULL )

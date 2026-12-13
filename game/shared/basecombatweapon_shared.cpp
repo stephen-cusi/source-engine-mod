@@ -1076,8 +1076,8 @@ void CBaseCombatWeapon::Equip( CBaseCombatCharacter *pOwner )
 
 void CBaseCombatWeapon::SetActivity( Activity act, float duration ) 
 { 
-	//Adrian: Oh man...
-	if ( GetOwner()->IsPlayer() )
+	// The owner may have changed while the NPC was selecting an activity.
+	if ( GetOwner() && GetOwner()->IsPlayer() )
 		SetModel( GetWorldModel() );
 	
 	int sequence = SelectWeightedSequence( act ); 
@@ -1086,8 +1086,7 @@ void CBaseCombatWeapon::SetActivity( Activity act, float duration )
 	if ( sequence == ACTIVITY_NOT_AVAILABLE )
 		sequence = SelectWeightedSequence( ACT_VM_IDLE );
 
-	//Adrian: Oh man again...
-	if ( GetOwner()->IsPlayer() )
+	if ( GetOwner() && GetOwner()->IsPlayer() )
 		SetModel( GetViewModel() );
 
 	if ( sequence != ACTIVITY_NOT_AVAILABLE )

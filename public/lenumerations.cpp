@@ -38,6 +38,46 @@ LUALIB_API int luaopen_ServerEnumerations( lua_State *L )
     lua_pushenum( L, NUM_AI_CLASSES, "COUNT" );
     LUA_SET_ENUM_LIB_END( L );
 
+    // GMod scripts use CLASS_* globals. Keep the legacy AI_CLASS table above.
+    LUA_SET_ENUM_LIB_BEGIN( L, "CLASS" );
+    lua_pushenum_nobare( L, CLASS_NONE, "NONE" );
+    lua_pushenum_nobare( L, CLASS_PLAYER, "PLAYER" );
+    lua_pushenum_nobare( L, CLASS_PLAYER_ALLY, "PLAYER_ALLY" );
+    lua_pushenum_nobare( L, CLASS_PLAYER_ALLY_VITAL, "PLAYER_ALLY_VITAL" );
+    lua_pushenum_nobare( L, CLASS_ANTLION, "ANTLION" );
+    lua_pushenum_nobare( L, CLASS_BARNACLE, "BARNACLE" );
+    lua_pushenum_nobare( L, CLASS_BULLSEYE, "BULLSEYE" );
+    lua_pushenum_nobare( L, CLASS_CITIZEN_PASSIVE, "CITIZEN_PASSIVE" );
+    lua_pushenum_nobare( L, CLASS_CITIZEN_REBEL, "CITIZEN_REBEL" );
+    lua_pushenum_nobare( L, CLASS_COMBINE, "COMBINE" );
+    lua_pushenum_nobare( L, CLASS_COMBINE_GUNSHIP, "COMBINE_GUNSHIP" );
+    lua_pushenum_nobare( L, CLASS_CONSCRIPT, "CONSCRIPT" );
+    lua_pushenum_nobare( L, CLASS_HEADCRAB, "HEADCRAB" );
+    lua_pushenum_nobare( L, CLASS_MANHACK, "MANHACK" );
+    lua_pushenum_nobare( L, CLASS_METROPOLICE, "METROPOLICE" );
+    lua_pushenum_nobare( L, CLASS_MILITARY, "MILITARY" );
+    lua_pushenum_nobare( L, CLASS_SCANNER, "SCANNER" );
+    lua_pushenum_nobare( L, CLASS_STALKER, "STALKER" );
+    lua_pushenum_nobare( L, CLASS_VORTIGAUNT, "VORTIGAUNT" );
+    lua_pushenum_nobare( L, CLASS_ZOMBIE, "ZOMBIE" );
+    lua_pushenum_nobare( L, CLASS_PROTOSNIPER, "PROTOSNIPER" );
+    lua_pushenum_nobare( L, CLASS_MISSILE, "MISSILE" );
+    lua_pushenum_nobare( L, CLASS_FLARE, "FLARE" );
+    lua_pushenum_nobare( L, CLASS_EARTH_FAUNA, "EARTH_FAUNA" );
+    lua_pushenum_nobare( L, CLASS_HACKED_ROLLERMINE, "HACKED_ROLLERMINE" );
+    lua_pushenum_nobare( L, CLASS_COMBINE_HUNTER, "COMBINE_HUNTER" );
+    lua_pushenum_nobare( L, CLASS_MACHINE, "MACHINE" );
+    lua_pushenum_nobare( L, CLASS_HUMAN_PASSIVE, "HUMAN_PASSIVE" );
+    lua_pushenum_nobare( L, CLASS_HUMAN_MILITARY, "HUMAN_MILITARY" );
+    lua_pushenum_nobare( L, CLASS_ALIEN_MILITARY, "ALIEN_MILITARY" );
+    lua_pushenum_nobare( L, CLASS_ALIEN_MONSTER, "ALIEN_MONSTER" );
+    lua_pushenum_nobare( L, CLASS_ALIEN_PREY, "ALIEN_PREY" );
+    lua_pushenum_nobare( L, CLASS_ALIEN_PREDATOR, "ALIEN_PREDATOR" );
+    lua_pushenum_nobare( L, CLASS_INSECT, "INSECT" );
+    lua_pushenum_nobare( L, CLASS_PLAYER_BIOWEAPON, "PLAYER_BIOWEAPON" );
+    lua_pushenum_nobare( L, CLASS_ALIEN_BIOWEAPON, "ALIEN_BIOWEAPON" );
+    LUA_SET_ENUM_LIB_END( L );
+
     LUA_SET_ENUM_LIB_BEGIN( L, "FVPHYSICS" );
     lua_pushenum( L, FVPHYSICS_DMG_SLICE, "DMG_SLICE" );
     lua_pushenum( L, FVPHYSICS_CONSTRAINT_STATIC, "CONSTRAINT_STATIC" );

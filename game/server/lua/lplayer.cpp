@@ -270,11 +270,6 @@ static int CBasePlayer_BodyAngles (lua_State *L) {
   return 1;
 }
 
-static int CBasePlayer_BodyTarget (lua_State *L) {
-  lua_pushvector(L, luaL_checkplayer(L, 1)->BodyTarget(luaL_checkvector(L, 2), luaL_checkboolean(L, 3)));
-  return 1;
-}
-
 static int CBasePlayer_ShouldFadeOnDeath (lua_State *L) {
   lua_pushboolean(L, luaL_checkplayer(L, 1)->ShouldFadeOnDeath());
   return 1;
@@ -751,7 +746,6 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"GetBonusChallenge", CBasePlayer_GetBonusChallenge},
   {"SnapEyeAngles", CBasePlayer_SnapEyeAngles},
   {"BodyAngles", CBasePlayer_BodyAngles},
-  {"BodyTarget", CBasePlayer_BodyTarget},
   {"ShouldFadeOnDeath", CBasePlayer_ShouldFadeOnDeath},
   {"OnTakeDamage_Alive", CBasePlayer_OnTakeDamage_Alive},
   {"Event_Killed", CBasePlayer_Event_Killed},

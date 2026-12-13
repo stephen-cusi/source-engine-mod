@@ -3294,6 +3294,10 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 		"duplicator.lua", "numpad.lua", "construct.lua", "constraint.lua",
 		"cleanup.lua", "usermessage.lua", "properties.lua",
 		"presets.lua",
+#ifndef CLIENT_DLL
+		// ai_schedule captures ai_task as a local when its chunk runs.
+		"ai_task.lua", "ai_schedule.lua",
+#endif
 		NULL
 	};
 
@@ -3302,6 +3306,11 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 
 	for ( int k = 0; s_pHL2SBFirst[ k ] != NULL; ++k )
 	{
+#ifndef CLIENT_DLL
+		if ( !moduleFolder && ( !Q_stricmp( s_pHL2SBFirst[k], "ai_task.lua" ) ||
+			!Q_stricmp( s_pHL2SBFirst[k], "ai_schedule.lua" ) ) )
+			continue;
+#endif
 		char relative[ 512 ];
 		Q_snprintf( relative, sizeof( relative ), "%s/%s", path, s_pHL2SBFirst[ k ] );
 

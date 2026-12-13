@@ -652,7 +652,7 @@ static int CBaseEntity_GetDamageType (lua_State *L) {
 }
 
 static int CBaseEntity_BodyTarget (lua_State *L) {
-  lua_pushvector(L, luaL_checkentity(L, 1)->BodyTarget(luaL_checkvector(L, 2), luaL_optboolean(L, 3, true)));
+  lua_pushvector(L, luaL_checkentity(L, 1)->BodyTarget(luaL_checkvector(L, 2), lua_toboolean(L, 3) != 0));
   return 1;
 }
 
