@@ -441,6 +441,14 @@ void CStudioRender::DrawModel( const DrawModelInfo_t& info, const StudioRenderCo
 
 	CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
 
+	// Push this model's lighting to the render state.  The engine fills the
+	// context's ambient cube and local lights per model (SetAmbientLightColors /
+	// SetLocalLights), but nothing applied them to the material system: only
+	// DrawDecal used to, so every model outside a decal drew unlit -- which is
+	// what made props and other models render black until a flashlight added its
+	// own term.
+	SetLightingRenderState();
+
 	// Disable flex if we're told to...
 	bool flexConfig = m_pRC->m_Config.bFlex;
 	if (flags & STUDIORENDER_DRAW_NO_FLEXES)

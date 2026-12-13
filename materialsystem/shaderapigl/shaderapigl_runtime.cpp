@@ -97,6 +97,10 @@ static ConVar mat_shaderpack_generate(
 static ConVar mat_shaderpack_trace(
 	"mat_shaderpack_trace", "0", 0,
 	"Log every material program variant as it is built.");
+static ConVar mat_debug_draw(
+	"mat_debug_draw", "", 0,
+	"Log the draw state (shader, family, flags, vertex colour, blend) of every material whose name "
+	"contains this text, once per material.");
 static void GL46_ReloadShaderPack_f();
 static void GL46_ListShaderPacks_f();
 static void GL46_RegenerateShaderPack_f( const CCommand &args );
@@ -1794,6 +1798,10 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	p.m_SrcBlendAlpha = RENDER_BLEND_ONE;
 	p.m_DstBlendAlpha = RENDER_BLEND_ONE_MINUS_SRC_ALPHA;
 	bool materialTranslucent = false;
+	// Families that are composited over the scene rather than painted into it.
+	// They must blend even when the material never says $translucent/$additive,
+	// which is the case for most sprite, particle and screenspace content.
+	bool bCompositedFamily = family == GL46_FAMILY_PARTICLE || family == GL46_FAMILY_SCREENSPACE;
 	if (mat)
 	{
 		materialTranslucent = mat->IsTranslucent();
@@ -1807,9 +1815,16 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 			p.m_DstBlend = RENDER_BLEND_ONE;
 			p.m_bDepthWrite = false;
 		}
-		constants.parameters[1] =
-			(bVertexLitByName || mesh.m_pColorVertices || mat->GetMaterialVarFlag(MATERIAL_VAR_VERTEXCOLOR)) ? 1.f : 0.f;
-		constants.parameters[3] = mat->GetMaterialVarFlag(MATERIAL_VAR_VERTEXALPHA) ? 1.f : 0.f;
+		// The vertex stream only carries a colour when the shader's vertex format
+		// asked for one, so it is authoritative: apply it for every family that
+		// shades from its base texture.  The lightmapped world families keep their
+		// own rules (their colour stream is a blend weight, not a tint).
+		const bool bColorStream = hasColor || mesh.m_pColorVertices != NULL;
+		const bool bTintFamily = family != GL46_FAMILY_LIGHTMAPPED && family != GL46_FAMILY_TWOTEXTURE;
+		const bool bVertexColorFlag = mat->GetMaterialVarFlag(MATERIAL_VAR_VERTEXCOLOR) != 0;
+		const bool bVertexAlphaFlag = mat->GetMaterialVarFlag(MATERIAL_VAR_VERTEXALPHA) != 0;
+		constants.parameters[1] = (bColorStream && (bTintFamily || bVertexColorFlag)) ? 1.f : 0.f;
+		constants.parameters[3] = (bColorStream && (bTintFamily || bVertexAlphaFlag)) ? 1.f : 0.f;
 		if (mat->IsAlphaTested())
 		{
 			constants.parameters[0] = GetVar1(info->m_pVars[MV_ALPHATESTREFERENCE], 0.5f);
@@ -1871,6 +1886,13 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 	// write it in Source.
 	if (materialTranslucent)
 		p.m_bBlendEnable = true;
+	if (bCompositedFamily)
+		p.m_bBlendEnable = true;
+	// render.SetBlend and $alpha lower the draw's alpha without a new material
+	// state.  Whatever the family, a draw that is told to be partly transparent
+	// has to blend, or the value is silently ignored.
+	if (s.color[3] < 0.999f)
+		p.m_bBlendEnable = true;
 	if (p.m_bBlendEnable)
 		p.m_bDepthWrite = false;
 	p.m_CullMode = s.cullMode == MATERIAL_CULLMODE_CW ? RENDER_CULL_FRONT : RENDER_CULL_BACK;
@@ -1917,6 +1939,36 @@ void GL46_DrawMesh(const GL46MeshData &mesh)
 			target[index] = (unsigned short)(source[index] - firstVertex);
 	}
 	s_drawBindings.assign(bindings, bindings + nBindingCount);
+	if (mat && mat_debug_draw.GetString()[0] && V_stristr(mat->GetName(), mat_debug_draw.GetString()))
+	{
+		// Once per material: what this draw decided.  A surface that stays opaque
+		// or untinted can then be explained from the log alone.
+		static char s_loggedNames[64][96];
+		static int s_nLogged;
+		bool bSeen = false;
+		for (int i = 0; i < s_nLogged; ++i)
+		{
+			if (!V_stricmp(s_loggedNames[i], mat->GetName()))
+			{
+				bSeen = true;
+				break;
+			}
+		}
+		if (!bSeen && s_nLogged < ARRAYSIZE(s_loggedNames))
+		{
+			V_strncpy(s_loggedNames[s_nLogged++], mat->GetName(), sizeof(s_loggedNames[0]));
+			const char *pShaderName = mat->GetShaderName();
+			Msg("[mat_debug_draw] %s shader=%s family=%d bits=0x%X lightmap=%d hasColor=%d vfmt=0x%X translucent=%d "
+				"additive=%d alphatest=%d vcolorFlag=%d valphaFlag=%d useVColor=%.0f useVAlpha=%.0f blend=%d "
+				"alphaMod=%.3f\n",
+				mat->GetName(), pShaderName ? pShaderName : "?", (int)family, nUsedBits, bLightmapBound ? 1 : 0,
+				hasColor ? 1 : 0, (int)mesh.m_VertexFormat, materialTranslucent ? 1 : 0,
+				mat->GetMaterialVarFlag(MATERIAL_VAR_ADDITIVE) ? 1 : 0, mat->IsAlphaTested() ? 1 : 0,
+				mat->GetMaterialVarFlag(MATERIAL_VAR_VERTEXCOLOR) ? 1 : 0,
+				mat->GetMaterialVarFlag(MATERIAL_VAR_VERTEXALPHA) ? 1 : 0, constants.parameters[1],
+				constants.parameters[3], draw.m_Pipeline.m_bBlendEnable ? 1 : 0, constants.color[3]);
+		}
+	}
 	++s_windowDraws;
 	s_windowVerts += (uint64)vertexCount;
 	SubmitDraw(pass, draw, (size_t)vertexCount, (size_t)mesh.m_nDrawIndexCount);
