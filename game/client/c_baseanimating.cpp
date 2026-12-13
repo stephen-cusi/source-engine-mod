@@ -7,6 +7,9 @@
 #include "cbase.h"
 #include "c_baseanimating.h"
 #include "baseviewmodel_shared.h"
+#ifdef LUA_SDK
+#include "hl1/hl1_basecombatweapon_shared.h"
+#endif
 #include "model_types.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
@@ -4638,8 +4641,15 @@ void C_BaseAnimating::FireObsoleteEvent( const Vector& origin, const QAngle& ang
 
 				int entId = render->GetViewEntity();
 #ifdef LUA_SDK
-				if ( !bFirstPerson && IsNPC() )
+				// A remote world model must not borrow the local viewer's muzzle.
+				if ( ( !bFirstPerson && IsNPC() ) || dynamic_cast<C_BaseHL1CombatWeapon *>( this ) )
 					entId = entindex();
+				else if ( IsViewModel() )
+				{
+					C_BaseViewModel *pViewModel = static_cast<C_BaseViewModel *>( this );
+					if ( dynamic_cast<C_BaseHL1CombatWeapon *>( pViewModel->GetWeapon() ) )
+						entId = entindex();
+				}
 #endif
 				ClientEntityHandle_t hEntity = ClientEntityList().EntIndexToHandle( entId );
 				tempents->MuzzleFlash( attachOrigin, attachAngles, atoi( options ), hEntity, bFirstPerson );

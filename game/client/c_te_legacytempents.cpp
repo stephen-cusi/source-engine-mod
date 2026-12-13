@@ -37,6 +37,8 @@
 #include "c_basedoor.h"
 #ifdef LUA_SDK
 #include "weapon_hl2mpbase_scriptedweapon.h"
+#include "baseviewmodel_shared.h"
+#include "hl1/hl1_basecombatweapon_shared.h"
 #include "luamanager.h"
 #include "lbasecombatweapon_shared.h"
 #include "mathlib/lvector.h"
@@ -1817,9 +1819,17 @@ void CTempEnts::MuzzleFlash( const Vector& pos1, const QAngle& angles, int type,
 
 #if defined ( LUA_SDK )
 	CBaseEntity *pSource = (CBaseEntity *)hEntity.Get();
-	if ( !firstPerson && pSource && pSource->IsNPC() )
+	CBasePlayer *pPlayer = ToBasePlayer( pSource );
+	C_BaseViewModel *pViewModel = dynamic_cast<C_BaseViewModel *>( pSource );
+	C_BaseEntity *pWeaponSource = pSource;
+	if ( pPlayer )
+		pWeaponSource = pPlayer->GetActiveWeapon();
+	else if ( pViewModel )
+		pWeaponSource = pViewModel->GetWeapon();
+
+	if ( ( !firstPerson && pSource && pSource->IsNPC() ) || dynamic_cast<C_BaseHL1CombatWeapon *>( pWeaponSource ) )
 	{
-		// Legacy NPC animation events encode sprite and scale in the same integer.
+		// Legacy animation events encode sprite and scale in the same integer.
 		if ( type < 0 )
 			return;
 		const int nSprite = ( type % 10 ) % 3;
@@ -1830,13 +1840,27 @@ void CTempEnts::MuzzleFlash( const Vector& pos1, const QAngle& angles, int type,
 		if ( nFrames < 1 )
 			return;
 
-		C_LocalTempEntity *pFlash = TempEntAlloc( pos1, pModel );
+		// Use the rendered attachment when available, preserving the event position as fallback.
+		C_BaseEntity *pAttachment = pSource;
+		if ( pPlayer )
+		{
+			if ( firstPerson )
+				pAttachment = pPlayer->GetViewModel();
+			else
+				pAttachment = pWeaponSource;
+		}
+		Vector vecFlash = pos1;
+		Vector vecAttachment;
+		if ( pAttachment && pAttachment->GetAttachment( 1, vecAttachment ) )
+			vecFlash = vecAttachment;
+
+		C_LocalTempEntity *pFlash = TempEntAlloc( vecFlash, pModel );
 		if ( !pFlash )
 			return;
 		pFlash->SetRenderMode( kRenderTransAdd );
 		pFlash->SetRenderColor( 255, 255, 255, 255 );
 		pFlash->m_flSpriteScale = type < 10 ? 0.5f : ( type / 10 ) * 0.1f;
-		pFlash->SetAbsOrigin( pos1 );
+		pFlash->SetAbsOrigin( vecFlash );
 		pFlash->die = gpGlobals->curtime + 0.01f;
 		pFlash->m_flFrame = random->RandomInt( 0, nFrames - 1 );
 		pFlash->m_flFrameMax = nFrames - 1;
@@ -1844,7 +1868,6 @@ void CTempEnts::MuzzleFlash( const Vector& pos1, const QAngle& angles, int type,
 		return;
 	}
 
-	CBasePlayer *pPlayer = dynamic_cast<CBasePlayer *>( pSource );
 	if ( pPlayer != NULL )
 	{
 		CBaseCombatWeapon *pWeapon = dynamic_cast<CHL2MPScriptedWeapon *>(pPlayer->GetActiveWeapon());

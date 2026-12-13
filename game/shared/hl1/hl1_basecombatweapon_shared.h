@@ -6,8 +6,8 @@
 
 #include "basecombatweapon_shared.h"
 
-#ifndef BASEHLCOMBATWEAPON_SHARED_H
-#define BASEHLCOMBATWEAPON_SHARED_H
+#ifndef BASEHL1COMBATWEAPON_SHARED_H
+#define BASEHL1COMBATWEAPON_SHARED_H
 #ifdef _WIN32
 #pragma once
 #endif
@@ -48,4 +48,4 @@ public:
 #endif
 };
 
-#endif // BASEHLCOMBATWEAPON_SHARED_H
+#endif // BASEHL1COMBATWEAPON_SHARED_H
