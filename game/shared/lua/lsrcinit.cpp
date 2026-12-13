@@ -1843,8 +1843,7 @@ static int lua_game_AddParticles (lua_State *L) {
   const bool bPrecache = false;
 #endif
   if ( pszParticleFile[0] == '\0' ) {
-    lua_pushboolean( L, false );
-    return 1;
+    return 0;
   }
 
   if ( g_pParticleSystemMgr == NULL ) {
@@ -1854,7 +1853,9 @@ static int lua_game_AddParticles (lua_State *L) {
     luasrc_LuaWarnMsgF( "[HL2SB] game.AddParticles: '%s' is not in the search paths - its particle systems stay unknown\n", pszParticleFile );
   }
   else {
+    g_pParticleSystemMgr->ShouldLoadSheets( bPrecache );
     bLoaded = g_pParticleSystemMgr->ReadParticleConfigFile( pszParticleFile, bPrecache, false );
+    g_pParticleSystemMgr->DecommitTempMemory();
 
     if ( !bLoaded ) {
       luasrc_LuaWarnMsgF( "[HL2SB] game.AddParticles: '%s' exists but could not be parsed\n", pszParticleFile );
@@ -1867,8 +1868,7 @@ static int lua_game_AddParticles (lua_State *L) {
 #endif
   }
 
-  lua_pushboolean( L, bLoaded );
-  return 1;
+  return 0;
 }
 
 // HL2SB (2026-10-16): ShutDown-time fallback.  The ShutDown hook is raised
