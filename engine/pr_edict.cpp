@@ -177,11 +177,12 @@ edict_t *ED_Alloc( int iForceEdictIndex )
 	}
 
 	// Check the free list first.
-	int iBit = -1;
+	// World and player slots are reserved even when temporarily marked free.
+	int iBit = sv.GetMaxClients();
 	for ( ;; )
 	{
 		iBit = g_FreeEdicts.FindNextSetBit( iBit + 1 );
-		if ( iBit < 0 )
+		if ( iBit < 0 || iBit >= sv.num_edicts )
 			break;
 
 		edict_t *pEdict = &sv.edicts[ iBit ];

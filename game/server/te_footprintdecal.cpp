@@ -43,7 +43,7 @@ public:
 IMPLEMENT_SERVERCLASS_ST(CTEFootprintDecal, DT_TEFootprintDecal)
 	SendPropVector( SENDINFO(m_vecOrigin),		-1, SPROP_COORD),
 	SendPropVector( SENDINFO(m_vecDirection),	-1, SPROP_COORD),
-	SendPropInt(  SENDINFO(m_nEntity),			11, SPROP_UNSIGNED ),
+	SendPropInt(  SENDINFO(m_nEntity),			MAX_EDICT_BITS, SPROP_UNSIGNED ),
 	SendPropInt(  SENDINFO(m_nIndex),			8,	SPROP_UNSIGNED ),
 	SendPropInt(   SENDINFO(m_chMaterialType),	8,	SPROP_UNSIGNED ),
 END_SEND_TABLE()

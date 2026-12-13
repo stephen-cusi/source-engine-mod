@@ -11,6 +11,7 @@
 #include <iserver.h>
 #include "clientframe.h"
 #include "packed_entity.h"
+#include "tier1/utlvector.h"
 
 #ifdef _WIN32
 #pragma once
@@ -87,7 +88,7 @@ class CEntityReadInfo : public CEntityInfo
 public:
 
 	CEntityReadInfo() 
-	{	m_nPostDataUpdateCalls = 0;
+	{
 		m_nLocalPlayerBits = 0;
 		m_nOtherPlayerBits = 0;
 		m_UpdateType = PreserveEnt;
@@ -103,8 +104,7 @@ public:
 	int				m_nLocalPlayerBits; // profiling data
 	int				m_nOtherPlayerBits; // profiling data
 
-	CPostDataUpdateCall	m_PostDataUpdateCalls[MAX_EDICTS];
-	int					m_nPostDataUpdateCalls;
+	CUtlVectorFixedGrowable< CPostDataUpdateCall, 1024 > m_PostDataUpdateCalls;
 };
 
 #endif // ENTS_SHARED_H

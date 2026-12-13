@@ -1698,7 +1698,7 @@ bool SVC_PacketEntities::WriteToBuffer( bf_write &buffer )
 {
 	buffer.WriteUBitLong( GetType(), NETMSG_TYPE_BITS );
 
-	buffer.WriteUBitLong( m_nMaxEntries, MAX_EDICT_BITS );
+	buffer.WriteUBitLong( m_nMaxEntries & ( MAX_EDICTS - 1 ), MAX_EDICT_BITS );
 	
 	buffer.WriteOneBit( m_bIsDelta?1:0 );
 
@@ -1709,7 +1709,7 @@ bool SVC_PacketEntities::WriteToBuffer( bf_write &buffer )
 
 	buffer.WriteUBitLong( m_nBaseline, 1 );
 
-	buffer.WriteUBitLong( m_nUpdatedEntries, MAX_EDICT_BITS );
+	buffer.WriteUBitLong( m_nUpdatedEntries & ( MAX_EDICTS - 1 ), MAX_EDICT_BITS );
 
 	buffer.WriteUBitLong( m_nLength, DELTASIZE_BITS );
 
@@ -1725,6 +1725,9 @@ bool SVC_PacketEntities::ReadFromBuffer( bf_read &buffer )
 	VPROF( "SVC_PacketEntities::ReadFromBuffer" );
 
 	m_nMaxEntries = buffer.ReadUBitLong( MAX_EDICT_BITS );
+	// A snapshot always includes the world slot. A full table wraps to zero.
+	if ( !m_nMaxEntries )
+		m_nMaxEntries = MAX_EDICTS;
 	
 	m_bIsDelta = buffer.ReadOneBit()!=0;
 
@@ -1744,6 +1747,13 @@ bool SVC_PacketEntities::ReadFromBuffer( bf_read &buffer )
 	m_nLength = buffer.ReadUBitLong( DELTASIZE_BITS );
 
 	m_bUpdateBaseline = buffer.ReadOneBit() != 0;
+
+	// A full set of headers also wraps to zero. In a delta, it starts
+	// with entity zero (gap zero). A deletion-only payload starts with
+	// a set bit, or consists solely of the one-bit terminator.
+	if ( m_nMaxEntries == MAX_EDICTS && !m_nUpdatedEntries && m_nLength > 1 &&
+		 ( !m_bIsDelta || buffer.PeekUBitLong( 1 ) == 0 ) )
+		m_nUpdatedEntries = MAX_EDICTS;
 
 	m_DataIn = buffer;
 	

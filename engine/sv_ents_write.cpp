@@ -922,7 +922,7 @@ void CBaseServer::WriteDeltaEntities( CBaseClient *client, CClientFrame *to, CCl
 
 	u.m_pBuf->WriteUBitLong( svc_PacketEntities, NETMSG_TYPE_BITS );
 
-	u.m_pBuf->WriteUBitLong( u.m_pToSnapshot->m_nNumEntities, MAX_EDICT_BITS );
+	u.m_pBuf->WriteUBitLong( u.m_pToSnapshot->m_nNumEntities & ( MAX_EDICTS - 1 ), MAX_EDICT_BITS );
 	
 	if ( u.m_bAsDelta )
 	{
@@ -941,7 +941,9 @@ void CBaseServer::WriteDeltaEntities( CBaseClient *client, CClientFrame *to, CCl
 	bf_write savepos = *u.m_pBuf;
 
 	// Save room for number of headers to parse, too
-	u.m_pBuf->WriteUBitLong ( 0, MAX_EDICT_BITS+DELTASIZE_BITS+1 );	
+	// The packet-entities header no longer fits in one 32-bit write.
+	u.m_pBuf->WriteUBitLong( 0, MAX_EDICT_BITS );
+	u.m_pBuf->WriteUBitLong( 0, DELTASIZE_BITS + 1 );
 		
 	int startbit = u.m_pBuf->GetNumBitsWritten();
 
@@ -1014,7 +1016,7 @@ void CBaseServer::WriteDeltaEntities( CBaseClient *client, CClientFrame *to, CCl
 	int length = u.m_pBuf->GetNumBitsWritten() - startbit;
 
 	// go back to header and fill in correct length now
-	savepos.WriteUBitLong( u.m_nHeaderCount, MAX_EDICT_BITS );
+	savepos.WriteUBitLong( u.m_nHeaderCount & ( MAX_EDICTS - 1 ), MAX_EDICT_BITS );
 	savepos.WriteUBitLong( length, DELTASIZE_BITS );
 
 	bool bUpdateBaseline = ( (client->m_nBaselineUpdateTick == -1) && 

@@ -6,6 +6,7 @@
 //=============================================================================//
 #include "client_pch.h"
 #include "ivideomode.h"
+#include "tier1/utlvector.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -558,13 +559,16 @@ void CEntityReportPanel::Paint()
 	if ( cl_entityreport_sorted.GetInt() != ENTITYSORT_NONE )
 	{
 		// copy and sort
-		int entityIndices[MAX_EDICTS];
 		int count = lastused - start + 1;
+		if ( count <= 0 )
+			return;
+		CUtlVector<int> entityIndices;
+		entityIndices.SetCount( count );
 		for ( int i = 0, entityIdx = start; entityIdx <= lastused; ++i, ++entityIdx )
 		{
 			entityIndices[i] = entityIdx;
 		}
-		qsort( entityIndices, count, sizeof(int), CompareEntityBits );
+		qsort( entityIndices.Base(), count, sizeof(int), CompareEntityBits );
 
 		// now draw
 		for ( int i = 0; i < count; ++i )

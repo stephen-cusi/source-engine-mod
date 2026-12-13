@@ -408,7 +408,7 @@ void PackEntities_Normal(
 	Assert( snapshot->m_nValidEntities >= 0 && snapshot->m_nValidEntities <= MAX_EDICTS );
 	tmZoneFiltered( TELEMETRY_LEVEL0, 50, TMZF_NONE, "%s %d", __FUNCTION__, snapshot->m_nValidEntities );
 
-	CUtlVectorFixed< PackWork_t, MAX_EDICTS > workItems;
+	CUtlVectorFixedGrowable< PackWork_t, 1024 > workItems;
 
 	// check for all active entities, if they are seen by at least on client, if
 	// so, bit pack them 

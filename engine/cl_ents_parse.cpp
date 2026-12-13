@@ -225,12 +225,12 @@ void	SpewBitStream( unsigned char* pMem, int bit, int lastbit )
 
 inline static void CL_AddPostDataUpdateCall( CEntityReadInfo &u, int iEnt, DataUpdateType_t updateType )
 {
-	ErrorIfNot( u.m_nPostDataUpdateCalls < MAX_EDICTS,
+	ErrorIfNot( u.m_PostDataUpdateCalls.Count() < MAX_EDICTS,
 		("CL_AddPostDataUpdateCall: overflowed u.m_PostDataUpdateCalls") );
 
-	u.m_PostDataUpdateCalls[u.m_nPostDataUpdateCalls].m_iEnt = iEnt;
-	u.m_PostDataUpdateCalls[u.m_nPostDataUpdateCalls].m_UpdateType = updateType;
-	++u.m_nPostDataUpdateCalls;
+	const int iCall = u.m_PostDataUpdateCalls.AddToTail();
+	u.m_PostDataUpdateCalls[iCall].m_iEnt = iEnt;
+	u.m_PostDataUpdateCalls[iCall].m_UpdateType = updateType;
 }
 
 
@@ -542,7 +542,7 @@ void CL_MarkEntitiesOutOfPVS( CBitVec<MAX_EDICTS> *pvs_flags )
 
 static void CL_CallPostDataUpdates( CEntityReadInfo &u )
 {
-	for ( int i=0; i < u.m_nPostDataUpdateCalls; i++ )
+	for ( int i=0; i < u.m_PostDataUpdateCalls.Count(); i++ )
 	{
 		MDLCACHE_CRITICAL_SECTION_(g_pMDLCache);
 		CPostDataUpdateCall *pCall = &u.m_PostDataUpdateCalls[i];

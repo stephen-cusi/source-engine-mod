@@ -82,7 +82,7 @@ IMPLEMENT_SERVERCLASS_ST_NOBASE(CTEHL2MPFireBullets, DT_TEHL2MPFireBullets)
 	SendPropInt( SENDINFO( m_iSeed ), NUM_BULLET_SEED_BITS, SPROP_UNSIGNED ),
 	SendPropInt( SENDINFO( m_iShots ), 5, SPROP_UNSIGNED ),
 	SendPropInt( SENDINFO( m_iPlayer ), 6, SPROP_UNSIGNED ), 	// max 64 players, see MAX_PLAYERS
-	SendPropInt( SENDINFO( m_iWeaponIndex ), 11, SPROP_UNSIGNED ),	// HL2SB: see the class comment -- the client already had this prop
+	SendPropInt( SENDINFO( m_iWeaponIndex ), MAX_EDICT_BITS, SPROP_UNSIGNED ),	// HL2SB: see the class comment -- the client already had this prop
 	SendPropFloat( SENDINFO( m_flSpread ), 10, 0, 0, 1 ),	
 	SendPropBool( SENDINFO( m_bDoImpacts ) ),
 	SendPropBool( SENDINFO( m_bDoTracers ) ),
