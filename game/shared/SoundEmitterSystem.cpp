@@ -177,6 +177,28 @@ void Hack_FixEscapeChars( char *str )
 	Q_strncpy( str, osave, len );
 }
 
+// Scripted entities can own themselves or form a longer cycle. Check every
+// owner for a player while a second pointer advances at half speed.
+static bool IsCaptionFromPlayer( int entindex )
+{
+	CBaseEntity *pEntity = CBaseEntity::Instance( entindex );
+	CBaseEntity *pSlow = pEntity;
+	bool bAdvanceSlow = false;
+	while ( pEntity )
+	{
+		if ( pEntity->IsPlayer() )
+			return true;
+
+		pEntity = pEntity->GetOwnerEntity();
+		if ( bAdvanceSlow )
+			pSlow = pSlow->GetOwnerEntity();
+		if ( pEntity == pSlow )
+			break;
+		bAdvanceSlow = !bAdvanceSlow;
+	}
+	return false;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
@@ -605,7 +627,7 @@ public:
 
 
 		// Don't caption modulations to the sound
-		if ( !( soundFlags & ( SND_CHANGE_PITCH | SND_CHANGE_VOL ) ) )
+		if ( !( soundFlags & ( SND_STOP | SND_CHANGE_PITCH | SND_CHANGE_VOL ) ) )
 		{
 			EmitCloseCaption( filter, entindex, params, ep );
 		}
@@ -865,22 +887,8 @@ public:
 			duration = enginesound->GetSoundDuration( params.soundname );
 		}
 
-		bool fromplayer = false;
-		CBaseEntity *ent = CBaseEntity::Instance( entindex );
-		if ( ent )
-		{
-			while ( ent )
-			{
-				if ( ent->IsPlayer() )
-				{
-					fromplayer = true;
-					break;
-				}
-
-				ent = ent->GetOwnerEntity();
-			}
-		}
-		EmitCloseCaption( filter, entindex, fromplayer, ep.m_pSoundName, ep.m_UtlVecSoundOrigin, duration, ep.m_bWarnOnMissingCloseCaption );
+		// Script sounds do not inherit the player flag from their owner.
+		EmitCloseCaption( filter, entindex, false, ep.m_pSoundName, ep.m_UtlVecSoundOrigin, duration, ep.m_bWarnOnMissingCloseCaption );
 	}
 
 	void EmitAmbientSound( int entindex, const Vector& origin, const char *soundname, float flVolume, int iFlags, int iPitch, float soundtime /*= 0.0f*/, float *duration /*=NULL*/ )
@@ -1554,17 +1562,7 @@ float CBaseEntity::GetSoundDuration( const char *soundname, char const *actormod
 //-----------------------------------------------------------------------------
 void CBaseEntity::EmitCloseCaption( IRecipientFilter& filter, int entindex, char const *token, CUtlVector< Vector >& soundorigin, float duration, bool warnifmissing /*= false*/ )
 {
-	bool fromplayer = false;
-	CBaseEntity *ent = CBaseEntity::Instance( entindex );
-	while ( ent )
-	{
-		if ( ent->IsPlayer() )
-		{
-			fromplayer = true;
-			break;
-		}
-		ent = ent->GetOwnerEntity();
-	}
+	const bool fromplayer = IsCaptionFromPlayer( entindex );
 
 	g_SoundEmitterSystem.EmitCloseCaption( filter, entindex, fromplayer, token, soundorigin, duration, warnifmissing );
 }
