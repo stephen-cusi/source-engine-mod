@@ -687,7 +687,15 @@ int CBaseScripted::Save( ISave &save )
 void CBaseScripted::BindAfterRestore()
 {
 #ifdef LUA_SDK
-	if ( L && ( m_nTableReference < 0 || !lua_isrefvalid( L, m_nTableReference ) ) )
+	if ( !L )
+		return;
+
+	// GetTable and creation hooks can allocate an instance before restore.
+	// Only a class bind publishes the scripted name needed by the client.
+	if ( m_nTableReference >= 0 && !lua_isrefvalid( L, m_nTableReference ) )
+		m_nTableReference = LUA_NOREF;
+	if ( m_nTableReference < 0 || !m_iScriptedClassname.Get()[0] ||
+		 Q_stricmp( m_iScriptedClassname.Get(), GetClassname() ) )
 		InitScriptedEntity( false, true );
 #endif
 }

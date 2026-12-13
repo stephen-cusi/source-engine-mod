@@ -409,6 +409,11 @@ void HL2SB_SaveLuaEntity( CBaseEntity *entity, ISave &save )
 
 void HL2SB_RestoreLuaEntity( CBaseEntity *entity, IRestore &restore, int entityEnd )
 {
+	// A dependent entity can use this object's methods in OnRestore even
+	// when this object has no saved Lua fields. Bind before the callback pass.
+	if ( CBaseScripted *scripted = dynamic_cast<CBaseScripted *>( entity ) )
+		scripted->BindAfterRestore();
+
 	const int begin = restore.GetReadPos();
 	CSaveRestoreData *data = static_cast<CSaveRestoreData *>( restore.GetGameSaveRestoreInfo() );
 	if ( entityEnd > data->SizeBuffer() || entityEnd - begin < static_cast<int>( sizeof( LUA_ENTITY_TABLE_TAG ) ) )
@@ -419,8 +424,6 @@ void HL2SB_RestoreLuaEntity( CBaseEntity *entity, IRestore &restore, int entityE
 		return;
 	}
 
-	if ( CBaseScripted *scripted = dynamic_cast<CBaseScripted *>( entity ) )
-		scripted->BindAfterRestore();
 	RestoreLuaData( "LoadEntity", restore, entityEnd, entity );
 }
 #endif
