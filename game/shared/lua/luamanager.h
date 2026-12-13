@@ -851,22 +851,11 @@ LUA_API void  (luasrc_dumpstack) (lua_State *L);
 LUA_API bool  (luasrc_PushScriptField) (lua_State *L, int nTableIdx, const char *pszKey,
                                          bool *pbLookupErrored = NULL);
 
-// HL2SB: the two colours a Lua problem is reported in, so a log is readable at a
-// glance: RED is an error (something was lost), ORANGE is a warning (a script-side
-// complaint that is not fatal).  Both print to the console AND Warning() the same
-// text, so engine.log keeps every line either way.  ICE BLUE is informational
-// (script loads, bind reports).  All three append to hl2sb_lua.log while the
-// hl2sb_lua_log collector cvar is on.
+// Only errors are written to the optional per-realm Lua error log.
 LUA_API void  (luasrc_LuaErrorMsg) (const char *pszText);
 LUA_API void  (luasrc_LuaWarnMsg) (const char *pszText);
 LUA_API void  (luasrc_LuaInfoMsg) (const char *pszText);
 
-// printf-style forms.  `va()` is not available in every translation unit that
-// reports (luamanager.cpp and luanextbot.cpp both failed to compile on it), so the
-// formatting lives next to the colour instead of at the call site.
-// HL2SB: the single writer for Lua console output (print / Msg / MsgN /
-// Warning / ErrorNoHalt).  Colours by severity and, for complete lines, writes
-// hl2sb_lua.log through the same collector the engine's own diagnostics use.
 // cSeverity: 'I' uses the Lua realm color, 'E' uses the Lua error sink,
 // and 'W' uses the warning color.
 LUA_API void  luasrc_LuaConsoleMsg (lua_State *state, const char *pszText, char cSeverity, bool bNewline);

@@ -44,8 +44,10 @@ extern CSteamGameServerAPIContext *steamgameserverapicontext;
 #include "multiplay_gamerules.h"
 #endif
 
+#ifdef CLIENT_DLL
 // First Person Body reads this setting in its shadow update.
 static ConVar cl_drawownshadow("cl_drawownshadow", "0", FCVAR_ARCHIVE, "Render the local player's shadow");
+#endif
 extern ConVar hl2sb_dev_msgs;
 #include "lbaseentity_shared.h"
 // HL2SB: lua_toanimating() for the NetworkVar shim's m_nSkin carrier.  Each
@@ -1849,19 +1851,15 @@ static int lua_game_AddParticles (lua_State *L) {
   if ( g_pParticleSystemMgr == NULL ) {
     luasrc_LuaWarnMsgF( "[HL2SB] game.AddParticles: particle system manager not ready, '%s' not loaded\n", pszParticleFile );
   }
-  else if ( !filesystem->FileExists( pszParticleFile, "GAME" ) ) {
-    luasrc_LuaWarnMsgF( "[HL2SB] game.AddParticles: '%s' is not in the search paths - its particle systems stay unknown\n", pszParticleFile );
-  }
   else {
     g_pParticleSystemMgr->ShouldLoadSheets( bPrecache );
+    // The manager resolves PCF variants and reports missing files and parse errors.
     bLoaded = g_pParticleSystemMgr->ReadParticleConfigFile( pszParticleFile, bPrecache, false );
+    NOTE_UNUSED( bLoaded );
     g_pParticleSystemMgr->DecommitTempMemory();
 
-    if ( !bLoaded ) {
-      luasrc_LuaWarnMsgF( "[HL2SB] game.AddParticles: '%s' exists but could not be parsed\n", pszParticleFile );
-    }
 #ifdef CLIENT_DLL
-    else {
+    if ( bLoaded ) {
       extern void RequestCacheUsedMaterials();
       RequestCacheUsedMaterials();
     }
@@ -2057,10 +2055,6 @@ static int lua_game_SetTimeScale( lua_State *L ) {
 //     attempt to call a nil value (global 'MsgN')
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
-// HL2SB: Msg/MsgN/Warning/ErrorNoHalt all funnel into luasrc_LuaConsoleMsg, so
-// a script's output is coloured by severity and (with hl2sb_lua_log on) lands
-// in hl2sb_lua.log exactly like the engine's own Lua diagnostics.
-//-----------------------------------------------------------------------------
 static void LuaConcatArgs (lua_State *L, char *pOut, int nOutSize) {
   int nOut = 0;
   pOut[0] = '\0';
@@ -2130,7 +2124,7 @@ static int lua_UnPredictedCurTime (lua_State *L) {
 
 // HL2SB (sbrust): implemented in luamanager.cpp (local prototype, no header
 // churn -- same pattern as HL2SB_CollectLuaError below).
-void luasrc_LuaConsoleMsgColor( const char *pszText, const Color &clr, bool bLog );
+void luasrc_LuaConsoleMsgColor( const char *pszText, const Color &clr );
 
 //-----------------------------------------------------------------------------
 // HL2SB (sbrust): GMod 的 MsgC( Color, ... )。契约（wiki + GMod 行为）：
@@ -2140,7 +2134,7 @@ void luasrc_LuaConsoleMsgColor( const char *pszText, const Color &clr, bool bLog
 //   * 其余参数按 tostring 直接连拼（无分隔符 -- 与 print 的 \t 不同，
 //     `MsgC( c, "HP: ", hp )` 输出 "HP: 100"）；
 //   * 保留调用方提供的换行，支持多次 MsgC 调用拼成同一行；
-//   * 颜色经 luasrc_LuaConsoleMsgColor 直达控制台，整行照旧进 hl2sb_lua.log。
+//   * 颜色经 luasrc_LuaConsoleMsgColor 直达控制台。
 // 首 Color 之前的文本用白色。缓冲写满时按当前颜色提前分片续行，视觉不变。
 //-----------------------------------------------------------------------------
 static int lua_MsgC (lua_State *L) {
@@ -2158,7 +2152,7 @@ static int lua_MsgC (lua_State *L) {
       lua_getfield( L, i, "a" );
       if ( !lua_isnil( L, -4 ) && !lua_isnil( L, -3 ) && !lua_isnil( L, -2 ) ) {
         if ( nSeg > 0 ) {
-          luasrc_LuaConsoleMsgColor( szSegment, curColor, false );
+          luasrc_LuaConsoleMsgColor( szSegment, curColor );
           nSeg = 0;
         }
         curColor = Color( (int)lua_tointeger( L, -4 ), (int)lua_tointeger( L, -3 ),
@@ -2173,7 +2167,7 @@ static int lua_MsgC (lua_State *L) {
     const char *pszText = luaL_tolstring( L, i, &nLength );
     if ( pszText != NULL && nLength > 0 ) {
       if ( nSeg + (int)nLength >= (int)sizeof( szSegment ) - 1 ) {
-        luasrc_LuaConsoleMsgColor( szSegment, curColor, false );
+        luasrc_LuaConsoleMsgColor( szSegment, curColor );
         nSeg = 0;
         szSegment[0] = '\0';
       }
@@ -2183,7 +2177,7 @@ static int lua_MsgC (lua_State *L) {
   }
 
   if ( nSeg > 0 )
-    luasrc_LuaConsoleMsgColor( szSegment, curColor, true );
+    luasrc_LuaConsoleMsgColor( szSegment, curColor );
   return 0;
 }
 
@@ -3332,7 +3326,7 @@ void HL2SB_NWResyncClient (CBasePlayer *pPlayer)
     // The painted-sky driver shows its palette (the decisive signal that the
     // map keyvalues reached the server-side store); every other entity just
     // reports a count.
-    const bool bDetail = ( Q_stristr( pEnt->GetClassname(), "skypaint" ) != NULL );
+    const bool bDetail = hl2sb_dev_msgs.GetBool() && Q_stristr( pEnt->GetClassname(), "skypaint" ) != NULL;
     char szDetail[ 1024 ];
     szDetail[ 0 ] = '\0';
     int nSent = 0;
@@ -3376,8 +3370,9 @@ void HL2SB_NWResyncClient (CBasePlayer *pPlayer)
 
     lua_settop( L, iBase );
 
-    Msg( "[HL2SB] NW resync %s (ent %d): %d variable(s) %s\n",
-         pEnt->GetClassname(), pEnt->entindex(), nSent, szDetail );
+    if ( hl2sb_dev_msgs.GetBool() )
+      Msg( "[HL2SB] NW resync %s (ent %d): %d variable(s) %s\n",
+           pEnt->GetClassname(), pEnt->entindex(), nSent, szDetail );
   }
 
   // HL2SB (2026-10-11, issue #47): the SetNW*/SetNW2* families live in the two
@@ -3473,7 +3468,8 @@ void HL2SB_NWResyncClient (CBasePlayer *pPlayer)
       ++nSent;
     }
 
-    Msg( "[HL2SB] NW resync family %d: %d variable(s)\n", iFamily, nSent );
+    if ( hl2sb_dev_msgs.GetBool() )
+      Msg( "[HL2SB] NW resync family %d: %d variable(s)\n", iFamily, nSent );
   }
 
   lua_settop( L, iBase );		// unconditional restore
@@ -5654,8 +5650,6 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
   lua_pushcfunction( L, lua_MsgC );
   lua_setglobal( L, "MsgC" );
 
-  /* HL2SB: GMod's bare Warning() -- orange on the console and collected in
-  ** hl2sb_lua.log, i.e. the same treatment as everything else Lua prints. */
   lua_pushcfunction( L, lua_Warning );
   lua_setglobal( L, "Warning" );
 

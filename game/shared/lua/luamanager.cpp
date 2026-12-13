@@ -7,7 +7,6 @@
 #include "cbase.h"
 #include "filesystem.h"
 #include <string>
-// HL2SB (sbrust): wall-clock for the hl2sb_lua.log entry timestamps.
 #include <time.h>
 
 // HL2SB: the Lua panic handler wants a message box and a hard exit, but pulling
@@ -185,8 +184,7 @@ static int luasrc_print (lua_State *L) {
                            LUA_QL("print"));
 
     // HL2SB: the whole line is assembled first so it can go through the shared
-    // message writer (colour + hl2sb_lua.log) in ONE piece -- printing per
-    // argument put each fragment in the log as its own line.
+    // console writer in one piece.
     nOut += Q_snprintf( szLine + nOut, sizeof( szLine ) - nOut, "%s%s",
                         ( i > 1 ) ? "\t" : "", s );
     if ( nOut >= (int)sizeof( szLine ) - 1 )
@@ -1129,13 +1127,15 @@ void luasrc_init_gameui (void) {
     "if ( #missing > 0 ) then\n"
     "  Msg( '[HL2SB] menu realm: MISSING ' .. table.concat( missing, ', ' ) .. '\\n' )\n"
     "else\n"
-    "  Msg( '[HL2SB] menu realm: OK (control factories + globals + loaders complete)\\n' )\n"
+    "  local dev = GetConVar_Internal( 'hl2sb_dev_msgs' )\n"
+    "  if dev and dev:GetBool() then Msg( '[HL2SB] menu realm: OK (control factories + globals + loaders complete)\\n' ) end\n"
     "end\n";
 
   luasrc_dostring(LGameUI, s_pMenuSelfCheck);
 #endif
 
-  luasrc_LuaInfoMsgF("Lua Menu initialized (" LUA_VERSION ")\n");
+  if ( hl2sb_dev_msgs.GetBool() )
+    luasrc_LuaInfoMsgF("Lua Menu initialized (" LUA_VERSION ")\n");
 }
 
 void luasrc_shutdown_gameui (void) {
@@ -1189,104 +1189,51 @@ void luasrc_shutdown_gameui (void) {
 // whose default is 0 -- so it would drop every Lua error, console and log alike.
 //-----------------------------------------------------------------------------
 
-// HL2SB: the Lua log collector.  When hl2sb_lua_log is on, EVERY message that
-// goes through luasrc_Lua{Error,Warn,Info}Msg lands in hl2sb_lua.log next to
-// ds_debug.log -- one file holding the whole session's Lua activity, instead of
-// thousands of console lines mixed with engine spam.  Appends per line (the
-// volume is modest and this survives crashes without a close hook).
-// HL2SB: FCVAR_CLIENTDLL is not decoration here -- luamanager.cpp is compiled
-// into BOTH dlls, and without it the engine rejects the server-side twin with
-//     Parent Cvar in server.dll not allowed (hl2sb_lua_log)
-// on every start.  The flag is what tells it the cvar belongs to the client.
-static ConVar hl2sb_lua_log( "hl2sb_lua_log", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL,
-	"Write all Lua console output (errors/warnings/diagnostics) to hl2sb_lua.log" );
-static ConVar hl2sb_lua_log_colors( "hl2sb_lua_log_colors", "0", FCVAR_ARCHIVE | FCVAR_CLIENTDLL,
-	"Prefix each hl2sb_lua.log line with [E]/[W]/[I] severity markers" );
-// HL2SB (sbrust): GMod's Lua log entries carry the standard Source log prefix
-// ("L MM/DD/YYYY - HH:MM:SS: " -- what the engine prints into console.log and
-// what lua_log_cl/sv write into lua_errors_client/server.txt).  The fork's log
-// is the primary diagnostic channel, so timestamps default ON here; 0 restores
-// the bare GMod-less format.
-static ConVar hl2sb_lua_log_timestamp( "hl2sb_lua_log_timestamp", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL,
-	"Prefix each hl2sb_lua.log entry with a \"L MM/DD/YYYY - HH:MM:SS:\" timestamp" );
-// HL2SB: GMod's own log switches (2026-09-20).  GMod defaults these to 0; we
-// default to 1 so the fork's debugging workflow (hl2sb_lua.log is the primary
-// diagnostic channel) does not silently change.  They gate per-realm, on top of
-// the hl2sb_lua_log master switch.
+// File logging and console visibility are independent per realm.
 #ifdef CLIENT_DLL
-static ConVar lua_log_cl( "lua_log_cl", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL,
-	"Log client Lua messages to hl2sb_lua.log (GMod-parity name)" );
-#else
-static ConVar lua_log_sv( "lua_log_sv", "1", FCVAR_ARCHIVE,
-	"Log server Lua messages to hl2sb_lua.log (GMod-parity name)" );
-#endif
-
-// GMod-parity console error toggles (default 1). Setting 0 mutes console spam
-// while still writing errors to hl2sb_lua.log.
-#ifdef CLIENT_DLL
+static ConVar lua_log_cl( "lua_log_cl", "0", 0, "Log clientside Lua errors to lua_errors_client.txt." );
 static ConVar lua_showerrors_cl( "lua_showerrors_cl", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL,
 	"Show Clientside Lua errors in the console (GMod-parity name)" );
 #else
+static ConVar lua_log_sv( "lua_log_sv", "0", 0, "Log serverside Lua errors to lua_errors_server.txt." );
 static ConVar lua_showerrors_sv( "lua_showerrors_sv", "1", FCVAR_ARCHIVE,
 	"Show Serverside Lua errors in the console (GMod-parity name)" );
 #endif
 
-static const char *s_pszLuaLogFile = "hl2sb_lua.log";
+static std::string FormatLuaErrorReport( const char *message, const char *stack );
 
-void luasrc_LuaLogToFile( const char *pszText, char cSeverity )
+static void LogLuaError( const char *pszText )
 {
-	if ( !hl2sb_lua_log.GetBool() || !g_pFullFileSystem || pszText == NULL )
-		return;
 #ifdef CLIENT_DLL
 	if ( !lua_log_cl.GetBool() )
 		return;
+	const char *pszFile = "lua_errors_client.txt";
 #else
 	if ( !lua_log_sv.GetBool() )
 		return;
+	const char *pszFile = "lua_errors_server.txt";
 #endif
-
-	char szLine[ 2048 ];
-	int nLen = Q_strlen( pszText );
-	while ( nLen > 0 && ( pszText[ nLen - 1 ] == '\n' || pszText[ nLen - 1 ] == '\r' ) )
-		--nLen;
-	if ( nLen >= (int)sizeof( szLine ) )
-		nLen = sizeof( szLine ) - 1;
-
-	if ( hl2sb_lua_log_colors.GetBool() )
-		Q_snprintf( szLine, sizeof( szLine ), "[%c] %.*s", cSeverity, nLen, pszText );
-	else
-		Q_snprintf( szLine, sizeof( szLine ), "%.*s", nLen, pszText );
-
-	// HL2SB (sbrust): entry-level Source log timestamp ("L MM/DD/YYYY - HH:MM:SS:"),
-	// same shape the engine gives console.log lines and GMod gives its Lua error
-	// log entries.  The prefix marks the ENTRY head only -- a message that embeds
-	// its own newlines (error + traceback) keeps those lines bare, which is also
-	// how GMod's "[ERROR] ..." block sits under its timestamped head.
-	char szStamped[ sizeof( szLine ) + 40 ];
-	const char *pszOut = szLine;
-	if ( hl2sb_lua_log_timestamp.GetBool() )
-	{
-		time_t now = time( NULL );
-		struct tm today;
-#ifdef _WIN32
-		localtime_s( &today, &now );
-#else
-		localtime_r( &now, &today );
-#endif
-		Q_snprintf( szStamped, sizeof( szStamped ), "L %02i/%02i/%04i - %02i:%02i:%02i: %s",
-			today.tm_mon + 1, today.tm_mday, 1900 + today.tm_year,
-			today.tm_hour, today.tm_min, today.tm_sec, szLine );
-		pszOut = szStamped;
-	}
-
-	FileHandle_t fh = g_pFullFileSystem->Open( s_pszLuaLogFile, "at", "MOD" );
-	if ( fh == FILESYSTEM_INVALID_HANDLE )
+	if ( !g_pFullFileSystem || !pszText || !*pszText )
 		return;
-	g_pFullFileSystem->FPrintf( fh, "%s\n", pszOut );
-	g_pFullFileSystem->Close( fh );
-}
 
-static std::string FormatLuaErrorReport( const char *message, const char *stack );
+	if ( !Q_strnicmp( pszText, "[ERROR] ", 8 ) )
+		pszText += 8;
+
+	std::string report( "\n[ERROR] " );
+	if ( const char *stack = strstr( pszText, "\nstack traceback:" ) )
+		report += FormatLuaErrorReport( pszText, stack );
+	else
+		report += pszText;
+	if ( report.back() != '\n' )
+		report += '\n';
+	report += '\n';
+
+	FileHandle_t file = g_pFullFileSystem->Open( pszFile, "at" );
+	if ( file == FILESYSTEM_INVALID_HANDLE )
+		return;
+	g_pFullFileSystem->FPrintf( file, "%s", report.c_str() );
+	g_pFullFileSystem->Close( file );
+}
 
 static void HL2SB_LuaConsoleError( const char *pszText, bool bNewline, bool bFullError = false )
 {
@@ -1337,14 +1284,13 @@ static void HL2SB_LuaConsoleError( const char *pszText, bool bNewline, bool bFul
 	}
 }
 
-// HL2SB: ONE console write per message.  These helpers used to print twice --
-// ConColorMsg for the colour and Warning/Msg for the engine log -- and the
-// console showed every Lua line doubled.  The file channel is hl2sb_lua.log
-// (luasrc_LuaLogToFile below), so the plain write is gone.
 LUA_API void luasrc_LuaErrorMsg (const char *pszText)
 {
 	if ( pszText == NULL )
 		return;
+
+	// Console throttling must not drop errors from an enabled file log.
+	LogLuaError( pszText );
 
 	// HL2SB (2026-09-23): a broken effect errors EVERY frame - nuke_effect_air
 	// alone produced 4174 identical lines in one session (the console flood AND
@@ -1385,30 +1331,16 @@ LUA_API void luasrc_LuaErrorMsg (const char *pszText)
 		s_nSpamCount = 0;
 	}
 	if ( ++s_nSpamCount > 5 )
-	{
-		if ( s_nSpamCount == 6 )
-			luasrc_LuaLogToFile( "[HL2SB] Lua error spam guard: more than 5 errors in one second, suppressing the rest of the window\n", 'E' );
 		return;
-	}
 
-
-	// Respect lua_showerrors_cl/sv for console output, while always logging to hl2sb_lua.log.
 #ifdef CLIENT_DLL
 	if ( !lua_showerrors_cl.GetBool() )
-	{
-		luasrc_LuaLogToFile( pszText, 'E' );
-		return;
-	}
 #else
 	if ( !lua_showerrors_sv.GetBool() )
-	{
-		luasrc_LuaLogToFile( pszText, 'E' );
-		return;
-	}
 #endif
+		return;
 
 	HL2SB_LuaConsoleError( pszText, true, true );
-	luasrc_LuaLogToFile( pszText, 'E' );
 }
 
 // HL2SB: the warning half.  Orange, and it exists so "this script has no ENT.X"
@@ -1420,25 +1352,19 @@ LUA_API void luasrc_LuaWarnMsg (const char *pszText)
 		return;
 
 	ConColorMsg( 0, Color( 255, 165, 0, 255 ), "%s\n", pszText );	// orange
-	luasrc_LuaLogToFile( pszText, 'W' );
 }
 
 // HL2SB: the informational half (script loads, bind reports, folder summaries).
-// GMod prints these in the console's default colour; here they additionally land
-// in hl2sb_lua.log when the collector is on, so a whole session's Lua activity
-// is one greppable file.
 LUA_API void luasrc_LuaInfoMsg (const char *pszText)
 {
 	if ( pszText == NULL )
 		return;
 
 	Msg( "%s\n", pszText );
-	luasrc_LuaLogToFile( pszText, 'I' );
 }
 
 //-----------------------------------------------------------------------------
-// print, Msg and MsgN use the GMod realm's console color. Msg can continue a
-// line without logging a separate entry; only the newline call logs it.
+// print, Msg and MsgN use the GMod realm's console color.
 //-----------------------------------------------------------------------------
 static Color LuaConsoleRealmColor( lua_State *state )
 {
@@ -1460,28 +1386,22 @@ LUA_API void luasrc_LuaConsoleMsg (lua_State *state, const char *pszText, char c
 	if ( cSeverity == 'I' )
 		ConColorMsg( 0, LuaConsoleRealmColor( state ), "%s%s", pszText, bNewline ? "\n" : "" );
 	else if ( cSeverity == 'E' )
+	{
+		LogLuaError( pszText );
 		HL2SB_LuaConsoleError( pszText, bNewline );
+	}
 	else
 		ConColorMsg( 0, Color( 255, 165, 0, 255 ), "%s%s", pszText, bNewline ? "\n" : "" );
-
-	// The console write above is the ONLY one (see luasrc_LuaErrorMsg).
-	if ( bNewline )
-		luasrc_LuaLogToFile( pszText, cSeverity );
 }
 
-//-----------------------------------------------------------------------------
-// Color passthrough for MsgC( Color, ... ): switches console color per segment
-// without forcing extra newlines; caller logs only the final segment when needed.
-//-----------------------------------------------------------------------------
-LUA_API void luasrc_LuaConsoleMsgColor (const char *pszText, const Color &clr, bool bLog)
+// MsgC writes one colored segment at a time.
+LUA_API void luasrc_LuaConsoleMsgColor (const char *pszText, const Color &clr)
 {
 	if ( pszText == NULL )
 		return;
 
 	ConColorMsg( 0, clr, "%s", pszText );
 
-	if ( bLog )
-		luasrc_LuaLogToFile( pszText, 'I' );
 }
 
 // HL2SB: the printf-style forms (see the declaration for why they exist here
@@ -1640,14 +1560,12 @@ static int HL2SB_LuaPanic( lua_State *pL )
 		Q_snprintf( szStackLine, sizeof( szStackLine ),
 			"[HL2SB] native stack (%u frames), module base %p:", nFrames, pBase );
 		Msg( "%s\n", szStackLine );
-		luasrc_LuaLogToFile( szStackLine, 'E' );
 		for ( unsigned short i = 0; i < nFrames; i++ )
 		{
 			Q_snprintf( szStackLine, sizeof( szStackLine ),
 				"[HL2SB]   %02u: base+0x%llX  (%p)", i,
 				(unsigned long long)( (const unsigned char *)pStack[ i ] - pBase ), pStack[ i ] );
 			Msg( "%s\n", szStackLine );
-			luasrc_LuaLogToFile( szStackLine, 'E' );
 		}
 
 		if ( FILE *fp = fopen( "hl2sb_lua_panic.log", "a" ) )
@@ -1697,21 +1615,9 @@ void luasrc_init (void) {
   if (g_bLuaInitialized)
 	  return;
   g_bLuaInitialized = true;
-
-  // HL2SB: session marker for the Lua log collector - every state init starts
-  // one of these (state init happens per level load and per realm).
-  {
-    char szBanner[ 128 ];
-    Q_snprintf( szBanner, sizeof( szBanner ),
-      "=== Lua log session (state init, %s) ===",
 #ifdef CLIENT_DLL
-      "client"
-#else
-      "server"
+  Msg( "Clientside Lua startup!\n" );
 #endif
-    );
-    luasrc_LuaLogToFile( szBanner, 'I' );
-  }
 
   L = lua_open();
 
@@ -3138,7 +3044,10 @@ static void HL2SB_FinishGameplayLuaModules( lua_State *state )
     {
         for ( int i = 0; i < ARRAYSIZE( fonts ); ++i )
         {
-            if ( !vgui::surface()->AddCustomFontFile( fonts[i].family, fonts[i].file ) )
+            // Legacy aliases are optional. The gamemode pass loads resource/fonts/*.ttf.
+            if ( !filesystem->FileExists( fonts[i].file ) )
+                continue;
+            if ( !vgui::surface()->AddCustomFontFile( fonts[i].family, fonts[i].file ) && hl2sb_dev_msgs.GetBool() )
                 Msg( "[HL2SB] AddCustomFontFile failed for '%s' (%s) -- that family will fall back\n",
                     fonts[i].family, fonts[i].file );
         }
@@ -4856,7 +4765,8 @@ void luasrc_LoadEffects (const char *path)
 				}
 				else
 				{
-					luasrc_LuaInfoMsgF( "[Lua] effect '%s' <- %s\n", fn, fullpath );
+					if ( hl2sb_dev_msgs.GetBool() )
+						luasrc_LuaInfoMsgF( "[Lua] effect '%s' <- %s\n", fn, fullpath );
 
 					lua_newtable( L );
 					char effDir[ MAX_PATH ];
@@ -4915,7 +4825,8 @@ void luasrc_LoadEffects (const char *path)
 					continue;
 				}
 
-				luasrc_LuaInfoMsgF( "[Lua] effect '%s' <- %s\n", className, fullpath );
+				if ( hl2sb_dev_msgs.GetBool() )
+					luasrc_LuaInfoMsgF( "[Lua] effect '%s' <- %s\n", className, fullpath );
 
 				lua_newtable( L );
 				char effDir[ MAX_PATH ];
@@ -5291,7 +5202,8 @@ static void luasrc_ApplyLegacyAmmoTypes (CAmmoDef *pAmmoDef)
 
           if (iIndex > 0)
           {
-            Msg( "[Ammo] Lua added ammo type '%s'\n", pszName );
+            if ( hl2sb_dev_msgs.GetBool() )
+              Msg( "[Ammo] Lua added ammo type '%s'\n", pszName );
             ++iApplied;
           }
           else
@@ -5352,7 +5264,7 @@ static void luasrc_ApplyLegacyAmmoTypes (CAmmoDef *pAmmoDef)
 
   lua_pop(L, 1);    /* pop the table */
 
-  if (iApplied > 0)
+  if (iApplied > 0 && hl2sb_dev_msgs.GetBool())
     Msg( "[Ammo] applied %d Lua ammo definition(s)\n", iApplied );
 }
 
@@ -5442,7 +5354,8 @@ void luasrc_ApplyAmmoTypes (CAmmoDef *pAmmoDef)
 
         if (pAmmoDef->Index(pszName) > 0)
         {
-          Msg( "[Ammo] game.AddAmmoType added '%s'\n", pszName );
+          if ( hl2sb_dev_msgs.GetBool() )
+            Msg( "[Ammo] game.AddAmmoType added '%s'\n", pszName );
           ++iGameApplied;
         }
       }
@@ -5453,6 +5366,6 @@ void luasrc_ApplyAmmoTypes (CAmmoDef *pAmmoDef)
 
   lua_pop(L, 1);    /* pop BuildAmmoTypes result */
 
-  if (iGameApplied > 0)
+  if (iGameApplied > 0 && hl2sb_dev_msgs.GetBool())
     Msg( "[Ammo] applied %d game.AddAmmoType definition(s)\n", iGameApplied );
 }
