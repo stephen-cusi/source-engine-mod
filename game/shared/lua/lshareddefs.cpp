@@ -10,6 +10,7 @@
 #include "cbase.h"
 #include "ammodef.h"
 #include "luamanager.h"
+#include "hl2sb_lua_errors.h"
 #include "lshareddefs.h"
 #include "lbaseentity_shared.h"
 #include "mathlib/lvector.h"
@@ -22,6 +23,26 @@
 ** access functions (stack -> C)
 */
 
+
+// Missing fields preserve legacy m_* values. GMod reports a malformed
+// vector member without unwinding the caller and uses the zero vector.
+static void ReadBulletVector( lua_State *L, int idx, const char *pszField, Vector &vecValue )
+{
+  lua_getfield( L, idx, pszField );
+  if ( luaL_testudata( L, -1, "Vector" ) )
+    vecValue = luaL_checkvector( L, -1 );
+  else if ( !lua_isnil( L, -1 ) )
+  {
+    vecValue.Init();
+    const char *pszMessage = lua_pushfstring( L, "GetTableMember: Invalid type %s, expecting Vector", luaL_typename( L, -1 ) );
+    luaL_traceback( L, L, pszMessage, 1 );
+    const char *pszReport = lua_tostring( L, -1 );
+    luasrc_LuaErrorMsg( pszReport );
+    HL2SB_DispatchLuaErrorHooks( L, pszMessage, pszReport );
+    lua_pop( L, 2 );
+  }
+  lua_pop( L, 1 );
+}
 
 LUA_API lua_FireBulletsInfo_t lua_tofirebulletsinfo (lua_State *L, int idx) {
   luaL_checktype(L, idx, LUA_TTABLE);
@@ -108,18 +129,9 @@ LUA_API lua_FireBulletsInfo_t lua_tofirebulletsinfo (lua_State *L, int idx) {
   if (!lua_isnil(L, -1))
     info.m_iShots = luaL_checkint(L, -1);
   lua_pop(L, 1);
-  lua_getfield(L, idx, "Src");   // -> m_vecSrc
-  if (!lua_isnil(L, -1))
-    info.m_vecSrc = luaL_checkvector(L, -1);
-  lua_pop(L, 1);
-  lua_getfield(L, idx, "Dir");   // -> m_vecDirShooting
-  if (!lua_isnil(L, -1))
-    info.m_vecDirShooting = luaL_checkvector(L, -1);
-  lua_pop(L, 1);
-  lua_getfield(L, idx, "Spread");  // -> m_vecSpread
-  if (!lua_isnil(L, -1))
-    info.m_vecSpread = luaL_checkvector(L, -1);
-  lua_pop(L, 1);
+  ReadBulletVector( L, idx, "Src", info.m_vecSrc );
+  ReadBulletVector( L, idx, "Dir", info.m_vecDirShooting );
+  ReadBulletVector( L, idx, "Spread", info.m_vecSpread );
   lua_getfield(L, idx, "Damage");  // -> m_flDamage
   if (!lua_isnil(L, -1))
     info.m_flDamage = luaL_checknumber(L, -1);
