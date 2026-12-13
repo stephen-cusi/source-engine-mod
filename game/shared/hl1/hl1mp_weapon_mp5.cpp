@@ -197,9 +197,11 @@ void CWeaponMP5::PrimaryAttack( void )
 	EjectShell( pPlayer, 0 );
 
 	pPlayer->ViewPunch( QAngle( SharedRandomFloat( "hl1_mp5_kick", -2.0f, 2.0f ), 0, 0 ) );
-#ifdef CLIENT_DLL
+#if defined( CLIENT_DLL ) || defined( HL2SB )
+	// Match the second predicted flash parity update on the server.
 	pPlayer->DoMuzzleFlash();
-#else
+#endif
+#ifndef CLIENT_DLL
 	pPlayer->SetMuzzleFlashTime( gpGlobals->curtime + 0.5 );
 #endif
 
