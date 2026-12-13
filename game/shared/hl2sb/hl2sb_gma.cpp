@@ -626,7 +626,7 @@ void HL2SB_UnmountWorkshopAddon( const char *name )
 	}
 }
 
-void HL2SB_MountGMAAddons()
+void HL2SB_MountGMAAddons( bool bReportWorkshop )
 {
 	if ( !filesystem )
 		return;
@@ -634,7 +634,9 @@ void HL2SB_MountGMAAddons()
 	CUtlVector< CUtlString > archives;
 	if ( !CommandLine()->HasParm( "-noaddons" ) )
 		CollectGmas( "addons", archives, true );
-	if ( CommandLine()->FindParm( "-noworkshop" ) == 0 )
+	std::set<std::string> workshopIds;
+	const bool bWorkshop = !CommandLine()->HasParm( "-noworkshop" );
+	if ( bWorkshop )
 	{
 		std::set<std::string> selectedIds;
 		for ( int i = 0; i < archives.Count(); ++i )
@@ -658,6 +660,9 @@ void HL2SB_MountGMAAddons()
 		{
 			for ( const std::string &id : FindWorkshopIds( root.absolute, NULL, true ) )
 			{
+				// Count subscriptions before filtering disabled items or duplicate roots.
+				if ( bReportWorkshop )
+					workshopIds.insert( id );
 				if ( selectedIds.count( id ) || HL2SB_IsWorkshopAddonDisabled( id.c_str() ) )
 					continue;
 				const int previousCount = archives.Count();
@@ -698,12 +703,18 @@ void HL2SB_MountGMAAddons()
 		filesystem->AddSearchPath( szArchiveRelative, "GAME", PATH_ADD_TO_TAIL );
 	}
 
+	// Verify actual GAME mounts. Multiple packs for the same item count once.
+	const int nWorkshopTotal = (int)workshopIds.size();
 	// engine.GetAddons exposes these IDs as titles for stock file.Find calls.
 	for ( const MountedWorkshopArchive &archive : GetMountedWorkshopArchives() )
 	{
+		workshopIds.erase( archive.id );
 		filesystem->MarkPathIDByRequestOnly( archive.id.c_str(), true );
 		filesystem->AddSearchPath( archive.path.c_str(), archive.id.c_str(), PATH_ADD_TO_TAIL );
 	}
+
+	if ( bReportWorkshop && bWorkshop )
+		Msg( "Mounted %i of %i workshop addons!\n", nWorkshopTotal - (int)workshopIds.size(), nWorkshopTotal );
 
 	if ( hl2sb_dev_msgs.GetBool() )
 	Msg( "[HL2SB] GMA: total %d archive(s), %.1f MB\n",

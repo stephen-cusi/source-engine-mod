@@ -11,6 +11,7 @@
 #include "baseclient.h"
 #include "server.h"
 #include "host.h"
+#include "sys_dll.h"
 #include "networkstringtable.h"
 #include "framesnapshot.h"
 #include "GameEventManager.h"
@@ -36,6 +37,7 @@
 
 extern IServerGameDLL	*serverGameDLL;
 extern ConVar tv_enable;
+extern ConVar sv_visiblemaxplayers;
 
 ConVar sv_namechange_cooldown_seconds( "sv_namechange_cooldown_seconds", "30.0", FCVAR_NONE, "When a client name change is received, wait N seconds before allowing another name change" );
 ConVar sv_netspike_on_reliable_snapshot_overflow( "sv_netspike_on_reliable_snapshot_overflow", "0", FCVAR_NONE, "If nonzero, the server will dump a netspike trace if a client is dropped due to reliable snapshot overflow" );
@@ -669,19 +671,30 @@ bool CBaseClient::SendServerInfo( void )
 
 	bf_write msg( "SV_SendServerinfo->msg", buffer, NET_MAX_PAYLOAD );
 
-	// Only send this message to developer console, or multiplayer clients.
-	if ( developer.GetBool() || m_Server->IsMultiplayer() )
+	// Report the active server and game mode for local games as well.
 	{
-		char devtext[ 2048 ];
-		int curplayers = m_Server->GetNumClients();
+		char devtext[2048], players[128];
+		const int maxPlayers = m_Server->GetMaxClients();
+		if ( maxPlayers == 1 )
+		{
+			Q_strncpy( players, "Singleplayer", sizeof( players ) );
+		}
+		else if ( sv_visiblemaxplayers.GetInt() > 0 )
+		{
+			Q_snprintf( players, sizeof( players ), "%i / %i (%i visible)",
+				m_Server->GetNumClients(), maxPlayers, sv_visiblemaxplayers.GetInt() );
+		}
+		else
+		{
+			Q_snprintf( players, sizeof( players ), "%i / %i", m_Server->GetNumClients(), maxPlayers );
+		}
 
-		Q_snprintf( devtext, sizeof( devtext ), 
-			"\n%s\nMap: %s\nPlayers: %i / %i\nBuild: %d\nServer Number: %i\n\n",
-			serverGameDLL->GetGameDescription(),
-			m_Server->GetMapName(),
-			curplayers, m_Server->GetMaxClients(),
-			build_number(),
-			m_Server->GetSpawnCount() );
+		const ConVarRef mode( "gamemode", true );
+		Q_snprintf( devtext, sizeof( devtext ),
+			"\n%s\nGamemode: %s (%s)\nMap: %s\nPlayers: %s\nBuild: %s (%i)\nServer Number: %i\n\n",
+			m_Server->GetName(), serverGameDLL->GetGameDescription(),
+			mode.IsValid() ? mode.GetString() : "unknown", m_Server->GetMapName(), players,
+			GetSteamInfIDVersionInfo().szVersionString, build_number(), m_Server->GetSpawnCount() );
 
 		SVC_Print printMsg( devtext );
 

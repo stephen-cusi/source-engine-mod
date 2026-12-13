@@ -29,7 +29,7 @@
 // again whenever an addon is re-enabled in the main menu.  Both realms must
 // call it before their Lua passes so an addon's Lua is picked up as early as
 // possible.
-void HL2SB_MountGMAAddons();
+void HL2SB_MountGMAAddons( bool bReportWorkshop = false );
 
 // Numeric Workshop directories contain archives mounted directly from disk.
 bool HL2SB_IsWorkshopAddonId( const char *name );

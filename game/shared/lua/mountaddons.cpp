@@ -622,9 +622,12 @@ static bool HL2SB_ApplyWorkshopAddonChoices( const WorkshopAddonChoice *choices,
 	CUtlVector< CUtlString > workshop, legacy;
 	workshop.CopyArray( s_DisabledWorkshopAddons.Base(), s_DisabledWorkshopAddons.Count() );
 	legacy.CopyArray( s_DisabledAddons.Base(), s_DisabledAddons.Count() );
+	bool bChanged = false;
 	for ( int i = 0; i < count; ++i )
 	{
 		const WorkshopAddonChoice &choice = choices[i];
+		if ( HL2SB_IsWorkshopAddonDisabled( choice.id.String() ) == choice.enable )
+			bChanged = true;
 		HL2SB_UpdateDisabledList( workshop, choice.id.String(), choice.enable );
 		// Users upgrading from SB may already have Workshop IDs in the local
 		// list. An explicit enable must clear those entries too.
@@ -644,12 +647,13 @@ static bool HL2SB_ApplyWorkshopAddonChoices( const WorkshopAddonChoice *choices,
 		s_DisabledAddons.Swap( legacy );
 	}
 
-	if ( HL2SB_AddonsApplyLive() )
+	if ( bChanged && HL2SB_AddonsApplyLive() && !CommandLine()->HasParm( "-noworkshop" ) )
 	{
+		Msg( "Addons have changes - remounting\n" );
 		for ( int i = 0; i < count; ++i )
 			if ( !choices[i].enable )
 				HL2SB_UnmountWorkshopAddon( choices[i].id.String() );
-		HL2SB_MountGMAAddons();
+		HL2SB_MountGMAAddons( true );
 		s_ScanLocalConflicts = true;
 	}
 	return true;
@@ -694,7 +698,8 @@ bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 
 	if ( !HL2SB_AddonsApplyLive() )
 	{
-		Msg( "[HL2SB] addons: '%s' -> %s saved for the next start (a map is loaded)\n",
+		if ( hl2sb_dev_msgs.GetBool() )
+			Msg( "[HL2SB] addons: '%s' -> %s saved for the next start (a map is loaded)\n",
 			pszAddonName, bEnabled ? "enabled" : "disabled" );
 		return false;
 	}
@@ -736,7 +741,8 @@ bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 		HL2SB_UnmountWorkshopAddon( pszAddonName );
 	}
 
-	Msg( "[HL2SB] addons: '%s' %s now\n", pszAddonName, bEnabled ? "mounted" : "unmounted" );
+	if ( hl2sb_dev_msgs.GetBool() )
+		Msg( "[HL2SB] addons: '%s' %s now\n", pszAddonName, bEnabled ? "mounted" : "unmounted" );
 #ifdef CLIENT_DLL
 	s_ScanLocalConflicts = true;
 #endif
@@ -1198,6 +1204,12 @@ extern void HL2SB_MountSelectedGameContent();
 
 void MountAddons()
 {
+	// Listen servers share the client's filesystem. Only report once at startup.
+#ifdef CLIENT_DLL
+	const bool bReportWorkshop = true;
+#else
+	const bool bReportWorkshop = engine->IsDedicatedServer();
+#endif
 	HL2SB_MountSelectedGameContent();
 	HL2SB_RefreshGameContentPaths();
 	HL2SB_LoadDisabledAddons( true );
@@ -1207,7 +1219,7 @@ void MountAddons()
 	{
 		if ( hl2sb_dev_msgs.GetBool() )
 			Msg( "[HL2SB] addons: -noaddons on the command line - skipping legacy addons\n" );
-		HL2SB_MountGMAAddons();
+		HL2SB_MountGMAAddons( bReportWorkshop );
 		return;
 	}
 
@@ -1280,7 +1292,7 @@ void MountAddons()
 		fn = g_pFullFileSystem->FindNext( fh );
 	}
 	g_pFullFileSystem->FindClose( fh );
-	HL2SB_MountGMAAddons();
+	HL2SB_MountGMAAddons( bReportWorkshop );
 }
 
 //-----------------------------------------------------------------------------
