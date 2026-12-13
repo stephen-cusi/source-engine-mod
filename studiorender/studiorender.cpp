@@ -546,6 +546,14 @@ void CStudioRender::DrawModelStaticProp( const DrawModelInfo_t& info,
 	memcpy( &m_PoseToWorld[0], &rootToWorld, sizeof(matrix3x4_t) );
 	m_pBoneToWorld = &m_StaticPropRootToWorld;
 
+	// The engine filled this prop's ambient cube in StudioSetupLighting, and then
+	// cleared the material system's copy of it when it zeroed the fixed-function
+	// ambient.  DrawModel applies the cube again before drawing; this path never
+	// did, so a static prop shaded from an empty cube and came out black.  Only
+	// the cube is pushed here: the local lights of this prop are already set from
+	// its own lighting state.
+	pRenderContext->SetAmbientLightCube( m_pRC->m_LightBoxColors );
+
 	bool flexConfig = m_pRC->m_Config.bFlex;
 	m_pRC->m_Config.bFlex = false;
 	bool bWireframe = m_pRC->m_Config.bWireframe;

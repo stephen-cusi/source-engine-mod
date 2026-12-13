@@ -3306,9 +3306,18 @@ void CShaderAPIGL::SetLightingOrigin( Vector vLightingOrigin )
 {
 }
 
+// The fixed-function ambient light of DX9 (D3DRS_AMBIENT).  It is *not* the
+// ambient cube that lights a vertex-lit model: the DX9 backend keeps the two
+// apart, and StudioSetupLighting clears this one immediately after
+// SetAmbientLightColors has filled the cube ("hardware lighting" only needs the
+// cube).  Writing the cube here as well threw that light away, so every model
+// that took that path - static props in particular - shaded from a black cube.
 void CShaderAPIGL::SetAmbientLight( float r, float g, float b )
 {
-	for ( int face = 0; face < 6; ++face ) GL46_GetState().ambientCube[face].Init( r, g, b, 0.0f );
+	GL46State &state = GL46_GetState();
+	state.ambientLight[0] = r;
+	state.ambientLight[1] = g;
+	state.ambientLight[2] = b;
 }
 
 void CShaderAPIGL::SetAmbientLightCube( Vector4D cube[6] )

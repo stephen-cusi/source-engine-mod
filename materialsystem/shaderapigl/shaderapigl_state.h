@@ -120,6 +120,12 @@ struct GL46State
 	StateSnapshot_t currentSnapshot;
 	bool passActive;
 	int pass, passCount;
+	// The fixed-function ambient of DX9 (D3DRS_AMBIENT).  It is a separate thing
+	// from the vertex-lit ambient cube, exactly as in the DX9 backend.  It lives
+	// at the end of the state on purpose: a member inserted in the middle shifts
+	// every later offset, and a translation unit that the build did not recompile
+	// then reads the wrong fields.
+	float ambientLight[3];
 
 	GL46State();
 	VMatrix &CurrentMatrix();

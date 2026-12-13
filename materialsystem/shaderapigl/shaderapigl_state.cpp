@@ -74,6 +74,8 @@ void GL46State::ResetDynamic()
 	numBones = numBoneWeights = 0;
 	for (int face = 0; face < 6; ++face)
 		ambientCube[face].Init(0, 0, 0, 0);
+	for (int channel = 0; channel < 3; ++channel)
+		ambientLight[channel] = 0.0f;
 	memset(lights, 0, sizeof(lights));
 	lightCount = 0;
 	staticLightVertex = false;
