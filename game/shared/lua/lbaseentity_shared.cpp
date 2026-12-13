@@ -27,6 +27,7 @@ extern ConVar hl2sb_dev_msgs;
 #include "model_types.h"
 #include "lbaseentity_shared.h"
 #include "lua_sound_hook.h"
+#include "soundenvelope.h"
 #include "basescripted.h"
 #include "hl2sb_transmit_parent.h"
 #include "mathlib/vmatrix.h"	// HL2SB: VMatrix for the transform matrix getters
@@ -74,9 +75,6 @@ extern ConVar hl2sb_dev_msgs;
 #include <lColor.h>
 #include "mathlib/lvector.h"
 #include "lvphysics_interface.h"
-// HL2SB: solid_t (public/vcollide_parse.h) + PhysSphereCreate /
-// g_PhysDefaultObjectParams (game/shared/physics_shared.h) for
-// Entity:PhysicsInitSphere().
 #include "vcollide_parse.h"
 #include "physics_shared.h"
 
@@ -225,10 +223,39 @@ void HL2SB_PushCachedEntityHandle( lua_State *L, const CBaseHandle &handle, bool
   HL2SB_PushCachedTypedEntityHandle( L, handle, isPlayer ? LUA_BASEPLAYERLIBNAME : LUA_BASEENTITYLIBNAME );
 }
 
-void HL2SB_ReleaseCachedPlayerHandle( lua_State *L, const CBaseHandle &handle )
+// IDs increase for the life of the Lua state. Keep only active patches so
+// delayed StopLoopingSound calls cannot stop a newer sound in a reused slot.
+struct LuaLoopingSound
 {
-  const int index = handle.GetEntryIndex();
-  if (!L || !gpGlobals || index <= 0 || index > gpGlobals->maxClients || !lua_checkstack(L, 2))
+  int id;
+  CBaseHandle owner;
+  CSoundPatch *patch;
+};
+static CUtlVector<LuaLoopingSound> s_LuaLoopingSounds;
+static int s_NextLoopingSoundID;
+
+static void DestroyLuaLoopingSound( int index )
+{
+  CSoundPatch *patch = s_LuaLoopingSounds[index].patch;
+  s_LuaLoopingSounds.FastRemove(index);
+  CSoundEnvelopeController::GetController().SoundDestroy(patch);
+}
+
+void HL2SB_ShutdownLoopingSounds()
+{
+  while (s_LuaLoopingSounds.Count())
+    DestroyLuaLoopingSound(s_LuaLoopingSounds.Count() - 1);
+  s_LuaLoopingSounds.Purge();
+  s_NextLoopingSoundID = 0;
+}
+
+void HL2SB_ReleaseLuaEntityHandle( lua_State *L, const CBaseHandle &handle )
+{
+  for (int i = s_LuaLoopingSounds.Count() - 1; i >= 0; --i)
+    if (s_LuaLoopingSounds[i].owner.ToInt() == handle.ToInt())
+      DestroyLuaLoopingSound(i);
+
+  if (!L || !handle.IsValid() || !lua_checkstack(L, 2))
     return;
 
   lua_pushlightuserdata(L, &s_iEntityCacheKey);
@@ -920,6 +947,47 @@ static CBaseEntity *GetLuaEntitySoundSource( CBaseEntity *pEntity, CBaseCombatWe
 #ifndef CLIENT_DLL
 bool HL2SB_PrecacheLuaSoundFile( const char *soundName );
 #endif
+
+static int CBaseEntity_StartLoopingSound (lua_State *L) {
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+  const char *name = luaL_checkstring(L, 2);
+  if (!*name || s_NextLoopingSoundID == INT_MAX) {
+    lua_pushinteger(L, -1);
+    return 1;
+  }
+
+#ifndef CLIENT_DLL
+  if (!HL2SB_PrecacheLuaSoundFile(name) && HL2SB_PrecacheOnce(name))
+    CBaseEntity::PrecacheScriptSound(name);
+#endif
+  CPASAttenuationFilter filter(entity, ATTN_NORM);
+  CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
+  CSoundPatch *patch = controller.SoundCreate(filter, entity->entindex(), CHAN_STATIC, name, ATTN_NORM);
+  if (!patch) {
+    lua_pushinteger(L, -1);
+    return 1;
+  }
+
+  LuaLoopingSound sound;
+  sound.owner.Set(entity);
+  sound.patch = patch;
+  controller.Play(patch, 1.0f, PITCH_NORM);
+  sound.id = s_NextLoopingSoundID++;
+  s_LuaLoopingSounds.AddToTail(sound);
+  lua_pushinteger(L, sound.id);
+  return 1;
+}
+
+static int CBaseEntity_StopLoopingSound (lua_State *L) {
+  const int id = luaL_checkint(L, 2);
+  for (int i = 0; i < s_LuaLoopingSounds.Count(); ++i) {
+    if (s_LuaLoopingSounds[i].id == id) {
+      DestroyLuaLoopingSound(i);
+      break;
+    }
+  }
+  return 0;
+}
 
 static int CBaseEntity_EmitSound (lua_State *L) {
   if (lua_isuserdata(L, 1) && lua_toentity(L, 1)) {
@@ -3313,11 +3381,6 @@ static int CBaseEntity_PhysicsRemoveTouchedList (lua_State *L) {
   return 0;
 }
 
-static int CBaseEntity_PhysicsSimulate (lua_State *L) {
-  luaL_checkentity(L, 1)->PhysicsSimulate();
-  return 0;
-}
-
 static int CBaseEntity_PhysicsSolidMaskForEntity (lua_State *L) {
   lua_pushinteger(L, luaL_checkentity(L, 1)->PhysicsSolidMaskForEntity());
   return 1;
@@ -3515,17 +3578,6 @@ int CBaseEntity_SetPos (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const Vector &vecOrigin = luaL_checkvector(L, 2);
 #ifdef GAME_DLL
-  // HL2SB GMod parity (2026-09-29, server half - the statue/CallOnClient path above
-  // is about the UNPARENTED case, which keeps routing through Teleport): GMod's
-  // Entity:SetPos binding routes through CBaseEntity::SetAbsOrigin (the
-  // "SetAbsOrigin( ... ): Ignoring unreasonable position" body), which
-  // converts the world vector into parent-local through
-  // GetParentToWorldTransform when a move parent exists.  The fork's old server path
-  // (Teleport -> UTIL_SetOrigin -> SetLocalOrigin) wrote the WORLD vector into the
-  // child's LOCAL space, so a parented child (cod_c4's C4 stuck to an NPC: SetParent
-  // then SetPos in the same timer callback) was multiplied by the parent transform
-  // on the client and landed at parentOrigin + worldPos -- the "thrown C4 offset from
-  // the NPC" report.  Unparented entities are unaffected (local == abs there).
   if ( pEntity->GetMoveParent() )
   {
     // GMod's binding additionally runs Teleport after SetAbsOrigin for a
@@ -3543,7 +3595,17 @@ int CBaseEntity_SetPos (lua_State *L) {
       pPhys->SetPosition( pEntity->GetAbsOrigin(), pEntity->GetAbsAngles(), true );
   }
   else
+  {
+    // Set the origin before Teleport snapshots it. Moving one constrained
+    // part (e.g. a wheel during assembly) must not translate the whole rig.
+    if ( pEntity->GetMoveType() == MOVETYPE_VPHYSICS && pEntity->VPhysicsGetObject() && !lua_entityisvehicle( pEntity ) )
+    {
+      CBaseAnimating *animating = pEntity->GetBaseAnimating();
+      if ( !animating || !animating->IsRagdoll() )
+        pEntity->SetAbsOrigin( vecOrigin );
+    }
     pEntity->Teleport( &vecOrigin, NULL, NULL );
+  }
 #else
   pEntity->SetAbsOrigin( vecOrigin );
 #endif
@@ -4215,41 +4277,6 @@ static int CBaseEntity_SetSimulationTime (lua_State *L) {
   return 0;
 }
 
-static int CBaseEntity_SetSize (lua_State *L) {
-  CBaseEntity *entity = luaL_checkentity(L, 1);
-  if ( lua_isnumber( L, 2 ) && lua_isnoneornil( L, 3 ) )
-  {
-    // GMod's widget_base:SetSize(number) is a Lua helper, while this fork's
-    // native Entity:SetSize normally takes two vectors. Keep the original
-    // vector overload and provide the widget contract when the Lua base class
-    // is missing from a runtime registered widget instance.
-    const float size = (float)lua_tonumber( L, 2 );
-    const Vector bounds( size, size, size );
-    entity->SetSolid( SOLID_BBOX );
-    entity->SetCollisionBounds( bounds * -0.5f, bounds * 0.5f );
-
-    if ( entity->m_nTableReference >= 0 && lua_isrefvalid( L, entity->m_nTableReference ) )
-    {
-      lua_getref( L, entity->m_nTableReference );
-      lua_getfield( L, -1, "SetSizeVar" );
-      if ( lua_isfunction( L, -1 ) )
-      {
-        lua_pushvalue( L, 1 );
-        lua_pushnumber( L, size );
-        luasrc_pcall( L, 2, 0, 0 );
-      }
-      else
-      {
-        lua_pop( L, 1 );
-      }
-      lua_pop( L, 1 );
-    }
-    return 0;
-  }
-  entity->SetSize(luaL_checkvector(L, 2), luaL_checkvector(L, 3));
-  return 0;
-}
-
 static int CBaseEntity_SetSolid (lua_State *L) {
   // GMod clamps the solid type into the enum's range instead of handing raw
   // script numbers to SetSolid.
@@ -4489,64 +4516,48 @@ static int CBaseEntity_WakeRestingObjects (lua_State *L) {
 }
 
 
-/*
-** HL2SB GMod compat: Entity:PhysicsInitSphere( radius, physmat ).
-**
-** weapon_nyangun's bomb entity opens with
-**
-**     self:PhysicsInitSphere( 6, "metal" )
-**     self:SetMoveType( MOVETYPE_VPHYSICS )
-**     self:SetSolid( SOLID_VPHYSICS )
-**
-** and this engine has no CBaseEntity::PhysicsInitSphere at all, so the entity
-** script died on its first Initialize() line and no physics object (and no
-** PhysicsCollide, which is where the explosion lives) was ever created.
-**
-** PhysSphereCreate() is the engine's own sphere collider (game/shared/
-** physics_shared.cpp:457) -- it is what prop_combine_ball and the HL2 props use
-** -- so this is the engine path, not a reimplementation.
-*/
 static int CBaseEntity_PhysicsInitSphere (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  const float flRadius = luaL_checknumber(L, 2);
-  const char *pszSurfaceProp = luaL_optstring(L, 3, "default");
-
-  // HL2SB (2026-09-28): GMod parity, from the reference GMod win64 server.dll
-  // binding ().  GMod creates nothing for a non-positive radius,
-  // and a successful create unconditionally forces SetMoveType(MOVETYPE_VPHYSICS)
-  // and SetSolid(SOLID_VPHYSICS) BEFORE attaching the object.  Without those
-  // two, a scripted entity whose anim-SENT spawn defaults did not fire keeps a
-  // non-vphysics solid and collides through its BOX collision bounds -- the
-  // corners of a radius-sized box protrude radius*sqrt(3), so the ball reacts
-  // visibly bigger than GMod's pure sphere.
-  if ( flRadius <= 0.0f ) {
-    lua_pushnil(L);
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  CBaseAnimating *anim = entity->GetBaseAnimating();
+  if ( !physenv || !physprops || entity->IsWorld() || entity->IsPlayer() ||
+#ifndef CLIENT_DLL
+       dynamic_cast<CPropVehicleDriveable *>( entity ) ||
+#endif
+       ( anim && anim->IsRagdoll() ) )
+  {
+    lua_pushboolean( L, false );
+    return 1;
+  }
+  if ( entity->VPhysicsGetObject() && PhysIsInCallback() )
+  {
+    Warning( "Cannot destroy physics in a physics callback!\n" );
+    lua_pushboolean( L, false );
     return 1;
   }
 
-  solid_t solid;
-  memset(&solid, 0, sizeof(solid));
-  solid.params = g_PhysDefaultObjectParams;
-  solid.params.pGameData = static_cast<void *>(pEntity);
-  Q_strncpy(solid.surfaceprop, pszSurfaceProp, sizeof(solid.surfaceprop));
-
-  // Same step prop_combine_ball.cpp:329 takes before CreateSphereObject: the
-  // entity's own collision bounds have to match the physics shape, or traces and
-  // the surrounding-bounds used by the network code stay at the old (model) size.
-  pEntity->SetCollisionBounds( Vector( -flRadius, -flRadius, -flRadius ),
-                               Vector( flRadius, flRadius, flRadius ) );
-
-  IPhysicsObject *pObject = PhysSphereCreate(pEntity, flRadius, pEntity->GetAbsOrigin(), solid);
-
-  if (pObject != NULL) {
-    // HL2SB: GMod sets both before VPhysicsSetObject (see above).
-    pEntity->SetMoveType( MOVETYPE_VPHYSICS );
-    pEntity->SetSolid( SOLID_VPHYSICS );
-    pEntity->VPhysicsSetObject(pObject);
-    pObject->Wake();
+  const float radius = luaL_checknumber( L, 2 );
+  if ( !(radius > 0.0f) || !IsFinite( radius ) )
+  {
+    lua_pushboolean( L, false );
+    return 1;
   }
 
-  lua_pushphysicsobject(L, pObject);
+  // Wheel constraints use the sphere's initial local axes. PhysSphereCreate
+  // resets these to world axes. Keep the caller's bounds and wake state policy.
+  const int material = lua_isnoneornil( L, 3 ) ? -1 : physprops->GetSurfaceIndex( luaL_checkstring( L, 3 ) );
+  objectparams_t params = g_PhysDefaultObjectParams;
+  params.pName = "PhysicsInitSphere";
+  params.pGameData = entity;
+  IPhysicsObject *object = physenv->CreateSphereObject( radius, material, entity->GetAbsOrigin(),
+    entity->GetAbsAngles(), &params, false );
+  if ( object )
+  {
+    entity->SetMoveType( MOVETYPE_VPHYSICS );
+    entity->SetSolid( SOLID_VPHYSICS );
+    entity->VPhysicsDestroyObject();
+    entity->VPhysicsSetObject( object );
+  }
+  lua_pushboolean( L, object != NULL );
   return 1;
 }
 
@@ -6000,25 +6011,45 @@ static int CBaseEntity_SetAngles (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   QAngle angWorld = luaL_checkangle(L, 2);
 #ifdef GAME_DLL
-  // HL2SB GMod parity (2026-09-29): GMod's Entity:SetAngles binding
-  // (server.dll  -> ) routes through
-  // CBaseEntity::SetAbsAngles (, the "SetAbsAngles( ... ): Ignoring
-  // unreasonable angles" body), whose parent branch stores world angles as
-  // parent-local.  The old server path stored the WORLD angle into the child's
-  // LOCAL angles, so a parented child baked the parent's orientation into it
-  // (the C4's plant-angles after SetParent(NPC) inherited the NPC's yaw).
-  pEntity->SetAbsAngles( angWorld );
-  // Same vphysics-shadow completion as SetPos above (GMod's parented SetAngles
-  // ends in a Teleport(NULL, ang, NULL), whose physics branch re-seats the
-  // shadow at the new abs angles; SetAbsAngles alone leaves the box rotated
-  // from the old local angles).
-  if ( pEntity->GetMoveParent() )
+  const float limit = 360000.0f * 360000.0f;
+  for ( int i = 0; i < 3; ++i )
   {
-    IPhysicsObject *pPhys = pEntity->VPhysicsGetObject();
-    if ( pPhys && !pPhys->IsStatic() )
-      pPhys->SetPosition( pEntity->GetAbsOrigin(), pEntity->GetAbsAngles(), true );
+    if ( !( angWorld[i] > -limit && angWorld[i] < limit ) )
+    {
+      Warning( "Entity:SetAngles: ignoring unreasonable angles (%g, %g, %g)\n",
+               angWorld.x, angWorld.y, angWorld.z );
+      return 0;
+    }
   }
-  return 0;
+
+  // SetAbsAngles converts to parent-local angles and may run OnAngleChange.
+  EHANDLE handle = pEntity;
+  pEntity->SetAbsAngles( angWorld );
+  if ( !handle.Get() || pEntity->IsMarkedForDeletion() )
+    return 0;
+  // The native vehicle teleport branch is narrower than the Lua Vehicle
+  // metatable, which also includes parented prisoner pods used as seats.
+  if ( lua_entityisvehicle( pEntity ) &&
+       ( pEntity->ClassMatches( "prop_vehicle_jeep" ) ||
+         pEntity->ClassMatches( "prop_vehicle_jeep_old" ) ||
+         pEntity->ClassMatches( "prop_vehicle_apc" ) ) )
+  {
+    pEntity->Teleport( NULL, &angWorld, NULL );
+    return 0;
+  }
+
+  // A frozen steering reference still needs its physics rotation updated.
+  // During a simulation step the physics position can lead the entity origin.
+  IPhysicsObject *physics = pEntity->VPhysicsGetObject();
+  if ( physics && pEntity->GetMoveType() != MOVETYPE_NONE )
+  {
+    CBaseAnimating *animating = pEntity->GetBaseAnimating();
+    if ( animating && animating->IsRagdoll() )
+      return 0;
+    Vector position;
+    physics->GetPosition( &position, NULL );
+    physics->SetPosition( position, angWorld, true );
+  }
 #else
   pEntity->SetAbsAngles( angWorld );
 #endif
@@ -6043,12 +6074,21 @@ static int CBaseEntity_SetVelocity (lua_State *L) {
 
 static int CBaseEntity_GetVelocity (lua_State *L) {
   CBaseEntity *entity = luaL_checkentity(L, 1);
-  Vector velocity = entity->GetAbsVelocity();
-  IPhysicsObject *physics = entity->VPhysicsGetObject();
-  if (entity->GetMoveType() == MOVETYPE_VPHYSICS) {
-#ifndef CLIENT_DLL
-    velocity.Init();
+  Vector velocity = vec3_origin;
+  const MoveType_t moveType = entity->GetMoveType();
+#ifdef CLIENT_DLL
+  // Networked props may have only interpolated origins on the client.
+  if (moveType == MOVETYPE_FLY || moveType == MOVETYPE_FLYGRAVITY ||
+      (entity->IsPlayer() && moveType != MOVETYPE_NONE))
+    velocity = entity->GetAbsVelocity();
+  else
+    entity->EstimateAbsVelocity(velocity);
+#else
+  if (moveType != MOVETYPE_VPHYSICS)
+    velocity = entity->GetAbsVelocity();
 #endif
+  if (moveType == MOVETYPE_VPHYSICS) {
+    IPhysicsObject *physics = entity->VPhysicsGetObject();
     if (physics) physics->GetVelocity(&velocity, NULL);
   }
   lua_pushvector(L, velocity);
@@ -6221,34 +6261,6 @@ static int CBaseEntity_GetRenderGroup (lua_State *L) {
   (void)pScripted;
   lua_pushinteger( L, 7 );  // RENDER_GROUP_OPAQUE_ENTITY
 #endif
-  return 1;
-}
-
-//-----------------------------------------------------------------------------
-// HL2SB (2026-09-21): Entity:GetAimVector() -- wiki: Player:GetAimVector is the
-// player form (already bound in lbaseplayer_shared); NPC:GetAimVector uses
-// the NPC's shooting trajectory.  scp173 reads
-// each NPC victim's aim to build its vision cone; with no binding the call
-// raised once per victim per think.
-//-----------------------------------------------------------------------------
-static int CBaseEntity_GetAimVector (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
-  Vector vecAim;
-#ifdef GAME_DLL
-  CAI_BaseNPC *pNPC = pEntity->MyNPCPointer();
-  if ( pNPC != NULL )
-  {
-    vecAim = pNPC->GetActualShootTrajectory( pNPC->Weapon_ShootPosition() );
-    lua_pushvector( L, vecAim );
-    return 1;
-  }
-  else
-#endif
-  {
-    AngleVectors( pEntity->GetAbsAngles(), &vecAim );
-  }
-  VectorNormalize( vecAim );
-  lua_pushvector( L, vecAim );
   return 1;
 }
 
@@ -7393,13 +7405,9 @@ static int CBaseEntity_SetPoseParameter (lua_State *L) {
   float flValue = (float)luaL_checknumber(L, 3);
   if ( pAnim == NULL || nIndex < 0 )
     return 0;
+  // Keep an already built pose for this frame, as CBaseAnimating does.
+  // CalcView may have read an attachment before a later Lua pose write.
   pAnim->SetPoseParameter( nIndex, flValue );
-#ifdef CLIENT_DLL
-  // HL2SB (2026-10-04) GMod contract: a pose write must be visible to the next
-  // bone build -- see the twin binding in lc_baseanimating.cpp for the jitter
-  // this per-frame bone cache dedup caused with pose-manipulating addons.
-  pAnim->InvalidateBoneCache();
-#endif
   return 0;
 }
 
@@ -7798,14 +7806,6 @@ static int CBaseEntity_DropToFloor( lua_State *L ) {
   return 1;
 }
 
-static int CBaseEntity_GetActiveWeapon( lua_State *L ) {
-  CBaseEntity *entity = luaL_checkentity( L, 1 );
-  CBaseCombatCharacter *character = dynamic_cast<CBaseCombatCharacter *>( entity );
-  CBaseCombatWeapon *weapon = character ? character->GetActiveWeapon() : NULL;
-  CBaseEntity::PushLuaInstanceSafe( L, weapon );
-  return 1;
-}
-
 static int CBaseEntity_BoneMethod( lua_State *L, const char *name, bool isName ) {
   CBaseEntity *entity = luaL_checkentity( L, 1 );
   if ( !entity->GetBaseAnimating() ) {
@@ -7933,7 +7933,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"AddRelationship", CBaseEntity_AddRelationship},
 #endif
   {"GetRenderGroup", CBaseEntity_GetRenderGroup},
-  {"GetAimVector", CBaseEntity_GetAimVector},
   {"NextThink", CBaseEntity_NextThink},
 #ifdef GAME_DLL
   {"SetHullType", CBaseEntity_SetHullType},
@@ -8137,7 +8136,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   // normalised Vector), plus a material name that has no engine-side override.
   {"GetColor", CBaseEntity_GetColor},
   {"GetPersistent", CBaseEntity_GetPersistent},
-  {"GetActiveWeapon", CBaseEntity_GetActiveWeapon},
   {"GetBoneCount", CBaseEntity_GetBoneCount},
   {"GetBoneName", CBaseEntity_GetBoneName},
   {"GetColor4Part", CBaseEntity_GetColor4Part},
@@ -8214,6 +8212,8 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"PhysicsInit", CBaseEntity_PhysicsInit},
   {"OBBCenter", CBaseEntity_OBBCenter},
   {"StopSound", CBaseEntity_StopSound},
+  {"StartLoopingSound", CBaseEntity_StartLoopingSound},
+  {"StopLoopingSound", CBaseEntity_StopLoopingSound},
   {"GetParent", CBaseEntity_GetParent},
   {"LocalToWorld", CBaseEntity_LocalToWorld},
   {"WorldToLocal", CBaseEntity_WorldToLocal},
@@ -8270,7 +8270,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"PhysicsNotifyOtherOfUntouch", CBaseEntity_PhysicsNotifyOtherOfUntouch},
   {"PhysicsRemoveGroundList", CBaseEntity_PhysicsRemoveGroundList},
   {"PhysicsRemoveTouchedList", CBaseEntity_PhysicsRemoveTouchedList},
-  {"PhysicsSimulate", CBaseEntity_PhysicsSimulate},
   {"PhysicsSolidMaskForEntity", CBaseEntity_PhysicsSolidMaskForEntity},
   {"PhysicsStartGroundContact", CBaseEntity_PhysicsStartGroundContact},
   {"Precache", CBaseEntity_Precache},
@@ -8360,7 +8359,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetRenderColorR", CBaseEntity_SetRenderColorR},
   {"SetSimulatedEveryTick", CBaseEntity_SetSimulatedEveryTick},
   {"SetSimulationTime", CBaseEntity_SetSimulationTime},
-  {"SetSize", CBaseEntity_SetSize},
   {"SetSolid", CBaseEntity_SetSolid},
   {"SetSolidFlags", CBaseEntity_SetSolidFlags},
   {"SetTextureFrameIndex", CBaseEntity_SetTextureFrameIndex},

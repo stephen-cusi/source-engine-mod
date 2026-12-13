@@ -61,23 +61,53 @@ int HL2SB_EntitySetLightingOriginEntity( lua_State *L )
 }
 #endif
 
-LUA_BINDING_BEGIN( CBaseAnimating, GetHitBoxBone, "class", "Gets the bone associated with a hitbox." )
+static mstudiohitboxset_t *LuaHitBoxSet( lua_State *L, int *box )
 {
     lua_CBaseEntity *entity = luaL_checkentity( L, 1 );
     lua_CBaseAnimating *animating = entity->GetBaseAnimating();
-    if ( !animating || entity->IsMarkedForDeletion() ) return 0;
+    if ( !animating || entity->IsMarkedForDeletion() ) return NULL;
     CStudioHdr *header = animating->GetModelPtr();
-    if ( !header ) return 0;
+    if ( !header ) return NULL;
 
-    const double boxValue = luaL_checknumber( L, 2 );
-    const double setValue = luaL_checknumber( L, 3 );
-    if ( !( boxValue > -2147483649.0 && boxValue < 2147483648.0 ) ||
-         !( setValue > -2147483649.0 && setValue < 2147483648.0 ) ) return 0;
-    const int box = (int)boxValue;
-    const int set = (int)setValue;
-    if ( set < 0 || set >= header->numhitboxsets() || box < 0 ) return 0;
-    mstudiohitboxset_t *hitboxSet = header->pHitboxSet( set );
-    if ( !hitboxSet || box >= hitboxSet->numhitboxes ) return 0;
+    const double boxValue = box ? luaL_checknumber( L, 2 ) : 0;
+    const double setValue = luaL_checknumber( L, box ? 3 : 2 );
+    const int count = header->numhitboxsets();
+    if ( count <= 0 || !( setValue > -1 && setValue < count ) )
+        return NULL;
+    mstudiohitboxset_t *hitboxSet = header->pHitboxSet( (int)setValue );
+    if ( box ) {
+        if ( !hitboxSet || hitboxSet->numhitboxes <= 0 ||
+             !( boxValue > -1 && boxValue < hitboxSet->numhitboxes ) ) return NULL;
+        *box = (int)boxValue;
+    }
+    return hitboxSet;
+}
+
+LUA_BINDING_BEGIN( CBaseAnimating, GetHitBoxCount, "class", "Gets the hitbox count in a model hitbox set." )
+{
+    mstudiohitboxset_t *set = LuaHitBoxSet( L, NULL );
+    lua_pushnumber( L, set ? set->numhitboxes : 0 );
+    return 1;
+}
+LUA_BINDING_END( "number", "Hitbox count" )
+
+LUA_BINDING_BEGIN( CBaseAnimating, GetHitBoxBounds, "class", "Gets hitbox bounds in bone space." )
+{
+    int box;
+    mstudiohitboxset_t *set = LuaHitBoxSet( L, &box );
+    if ( !set ) return 0;
+    const mstudiobbox_t *bounds = set->pHitbox( box );
+    lua_pushvector( L, bounds->bbmin );
+    lua_pushvector( L, bounds->bbmax );
+    return 2;
+}
+LUA_BINDING_END( "Vector, Vector", "Minimum and maximum bounds" )
+
+LUA_BINDING_BEGIN( CBaseAnimating, GetHitBoxBone, "class", "Gets the bone associated with a hitbox." )
+{
+    int box;
+    mstudiohitboxset_t *hitboxSet = LuaHitBoxSet( L, &box );
+    if ( !hitboxSet ) return 0;
     lua_pushnumber( L, hitboxSet->pHitbox( box )->bone );
     return 1;
 }

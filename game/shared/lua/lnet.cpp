@@ -1555,6 +1555,36 @@ static int net_Send( lua_State *L )
 	return 0;
 }
 
+static int SendNetMessageAtPosition( lua_State *L, bool audible )
+{
+	if ( !g_netActive )
+		return 0;
+
+	int slot = 1;
+	while ( slot <= gpGlobals->maxClients && !UTIL_PlayerByIndex( slot ) )
+		++slot;
+	if ( slot > gpGlobals->maxClients )
+	{
+		DevWarning( "Warning! Trying to net.%s a message '%s' with no players on server!\n",
+			audible ? "SendPAS" : "SendPVS", g_netName.Get() );
+		g_netActive = false;
+		g_netUnreliable = false;
+		return 0;
+	}
+
+	const Vector origin = luaL_checkvector( L, 1 );
+	CRecipientFilter filter;
+	if ( audible )
+		filter.AddRecipientsByPAS( origin );
+	else
+		filter.AddRecipientsByPVS( origin );
+	SendNetMessage( filter );
+	return 0;
+}
+
+static int net_SendPAS( lua_State *L ) { return SendNetMessageAtPosition( L, true ); }
+static int net_SendPVS( lua_State *L ) { return SendNetMessageAtPosition( L, false ); }
+
 // net.Broadcast()
 static int net_Broadcast( lua_State *L )
 {
@@ -1870,6 +1900,8 @@ static const luaL_Reg net_funcs[] = {
 	{ "Send",         net_Send },
 	{ "Broadcast",    net_Broadcast },
 	{ "SendOmit",     net_SendOmit },
+	{ "SendPAS",      net_SendPAS },
+	{ "SendPVS",      net_SendPVS },
 	{ "ReadHeader",   net_ReadHeader },
 	{ "ReadBit",      net_ReadBit },
 	{ "ReadInt",      net_ReadInt },

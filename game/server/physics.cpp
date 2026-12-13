@@ -500,6 +500,16 @@ int CCollisionEvent::ShouldCollide_2( IPhysicsObject *pObj0, IPhysicsObject *pOb
 		return 0;
 	}
 
+#ifdef HL2SB
+	// GMod's COLLISION_GROUP_WORLD is a pair rule. Group NONE alone
+	// cannot distinguish a prop from worldspawn (edict index zero).
+	const int worldOnlyGroup = 20;
+	if ( (pEntity0->GetCollisionGroup() == worldOnlyGroup || pEntity1->GetCollisionGroup() == worldOnlyGroup) &&
+		 pEntity0->edict() && pEntity0->entindex() != 0 &&
+		 pEntity1->edict() && pEntity1->entindex() != 0 )
+		return 0;
+#endif
+
 	// Special collision rules for vehicle wheels
 	// Their entity collides with stuff using the normal rules, but they
 	// have different rules than the vehicle body for various reasons.

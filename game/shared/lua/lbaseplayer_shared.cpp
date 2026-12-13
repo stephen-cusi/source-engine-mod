@@ -1492,6 +1492,19 @@ static int CBasePlayer_Crouching (lua_State *L) {
   return 1;
 }
 
+#ifndef CLIENT_DLL
+static int CBasePlayer_SprintDisable (lua_State *L) {
+  static_cast<CHL2_Player *>(luaL_checkplayer(L, 1))->EnableSprint(false);
+  return 0;
+}
+
+static int CBasePlayer_SprintEnable (lua_State *L) {
+  const bool enable = lua_isnoneornil(L, 2) || lua_toboolean(L, 2);
+  static_cast<CHL2_Player *>(luaL_checkplayer(L, 1))->EnableSprint(enable);
+  return 0;
+}
+#endif
+
 // HL2SB (2026-10-02) GMod compat: Player:IsSprinting() -- tarkov_hud polls it
 // every HUDPaint frame for its movement indicator.
 // GMod's contract (wiki): "holding their sprint key and are allowed to
@@ -3696,6 +3709,10 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"Crouching", CBasePlayer_Crouching},
   // HL2SB GMod compat: Player:IsSprinting (tarkov_hud).
   {"IsSprinting", CBasePlayer_IsSprinting},
+#ifndef CLIENT_DLL
+  {"SprintDisable", CBasePlayer_SprintDisable},
+  {"SprintEnable", CBasePlayer_SprintEnable},
+#endif
   {"DoAnimationEvent", CBasePlayer_DoAnimationEvent},
   {"SetBloodColor", CBasePlayer_SetBloodColor},
   {"SetFOV", CBasePlayer_SetFOV},

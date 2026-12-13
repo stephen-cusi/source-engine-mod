@@ -22,6 +22,9 @@
 #include "mathlib/vmatrix.h"
 #include "igamesystem.h"
 #include "physics_shared.h"
+#ifndef CLIENT_DLL
+#include "physics_impact_damage.h"
+#endif
 #include "tier1/utlmap.h"
 #include <climits>
 
@@ -1370,6 +1373,32 @@ static int IPhysicsObject_SetGameIndex (lua_State *L) {
   return 0;
 }
 
+static int IPhysicsObject_SetInertia (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  Vector inertia = luaL_checkvector(L, 2);
+  if (!inertia.IsValid()) return 0;
+  for (int i = 0; i < 3; ++i)
+    if (inertia[i] == 0.0f) inertia[i] = 1.0f;
+
+  const bool frozen = !object->IsMotionEnabled();
+  if (frozen) object->EnableMotion(true);
+  object->SetInertia(inertia);
+  if (frozen) object->EnableMotion(false);
+  return 0;
+}
+
+#ifndef CLIENT_DLL
+static int IPhysicsObject_GetStress (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  CBaseEntity *owner = static_cast<CBaseEntity *>(object->GetGameData());
+  vphysics_objectstress_t stress = {};
+  if (owner && physenv) CalculateObjectStress(object, owner, &stress);
+  lua_pushnumber(L, stress.exertedStress);
+  lua_pushnumber(L, stress.receivedStress);
+  return 2;
+}
+#endif
+
 static int IPhysicsObject_SetMass (lua_State *L) {
   IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
   float mass = (float)luaL_checknumber(L, 2);
@@ -1534,6 +1563,17 @@ static int IPhysicsObject_SetAngleVelocity (lua_State *L) {
   return 0;
 }
 
+static int IPhysicsObject_SetAngleVelocityInstantaneous (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  AngularImpulse angularVelocity = luaL_checkvector(L, 2);
+  if (angularVelocity.IsValid()) {
+    Vector velocity, ignoredAngular;
+    object->GetVelocity(&velocity, &ignoredAngular);
+    object->SetVelocityInstantaneous(&velocity, &angularVelocity);
+  }
+  return 0;
+}
+
 static int IPhysicsObject_AddAngleVelocity (lua_State *L) {
   IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
   AngularImpulse angularVelocity = luaL_checkvector(L, 2);
@@ -1624,6 +1664,9 @@ static const luaL_Reg IPhysicsObjectmeta[] = {
   {"GetMass", IPhysicsObject_GetMass},
   {"GetVolume", IPhysicsObject_GetVolume},
   {"GetSurfaceArea", IPhysicsObject_GetSurfaceArea},
+#ifndef CLIENT_DLL
+  {"GetStress", IPhysicsObject_GetStress},
+#endif
   {"GetFrictionSnapshot", IPhysicsObject_GetFrictionSnapshot},
   {"GetMassCenterLocalSpace", IPhysicsObject_GetMassCenterLocalSpace},
   {"GetMassCenter", IPhysicsObject_GetMassCenterLocalSpace},  /* HL2SB: GMod's name (local-space center of mass) */
@@ -1659,6 +1702,7 @@ static const luaL_Reg IPhysicsObjectmeta[] = {
   {"RemoveShadowController", IPhysicsObject_RemoveShadowController},
   {"RemoveTrigger", IPhysicsObject_RemoveTrigger},
   {"SetAngleVelocity", IPhysicsObject_SetAngleVelocity},
+  {"SetAngleVelocityInstantaneous", IPhysicsObject_SetAngleVelocityInstantaneous},
   {"SetBuoyancyRatio", IPhysicsObject_SetBuoyancyRatio},
   {"SetCallbackFlags", IPhysicsObject_SetCallbackFlags},
   {"SetContents", IPhysicsObject_SetContents},
@@ -1667,6 +1711,7 @@ static const luaL_Reg IPhysicsObjectmeta[] = {
   {"SetGameFlags", IPhysicsObject_SetGameFlags},
   {"SetGameIndex", IPhysicsObject_SetGameIndex},
   {"SetMass", IPhysicsObject_SetMass},
+  {"SetInertia", IPhysicsObject_SetInertia},
   {"SetMaterial", IPhysicsObject_SetMaterial},
   {"SetMaterialIndex", IPhysicsObject_SetMaterialIndex},
   {"SetShadow", IPhysicsObject_SetShadow},

@@ -1,7 +1,6 @@
 //========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ============//
 //
-// Purpose: Native Vehicle bindings and compatibility storage for the original
-//          shared vehicle extensions. Vehicle interfaces also cover seats.
+// Purpose: Native Vehicle bindings for driveable vehicles and seats.
 //
 //=============================================================================//
 #define lvehicle_shared_cpp
@@ -27,27 +26,6 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-
-/*
-** ===========================================================================
-** Per-entity storage for the values GMod keeps on the vehicle but this engine
-** has nowhere to put.
-**
-** These are written into the entity's own Lua field table -- the same table the
-** generic CBaseEntity __newindex fills (see CBaseEntity___newindex in
-** lbaseentity_shared.cpp).  That table is keyed by the entity, is released by
-** ~CBaseEntity (baseentity.cpp:484), and is invisible to the vehicle code, so
-** nothing here can leak or outlive the vehicle.
-** ===========================================================================
-*/
-static const char *const s_pszKeyBrakePedal      = "hl2sb_brakepedal";
-static const char *const s_pszKeyEngineEnabled   = "hl2sb_engineenabled";
-
-// HL2SB (sbrust): s_pszKeyThirdPerson / s_pszKeyCameraDistance are gone -- the
-// third person camera state now lives on the vehicle as real networked fields
-// (CPropVehicleDriveable::m_bThirdPersonMode / m_flCameraDistance, GMod's
-// DT-Var pattern), so Vehicle:Get/SetThirdPersonMode and Get/SetCameraDistance
-// read and write the engine object directly in both realms.
 
 // CFourWheelVehiclePhysics stores the wheels in a 4 entry array (m_pWheels[4] in
 // fourwheelvehiclephysics.h) while IPhysicsVehicleController::GetWheelCount() can
@@ -114,10 +92,11 @@ LUA_API void lua_pushvehicle (lua_State *L, lua_Vehicle *pVehicle) {
     return;
   }
 
-  CBaseHandle *hVehicle = (CBaseHandle *)lua_newuserdata(L, sizeof(CBaseHandle));
-  hVehicle->Set(VehicleToEntity(pVehicle));
-  luaL_getmetatable(L, "Vehicle");
-  lua_setmetatable(L, -2);
+  // Lua table keys compare userdata by identity, even with a shared __eq.
+  extern void HL2SB_PushCachedTypedEntityHandle( lua_State *, const CBaseHandle &, const char * );
+  CBaseHandle handle;
+  handle.Set(VehicleToEntity(pVehicle));
+  HL2SB_PushCachedTypedEntityHandle(L, handle, LUA_VEHICLELIBNAME);
 }
 
 LUA_API bool lua_pushvehicleentity (lua_State *L, CBaseEntity *pEntity) {
@@ -139,7 +118,7 @@ LUA_API bool lua_pushvehicleentity (lua_State *L, CBaseEntity *pEntity) {
 ** stack traffic.  Chairs count: GMod's filter `!e:IsVehicle()` in GM:CalcVehicleView
 ** must see through the chair the camera is being pulled out of. */
 LUA_API bool lua_entityisvehicle (CBaseEntity *pEntity) {
-  return ToVehicleFromEntity(pEntity) != NULL || HL2SB_IsPrisonerPodEntity(pEntity);
+  return ToVehicleFromEntity(pEntity) != NULL;
 }
 
 
@@ -162,57 +141,7 @@ LUALIB_API lua_Vehicle *luaL_optvehicle (lua_State *L, int narg,
 }
 
 
-/*
-** ===========================================================================
-** Per-entity extra fields (see the comment at the key list).
-** ===========================================================================
-*/
-
-static void Vehicle_PushExtraField (lua_State *L, CBaseEntity *pEntity, const char *pszKey) {
-  if (pEntity != NULL && lua_isrefvalid(L, pEntity->m_nTableReference)) {
-    lua_getref(L, pEntity->m_nTableReference);
-    lua_getfield(L, -1, pszKey);
-    lua_remove(L, -2);
-    return;
-  }
-  lua_pushnil(L);
-}
-
-/* Stores the value on top of the stack under pszKey and pops it. */
-static void Vehicle_SetExtraField (lua_State *L, CBaseEntity *pEntity, const char *pszKey) {
-  if (pEntity == NULL) {
-    lua_pop(L, 1);
-    return;
-  }
-
-  HL2SB_PushEntityInstanceTable( L, pEntity );  /* [value table] */
-  lua_insert(L, -2);                          /* [table value] */
-  lua_setfield(L, -2, pszKey);                /* [table] */
-  lua_pop(L, 1);
-}
-
-static bool Vehicle_GetExtraBool (lua_State *L, CBaseEntity *pEntity, const char *pszKey, bool bDefault) {
-  Vehicle_PushExtraField(L, pEntity, pszKey);
-  bool bValue = lua_isboolean(L, -1) ? (lua_toboolean(L, -1) != 0) : bDefault;
-  lua_pop(L, 1);
-  return bValue;
-}
-
-static float Vehicle_GetExtraNumber (lua_State *L, CBaseEntity *pEntity, const char *pszKey, float flDefault) {
-  Vehicle_PushExtraField(L, pEntity, pszKey);
-  float flValue = lua_isnumber(L, -1) ? (float)lua_tonumber(L, -1) : flDefault;
-  lua_pop(L, 1);
-  return flValue;
-}
-
-
-/*
-** ===========================================================================
-** Lua table helpers.  All of them expect the table to write into on top of the
-** stack.
-** ===========================================================================
-*/
-
+#ifndef CLIENT_DLL
 static void LuaSetFloat (lua_State *L, const char *pszKey, float flValue) {
   lua_pushnumber(L, flValue);
   lua_setfield(L, -2, pszKey);
@@ -228,9 +157,6 @@ static void LuaSetBool (lua_State *L, const char *pszKey, bool bValue) {
   lua_setfield(L, -2, pszKey);
 }
 
-#ifndef CLIENT_DLL
-/* Only the server realm builds the VehicleParams tables, so these two are
-** server-only too.  (MSVC's C4505 fires for a static function nothing calls.) */
 static void LuaSetVector (lua_State *L, const char *pszKey, const Vector &vecValue) {
   lua_pushvector(L, vecValue);
   lua_setfield(L, -2, pszKey);
@@ -261,22 +187,14 @@ static bool LuaGetBool (lua_State *L, int iTable, const char *pszKey, bool *pbOu
 ** parse), and GetVehicleController() answers NULL in the same case.
 */
 
-/* Vehicles with no vphysics controller hand out these zeroed stand-ins for the
-** params tables.  A namespace-scope object has static storage duration, so it is
-** zero-initialised; both types are plain aggregates (declared without an
-** initialiser at fourwheelvehiclephysics.cpp:386 - the same device that file uses
-** in GetVehicleParams()/GetVehicleOperatingParams()). */
-static const vehicle_operatingparams_t s_ZeroOperatingParams = {};
-static const vehicleparams_t s_ZeroVehicleParams = {};
-
 static CFourWheelVehiclePhysics *VehiclePhysics (lua_Vehicle *pVehicle) {
   CPropVehicleDriveable *driveable = dynamic_cast<CPropVehicleDriveable *>(pVehicle);
   return driveable ? driveable->GetPhysics() : NULL;
 }
 
 static IPhysicsVehicleController *VehicleController (lua_Vehicle *pVehicle) {
-  CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(pVehicle);
-  return pPhysics != NULL ? pPhysics->GetVehicleController() : NULL;
+  IServerVehicle *vehicle = pVehicle->GetServerVehicle();
+  return vehicle ? vehicle->GetVehicleController() : NULL;
 }
 
 static CBaseServerVehicle *VehicleServerVehicle (lua_Vehicle *pVehicle) {
@@ -287,8 +205,7 @@ static CBaseServerVehicle *VehicleServerVehicle (lua_Vehicle *pVehicle) {
   return dynamic_cast<CBaseServerVehicle *>(pVehicle->GetServerVehicle());
 }
 
-/* Wheel index validation shared by GetWheel / GetWheelBaseHeight /
-** GetWheelTotalHeight / SetSpringLength / SetWheelFriction / GetWheelContactPoint. */
+// Only the base and total height accessors index the four-wheel arrays directly.
 static bool VehicleWheelIndexValid (CFourWheelVehiclePhysics *pPhysics, int iWheel) {
   if (pPhysics == NULL || iWheel < 0 || iWheel >= VEHICLE_LUA_MAX_WHEELS)
     return false;
@@ -303,20 +220,14 @@ static bool VehicleWheelIndexValid (CFourWheelVehiclePhysics *pPhysics, int iWhe
 ** ===========================================================================
 */
 
+#ifndef CLIENT_DLL
 static int Vehicle_BoostTimeLeft (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB: real engine data - m_nBoostTimeLeft is networked (RecvPropInt in
-  ** game/client/c_prop_vehicle.cpp). */
-  lua_pushinteger(L, (dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1)) ? dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1))->HL2SB_BoostTimeLeft() : 0));
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushinteger(L, pPhysics != NULL ? pPhysics->BoostTimeLeft() : 0);
-#endif
   return 1;
 }
 
 static int Vehicle_CheckExitPoint (lua_State *L) {
-#ifndef CLIENT_DLL
   CBaseServerVehicle *vehicle = VehicleServerVehicle(luaL_checkvehicle(L, 1));
   if (vehicle == NULL) return luaL_error(L, "Tried to use a NULL vehicle!");
   Vector point = vec3_origin;
@@ -324,59 +235,35 @@ static int Vehicle_CheckExitPoint (lua_State *L) {
     return 0;
   lua_pushvector(L, point);
   return 1;
-#else
-  return 0;
-#endif
 }
 
 static int Vehicle_EnableEngine (lua_State *L) {
   lua_Vehicle *pVehicle = luaL_checkvehicle(L, 1);
   bool bEnable = luaL_checkboolean(L, 2) != 0;
 
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: the engine lock lives in the server-side physics controller
-  ** (IPhysicsVehicleController::SetEngineDisabled) and is not networked.  The
-  ** flag is kept per entity so EnableEngine/IsEngineEnabled stay consistent for
-  ** the client addon, but it has no effect on the engine; that is server state. */
-  lua_pushboolean(L, bEnable);
-  Vehicle_SetExtraField(L, VehicleToEntity(pVehicle), s_pszKeyEngineEnabled);
-#else
   /* HL2SB: real engine data on the server. */
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(pVehicle);
   if (pPhysics != NULL)
     pPhysics->SetDisableEngine(!bEnable);
-#endif
   return 0;
 }
-
-static int Vehicle_GetAmmo (lua_State *L) {
-  lua_Vehicle *pVehicle = luaL_checkvehicle(L, 1);
+#endif
 
 #ifdef CLIENT_DLL
-  IClientVehicle *pClientVehicle = pVehicle->GetClientVehicle();
-#if defined( HL2_CLIENT_DLL )
-  /* HL2SB: real when the vehicle has weapons - the same accessors the HL2 HUD
-  ** uses (game/client/hl2/hud_ammo.cpp).  Order (count, clip, type) follows
-  ** GMod's Vehicle:GetAmmo. */
-  lua_pushinteger(L, pClientVehicle != NULL ? pClientVehicle->GetPrimaryAmmoCount() : -1);
-  lua_pushinteger(L, pClientVehicle != NULL ? pClientVehicle->GetPrimaryAmmoClip() : -1);
-  lua_pushinteger(L, pClientVehicle != NULL ? pClientVehicle->GetPrimaryAmmoType() : -1);
-#else
-  lua_pushinteger(L, -1);
-  lua_pushinteger(L, -1);
-  lua_pushinteger(L, -1);
-#endif
-#else
-  /* HL2SB fallback: the server-side CPropVehicleDriveable stores no ammo at all -
-  ** HL2 keeps it on the driver's weapon - and the ammo accessors exist only on
-  ** IClientVehicle.  -1/-1/-1 is what the client class reports for a vehicle
-  ** without weapons, so both realms agree. */
-  lua_pushinteger(L, -1);
-  lua_pushinteger(L, -1);
-  lua_pushinteger(L, -1);
-#endif
+static int Vehicle_GetAmmo (lua_State *L) {
+  IClientVehicle *vehicle = luaL_checkvehicle(L, 1)->GetClientVehicle();
+  if (!vehicle)
+    return 0;
+#ifdef HL2_CLIENT_DLL
+  lua_pushinteger(L, vehicle->GetPrimaryAmmoType());
+  lua_pushinteger(L, vehicle->GetPrimaryAmmoClip());
+  lua_pushinteger(L, vehicle->GetPrimaryAmmoCount());
   return 3;
+#else
+  return 0;
+#endif
 }
+#endif
 
 int Vehicle_GetCameraDistance (lua_State *L) {
   CBaseEntity *entity = luaL_checkentity(L,1);
@@ -396,71 +283,38 @@ static int Vehicle_GetDriver (lua_State *L) {
   return 1;
 }
 
+#ifndef CLIENT_DLL
 static int Vehicle_GetHLSpeed (lua_State *L) {
   lua_Vehicle *pVehicle = luaL_checkvehicle(L, 1);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: the wiki defines this as "Entity:GetVelocity + Vector:Length", and the
-  ** client vehicle class networks no inches/sec speed (only m_nSpeed in MPH), so
-  ** the entity velocity is the real answer here. */
-  lua_pushnumber(L, pVehicle->GetAbsVelocity().Length());
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(pVehicle);
   lua_pushnumber(L, pPhysics != NULL ? pPhysics->GetHLSpeed() : 0.0f);
-#endif
   return 1;
 }
 
 static int Vehicle_GetMaxSpeed (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: the maximum speed is engine.engine.maxSpeed in the vehicle
-  ** script, which only the server parses (CFourWheelVehiclePhysics::ParseVehicleScript);
-  ** nothing about it is networked, so the client answers 0 (a vehicle that is not
-  ** moving) instead of inventing a number. */
-  luaL_checkvehicle(L, 1);
-  lua_pushnumber(L, 0.0f);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushnumber(L, pPhysics != NULL ? (float)pPhysics->GetMaxSpeed() : 0.0f);
-#endif
   return 1;
 }
 
 static int Vehicle_GetOperatingParams (lua_State *L) {
-#ifndef CLIENT_DLL
-  if (VehicleController(luaL_checkvehicle(L, 1)) == NULL) return 0;
-#endif
-  lua_Vehicle *pVehicle = luaL_checkvehicle(L, 1);
+  IPhysicsVehicleController *controller = VehicleController(luaL_checkvehicle(L, 1));
+  if (!controller)
+    return 0;
 
+  const vehicle_operatingparams_t &params = controller->GetOperatingParams();
   lua_newtable(L);
-
-#ifndef CLIENT_DLL
-  /* HL2SB: real engine data - the vphysics operating params (fourwheelvehiclephysics.h
-  ** GetVehicleOperatingParams).  Keys are GMod's (wiki Structures/OperatingParams). */
-  CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(pVehicle);
-  const vehicle_operatingparams_t &params = pPhysics != NULL
-                                              ? pPhysics->GetVehicleOperatingParams()
-                                              : s_ZeroOperatingParams;
   LuaSetFloat(L, "speed", params.speed);
   LuaSetFloat(L, "RPM", params.engineRPM);
   LuaSetInt(L, "gear", params.gear);
   LuaSetBool(L, "isTorqueBoosting", params.isTorqueBoosting);
   LuaSetFloat(L, "steeringAngle", params.steeringAngle);
   LuaSetInt(L, "wheelsInContact", params.wheelsInContact);
-#else
-  /* HL2SB fallback: the operating params come from the vphysics controller, which
-  ** only exists server-side.  The client fills the same keys from what IS
-  ** networked (RPM, throttle, speed, boost), and leaves the rest at neutral. */
-  LuaSetFloat(L, "speed", pVehicle->GetAbsVelocity().Length());
-  LuaSetFloat(L, "RPM", (float)(dynamic_cast<C_PropVehicleDriveable *>(pVehicle) ? dynamic_cast<C_PropVehicleDriveable *>(pVehicle)->HL2SB_RPM() : 0));
-  LuaSetInt(L, "gear", 0);
-  LuaSetBool(L, "isTorqueBoosting", false);
-  LuaSetFloat(L, "steeringAngle", 0.0f);
-  LuaSetInt(L, "wheelsInContact", 0);
-#endif
 
   return 1;
 }
+#endif
 
 static int Vehicle_GetPassenger (lua_State *L) {
   CBaseEntity *entity = luaL_checkvehicle(L, 1);
@@ -475,6 +329,7 @@ static int Vehicle_GetPassenger (lua_State *L) {
   return 1;
 }
 
+#ifndef CLIENT_DLL
 static int Vehicle_GetPassengerSeatPoint (lua_State *L) {
   lua_Vehicle *pVehicle = luaL_checkvehicle(L, 1);
   int nRole = luaL_optint(L, 2, VEHICLE_ROLE_DRIVER);
@@ -482,16 +337,9 @@ static int Vehicle_GetPassengerSeatPoint (lua_State *L) {
   Vector vecPoint = pVehicle->GetAbsOrigin();
   QAngle angAngles = pVehicle->GetAbsAngles();
 
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: neither IVehicle nor IClientVehicle exposes the seat points -
-  ** they are read from the model's passenger roles, which CBaseServerVehicle
-  ** parses server-side only - so the client answers the vehicle's own
-  ** origin/angles rather than raising. */
-#else
   CBaseServerVehicle *pServerVehicle = VehicleServerVehicle(pVehicle);
   if (pServerVehicle != NULL)
     pServerVehicle->GetPassengerSeatPoint(nRole, &vecPoint, &angAngles);
-#endif
 
   lua_pushvector(L, vecPoint);
   lua_pushangle(L, angAngles);
@@ -499,53 +347,29 @@ static int Vehicle_GetPassengerSeatPoint (lua_State *L) {
 }
 
 static int Vehicle_GetRPM (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB: real engine data - m_nRPM is networked. */
-  lua_pushinteger(L, (dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1)) ? dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1))->HL2SB_RPM() : 0));
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushinteger(L, pPhysics != NULL ? pPhysics->GetRPM() : 0);
-#endif
   return 1;
 }
 
 static int Vehicle_GetSpeed (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB: real engine data - m_nSpeed is networked, in MPH, which is the unit
-  ** the wiki documents for Vehicle:GetSpeed. */
-  lua_pushinteger(L, (dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1)) ? dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1))->HL2SB_Speed() : 0));
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushinteger(L, pPhysics != NULL ? pPhysics->GetSpeed() : 0);
-#endif
   return 1;
 }
 
 static int Vehicle_GetSteering (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: the steering value is m_controls.steering on the server's
-  ** CFourWheelVehiclePhysics and is not networked. */
-  luaL_checkvehicle(L, 1);
-  lua_pushnumber(L, 0.0f);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushnumber(L, pPhysics != NULL ? pPhysics->GetSteering() : 0.0f);
-#endif
   return 1;
 }
 
 static int Vehicle_GetSteeringDegrees (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: the maximum steering angle lives in the vehicle script
-  ** (vehicleparams_t.steering.degreesSlow), server-side only. */
-  luaL_checkvehicle(L, 1);
-  lua_pushnumber(L, 0.0f);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushnumber(L, pPhysics != NULL ? pPhysics->GetSteeringDegrees() : 0.0f);
-#endif
   return 1;
 }
+#endif
 
 // HL2SB (sbrust): the six camera/class functions are also mirrored onto the entity
 // metatable (lbaseentity_shared.cpp) so chairs -- which stay plain entities in
@@ -556,16 +380,13 @@ int Vehicle_GetThirdPersonMode (lua_State *L) {
   return 1;
 }
 
+#ifndef CLIENT_DLL
 static int Vehicle_GetThrottle (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB: real engine data - m_flThrottle is networked. */
-  lua_pushnumber(L, (dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1)) ? dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1))->HL2SB_Throttle() : 0));
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushnumber(L, pPhysics != NULL ? pPhysics->GetThrottle() : 0.0f);
-#endif
   return 1;
 }
+#endif
 
 int Vehicle_GetVehicleClass (lua_State *L) {
   CBaseEntity *entity = luaL_checkentity(L,1);
@@ -574,75 +395,38 @@ int Vehicle_GetVehicleClass (lua_State *L) {
 }
 
 
+#ifndef CLIENT_DLL
 static int Vehicle_HasBoost (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB: real engine data - m_nHasBoost is networked. */
-  lua_pushboolean(L, (dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1)) ? dynamic_cast<C_PropVehicleDriveable *>(luaL_checkvehicle(L, 1))->HL2SB_HasBoost() : 0) != 0);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushboolean(L, pPhysics != NULL ? pPhysics->HasBoost() : false);
-#endif
   return 1;
 }
 
 static int Vehicle_HasBrakePedal (lua_State *L) {
-  CBaseEntity *pEntity = VehicleToEntity(luaL_checkvehicle(L, 1));
-
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: bHasBrakePedal is a live control state on the server's
-  ** CFourWheelVehiclePhysics (vehicle_controlparams_t) and is not networked; the
-  ** client keeps whatever SetHasBrakePedal was told, defaulting to false. */
-  lua_pushboolean(L, Vehicle_GetExtraBool(L, pEntity, s_pszKeyBrakePedal, false));
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushboolean(L, pPhysics != NULL ? pPhysics->GetVehicleControls().bHasBrakePedal : false);
-#endif
   return 1;
 }
 
 static int Vehicle_IsBoosting (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: IsBoosting compares the operating boost delay against the
-  ** engine boost delay (fourwheelvehiclephysics.cpp:1453); both are server-side
-  ** vphysics state, nothing about them is networked, so the client answers false. */
-  luaL_checkvehicle(L, 1);
-  lua_pushboolean(L, false);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushboolean(L, pPhysics != NULL ? pPhysics->IsBoosting() : false);
-#endif
   return 1;
 }
 
 static int Vehicle_IsEngineEnabled (lua_State *L) {
-  CBaseEntity *pEntity = VehicleToEntity(luaL_checkvehicle(L, 1));
-
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: see Vehicle_EnableEngine - the flag is stored per entity and
-  ** has no engine effect on the client.  Defaults to true: GMod vehicles can be
-  ** started unless something disabled them. */
-  lua_pushboolean(L, Vehicle_GetExtraBool(L, pEntity, s_pszKeyEngineEnabled, true));
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
-  lua_pushboolean(L, pPhysics != NULL ? !pPhysics->IsEngineDisabled() : true);
-#endif
+  lua_pushboolean(L, pPhysics && !pPhysics->IsEngineDisabled());
   return 1;
 }
 
 static int Vehicle_IsEngineStarted (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: the engine on/off flag is CFourWheelVehiclePhysics::m_bIsOn
-  ** (CPropVehicleDriveable::IsEngineOn), which is not networked to
-  ** C_PropVehicleDriveable at all. */
-  luaL_checkvehicle(L, 1);
-  lua_pushboolean(L, false);
-#else
   /* HL2SB: real engine data. */
   CPropVehicleDriveable *driveable = dynamic_cast<CPropVehicleDriveable *>(luaL_checkvehicle(L, 1));
   lua_pushboolean(L, driveable && driveable->IsEngineOn());
-#endif
   return 1;
 }
+#endif
 
 static int Vehicle_IsValidVehicle (lua_State *L) {
   CBaseEntity *entity = lua_toentity(L, 1);
@@ -654,50 +438,32 @@ static int Vehicle_IsValidVehicle (lua_State *L) {
   return 1;
 }
 
+#ifndef CLIENT_DLL
 static int Vehicle_IsVehicleBodyInWater (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: CPropVehicleDriveable::IsVehicleBodyInWater is answered from
-  ** m_WaterData (game/server/hl2/vehicle_jeep.h:50), a server-side water trace;
-  ** nothing about it reaches the client vehicle class. */
-  luaL_checkvehicle(L, 1);
-  lua_pushboolean(L, false);
-#else
   /* HL2SB: real engine data for the vehicles that implement it (the jeep, the
   ** SDK jeep and the CS jeep override it with their water data; the base class
   ** answers false, see vehicle_base.h:208). */
   CPropVehicleDriveable *driveable = dynamic_cast<CPropVehicleDriveable *>(luaL_checkvehicle(L, 1));
   lua_pushboolean(L, driveable && driveable->IsVehicleBodyInWater());
-#endif
   return 1;
 }
 
 static int Vehicle_ReleaseHandbrake (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - the handbrake is vehicle_controlparams_t.handbrake in the
-  ** server's CFourWheelVehiclePhysics, applied by the server's Think. */
-  luaL_checkvehicle(L, 1);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   if (pPhysics != NULL)
     pPhysics->ReleaseHandbrake();
-#endif
   return 0;
 }
 
 static int Vehicle_SetBoost (lua_State *L) {
   float flBoost = (float)luaL_checknumber(L, 2);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - boost is m_controls.boost on the server and is driven by the
-  ** server's UpdateDriverControls. */
-  luaL_checkvehicle(L, 1);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   if (pPhysics != NULL)
     pPhysics->SetBoost(flBoost);
-#endif
   return 0;
 }
+#endif
 
 int Vehicle_SetCameraDistance (lua_State *L) {
   float flDistance = (float)luaL_checknumber(L, 2);
@@ -720,17 +486,13 @@ int Vehicle_SetCameraDistance (lua_State *L) {
   return 0;
 }
 
+#ifndef CLIENT_DLL
 static int Vehicle_SetHandbrake (lua_State *L) {
   bool bHandbrake = luaL_checkboolean(L, 2) != 0;
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - see Vehicle_ReleaseHandbrake. */
-  luaL_checkvehicle(L, 1);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   if (pPhysics != NULL)
     pPhysics->SetHandbrake(bHandbrake);
-#endif
   return 0;
 }
 
@@ -738,47 +500,29 @@ static int Vehicle_SetHasBrakePedal (lua_State *L) {
   lua_Vehicle *pVehicle = luaL_checkvehicle(L, 1);
   bool bBrakePedal = luaL_checkboolean(L, 2) != 0;
 
-  /* Stored per entity in both realms: the server writes the live control state
-  ** below, and the client needs somewhere to keep the answer HasBrakePedal gives
-  ** because it has no control state of its own. */
-  lua_pushboolean(L, bBrakePedal);
-  Vehicle_SetExtraField(L, VehicleToEntity(pVehicle), s_pszKeyBrakePedal);
-
-#ifndef CLIENT_DLL
   /* HL2SB: real engine data - vehicle_controlparams_t.bHasBrakePedal, read by the
   ** server's UpdateDriverControls (fourwheelvehiclephysics.cpp). */
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(pVehicle);
   if (pPhysics != NULL)
     pPhysics->SetHasBrakePedal(bBrakePedal);
-#endif
   return 0;
 }
 
 static int Vehicle_SetMaxReverseThrottle (lua_State *L) {
   float flMaxReverseThrottle = (float)luaL_checknumber(L, 2);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - CFourWheelVehiclePhysics::m_flMaxRevThrottle is server state. */
-  luaL_checkvehicle(L, 1);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   if (pPhysics != NULL)
     pPhysics->SetMaxReverseThrottle(flMaxReverseThrottle);
-#endif
   return 0;
 }
 
 static int Vehicle_SetMaxThrottle (lua_State *L) {
   float flMaxThrottle = (float)luaL_checknumber(L, 2);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - CFourWheelVehiclePhysics::m_maxThrottle is server state. */
-  luaL_checkvehicle(L, 1);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   if (pPhysics != NULL)
     pPhysics->SetMaxThrottle(flMaxThrottle);
-#endif
   return 0;
 }
 
@@ -786,16 +530,9 @@ static int Vehicle_SetSpringLength (lua_State *L) {
   int iWheel = luaL_checkint(L, 2);
   float flLength = (float)luaL_checknumber(L, 3);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - the wheels and their springs exist only in the server-side
-  ** IPhysicsVehicleController (vphysics), which the client has no handle on. */
-  luaL_checkvehicle(L, 1);
-#else
-  CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   IPhysicsVehicleController *pController = VehicleController(luaL_checkvehicle(L, 1));
-  if (pController != NULL && VehicleWheelIndexValid(pPhysics, iWheel))
+  if (pController && iWheel >= 0 && iWheel < pController->GetWheelCount())
     pController->SetSpringLength(iWheel, flLength);
-#endif
   return 0;
 }
 
@@ -805,10 +542,6 @@ static int Vehicle_SetSteering (lua_State *L) {
   ** cannot raise (0 means "no rate", i.e. set the steering directly). */
   float flRear = (float)luaL_optnumber(L, 3, 0.0f);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - steering is m_controls.steering on the server. */
-  luaL_checkvehicle(L, 1);
-#else
   /* HL2SB: the engine's signature is SetSteering( steering, steeringRate )
   ** (fourwheelvehiclephysics.cpp:459) - there is no separate rear-wheel channel.
   ** GMod's first argument (front) maps to the steering value and its second
@@ -816,23 +549,18 @@ static int Vehicle_SetSteering (lua_State *L) {
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   if (pPhysics != NULL)
     pPhysics->SetSteering(flFront, flRear);
-#endif
   return 0;
 }
 
 static int Vehicle_SetSteeringDegrees (lua_State *L) {
   float flDegrees = (float)luaL_checknumber(L, 2);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - sets vehicleparams_t.steering.degreesSlow/Fast, server-side. */
-  luaL_checkvehicle(L, 1);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   if (pPhysics != NULL)
     pPhysics->SetSteeringDegrees(flDegrees);
-#endif
   return 0;
 }
+#endif
 
 int Vehicle_SetThirdPersonMode (lua_State *L) {
   bool bEnable = luaL_checkboolean(L, 2) != 0;
@@ -856,19 +584,16 @@ int Vehicle_SetThirdPersonMode (lua_State *L) {
   return 0;
 }
 
+#ifndef CLIENT_DLL
 static int Vehicle_SetThrottle (lua_State *L) {
   float flThrottle = (float)luaL_checknumber(L, 2);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - throttle is m_controls.throttle on the server. */
-  luaL_checkvehicle(L, 1);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   if (pPhysics != NULL)
     pPhysics->SetThrottle(flThrottle);
-#endif
   return 0;
 }
+#endif
 
 int Vehicle_SetVehicleClass (lua_State *L) {
   const char *pszClass = luaL_checkstring(L, 2);
@@ -892,20 +617,14 @@ int Vehicle_SetVehicleClass (lua_State *L) {
   return 0;
 }
 
+#ifndef CLIENT_DLL
 static int Vehicle_SetVehicleEntryAnim (lua_State *L) {
   bool bOn = luaL_checkboolean(L, 2) != 0;
 
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: C_PropVehicleDriveable has no entry-anim setter - the flag is
-  ** the server's m_bEnterAnimOn (networked read-only here).  A no-op keeps the
-  ** call from raising. */
-  luaL_checkvehicle(L, 1);
-#else
   /* HL2SB: real engine data - IDrivableVehicle::SetVehicleEntryAnim
   ** (vehicle_base.h:224). */
   IDrivableVehicle *driveable = dynamic_cast<IDrivableVehicle *>(luaL_checkvehicle(L, 1));
   if (driveable) driveable->SetVehicleEntryAnim(bOn);
-#endif
   return 0;
 }
 
@@ -913,27 +632,15 @@ static int Vehicle_SetWheelFriction (lua_State *L) {
   int iWheel = luaL_checkint(L, 2);
   float flFriction = (float)luaL_checknumber(L, 3);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - see Vehicle_SetSpringLength.  (The wiki itself notes that this
-  ** function "may be broken" in GMod.) */
-  luaL_checkvehicle(L, 1);
-#else
-  CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   IPhysicsVehicleController *pController = VehicleController(luaL_checkvehicle(L, 1));
-  if (pController != NULL && VehicleWheelIndexValid(pPhysics, iWheel))
+  if (pController && iWheel >= 0 && iWheel < pController->GetWheelCount())
     pController->SetWheelFriction(iWheel, flFriction);
-#endif
   return 0;
 }
 
 static int Vehicle_StartEngine (lua_State *L) {
   bool bStart = luaL_checkboolean(L, 2) != 0;
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op - starting the engine is a server action
-  ** (CPropVehicleDriveable::StartEngine/StopEngine). */
-  luaL_checkvehicle(L, 1);
-#else
   lua_Vehicle *pVehicle = luaL_checkvehicle(L, 1);
   CFourWheelVehiclePhysics *physics = VehiclePhysics(pVehicle);
   if (physics != NULL && VehicleController(pVehicle) != NULL)
@@ -941,12 +648,9 @@ static int Vehicle_StartEngine (lua_State *L) {
     if (bStart) physics->TurnOn();
     else physics->TurnOff();
   }
-#endif
   return 0;
 }
 
-
-#ifndef CLIENT_DLL
 /*
 ** ===========================================================================
 ** VehicleParams / OperatingParams tables.
@@ -979,6 +683,7 @@ static void LuaPushVehicleAxle (lua_State *L, const vehicle_axleparams_t &axle) 
   LuaSetFloat(L, "wheels_frictionScale", axle.wheels.frictionScale);
   LuaSetInt(L, "wheels_materialIndex", axle.wheels.materialIndex);
   LuaSetInt(L, "wheels_skidMaterialIndex", axle.wheels.skidMaterialIndex);
+  LuaSetInt(L, "wheels_brakeMaterialIndex", axle.wheels.brakeMaterialIndex);
   LuaSetFloat(L, "wheels_springAdditionalLength", axle.wheels.springAdditionalLength);
 
   LuaSetFloat(L, "suspension_springConstant", axle.suspension.springConstant);
@@ -1191,35 +896,12 @@ static void LuaApplyVehicleParams (lua_State *L, int iTable, vehicleparams_t &pa
   }
   lua_pop(L, 1);
 }
-#endif  // !CLIENT_DLL
-
 
 static int Vehicle_GetVehicleParams (lua_State *L) {
-#ifndef CLIENT_DLL
-  if (VehicleController(luaL_checkvehicle(L, 1)) == NULL) return 0;
-#endif
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: vehicleparams_t is produced by parsing the vehicle script
-  ** (CFourWheelVehiclePhysics::ParseVehicleScript) and is server-side only.  The
-  ** client answers the same table shape, zeroed, so addons that index
-  ** params.engine.maxSpeed or iterate params.axles keep working. */
-  luaL_checkvehicle(L, 1);
-  lua_newtable(L);
-  LuaSetInt(L, "axleCount", 0);
-  LuaSetInt(L, "wheelsPerAxle", 0);
-  lua_newtable(L);
-  lua_setfield(L, -2, "axles");
-  lua_newtable(L);
-  lua_setfield(L, -2, "body");
-  lua_newtable(L);
-  lua_setfield(L, -2, "engine");
-  lua_newtable(L);
-  lua_setfield(L, -2, "steering");
-#else
-  /* HL2SB: real engine data. */
-  CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
-  LuaPushVehicleParams(L, pPhysics != NULL ? pPhysics->GetVehicleParams() : s_ZeroVehicleParams);
-#endif
+  IPhysicsVehicleController *controller = VehicleController(luaL_checkvehicle(L, 1));
+  if (!controller)
+    return 0;
+  LuaPushVehicleParams(L, controller->GetVehicleParams());
   return 1;
 }
 
@@ -1227,21 +909,14 @@ static int Vehicle_SetVehicleParams (lua_State *L) {
   lua_Vehicle *pVehicle = luaL_checkvehicle(L, 1);
   luaL_checktype(L, 2, LUA_TTABLE);
 
-#ifdef CLIENT_DLL
-  /* HL2SB: no-op fallback - the parameters live in the server's vphysics
-  ** controller, so the client has nothing to write them to.  The call is still
-  ** validated (Vehicle + table) so a bad call still reports itself. */
-  luaL_checkvehicle(L, 1);
-#else
   /* HL2SB: real engine data - GetVehicleParamsForChange is the vphysics entry
   ** point for live tuning (public/vphysics/vehicles.h:84). */
-  CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(pVehicle);
   IPhysicsVehicleController *pController = VehicleController(pVehicle);
   if (pController != NULL)
     LuaApplyVehicleParams(L, 2, pController->GetVehicleParamsForChange());
-#endif
   return 0;
 }
+#endif
 
 
 static int Vehicle_GetVehicleViewPosition (lua_State *L) {
@@ -1269,95 +944,59 @@ static int Vehicle_GetVehicleViewPosition (lua_State *L) {
   return 3;
 }
 
+#ifndef CLIENT_DLL
 static int Vehicle_GetWheel (lua_State *L) {
-  int iWheel = luaL_checkint(L, 2);
-
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: the wheel IPhysicsObjects are created by vphysics on the
-  ** server (CFourWheelVehiclePhysics::Initialize); the client has none. */
-  luaL_checkvehicle(L, 1);
-  lua_pushnil(L);
-#else
-  CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
-  if (VehicleWheelIndexValid(pPhysics, iWheel))
-    lua_pushphysicsobject(L, pPhysics->GetWheel(iWheel));
-  else
-    lua_pushnil(L);
-#endif
+  IPhysicsVehicleController *controller = VehicleController(luaL_checkvehicle(L, 1));
+  if (!controller)
+    return 0;
+  const int iWheel = luaL_checkint(L, 2);
+  if (iWheel < 0 || iWheel >= controller->GetWheelCount())
+    return 0;
+  lua_pushphysicsobject(L, controller->GetWheel(iWheel));
   return 1;
 }
 
 static int Vehicle_GetWheelBaseHeight (lua_State *L) {
   int iWheel = luaL_checkint(L, 2);
 
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: computed from the wheel offsets in the vehicle script,
-  ** server-side only (fourwheelvehiclephysics.cpp CalcWheelData). */
-  luaL_checkvehicle(L, 1);
-  lua_pushnumber(L, 0.0f);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushnumber(L, VehicleWheelIndexValid(pPhysics, iWheel) ? pPhysics->GetWheelBaseHeight(iWheel) : 0.0f);
-#endif
   return 1;
 }
 
 static int Vehicle_GetWheelContactPoint (lua_State *L) {
-#ifndef CLIENT_DLL
-  if (VehicleController(luaL_checkvehicle(L, 1)) == NULL) return 0;
-#endif
+  IPhysicsVehicleController *pController = VehicleController(luaL_checkvehicle(L, 1));
+  if (!pController)
+    return 0;
   int iWheel = luaL_checkint(L, 2);
 
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: the contact points are raycast in vphysics against the wheel
-  ** objects, which exist only server-side. */
-  luaL_checkvehicle(L, 1);
-  lua_pushvector(L, vec3_origin);
-  lua_pushinteger(L, 0);
-  lua_pushboolean(L, false);
-#else
   Vector vecContactPoint = vec3_origin;
   int iSurfaceProps = 0;
   bool bOnGround = false;
 
-  CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
-  IPhysicsVehicleController *pController = VehicleController(luaL_checkvehicle(L, 1));
-  if (pController != NULL && VehicleWheelIndexValid(pPhysics, iWheel))
+  if (iWheel >= 0 && iWheel < pController->GetWheelCount())
     bOnGround = pController->GetWheelContactPoint(iWheel, &vecContactPoint, &iSurfaceProps);
 
   lua_pushvector(L, vecContactPoint);
   lua_pushinteger(L, iSurfaceProps);
   lua_pushboolean(L, bOnGround);
-#endif
   return 3;
 }
 
 static int Vehicle_GetWheelCount (lua_State *L) {
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: no wheel data on the client at all - answer 0 (a vehicle
-  ** with no wheels) rather than a wrong number. */
-  luaL_checkvehicle(L, 1);
-  lua_pushinteger(L, 0);
-#else
-  CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
-  lua_pushinteger(L, pPhysics != NULL ? pPhysics->GetWheelCount() : 0);
-#endif
+  IPhysicsVehicleController *controller = VehicleController(luaL_checkvehicle(L, 1));
+  lua_pushinteger(L, controller ? controller->GetWheelCount() : 0);
   return 1;
 }
 
 static int Vehicle_GetWheelTotalHeight (lua_State *L) {
   int iWheel = luaL_checkint(L, 2);
 
-#ifdef CLIENT_DLL
-  /* HL2SB fallback: see Vehicle_GetWheelBaseHeight. */
-  luaL_checkvehicle(L, 1);
-  lua_pushnumber(L, 0.0f);
-#else
   CFourWheelVehiclePhysics *pPhysics = VehiclePhysics(luaL_checkvehicle(L, 1));
   lua_pushnumber(L, VehicleWheelIndexValid(pPhysics, iWheel) ? pPhysics->GetWheelTotalHeight(iWheel) : 0.0f);
-#endif
   return 1;
 }
+#endif
 
 
 /*
@@ -1373,8 +1012,7 @@ static int Vehicle___index (lua_State *L) {
   if (pVehicle != NULL) {
     CBaseEntity *pEntity = VehicleToEntity(pVehicle);
 
-    /* 1. the entity's own Lua field table (custom fields, plus the Vehicle
-    **    extras stored above). */
+    /* 1. Instance fields. */
     if (lua_isrefvalid(L, pEntity->m_nTableReference)) {
       lua_getref(L, pEntity->m_nTableReference);
       lua_getfield(L, -1, pszField);
@@ -1423,9 +1061,7 @@ static int Vehicle___index (lua_State *L) {
 static int Vehicle___newindex (lua_State *L) {
   /* HL2SB: delegate to CBaseEntity's own __newindex.  It owns both halves of the
   ** behaviour a vehicle has to keep: the real engine fields (m_iHealth,
-  ** m_iClassname, ...) and the per-entity fallback table the Vehicle extras above
-  ** are written into.  Reimplementing it here would be a second copy to keep in
-  ** step. */
+  ** m_iClassname, ...) and the per-entity fallback table. */
   luaL_getmetatable(L, "CBaseEntity");
   if (!lua_istable(L, -1)) {
     lua_pop(L, 1);
@@ -1519,10 +1155,6 @@ static const luaL_Reg Vehiclemeta[] = {
   {"SetVehicleParams", Vehicle_SetVehicleParams},
   {"SetWheelFriction", Vehicle_SetWheelFriction},
   {"StartEngine", Vehicle_StartEngine},
-  {"__index", Vehicle___index},
-  {"__newindex", Vehicle___newindex},
-  {"__eq", Vehicle___eq},
-  {"__tostring", Vehicle___tostring},
 #endif
   {"__index", Vehicle___index},
   {"__newindex", Vehicle___newindex},

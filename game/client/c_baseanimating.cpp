@@ -2156,8 +2156,40 @@ bool C_BaseAnimating::CalcAttachments()
 	VPROF( "C_BaseAnimating::CalcAttachments" );
 
 
-	// Make sure m_CachedBones is valid.
+#ifdef LUA_SDK
+	// A bone callback may ask for another attachment, including through
+	// a bone-merged child. Limit recursion per entity without changing its ABI.
+	struct AttachmentCall
+	{
+		C_BaseAnimating *entity;
+		AttachmentCall *previous;
+	};
+	static thread_local AttachmentCall *active = NULL;
+	int depth = 0;
+	for ( AttachmentCall *call = active; call; call = call->previous )
+	{
+		if ( call->entity == this && ++depth >= 5 )
+			return false;
+	}
+
+	AttachmentCall current = { this, active };
+	active = &current;
+	// Render effects can distort bones. Preserve an effect set by a callback.
+	const unsigned char savedFX = m_nRenderFX;
+	m_nRenderFX = kRenderFxNone;
+	const bool success = SetupBones( NULL, -1, BONE_USED_BY_ANYTHING, gpGlobals->curtime );
+	if ( m_nRenderFX == kRenderFxNone )
+		m_nRenderFX = savedFX;
+	active = current.previous;
+
+	// GMod keeps the attachment result but does not reuse this build as
+	// the final render pose. ClientThink can change the pose after CalcView.
+	if ( success )
+		InvalidateBoneCache();
+	return success;
+#else
 	return SetupBones( NULL, -1, BONE_USED_BY_ATTACHMENT, gpGlobals->curtime );
+#endif
 }
 
 //-----------------------------------------------------------------------------

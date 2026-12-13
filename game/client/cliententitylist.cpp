@@ -432,8 +432,8 @@ void CClientEntityList::OnRemoveEntity( IHandleEntity *pEnt, CBaseHandle handle 
 
 	pCache->m_BaseEntitiesIndex = m_BaseEntities.InvalidIndex();
 #if defined( LUA_SDK )
-	extern void HL2SB_ReleaseCachedPlayerHandle( lua_State *L, const CBaseHandle &handle );
-	HL2SB_ReleaseCachedPlayerHandle( L, handle );
+	extern void HL2SB_ReleaseLuaEntityHandle( lua_State *L, const CBaseHandle &handle );
+	HL2SB_ReleaseLuaEntityHandle( L, handle );
 #endif
 }
 

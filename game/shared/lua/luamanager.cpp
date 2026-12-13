@@ -1756,6 +1756,8 @@ void luasrc_shutdown (void) {
 #endif
   extern void HL2SB_CleanupShutdown( lua_State *state );
   HL2SB_CleanupShutdown( L );
+  extern void HL2SB_ShutdownLoopingSounds();
+  HL2SB_ShutdownLoopingSounds();
 #ifdef CLIENT_DLL
   // LevelShutdown and ShutDown hooks may queue new async sound loads.
   // Drain their registry references while the old VM is still live.

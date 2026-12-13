@@ -61,7 +61,7 @@ public:
 	int		DrawDebugTextOverlays(void);
 	void	DrawDebugGeometryOverlays(void);
 
-	void GetSpringObjectConnections( string_t nameStart, string_t nameEnd, IPhysicsObject **pStart, IPhysicsObject **pEnd );
+	bool GetSpringObjectConnections( string_t nameStart, string_t nameEnd, IPhysicsObject **pStart, IPhysicsObject **pEnd );
 	void NotifySystemEvent( CBaseEntity *pNotify, notify_system_event_t eventType, const notify_system_event_params_t &params );
 	IPhysicsObject *GetStartObject() { return m_pSpring ? m_pSpring->GetStartObject() : NULL; }
 	IPhysicsObject *GetEndObject() { return m_pSpring ? m_pSpring->GetEndObject() : NULL; }
@@ -258,7 +258,7 @@ bool PointIsNearer( IPhysicsObject *pObject1, const Vector &point1, const Vector
 	return false;
 }
 
-void CPhysicsSpring::GetSpringObjectConnections( string_t nameStart, string_t nameEnd, IPhysicsObject **pStart, IPhysicsObject **pEnd )
+bool CPhysicsSpring::GetSpringObjectConnections( string_t nameStart, string_t nameEnd, IPhysicsObject **pStart, IPhysicsObject **pEnd )
 {
 	if (HL2SB_GetPhysConstraintObject(this, 0, pStart))
 	{
@@ -270,7 +270,7 @@ void CPhysicsSpring::GetSpringObjectConnections( string_t nameStart, string_t na
 			if (first) g_pNotify->AddEntity(this, first);
 			if (second) g_pNotify->AddEntity(this, second);
 		}
-		return;
+		return true;
 	}
 	IPhysicsObject *pStartObject = FindPhysicsObjectByName( STRING(nameStart), this );
 	IPhysicsObject *pEndObject = FindPhysicsObjectByName( STRING(nameEnd), this );
@@ -303,6 +303,7 @@ void CPhysicsSpring::GetSpringObjectConnections( string_t nameStart, string_t na
 
 	*pStart = pStartObject;
 	*pEnd = pEndObject;
+	return false;
 }
 
 
@@ -316,7 +317,7 @@ void CPhysicsSpring::Activate( void )
 	{
 		IPhysicsObject *pStart, *pEnd;
 
-		GetSpringObjectConnections( m_nameAttachStart, m_nameAttachEnd, &pStart, &pEnd );
+		const bool bExplicitObjects = GetSpringObjectConnections( m_nameAttachStart, m_nameAttachEnd, &pStart, &pEnd );
 
 		// Needs to connect to real, different objects
 		if ( (!pStart || !pEnd) || (pStart == pEnd) )
@@ -326,8 +327,9 @@ void CPhysicsSpring::Activate( void )
 			return;
 		}
 
-		// if m_end is not closer to pEnd than m_start, swap
-		if ( !PointIsNearer( pEnd, m_end, m_start ) )
+		// constraint.Elastic supplies ordered anchors. A suspension anchor on
+		// the chassis can be farther from its origin than the wheel center.
+		if ( !bExplicitObjects && !PointIsNearer( pEnd, m_end, m_start ) )
 		{
 			Vector tmpVec = m_start;
 			m_start = m_end;
@@ -340,6 +342,12 @@ void CPhysicsSpring::Activate( void )
 		spring.damping = m_tempDamping;
 		spring.naturalLength = m_tempLength;
 		spring.relativeDamping = m_tempRelativeDamping;
+		if ( bExplicitObjects )
+		{
+			spring.constant = clamp( spring.constant, 0.0f, 50000.0f );
+			spring.damping = clamp( spring.damping, 0.0f, 10000.0f );
+			spring.relativeDamping = clamp( spring.relativeDamping, 0.0f, 1000.0f );
+		}
 		spring.startPosition = m_start;
 		spring.endPosition = m_end;
 		spring.useLocalPositions = false;

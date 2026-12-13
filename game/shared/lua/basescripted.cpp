@@ -1330,6 +1330,21 @@ void CBaseScripted::Think()
 		// script returned true without a NextThink: think again ASAP
 		SetNextThink( gpGlobals->curtime );
 	}
+
+	// Read after Think: a script can switch automatic animation at runtime.
+	// Advancing animation time also latches networked poses on the client.
+	if ( !IsMarkedForDeletion() && m_nTableReference >= 0 && lua_isrefvalid( L, m_nTableReference ) )
+	{
+		lua_getref( L, m_nTableReference );
+		luasrc_PushScriptField( L, -1, "AutomaticFrameAdvance" );
+		const bool advance = lua_toboolean( L, -1 ) != 0;
+		lua_pop( L, 2 );
+		if ( advance && GetModelPtr() )
+		{
+			StudioFrameAdvance();
+			DispatchAnimEvents( this );
+		}
+	}
 #endif
 #endif
 }
@@ -1509,10 +1524,12 @@ void CBaseScripted::VPhysicsCollision( int index, gamevcollisionevent_t *pEvent 
 
 	Vector vecHitPos = vec3_origin;
 	Vector vecHitNormal = vec3_origin;
+	Vector vecHitSpeed = vec3_origin;
 	if ( pEvent->pInternalData != NULL )
 	{
 		pEvent->pInternalData->GetContactPoint( vecHitPos );
 		pEvent->pInternalData->GetSurfaceNormal( vecHitNormal );
+		pEvent->pInternalData->GetContactSpeed( vecHitSpeed );
 		// HL2SB: push the RAW vphysics normal -- it IS GMod's convention.  For a
 		// C4 landing on the floor it points INTO the surface ((0,0,-1)), and the
 		// addons are written against that: stock VectorAngles maps (0,0,-1) to
@@ -1542,7 +1559,7 @@ void CBaseScripted::VPhysicsCollision( int index, gamevcollisionevent_t *pEvent 
 
 	BEGIN_LUA_CALL_ENTITY_METHOD( "PhysicsCollide" );
 		{
-			lua_newtable( L );
+			lua_createtable( L, 0, 17 );
 
 			lua_pushstring( L, "HitEntity" );
 			lua_pushentity( L, pHitEntity );
@@ -1572,22 +1589,24 @@ void CBaseScripted::VPhysicsCollision( int index, gamevcollisionevent_t *pEvent 
 			lua_pushvector( L, pEvent->preVelocity[ nOther ] );
 			lua_settable( L, -3 );
 
-			// HL2SB GMod compat (2026-09-24): CollisionData.HitSpeed -- "the speed
-			// at which the impact happened" (wiki Structures/CollisionData).  GMod
-			// hands the script the RELATIVE velocity of the two bodies; a thrown
-			// grenade addon gates its detonation on HitSpeed:LengthSqr(), so with
-			// the field missing the whole PhysicsCollide body never ran.
-			lua_pushstring( L, "HitSpeed" );
-			lua_pushvector( L, pEvent->preVelocity[ index ] - pEvent->preVelocity[ nOther ] );
-			lua_settable( L, -3 );
+			// Use the event snapshots. The other body's callback can already
+			// have changed either object's live velocity.
+			lua_pushvector( L, pEvent->postVelocity[ index ] ); lua_setfield( L, -2, "OurNewVelocity" );
+			lua_pushvector( L, pEvent->postVelocity[ nOther ] ); lua_setfield( L, -2, "TheirNewVelocity" );
+			lua_pushvector( L, pEvent->preAngularVelocity[ index ] ); lua_setfield( L, -2, "OurOldAngularVelocity" );
+			lua_pushvector( L, pEvent->preAngularVelocity[ nOther ] ); lua_setfield( L, -2, "TheirOldAngularVelocity" );
+			lua_pushinteger( L, pEvent->surfaceProps[ index ] ); lua_setfield( L, -2, "OurSurfaceProps" );
+			lua_pushinteger( L, pEvent->surfaceProps[ nOther ] ); lua_setfield( L, -2, "TheirSurfaceProps" );
+			lua_pushvector( L, vecHitSpeed ); lua_setfield( L, -2, "HitSpeed" );
 
 			lua_pushstring( L, "PhysObject" );
 			lua_pushphysicsobject( L, pEvent->pObjects[ index ] );
 			lua_settable( L, -3 );
 
-			lua_pushstring( L, "HitPhysicsObject" );
 			lua_pushphysicsobject( L, pEvent->pObjects[ nOther ] );
-			lua_settable( L, -3 );
+			lua_pushvalue( L, -1 );
+			lua_setfield( L, -3, "HitObject" );
+			lua_setfield( L, -2, "HitPhysicsObject" ); // Existing project alias.
 		}
 		lua_pushphysicsobject( L, pEvent->pObjects[ index ] );
 	END_LUA_CALL_ENTITY_METHOD( 2, 0 );

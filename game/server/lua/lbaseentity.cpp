@@ -517,7 +517,13 @@ static int CBaseEntity_GetNextTarget (lua_State *L) {
 }
 
 static int CBaseEntity_Use (lua_State *L) {
-  luaL_checkentity(L, 1)->Use(luaL_checkentity(L, 2), luaL_checkentity(L, 3), (USE_TYPE)luaL_checkinteger(L, 4), luaL_checknumber(L, 5));
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+  CBaseEntity *activator = luaL_checkentity(L, 2);
+  extern bool HL2SB_IsEntityUserdata(lua_State *, int);
+  CBaseEntity *caller = HL2SB_IsEntityUserdata(L, 3) ? lua_toentity(L, 3) : NULL;
+  const int type = luaL_optint(L, 4, USE_ON);
+  const float value = (float)luaL_optnumber(L, 5, 0);
+  entity->Use(activator, caller ? caller : activator, (USE_TYPE)clamp(type, (int)USE_OFF, (int)USE_TOGGLE), value);
   return 0;
 }
 

@@ -241,6 +241,16 @@ int CCollisionEvent::ShouldCollide_2( IPhysicsObject *pObj0, IPhysicsObject *pOb
 
 		return 1;
 	}
+#ifdef HL2SB
+	// GMod's COLLISION_GROUP_WORLD also excludes client-only physics props.
+	const int worldOnlyGroup = 20;
+	if ( pEntity0->GetCollisionGroup() == worldOnlyGroup || pEntity1->GetCollisionGroup() == worldOnlyGroup )
+	{
+		C_BaseEntity *world = GetClientWorldEntity();
+		if ( pEntity0 != world && pEntity1 != world )
+			return 0;
+	}
+#endif
 	// Obey collision group rules
 	Assert(GameRules());
 	if ( GameRules() )

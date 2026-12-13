@@ -1716,6 +1716,16 @@ bool CHL2MPRules::ShouldCollide( int collisionGroup0, int collisionGroup1 )
 		( collisionGroup0 == HL2COLLISION_GROUP_SPIT || collisionGroup0 == COLLISION_GROUP_PLAYER_MOVEMENT ) )
 		return false;
 
+#ifdef HL2SB
+	// Walking and stuck checks use PLAYER_MOVEMENT. After the spit exception,
+	// GMod applies the same pair rules as PLAYER (including PASSABLE_DOOR).
+	// BaseClass sorts again if mapping the higher group changes the order.
+	if ( collisionGroup0 == COLLISION_GROUP_PLAYER_MOVEMENT )
+		collisionGroup0 = COLLISION_GROUP_PLAYER;
+	if ( collisionGroup1 == COLLISION_GROUP_PLAYER_MOVEMENT )
+		collisionGroup1 = COLLISION_GROUP_PLAYER;
+#endif
+
 	if ( (collisionGroup0 == COLLISION_GROUP_PLAYER || collisionGroup0 == COLLISION_GROUP_PLAYER_MOVEMENT) &&
 		collisionGroup1 == COLLISION_GROUP_WEAPON )
 	{

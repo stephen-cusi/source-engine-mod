@@ -2918,6 +2918,12 @@ void CHL2_Player::PlayerUse ( void )
 	}
 
 	CBaseEntity *pUseEntity = FindUseEntity();
+#ifdef LUA_SDK
+	// This override does not pass through CBasePlayer::PlayerUse.
+	extern bool HL2SB_PlayerCanUseEntity( CBasePlayer *, CBaseEntity * );
+	if ( !HL2SB_PlayerCanUseEntity( this, pUseEntity ) )
+		return;
+#endif
 
 	bool usedSomething = false;
 

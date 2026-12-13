@@ -1335,6 +1335,45 @@ float IntervalDistance( float x, float x0, float x1 )
 	return 0;
 }
 
+// Both the direct trace and the radius search must allow the gamemode to
+// select a different target. A hook can also remove the proposed target.
+static CBaseEntity *ResolveUseEntity( CBasePlayer *player, CBaseEntity *candidate )
+{
+#ifdef LUA_SDK
+	if ( L )
+	{
+		EHANDLE target = candidate;
+		BEGIN_LUA_CALL_HOOK( "FindUseEntity" );
+			lua_pushplayer( L, player );
+			lua_pushentity( L, candidate );
+		END_LUA_CALL_HOOK( 2, 1 );
+		extern bool HL2SB_IsEntityUserdata( lua_State *, int );
+		if ( HL2SB_IsEntityUserdata( L, -1 ) )
+			target = lua_toentity( L, -1 );
+		lua_pop( L, 1 );
+		return target.Get();
+	}
+#endif
+	return candidate;
+}
+
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+bool HL2SB_PlayerCanUseEntity( CBasePlayer *player, CBaseEntity *entity )
+{
+	if ( !L || !entity )
+		return true;
+
+	EHANDLE target = entity;
+	BEGIN_LUA_CALL_HOOK( "PlayerUse" );
+		lua_pushplayer( L, player );
+		lua_pushentity( L, entity );
+	END_LUA_CALL_HOOK( 2, 1 );
+	const bool allowed = !lua_isboolean( L, -1 ) || lua_toboolean( L, -1 );
+	lua_pop( L, 1 );
+	return allowed && target.Get() && !target->IsMarkedForDeletion();
+}
+#endif
+
 CBaseEntity *CBasePlayer::FindUseEntity()
 {
 	Vector forward, up;
@@ -1426,7 +1465,7 @@ CBaseEntity *CBasePlayer::FindUseEntity()
 				
 				// if this is directly under the cursor just return it now
 				if ( i == 0 )
-					return pObject;
+					return ResolveUseEntity( this, pObject );
 			}
 		}
 	}
@@ -1536,31 +1575,7 @@ CBaseEntity *CBasePlayer::FindUseEntity()
 		Msg( "Radial using: %s\n", pNearest ? pNearest->GetDebugName() : "no usable entity found" );
 	}
 
-#ifdef LUA_SDK
-	// HL2SB GMod compat (2026-09-25): GM:FindUseEntity( ply, defaultEntity ) --
-	// shared hook; a Lua return overrides which entity +use targets.
-	// combustible_lemon's ammo bag emulates +use on a prop_ragdoll exactly this
-	// way (the engine never considers a ragdoll useable on its own), so without
-	// the dispatch the bag could not be picked ammo from.
-	CBaseEntity *pHookUseEntity = NULL;
-	{
-		BEGIN_LUA_CALL_HOOK( "FindUseEntity" );
-			lua_pushplayer( L, this );
-			if ( pNearest != NULL )
-				lua_pushentity( L, pNearest );
-			else
-				lua_pushnil( L );
-		END_LUA_CALL_HOOK( 2, 1 );
-
-		if ( !lua_isnil( L, -1 ) )
-			pHookUseEntity = lua_toentity( L, -1 );
-		lua_pop( L, 1 );
-	}
-	if ( pHookUseEntity != NULL )
-		return pHookUseEntity;
-#endif
-
-	return pNearest;
+	return ResolveUseEntity( this, pNearest );
 }
 
 //-----------------------------------------------------------------------------
@@ -1655,28 +1670,9 @@ void CBasePlayer::PlayerUse ( void )
 
 	CBaseEntity *pUseEntity = FindUseEntity();
 
-#if defined ( LUA_SDK )
-	// HL2SB GMod compat (2026-10-08): GM:PlayerUse( ply, entity ) now carries
-	// the entity under the crosshair (GMod contract: the hook used to fire
-	// player-only on every tick, before the use system had even picked a
-	// target).  Returning false vetoes the use, anything else lets the
-	// engine's FCAP_* handling run.
-	if ( pUseEntity )
-	{
-		bool bVetoUse = false;
-
-		BEGIN_LUA_CALL_HOOK( "PlayerUse" );
-			lua_pushplayer( L, this );
-			lua_pushentity( L, pUseEntity );
-			END_LUA_CALL_HOOK( 2, 1 );
-		if ( L != NULL && lua_isnil( L, -1 ) == 0 && lua_type( L, -1 ) == LUA_TBOOLEAN )
-			bVetoUse = ( lua_toboolean( L, -1 ) == 0 );
-		if ( L != NULL )
-			lua_pop( L, 1 );
-
-		if ( bVetoUse )
-			return;
-	}
+#ifdef LUA_SDK
+	if ( !HL2SB_PlayerCanUseEntity( this, pUseEntity ) )
+		return;
 #endif
 
 	// The vehicle exit path consumes the use press separately.
