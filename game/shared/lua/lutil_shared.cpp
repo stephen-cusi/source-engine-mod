@@ -882,27 +882,32 @@ static int luasrc_UTIL_DecalMaterial (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat (2026-09-23): GMod's util.Decal( name, start, end,
-// filter = NULL ) -- "Performs a trace and paints a decal to the surface hit"
-// (wiki; built-in names include ManhackCut, Impact.Concrete, Scorch, ...).
-// This fork only had util.DecalTrace( trace, name ), so the CF beast pack's
-// melee (weapon_cf_base.lua:65, util.Decal("ManhackCut", sp, ran)) died on
-// "attempt to call a nil value (field 'Decal')" on every wall hit.
 static int luasrc_UTIL_Decal (lua_State *L) {
   const char *pszDecal = luaL_checkstring( L, 1 );
+  if ( (unsigned char)pszDecal[0] <= ' ' )
+    return 0;
+
+  int nDecal = decalsystem->GetDecalIndexForName( pszDecal );
+  if ( nDecal < 0 )
+    return 0;
+
   Vector vecStart = luaL_checkvector( L, 2 );
   Vector vecEnd = luaL_checkvector( L, 3 );
-  CBaseEntity *pFilter = ( lua_gettop( L ) >= 4 && !lua_isnoneornil( L, 4 ) ) ? lua_toentity( L, 4 ) : NULL;
+  CLuaTraceFilter filter;
+  CBaseEntity *pFilterEntity = lua_isnoneornil( L, 4 ) ? NULL : lua_toentity( L, 4 );
+  if ( pFilterEntity || lua_istable( L, 4 ) )
+    filter.Setup( L, 4, pFilterEntity, COLLISION_GROUP_NONE );
 
   CGameTrace trace;
-  UTIL_TraceLine( vecStart, vecEnd, MASK_SHOT, pFilter, COLLISION_GROUP_NONE, &trace );
+  UTIL_TraceLine( vecStart, vecEnd, MASK_SOLID, &filter, &trace );
+  if ( trace.fraction == 1.0f || !trace.m_pEnt )
+    return 0;
 
-  // Same guard as the engine's own UTIL_DecalTrace callers: nothing hit ->
-  // nothing to paint (UTIL_DecalTrace early-outs on fraction == 1.0 anyway,
-  // but it also dereferences m_pEnt, so don't even call it into the void).
-  if ( trace.fraction < 1.0f && trace.m_pEnt != NULL )
-    UTIL_DecalTrace( &trace, pszDecal );
-
+  // Lua decals are broadcast even when the caller is predicting an effect.
+  CBroadcastRecipientFilter recipients;
+  recipients.SetIgnorePredictionCull( true );
+  te->Decal( recipients, 0.0f, &trace.endpos, &trace.startpos,
+             trace.GetEntityIndex(), trace.hitbox, nDecal );
   return 0;
 }
 
