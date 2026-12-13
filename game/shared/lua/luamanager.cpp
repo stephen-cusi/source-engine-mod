@@ -1761,6 +1761,8 @@ void luasrc_shutdown (void) {
   // Drain their registry references while the old VM is still live.
   HL2SB_AudioLevelShutdown();
   HL2SB_WorkshopCancelPreviewDownloads( L );
+  extern void HL2SB_ShutdownBoneCallbacks();
+  HL2SB_ShutdownBoneCallbacks();
 #endif
   HL2SB_CancelLuaHTTP( L );
   lua_close(L);

@@ -531,11 +531,7 @@ void HL2SB_SetPlayerViewOffsetDesired( CBasePlayer *pPlayer, bool bDucked, const
     pState->bViewCustom[iSlot] = true;
     pState->vecViewOffsets[iSlot] = offset;
 
-    const bool bPlayerDucked = ( pPlayer->GetFlags() & FL_DUCKING ) != 0;
-    if ( bPlayerDucked == bDucked )
-    {
-        pPlayer->SetViewOffset( offset );
-    }
+    // Movement applies these targets. SetCurrentViewOffset owns the live eye position.
 }
 
 void HL2SB_ResetPlayerViewOffsets( CBasePlayer *pPlayer )

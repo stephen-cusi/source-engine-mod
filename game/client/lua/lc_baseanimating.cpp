@@ -86,17 +86,24 @@ bool HL2SB_HasBoneSetupCallbacks( C_BaseAnimating *pEntity )
 
 // Stale lists (entity destroyed since) are dropped the next time an addon
 // registers a callback and the registry grew past this watermark.
-static void HL2SB_PurgeDeadCallbackLists()
+static void HL2SB_PurgeCallbackLists( bool bAll )
 {
 	for ( int i = s_EntityCallbacks.Count() - 1; i >= 0; --i )
 	{
-		if ( s_EntityCallbacks[i]->hEntity.Get() != NULL )
+		if ( !bAll && s_EntityCallbacks[i]->hEntity.Get() != NULL )
 			continue;
 		for ( int j = 0; j < s_EntityCallbacks[i]->items.Count(); ++j )
 			luaL_unref( L, LUA_REGISTRYINDEX, s_EntityCallbacks[i]->items[j].nRef );
 		delete s_EntityCallbacks[i];
 		s_EntityCallbacks.FastRemove( i );
 	}
+}
+
+// Registry indices are local to a Lua state, even if a handle survives changelevel.
+void HL2SB_ShutdownBoneCallbacks()
+{
+	HL2SB_PurgeCallbackLists( true );
+	s_nNextEntityCallbackID = 1;
 }
 
 // HL2SB (2026-09-24 crash): every bone/flex/pose binding resolves studio data
@@ -584,7 +591,7 @@ static int CBaseAnimating_AddCallback (lua_State *L) {
     return 0;
 
   if ( s_EntityCallbacks.Count() > 32 )
-    HL2SB_PurgeDeadCallbackLists();
+    HL2SB_PurgeCallbackLists( false );
 
   HL2SB_EntityCallbackList_t *pList = HL2SB_FindCallbackList( pEntity, true );
   if ( pList == NULL )
