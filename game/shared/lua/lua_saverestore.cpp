@@ -28,9 +28,153 @@ namespace
 		int blockStart[MAX_LUA_SAVE_BLOCK_DEPTH];
 	};
 
+#ifdef CLIENT_DLL
+	class CEntityTableLinks;
+#else
+	// ReadTable publishes its ID after reading its children. A child pointing
+	// back to the entity's own table therefore loses that value. Remember the
+	// path during the normal read and link it to the live table after LoadEntity
+	// has merged the data. Do not change the stream or intercept Lua errors.
+	class CEntityTableLinks
+	{
+		struct Key
+		{
+			const char *text;
+			float number;
+			bool valid;
+		};
+
+		struct Frame
+		{
+			Key key;
+			bool readingKey;
+			bool active;
+		};
+
+		Frame m_Path[MAX_LUA_SAVE_BLOCK_DEPTH / 2];
+		CUtlVector<Key> m_Keys;
+		CUtlVector<int> m_Ends;
+		int m_Root;
+		enum ReadKind { READ_NONE, ROOT_ID, REF_ID, STRING_KEY, NUMBER_KEY };
+		ReadKind m_Read;
+
+	public:
+		CEntityTableLinks() : m_Path(), m_Root( 0 ), m_Read( READ_NONE ) {}
+
+		void StartBlock( int depth, const char *name )
+		{
+			m_Read = READ_NONE;
+			if ( depth == 1 )
+			{
+				m_Root = !Q_strcmp( name, "EntityTable" ) ? -1 : 0;
+				return;
+			}
+			if ( depth == 2 )
+			{
+				if ( m_Root == -1 && !Q_strcmp( name, "Table" ) )
+					m_Read = ROOT_ID;
+				else
+					m_Root = 0;
+				m_Path[0].active = m_Read == ROOT_ID;
+				m_Path[0].readingKey = false;
+				return;
+			}
+			if ( m_Root <= 0 )
+				return;
+
+			// EntityTable / Table / key or value / Table or TableRef / ...
+			const int index = ( depth - 3 ) / 2;
+			Frame &frame = m_Path[index];
+			if ( depth & 1 )
+			{
+				frame.readingKey = !frame.readingKey;
+				if ( !frame.active || !frame.readingKey )
+					return;
+
+				frame.key = Key();
+				if ( !Q_strcmp( name, "string" ) )
+					m_Read = STRING_KEY;
+				else if ( !Q_strcmp( name, "number" ) )
+					m_Read = NUMBER_KEY;
+				return;
+			}
+
+			Frame &child = m_Path[index + 1];
+			child.readingKey = false;
+			child.active = frame.active && !frame.readingKey && frame.key.valid;
+			if ( child.active && !Q_strcmp( name, "TableRef" ) )
+				m_Read = REF_ID;
+		}
+
+		void ReadKey( int depth, const char *text, float number )
+		{
+			if ( depth < 3 || m_Read != ( text ? STRING_KEY : NUMBER_KEY ) )
+				return;
+			Key &key = m_Path[( depth - 3 ) / 2].key;
+			key.text = text;
+			key.number = number;
+			key.valid = text || IsFinite( number );
+			m_Read = READ_NONE;
+		}
+
+		void ReadInt( int depth, int value )
+		{
+			const ReadKind kind = m_Read;
+			m_Read = READ_NONE;
+			if ( kind == ROOT_ID )
+				m_Root = value;
+			if ( kind != REF_ID || value != m_Root || depth < 4 )
+				return;
+			const int index = ( depth - 3 ) / 2;
+			for ( int i = 0; i <= index; ++i )
+				m_Keys.AddToTail( m_Path[i].key );
+			m_Ends.AddToTail( m_Keys.Count() );
+		}
+
+		void Resolve( int reference )
+		{
+			if ( !m_Ends.Count() || !L || reference <= 0 || !lua_checkstack( L, 5 ) || !lua_isrefvalid( L, reference ) )
+				return;
+			const int top = lua_gettop( L );
+			lua_getref( L, reference );
+			for ( int n = 0; n < m_Ends.Count(); ++n )
+			{
+				lua_pushvalue( L, top + 1 );
+				for ( int i = n ? m_Ends[n - 1] : 0; i < m_Ends[n] && lua_istable( L, -1 ); ++i )
+				{
+					const Key &key = m_Keys[i];
+					if ( key.text )
+						lua_pushstring( L, key.text );
+					else
+						lua_pushnumber( L, key.number );
+					if ( i + 1 == m_Ends[n] )
+					{
+						lua_pushvalue( L, -1 );
+						lua_rawget( L, -3 );
+						if ( lua_isnil( L, -1 ) )
+						{
+							lua_pop( L, 1 );
+							lua_pushvalue( L, top + 1 );
+							lua_rawset( L, -3 );
+						}
+						break;
+					}
+					lua_rawget( L, -2 );
+					lua_remove( L, -2 );
+				}
+				lua_settop( L, top + 1 );
+			}
+			lua_settop( L, top );
+		}
+	};
+#endif
+
 	struct LuaRestore
 	{
 		IRestore *stream;
+#ifndef CLIENT_DLL
+		CEntityTableLinks *links;
+#endif
 		int depth;
 		int end;
 		int blockEnd[MAX_LUA_SAVE_BLOCK_DEPTH];
@@ -160,7 +304,12 @@ namespace
 			return luaL_error( state, "Invalid Lua block symbol" );
 		CheckRestore( state, length );
 		context.blockEnd[context.depth++] = context.stream->GetReadPos() + length;
-		lua_pushstring( state, context.stream->StringFromHeaderSymbol( header.symbol ) );
+		const char *name = context.stream->StringFromHeaderSymbol( header.symbol );
+#ifndef CLIENT_DLL
+		if ( context.links )
+			context.links->StartBlock( context.depth, name );
+#endif
+		lua_pushstring( state, name );
 		return 1;
 	}
 
@@ -175,14 +324,25 @@ namespace
 
 	int RestoreInt( lua_State *state )
 	{
-		lua_pushinteger( state, CheckRestore( state, sizeof( int ) ).stream->ReadInt() );
+		LuaRestore &context = CheckRestore( state, sizeof( int ) );
+		const int value = context.stream->ReadInt();
+#ifndef CLIENT_DLL
+		if ( context.links )
+			context.links->ReadInt( context.depth, value );
+#endif
+		lua_pushinteger( state, value );
 		return 1;
 	}
 
 	int RestoreFloat( lua_State *state )
 	{
 		float value = 0;
-		CheckRestore( state, sizeof( value ) ).stream->ReadFloat( &value );
+		LuaRestore &context = CheckRestore( state, sizeof( value ) );
+		context.stream->ReadFloat( &value );
+#ifndef CLIENT_DLL
+		if ( context.links )
+			context.links->ReadKey( context.depth, NULL, value );
+#endif
 		lua_pushnumber( state, value );
 		return 1;
 	}
@@ -204,6 +364,10 @@ namespace
 		const char *terminator = static_cast<const char *>( memchr( begin, '\0', end - data->GetCurPos() ) );
 		if ( !terminator )
 			return luaL_error( state, "IRestore string has no terminator in this block" );
+#ifndef CLIENT_DLL
+		if ( context.links )
+			context.links->ReadKey( context.depth, begin, 0.0f );
+#endif
 		lua_pushlstring( state, begin, terminator - begin );
 		context.stream->SetReadPos( data->GetCurPos() + static_cast<int>( terminator - begin ) + 1 );
 		return 1;
@@ -281,7 +445,7 @@ namespace
 		return ok;
 	}
 
-	bool RestoreLuaData( const char *function, IRestore &stream, int end, CBaseEntity *entity = NULL )
+	bool RestoreLuaData( const char *function, IRestore &stream, int end, CBaseEntity *entity = NULL, CEntityTableLinks *links = NULL )
 	{
 		if ( !PushSaveRestoreFunction( function ) )
 			return false;
@@ -290,6 +454,9 @@ namespace
 		context->stream = &stream;
 		context->depth = 0;
 		context->end = end;
+#ifndef CLIENT_DLL
+		context->links = links;
+#endif
 		luaL_getmetatable( L, "IRestore" );
 		lua_setmetatable( L, -2 );
 		lua_insert( L, -2 );
@@ -299,6 +466,9 @@ namespace
 		lua_pushvalue( L, retained );
 		const bool ok = luasrc_pcall( L, entity ? 2 : 1, 0, 0 ) == 0 && context->depth == 0;
 		context->stream = NULL;
+#ifndef CLIENT_DLL
+		context->links = NULL;
+#endif
 		lua_pop( L, 1 );
 		return ok;
 	}
@@ -424,6 +594,9 @@ void HL2SB_RestoreLuaEntity( CBaseEntity *entity, IRestore &restore, int entityE
 		return;
 	}
 
-	RestoreLuaData( "LoadEntity", restore, entityEnd, entity );
+	EHANDLE target = entity;
+	CEntityTableLinks links;
+	if ( RestoreLuaData( "LoadEntity", restore, entityEnd, entity, &links ) && target.Get() == entity )
+		links.Resolve( entity->m_nTableReference );
 }
 #endif
