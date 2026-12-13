@@ -1237,6 +1237,13 @@ int CNetworkStringTable::FindStringIndex( char const *string )
 	int i = m_pItems->Find( string );
 	if ( m_pItems->IsValidIndex( i ) )
 		return i;
+	// Match AddString and GetString: client-only entries use negative indices.
+	if ( m_pItemsClientSide )
+	{
+		i = m_pItemsClientSide->Find( string );
+		if ( m_pItemsClientSide->IsValidIndex( i ) && i > 1 )
+			return -i;
+	}
 	return INVALID_STRING_INDEX;
 }
 

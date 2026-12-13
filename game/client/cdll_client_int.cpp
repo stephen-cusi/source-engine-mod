@@ -1009,6 +1009,11 @@ int GetParticleSystemIndex( const char *pParticleSystemName )
 	if ( pParticleSystemName )
 	{
 		int nIndex = g_pStringTableParticleEffectNames->FindStringIndex( pParticleSystemName );
+		if ( nIndex == INVALID_STRING_INDEX )
+		{
+			PrecacheParticleSystem( pParticleSystemName );
+			nIndex = g_pStringTableParticleEffectNames->FindStringIndex( pParticleSystemName );
+		}
 		if ( nIndex != INVALID_STRING_INDEX )
 			return nIndex;
 		DevWarning("Client: Missing precache for particle system \"%s\"!\n", pParticleSystemName );

@@ -2762,7 +2762,8 @@ const char *GetMaterialNameFromIndex( int nMaterialIndex )
 //-----------------------------------------------------------------------------
 void PrecacheParticleSystem( const char *pParticleSystemName )
 {
-	Assert( pParticleSystemName && pParticleSystemName[0] );
+	if ( !g_pStringTableParticleEffectNames || !pParticleSystemName || !pParticleSystemName[0] )
+		return;
 	g_pStringTableParticleEffectNames->AddString( CBaseEntity::IsServer(), pParticleSystemName );
 }
 
@@ -2772,10 +2773,15 @@ void PrecacheParticleSystem( const char *pParticleSystemName )
 //-----------------------------------------------------------------------------
 int GetParticleSystemIndex( const char *pParticleSystemName )
 {
-	if ( pParticleSystemName )
+	if ( g_pStringTableParticleEffectNames && pParticleSystemName && pParticleSystemName[0] )
 	{
 		int nIndex = g_pStringTableParticleEffectNames->FindStringIndex( pParticleSystemName );
-		if (nIndex != INVALID_STRING_INDEX )
+		if ( nIndex == INVALID_STRING_INDEX )
+		{
+			PrecacheParticleSystem( pParticleSystemName );
+			nIndex = g_pStringTableParticleEffectNames->FindStringIndex( pParticleSystemName );
+		}
+		if ( nIndex != INVALID_STRING_INDEX )
 			return nIndex;
 
 		DevWarning("Server: Missing precache for particle system \"%s\"!\n", pParticleSystemName );
