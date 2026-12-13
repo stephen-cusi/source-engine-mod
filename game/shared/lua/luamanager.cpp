@@ -2928,7 +2928,8 @@ static void HL2SB_CountLuaLoadFile( void )
 		HL2SB_ReportLuaLoadStats();
 }
 
-static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMode mode) {
+static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMode mode, LuaScriptFile *opened) {
+	const bool execute = mode == LUA_FILE_EXECUTE;
 
 	// HL2SB: an ABSOLUTE path cannot be opened with pathID "MOD" (see
 	// LuaMakeRelative) -- several loaders hand us RelativePathToFullPath output,
@@ -2992,7 +2993,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 	// `!=` -> `~=`. String literals and comments are tracked so their
 	// contents are left untouched. Falls back to plain luaL_dofile when the
 	// file is not visible through the engine filesystem.
-	if ( !source.handle && !bPrepared && ( !filesystem || !filesystem->FileExists( filename, "MOD" ) ) )
+	if ( !bPrepared && !source.handle )
 	{
 		if ( mode == LUA_FILE_REQUIRE )
 			return HL2SB_LUA_FILE_SKIPPED;
@@ -3005,7 +3006,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 		LuaAutoRefreshTrack( filename );
 		const double flFallbackStart = Plat_FloatTime();
 		int iFallback = luaL_loadfile(L, filename);
-		if ( iFallback == 0 && mode == LUA_FILE_EXECUTE )
+		if ( iFallback == 0 && execute )
 			iFallback = lua_pcall( L, 0, LUA_MULTRET, 0 );
 		s_flLuaLoadCompile += Plat_FloatTime() - flFallbackStart;
 		HL2SB_CountLuaLoadFile();
@@ -3024,13 +3025,10 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 	// available.  `pOut`/`o` are hoisted above so both paths converge below.
 	if ( !bPrepared )
 	{
-	FileHandle_t fh;
-	{
-		const double flOpenStart = Plat_FloatTime();
-		fh = g_pFullFileSystem->Open( filename, "rb", "MOD" );
-		s_flLuaLoadRead += Plat_FloatTime() - flOpenStart;
-	}
+	// `source` already owns the handle that won the include search, so the
+	// read below reuses it instead of opening the file a second time.
 	const double flReadStart = Plat_FloatTime();
+	FileHandle_t fh = source.handle;
 	if ( !fh )
 	{
 		luasrc_LuaWarnMsgF( "luasrc_dofile: cannot open %s\n", filename );
@@ -3043,14 +3041,13 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 	int nRead = 0;
 	if ( pBuf )
 		nRead = g_pFullFileSystem->ReadEx( pBuf, nSize, nSize, fh );
-	g_pFullFileSystem->Close( fh );
+	source.Close();
 	s_flLuaLoadRead += Plat_FloatTime() - flReadStart;
 	if ( pBuf )
 	{
 		s_nLuaLoadBytes += (uint64)nRead;
 		HL2SB_CountLuaLoadFile();
 	}
-	source.Close();
 	if ( !pBuf )
 	{
 		Warning( "luasrc_dofile: out of memory reading %s\n", filename );
@@ -3108,7 +3105,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 	const double flCompileStart = Plat_FloatTime();
 	int iError = luaL_loadbuffer( L, pOut, o, chunkname );
 	s_flLuaLoadCompile += Plat_FloatTime() - flCompileStart;
-	if ( iError == 0 && mode == LUA_FILE_EXECUTE )
+	if ( iError == 0 && execute )
 	{
 		const double flExecStart = Plat_FloatTime();
 		iError = lua_pcall( L, 0, LUA_MULTRET, 0 );
@@ -3248,26 +3245,6 @@ static void HL2SB_FinishGameplayLuaModules( lua_State *state )
 #endif
 }
 
-// An addon can publish modules that depend on globals created by autorun.
-// Only the folder scan defers these to require(); explicit loads stay unchanged.
-static int HL2SB_LoadFolderModule( lua_State *state, const char *filename, const char *name, LuaScriptFile *opened = NULL )
-{
-    LuaScriptFile local;
-    LuaScriptFile &source = opened ? *opened : local;
-    if ( !source.handle && !source.Open( filename ) )
-        return HL2SB_LUA_FILE_SKIPPED;
-
-    char path[MAX_PATH];
-    Q_strncpy( path, source.path, sizeof( path ) );
-    Q_FixSlashes( path, '/' );
-    if ( Q_stristr( filename, "/includes/modules/" ) &&
-         ( Q_stristr( path, ".gma/" ) || Q_stristr( path, "/addons/" ) ||
-           Q_stristr( path, "/workshop/content/" ) || Q_stristr( path, "/content/workshop/" ) ) )
-        return HL2SB_LUA_FILE_SKIPPED;
-
-    return HL2SB_LoadBootstrapModule( state, filename, name, &source );
-}
-
 // Original modules execute once per Lua state and follow their owning realm.
 static bool HL2SB_ShouldLoadModule( lua_State *state, const char *name )
 {
@@ -3396,10 +3373,6 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 		"duplicator.lua", "numpad.lua", "construct.lua", "constraint.lua",
 		"cleanup.lua", "usermessage.lua", "properties.lua",
 		"presets.lua",
-#ifndef CLIENT_DLL
-		// ai_schedule captures ai_task as a local when its chunk runs.
-		"ai_task.lua", "ai_schedule.lua",
-#endif
 		NULL
 	};
 
@@ -3408,11 +3381,6 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 
 	for ( int k = 0; s_pHL2SBFirst[ k ] != NULL; ++k )
 	{
-#ifndef CLIENT_DLL
-		if ( !moduleFolder && ( !Q_stricmp( s_pHL2SBFirst[k], "ai_task.lua" ) ||
-			!Q_stricmp( s_pHL2SBFirst[k], "ai_schedule.lua" ) ) )
-			continue;
-#endif
 		char relative[ 512 ];
 		Q_snprintf( relative, sizeof( relative ), "%s/%s", path, s_pHL2SBFirst[ k ] );
 
@@ -3424,7 +3392,7 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 		if ( hl2sb_dev_msgs.GetBool() )
 		luasrc_LuaInfoMsgF( "[Lua]   %s  (prerequisite)\n", relative );
 		const bool bootstrapModule = moduleFolder || ( extensionFolder && !Q_stricmp( s_pHL2SBFirst[k], "net.lua" ) );
-		const int result = bootstrapModule ? HL2SB_LoadFolderModule( L, relative, s_pHL2SBFirst[k], &source )
+		const int result = bootstrapModule ? HL2SB_LoadBootstrapModule( L, relative, s_pHL2SBFirst[k], &source )
 		                                   : HL2SB_LoadLuaFile( L, relative, LUA_FILE_EXECUTE, &source );
 		if ( result > 0 )
 			++nFailed;
@@ -3475,7 +3443,7 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 				// HL2SB: load diagnostics - "which Lua files actually ran".
 				if ( hl2sb_dev_msgs.GetBool() )
 				luasrc_LuaInfoMsgF( "[Lua]   %s\n", relative );
-				const int result = moduleFolder ? HL2SB_LoadFolderModule( L, relative, fn ) : luasrc_dofile( L, relative );
+				const int result = moduleFolder ? HL2SB_LoadBootstrapModule( L, relative, fn ) : luasrc_dofile( L, relative );
 				if ( result > 0 )
 					++nFailed;
 				if ( extensionFolder && result == 0 && lua_gettop( L ) == nTop )
@@ -4940,7 +4908,6 @@ void luasrc_LoadEffects (const char *path)
 		// directory becomes an effect named after the folder, loaded from
 		// <dir>/init.lua, exactly like GMod.
 		LuaScriptFile source;
-		const char *fullpath = source.path;
 		if ( fn[0] != '.' && g_pFullFileSystem->FindIsDirectory( fh ) )
 		{
 			// A directory IS the effect name (GMod's wiki layout
@@ -4951,6 +4918,7 @@ void luasrc_LoadEffects (const char *path)
 			Q_snprintf( filename, sizeof( filename ), "%s/%s/init.lua", scriptRoot, fn );
 			if ( source.Open( filename ) )
 			{
+				const char *fullpath = source.path;
 				if ( luasrc_PathInDisabledAddon( fullpath ) )
 				{
 					if ( hl2sb_dev_msgs.GetBool() )
@@ -5009,6 +4977,7 @@ void luasrc_LoadEffects (const char *path)
 			Q_snprintf( filename, sizeof( filename ), "%s/%s", scriptRoot, fn );
 			if ( source.Open( filename ) )
 			{
+				const char *fullpath = source.path;
 				if ( luasrc_PathInDisabledAddon( fullpath ) )
 				{
 					if ( hl2sb_dev_msgs.GetBool() )
