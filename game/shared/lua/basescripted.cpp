@@ -558,7 +558,7 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 	// Apply type defaults once, before script setup. A later Spawn must retain
 	// explicit state configured between ents.Create and Spawn, including hands
 	// attached to a viewmodel by the original Player:SetupHands.
-	if ( !bRestoring && lua_istable( L, -1 ) && !bSeeded )
+	if ( !bRestoring && lua_istable( L, -1 ) && ( !bSeeded || bCallInitialize ) )
 	{
 		luasrc_PushScriptField( L, -1, "Type" );
 		const bool hasType = lua_type( L, -1 ) == LUA_TSTRING;
@@ -570,10 +570,22 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 			isAnimating = lua_type( L, -1 ) == LUA_TSTRING && !Q_stricmp( lua_tostring( L, -1 ), "base_anim" );
 			lua_pop( L, 1 );
 		}
-		if ( isAnimating )
+		if ( isAnimating && !bSeeded )
 		{
 			if ( GetSolid() == SOLID_NONE ) SetSolid( SOLID_VPHYSICS );
 			if ( GetMoveType() == MOVETYPE_NONE ) SetMoveType( MOVETYPE_VPHYSICS );
+		}
+
+		// CSENT_anim prepares its model at Spawn, before the Lua Initialize
+		// callback. Keep models assigned by the caller, including dynamic ones.
+		if ( isAnimating && bCallInitialize && ( GetModelIndex() == 0 || GetModelIndex() == -1 ) )
+		{
+			const char *pszModel = STRING( GetModelName() );
+			if ( !pszModel || !*pszModel )
+				pszModel = "models/error.mdl";
+			if ( modelinfo->GetModelIndex( pszModel ) == -1 )
+				PrecacheModel( pszModel );
+			SetModel( pszModel );
 		}
 	}
 #endif

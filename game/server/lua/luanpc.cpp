@@ -12,6 +12,16 @@
 #include "physics_bone_follower.h"
 #include "tier0/memdbgon.h"
 
+static bool CallNPCWithResult( int arguments )
+{
+	if ( luasrc_pcall( L, arguments, 1, 0 ) == 0 )
+		return true;
+
+	// The protected call leaves a nil result on errors, even for recurring AI hooks.
+	lua_pop( L, 1 );
+	return false;
+}
+
 // Keep the actor's movement, senses and engine task implementation. Lua
 // controls scheduling at the point where the actor would maintain a schedule.
 class CLuaNPC : public CAI_BaseActor
@@ -37,14 +47,21 @@ public:
 		m_bBound = prepared && LuaNPCBindTable( this, NULL );
 	}
 
-	bool Begin( const char *pszMethod )
+	bool PushField( const char *pszField )
 	{
 		if ( !m_bBound || !L || !g_bLuaInitialized || m_nTableReference < 0 ||
 			!ThreadInMainThread() || !lua_checkstack( L, 32 ) )
 			return false;
 		lua_getref( L, m_nTableReference );
-		luasrc_PushScriptField( L, -1, pszMethod );
+		luasrc_PushScriptField( L, -1, pszField );
 		lua_remove( L, -2 );
+		return true;
+	}
+
+	bool Begin( const char *pszMethod )
+	{
+		if ( !PushField( pszMethod ) )
+			return false;
 		if ( !lua_isfunction( L, -1 ) )
 		{
 			lua_pop( L, 1 );
@@ -62,7 +79,7 @@ public:
 
 	float Number( const char *pszMethod, float fallback )
 	{
-		if ( !Begin( pszMethod ) || luasrc_pcall( L, 1, 1, 0 ) != 0 )
+		if ( !Begin( pszMethod ) || !CallNPCWithResult( 1 ) )
 			return fallback;
 		const float value = lua_isnumber( L, -1 ) ? (float)lua_tonumber( L, -1 ) : fallback;
 		lua_pop( L, 1 );
@@ -74,13 +91,61 @@ public:
 		return Number( "GetMaxYawSpeed", BaseClass::MaxYawSpeed() );
 	}
 
+	Class_T Classify() override
+	{
+		if ( !PushField( "m_iClass" ) )
+			return CLASS_NONE;
+		const int type = lua_isnumber( L, -1 ) ? lua_tointeger( L, -1 ) : CLASS_NONE;
+		lua_pop( L, 1 );
+		// Native relationships index a fixed-size table with this value.
+		return type >= CLASS_NONE && type < NUM_AI_CLASSES ? (Class_T)type : CLASS_NONE;
+	}
+
+	Disposition_t IRelationType( CBaseEntity *pTarget ) override
+	{
+		if ( pTarget && Begin( "GetRelationship" ) )
+		{
+			lua_pushentity( L, pTarget );
+			if ( CallNPCWithResult( 2 ) )
+			{
+				const bool bNumber = lua_type( L, -1 ) == LUA_TNUMBER;
+				const int disposition = bNumber ? lua_tointeger( L, -1 ) : D_NU;
+				lua_pop( L, 1 );
+				if ( bNumber )
+					return (Disposition_t)disposition;
+			}
+		}
+
+		// A scripted disposition takes precedence over same-model neutrality.
+		if ( pTarget && pTarget->GetModelIndex() == GetModelIndex() )
+			return D_NU;
+		return BaseClass::IRelationType( pTarget );
+	}
+
+	bool OverrideMove( float flInterval ) override
+	{
+		if ( Begin( "OverrideMove" ) )
+		{
+			lua_pushnumber( L, flInterval );
+			if ( CallNPCWithResult( 2 ) )
+			{
+				const bool bBoolean = lua_isboolean( L, -1 );
+				const bool bOverride = lua_toboolean( L, -1 ) != 0;
+				lua_pop( L, 1 );
+				if ( bBoolean )
+					return bOverride;
+			}
+		}
+		return BaseClass::OverrideMove( flInterval );
+	}
+
 	int GetSoundInterests() override
 	{
 		if ( gpGlobals->curtime >= m_flNextSoundPoll )
 		{
 			m_flNextSoundPoll = gpGlobals->curtime + 1.0f;
 			m_iSoundMask = BaseClass::GetSoundInterests();
-			if ( Begin( "GetSoundInterests" ) && luasrc_pcall( L, 1, 1, 0 ) == 0 )
+			if ( Begin( "GetSoundInterests" ) && CallNPCWithResult( 1 ) )
 			{
 				if ( lua_isnumber( L, -1 ) )
 					m_iSoundMask = lua_tointeger( L, -1 );
@@ -139,7 +204,7 @@ public:
 
 		// A true result preserves the time set by Entity:NextThink.
 		bool scheduled = false;
-		if ( Begin( "Think" ) && luasrc_pcall( L, 1, 1, 0 ) == 0 )
+		if ( Begin( "Think" ) && CallNPCWithResult( 1 ) )
 		{
 			scheduled = lua_toboolean( L, -1 ) != 0;
 			lua_pop( L, 1 );
@@ -170,7 +235,7 @@ public:
 			return BaseClass::OnTakeDamage( info );
 		CTakeDamageInfo damage = info;
 		lua_pushdamageinfo( L, damage );
-		if ( luasrc_pcall( L, 2, 1, 0 ) != 0 )
+		if ( !CallNPCWithResult( 2 ) )
 			return 0;
 		const int result = lua_tointeger( L, -1 );
 		lua_pop( L, 1 );
@@ -188,7 +253,7 @@ public:
 			lua_pushnumber( L, pEvent->cycle );
 			lua_pushinteger( L, pEvent->type );
 			lua_pushstring( L, pEvent->options ? pEvent->options : "" );
-			if ( luasrc_pcall( L, 6, 1, 0 ) == 0 )
+			if ( CallNPCWithResult( 6 ) )
 			{
 				const bool handled = lua_toboolean( L, -1 ) != 0;
 				lua_pop( L, 1 );
@@ -281,7 +346,7 @@ public:
 			case FIELD_STRING: lua_pushstring( L, value.String() ); break;
 			default: lua_pushnil( L ); break;
 			}
-			if ( luasrc_pcall( L, 5, 1, 0 ) == 0 )
+			if ( CallNPCWithResult( 5 ) )
 			{
 				const bool handled = lua_toboolean( L, -1 ) != 0;
 				lua_pop( L, 1 );
@@ -329,12 +394,22 @@ void LuaNPCSetUseCaps( CBaseEntity *pEntity, int caps )
 		pNPC->SetUseCaps( caps );
 }
 
+void LuaNPCStartEngineSchedule( CAI_BaseNPC *pNPC, int scheduleID )
+{
+	CLuaNPC *pScript = dynamic_cast< CLuaNPC * >( pNPC );
+	if ( pScript && pScript->Begin( "StartEngineSchedule" ) )
+	{
+		lua_pushinteger( L, scheduleID );
+		luasrc_pcall( L, 2, 0, 0 );
+	}
+}
+
 bool LuaNPCShouldMaintainSchedule( CAI_BaseNPC *pNPC )
 {
 	CLuaNPC *pScript = dynamic_cast< CLuaNPC * >( pNPC );
 	if ( !pScript || !pScript->Begin( "RunAI" ) )
 		return true;
-	if ( luasrc_pcall( L, 1, 1, 0 ) != 0 )
+	if ( !CallNPCWithResult( 1 ) )
 		return false;
 	const bool maintain = lua_toboolean( L, -1 ) != 0;
 	lua_pop( L, 1 );
@@ -364,7 +439,7 @@ int LuaNPCTranslateActivity( CAI_BaseNPC *pNPC, int activity )
 	if ( !pScript || !pScript->Begin( "TranslateActivity" ) )
 		return activity;
 	lua_pushinteger( L, activity );
-	if ( luasrc_pcall( L, 2, 1, 0 ) == 0 )
+	if ( CallNPCWithResult( 2 ) )
 	{
 		if ( lua_isnumber( L, -1 ) )
 			activity = lua_tointeger( L, -1 );

@@ -83,10 +83,6 @@
 //     * SetMoveVelocity: this engine's motor velocity is protected with no
 //       setter; the write is kept per entity and answered back by
 //       GetMoveVelocity only when the engine's own value is untouched.
-//     * GetTaskStatus / SetTaskStatus: the engine's status field is private;
-//       reads approximate from TaskIsComplete/TaskIsRunning, and the write
-//       maps the COMPLETE value onto TaskComplete() (the other values have no
-//       accessible setter and are documented no-ops).
 //     * HasObstacles answers "the navigator has a blocking entity".
 //     * The six Use*Behavior methods select a CAI behavior in GMod; this
 //       fork's CAI_BaseNPC has no behavior-host API for them, so they are
@@ -120,6 +116,8 @@
 #else
 #include "ai_basenpc.h"			// CAI_BaseNPC: schedules, conditions, capabilities, memory
 #include "ai_motor.h"			// CAI_Motor: ideal yaw, move primitives
+#include "ai_senses.h"
+#include "hl2sb_lua_errors.h"
 #include "ai_navigator.h"		// CAI_Navigator: goals, arrivals, waypoints
 #include "ai_moveprobe.h"		// CAI_MoveProbe: blocking entity
 #include "ai_squad.h"			// CAI_Squad / g_AI_SquadManager
@@ -127,7 +125,7 @@
 #include "ai_baseactor.h"		// CAI_BaseActor: expressions
 #include "baseflex.h"			// CBaseFlex::SentenceStop
 #include "basecombatcharacter.h"	// GetHullType / GetActiveWeapon / GetWeapon / Weapon_Drop
-#include "gamestringpool.h"		// AllocPooledString (Give / SetSquad by name)
+#include "gamestringpool.h"		// AllocPooledString (SetSquad by name)
 #include "lsounds.h"
 #include "soundent.h"			// CSound fields (GetBestSoundHint)
 #include "NextBotInterface.h"		// INextBot: range, vision, body
@@ -672,34 +670,18 @@ static int NPC_TaskFail (lua_State *L) {
   return 0;
 }
 
-/* APPROXIMATE: the engine's TaskStatus_e field is private.  Reconstruct it
-** from the public predicates: COMPLETE (4) when TaskIsComplete answers,
-** RUN_TASK (3) while TaskIsRunning answers (RUN_MOVE_AND_TASK (1) reads as 3
-** here -- the two cannot be told apart through the public API), and RUN_MOVE
-** (2) otherwise. */
 static int NPC_GetTaskStatus (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-  int iStatus = 0;
-  if (pNPC != NULL) {
-    if (pNPC->TaskIsComplete())
-      iStatus = 4;                              // TASKSTATUS_COMPLETE
-    else if (pNPC->TaskIsRunning())
-      iStatus = 3;                              // TASKSTATUS_RUN_TASK
-    else
-      iStatus = 2;                              // TASKSTATUS_RUN_MOVE
-  }
-  lua_pushinteger(L, iStatus);
+  lua_pushinteger(L, pNPC ? pNPC->GetTaskStatus() : TASKSTATUS_NEW);
   return 1;
 }
 
-/* APPROXIMATE: only the COMPLETE value has an accessible mapping
-** (TaskComplete); the other TaskStatus values have no public setter in this
-** fork and are documented no-ops. */
 static int NPC_SetTaskStatus (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-  int iStatus = luaL_checkint(L, 2);
-  if (pNPC != NULL && iStatus >= 4)
-    pNPC->TaskComplete();
+  const int status = luaL_checkint(L, 2);
+  // Updating the status alone does not dispatch OnTaskComplete.
+  if (pNPC)
+    pNPC->SetTaskStatus(static_cast<TaskStatus_e>(clamp(status, (int)TASKSTATUS_NEW, (int)TASKSTATUS_COMPLETE)));
   return 0;
 }
 
@@ -1157,7 +1139,9 @@ static int NPC_UpdateTurnActivity (lua_State *L) {
 
 static int NPC_AutoMovement (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-  lua_pushboolean(L, pNPC != NULL && pNPC->AutoMovement());
+  const float interval = (float)luaL_checknumber(L, 2);
+  CBaseEntity *pTarget = lua_isnone(L, 3) ? NULL : luaL_checkentity(L, 3);
+  lua_pushboolean(L, pNPC != NULL && pNPC->AutoMovement(interval, pTarget));
   return 1;
 }
 
@@ -1480,9 +1464,25 @@ static int NPC_GetWeapons (lua_State *L) {
 static int NPC_Give (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
   const char *pszWeapon = luaL_checkstring(L, 2);
-  if (pNPC != NULL)
-    pNPC->GiveWeapon(AllocPooledString(pszWeapon));
-  return 0;
+  CBaseCombatWeapon *pWeapon = NULL;
+  if (pNPC != NULL) {
+    // GiveWeapon drops the active item. Lua NPCs retain their inventory.
+    pWeapon = pNPC->Weapon_OwnsThisType(pszWeapon);
+    if (pWeapon != NULL) {
+      pNPC->Weapon_Switch(pWeapon);
+    } else {
+      CBaseEntity *pItem = CBaseEntity::Create(pszWeapon, pNPC->GetLocalOrigin(), pNPC->GetLocalAngles(), pNPC);
+      pWeapon = dynamic_cast<CBaseCombatWeapon *>(pItem);
+      if (pWeapon != NULL) {
+        pNPC->Weapon_Equip(pWeapon);
+      } else if (pItem != NULL) {
+        Warning("NPC:Give: '%s' is not a weapon.\n", pszWeapon);
+        UTIL_Remove(pItem);
+      }
+    }
+  }
+  CBaseEntity::PushLuaInstanceSafe(L, pWeapon);
+  return 1;
 }
 
 static int NPC_DropWeapon (lua_State *L) {
@@ -1519,28 +1519,14 @@ static int NPC_SelectWeapon (lua_State *L) {
   if (pNPC == NULL)
     return 0;
 
-  /* GMod's SelectWeapon makes the NPC start using the given weapon; the
-  ** engine's equivalent entry point is CBaseCombatCharacter::SetActiveWeapon.
-  ** A classname string is accepted too and resolved against the NPC's own
-  ** inventory. */
-  CBaseEntity *pArg = lua_toentity(L, 2);
-  if (pArg != NULL) {
-    CBaseCombatWeapon *pWeapon = dynamic_cast<CBaseCombatWeapon *>(pArg);
-    if (pWeapon != NULL)
-      pNPC->SetActiveWeapon(pWeapon);
-    return 0;
-  }
+  CBaseCombatWeapon *pWeapon = NULL;
+  if (lua_isstring(L, 2))
+    pWeapon = pNPC->Weapon_OwnsThisType(luaL_checkstring(L, 2));
+  else
+    pWeapon = dynamic_cast<CBaseCombatWeapon *>(luaL_checkentity(L, 2));
 
-  if (lua_isstring(L, 2)) {
-    const char *pszClass = lua_tostring(L, 2);
-    for (int i = 0; i < MAX_WEAPONS; ++i) {
-      CBaseCombatWeapon *pWeapon = pNPC->GetWeapon(i);
-      if (pWeapon != NULL && !Q_stricmp(pWeapon->GetClassname(), pszClass)) {
-        pNPC->SetActiveWeapon(pWeapon);
-        break;
-      }
-    }
-  }
+  if (pWeapon != NULL && pWeapon->GetOwner() == pNPC)
+    pNPC->Weapon_Switch(pWeapon);
   return 0;
 }
 
@@ -2048,20 +2034,28 @@ static int NPC_SetMoveDelay (lua_State *L) {
   return 0;
 }
 
-/* This engine's m_flDistTooFar is the "enemy farther away than this" distance
-** (ai_basenpc.h); it is the only per-NPC look-distance field, and GMod's
-** binding also reads/writes one dedicated field, so the mapping is direct. */
 static int NPC_GetMaxLookDistance (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-  lua_pushnumber(L, pNPC != NULL ? pNPC->m_flDistTooFar : 0.0f);
+  const CAI_Senses *pSenses = pNPC ? pNPC->GetSenses() : NULL;
+  lua_pushnumber(L, pSenses ? pSenses->GetDistLook() : 0.0f);
   return 1;
 }
 
 static int NPC_SetMaxLookDistance (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
   float flDistance = (float)luaL_checknumber(L, 2);
-  if (pNPC != NULL)
-    pNPC->m_flDistTooFar = flDistance;
+  if (!(flDistance >= 1.0f)) {
+    // GMod reports the invalid range but still passes it to the senses.
+    char message[128];
+    Q_snprintf(message, sizeof(message), "NPC:SetMaxLookDistance: Invalid distance %f given, must be above 0!", flDistance);
+    luaL_traceback(L, L, message, 1);
+    const char *report = lua_tostring(L, -1);
+    luasrc_LuaErrorMsg(report);
+    HL2SB_DispatchLuaErrorHooks(L, message, report);
+    lua_pop(L, 1);
+  }
+  if (pNPC && pNPC->GetSenses())
+    pNPC->SetDistLook(flDistance);
   return 0;
 }
 
@@ -2247,9 +2241,7 @@ static int NPC_UseLeadBehavior (lua_State *L) {
 ** ===========================================================================
 ** The NPC metatable.
 **
-** __index honours the same precedence CBaseAnimating___index established: a
-** script-table FUNCTION wins over everything, then the class method tables,
-** then a script-table data value.  Everything the NPC table does not answer
+** NPC methods precede instance functions. Everything the NPC table does not answer
 ** is delegated to CBaseAnimating's own __index, which owns the rest of the
 ** chain (CBaseAnimating methods, CBaseEntity methods, the deprecated
 ** self-reference fields, the scripted-class table and the engine field
@@ -2279,19 +2271,8 @@ static int NPC___index (lua_State *L) {
     return 1;
   }
 
-  /* 1. script-table functions are overrides and win over C++ methods (the
-  **    rule of CBaseAnimating___index; raw reads on purpose -- lua_gettable
-  **    on the metatable would re-enter an __index). */
-  if (lua_isrefvalid(L, pEntity->m_nTableReference)) {
-    lua_getref(L, pEntity->m_nTableReference);
-    lua_pushvalue(L, 2);
-    lua_rawget(L, -2);
-    if (lua_isfunction(L, -1))
-      return 1;
-    lua_pop(L, 2);
-  }
-
-  /* 2. this class's own methods. */
+  // base_ai declares empty StartEngineTask and RunEngineTask callbacks.
+  // Ordinary method calls must reach the NPC bindings before those callbacks.
   lua_getmetatable(L, 1);
   if (lua_istable(L, -1)) {
     lua_pushvalue(L, 2);
@@ -2304,7 +2285,7 @@ static int NPC___index (lua_State *L) {
     lua_pop(L, 1);
   }
 
-  /* 3. delegate: CBaseAnimating___index continues the chain. */
+  // The inherited lookup handles script functions and data fields.
   luaL_getmetatable(L, "CBaseAnimating");
   if (!lua_istable(L, -1)) {
     lua_pop(L, 1);
@@ -2806,7 +2787,7 @@ static int NextBot___index (lua_State *L) {
     return 1;
   }
 
-  /* Same precedence as NPC___index: script functions first, then this
+  /* NextBot checks script functions first, then this
   ** metatable, then CBaseAnimating's __index owns the rest of the chain. */
   if (lua_isrefvalid(L, pEntity->m_nTableReference)) {
     lua_getref(L, pEntity->m_nTableReference);

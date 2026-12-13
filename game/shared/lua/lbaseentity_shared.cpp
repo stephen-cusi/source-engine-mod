@@ -436,9 +436,46 @@ bool HL2SB_LuaEntityEmitSound( HL2SB_SoundHookData &sound ) {
   return proceed;
 }
 
+#ifndef CLIENT_DLL
+// Lua removals leave the handle and instance table usable until the server
+// frame drains the list. Never keep raw pointers across callbacks.
+static CUtlVector<EHANDLE> s_LuaEntityRemovals;
+
+void HL2SB_ClearLuaEntityRemovals()
+{
+  s_LuaEntityRemovals.Purge();
+}
+
+void HL2SB_ProcessLuaEntityRemovals()
+{
+  // OnRemove can append more entities. Read the count again after each call.
+  for ( int i = 0; i < s_LuaEntityRemovals.Count(); ++i )
+  {
+    CBaseEntity *pEntity = s_LuaEntityRemovals[i].Get();
+    if ( pEntity && !pEntity->IsMarkedForDeletion() )
+      UTIL_Remove( pEntity );
+  }
+  s_LuaEntityRemovals.RemoveAll();
+}
+#endif
+
+static bool LuaEntityPendingRemoval( CBaseEntity *pEntity )
+{
+  if ( pEntity->IsMarkedForDeletion() )
+    return true;
+#ifndef CLIENT_DLL
+  for ( int i = 0; i < s_LuaEntityRemovals.Count(); ++i )
+  {
+    if ( s_LuaEntityRemovals[i].Get() == pEntity )
+      return true;
+  }
+#endif
+  return false;
+}
+
 static int CBaseEntity_Activate (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  if ( !pEntity->IsMarkedForDeletion() )
+  if ( !LuaEntityPendingRemoval( pEntity ) )
     pEntity->Activate();
   return 0;
 }
@@ -1840,54 +1877,6 @@ static int CBaseEntity_GetClass (lua_State *L) {
 }
 
 //-----------------------------------------------------------------------------
-// HL2SB GMod compat: Entity:SetPlayer( ply ) / Entity:GetPlayer().
-//
-// The minecraft addon defines ENT:SetPlayer/GetPlayer (self.Owner = ply) on
-// every one of its block classes, and its per-player block-limit loop
-// (weapons/minecraft_swep/shared.lua:617) calls GetPlayer() on every block
-// entity in the map.  On an instance whose Lua class table is not reachable
-// those resolved to nil and aborted the whole attack.  These C++ fallbacks
-// store/read the same "Owner" per-entity field the ENT implementations use, so
-// behaviour is identical whether or not the script pair resolves first.
-//-----------------------------------------------------------------------------
-static int CBaseEntity_SetPlayer (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
-
-  if ( pEntity->m_nTableReference < 0 ||
-       !lua_isrefvalid( L, pEntity->m_nTableReference ) )
-  {
-    if ( pEntity->m_nTableReference > 0 )
-      lua_unref( L, pEntity->m_nTableReference );
-    lua_newtable( L );
-    pEntity->m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
-  }
-  lua_getref( L, pEntity->m_nTableReference );
-  lua_pushvalue( L, 2 );            // ply (nil/NULL clears)
-  lua_setfield( L, -2, "Owner" );
-  lua_pop( L, 1 );
-  return 0;
-}
-
-static int CBaseEntity_GetPlayer (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  if (pEntity->m_nTableReference < 0)
-  {
-    lua_pushnil(L);
-    return 1;
-  }
-  lua_getref(L, pEntity->m_nTableReference);
-  if ( !lua_istable(L, -1) )
-  {
-    lua_pop(L, 1);
-    lua_pushnil(L);
-    return 1;
-  }
-  lua_getfield(L, -1, "Owner");
-  lua_remove(L, -2);
-  return 1;
-}
-
-//-----------------------------------------------------------------------------
 // HL2SB GMod compat: Entity:SetNotSolid( notSolid ).
 //
 // The minecraft addon toggles collision on signs and special blocks through it
@@ -2292,7 +2281,8 @@ static int CBaseEntity_GetTextureFrameIndex (lua_State *L) {
 
 static int CBaseEntity_GetTouchTrace (lua_State *L) {
   trace_t tr = CBaseEntity::GetTouchTrace();
-  lua_pushtrace(L, tr);
+  lua_createtable( L, 0, 24 );
+  lua_writetraceresult( L, lua_gettop( L ), tr );
   return 1;
 }
 
@@ -2926,7 +2916,7 @@ static int CBaseEntity_IsInWorld (lua_State *L) {
 }
 
 static int CBaseEntity_IsMarkedForDeletion (lua_State *L) {
-  lua_pushboolean(L, luaL_checkentity(L, 1)->IsMarkedForDeletion());
+  lua_pushboolean( L, LuaEntityPendingRemoval( luaL_checkentity( L, 1 ) ) );
   return 1;
 }
 
@@ -3384,7 +3374,17 @@ static int CBaseEntity_Remove (lua_State *L) {
   for (int i = 0; i < ARRAYSIZE(protectedClasses); ++i)
     if (Q_strcmp(entity->GetClassname(), protectedClasses[i]) == 0)
       return 0;
+#ifdef CLIENT_DLL
   entity->Remove();
+#else
+  if ( !LuaEntityPendingRemoval( entity ) )
+  {
+    s_LuaEntityRemovals.AddToTail( EHANDLE( entity ) );
+    if ( !entity->VPhysicsGetObject() || !PhysIsInCallback() )
+      entity->AddSolidFlags( FSOLID_NOT_SOLID );
+    entity->AddEffects( EF_NODRAW );
+  }
+#endif
   return 0;
 }
 
@@ -3625,22 +3625,37 @@ static int CBaseEntity_SetClassname (lua_State *L) {
   return 0;
 }
 
-static int CBaseEntity_SetCollisionBounds (lua_State *L) {
-  luaL_checkentity(L, 1)->SetCollisionBounds(luaL_checkvector(L, 2), luaL_checkvector(L, 3));
+static int SetLuaCollisionBounds( lua_State *L, bool bWorldSpace ) {
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  Vector vecFirst = luaL_checkvector( L, 2 );
+  Vector vecSecond = luaL_checkvector( L, 3 );
+  // World-space bounds are axis-aligned. Only translate their origin.
+  if ( bWorldSpace )
+  {
+    vecFirst -= pEntity->GetAbsOrigin();
+    vecSecond -= pEntity->GetAbsOrigin();
+  }
+
+  // Lua accepts opposite corners in either order on each axis.
+  Vector vecMins, vecMaxs;
+  VectorMin( vecFirst, vecSecond, vecMins );
+  VectorMax( vecFirst, vecSecond, vecMaxs );
+  if ( luaL_testudata( L, 4, "Vector" ) )
+  {
+    const Vector &vecOffset = luaL_checkvector( L, 4 );
+    vecMins -= vecOffset;
+    vecMaxs -= vecOffset;
+  }
+  pEntity->SetCollisionBounds( vecMins, vecMaxs );
   return 0;
 }
 
+static int CBaseEntity_SetCollisionBounds (lua_State *L) {
+  return SetLuaCollisionBounds( L, false );
+}
+
 static int CBaseEntity_SetCollisionBoundsWS (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
-  Vector mins = luaL_checkvector( L, 2 ) - pEntity->GetAbsOrigin();
-  Vector maxs = luaL_checkvector( L, 3 ) - pEntity->GetAbsOrigin();
-  Vector localMins, localMaxs;
-  matrix3x4_t transform;
-  AngleMatrix( pEntity->GetAbsAngles(), transform );
-  VectorITransform( mins, transform, localMins );
-  VectorITransform( maxs, transform, localMaxs );
-  pEntity->SetCollisionBounds( localMins, localMaxs );
-  return 0;
+  return SetLuaCollisionBounds( L, true );
 }
 
 static int CBaseEntity_SetCollisionGroup (lua_State *L) {
@@ -4277,7 +4292,7 @@ static int CBaseEntity_ShouldSavePhysics (lua_State *L) {
 
 static int CBaseEntity_Spawn (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  if ( pEntity->IsMarkedForDeletion() )
+  if ( LuaEntityPendingRemoval( pEntity ) )
     return 0;
 #ifdef CLIENT_DLL
   pEntity->Spawn();
@@ -8104,9 +8119,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetParametersForSound", CBaseEntity_GetParametersForSound},
   {"GetPredictionPlayer", CBaseEntity_GetPredictionPlayer},
   {"GetPredictionRandomSeed", CBaseEntity_GetPredictionRandomSeed},
-  // HL2SB GMod compat: Owner-field based fallbacks (see CBaseEntity_SetPlayer).
-  {"GetPlayer", CBaseEntity_GetPlayer},
-  {"SetPlayer", CBaseEntity_SetPlayer},
   {"GetRangeTo", CBaseEntity_GetRangeTo},
   // HL2SB: Entity:GetTable - the per-entity Lua field table, the same table the
   // engine __newindex writes.  The C function existed here for a while but was

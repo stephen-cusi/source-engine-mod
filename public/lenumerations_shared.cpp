@@ -959,6 +959,11 @@ LUALIB_API int luaopen_SharedEnumerations( lua_State *L )
     lua_pushenum( L, BLOOD_COLOR_ANTLION, "ANTLION" );
     lua_pushenum( L, BLOOD_COLOR_ZOMBIE, "ZOMBIE" );
     lua_pushenum( L, BLOOD_COLOR_ANTLION_WORKER, "ANTLION_WORKER" );
+#else
+    // GMod exposes the episodic blood colors in both Lua realms.
+    lua_pushenum_nobare( L, 4, "ANTLION" );
+    lua_pushenum_nobare( L, 5, "ZOMBIE" );
+    lua_pushenum_nobare( L, 6, "ANTLION_WORKER" );
 #endif
     LUA_SET_ENUM_LIB_END( L );
 

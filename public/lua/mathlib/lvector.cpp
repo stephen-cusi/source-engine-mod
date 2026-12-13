@@ -1054,7 +1054,7 @@ static int luasrc_LerpAngle (lua_State *L) {
     Quaternion start, end, interpolated;
     AngleQuaternion(from, start);
     AngleQuaternion(to, end);
-    QuaternionSlerp(start, end, fraction, interpolated);
+    QuaternionBlend( start, end, fraction, interpolated );
     QuaternionAngles(interpolated, result);
   }
   lua_pushangle(L, result);

@@ -8,6 +8,9 @@
 
 #include "cbase.h"
 #include "ai_default.h"
+#ifdef LUA_SDK
+#include "lua/luanpc.h"
+#endif
 #include "animation.h"
 #if defined( HL2SB )
 #include "npcevent.h"
@@ -149,7 +152,11 @@ bool CAI_BaseNPC::SetSchedule( int localScheduleID )
 		
 
 		m_IdealSchedule = GetGlobalScheduleId( localScheduleID );
-		SetSchedule( pNewSchedule ); 
+		SetSchedule( pNewSchedule );
+#ifdef LUA_SDK
+		if ( m_nTableReference >= 0 )
+			LuaNPCStartEngineSchedule( this, localScheduleID );
+#endif
 		return true;
 	}
 	return false;

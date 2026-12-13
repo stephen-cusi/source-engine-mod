@@ -204,6 +204,8 @@ static const char *s_PreserveEnts[] =
 extern bool HL2SB_CleanupFilterMatches( const char *classname );
 extern bool HL2SB_IsNativeCleanupInProgress();
 extern void HL2SB_CleanupTick();
+extern void HL2SB_ProcessLuaEntityRemovals();
+extern void HL2SB_ClearLuaEntityRemovals();
 
 // Server Lua runs before entities. The timer queue is serviced between
 // Think and Tick even if the game clock did not advance during a pause.
@@ -214,6 +216,11 @@ public:
 	{
 		m_lastTime = -1.0;
 		m_lastTick = -1;
+	}
+
+	void LevelShutdownPostEntity() override
+	{
+		HL2SB_ClearLuaEntityRemovals();
 	}
 
 	void FrameUpdatePreEntityThink() override
@@ -229,6 +236,7 @@ public:
 		}
 
 		HL2SB_TimerTick();
+		HL2SB_ProcessLuaEntityRemovals();
 
 		if ( m_lastTick != gpGlobals->tickcount )
 		{

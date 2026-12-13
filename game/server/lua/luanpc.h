@@ -7,6 +7,7 @@ void LuaNPCSetUseCaps( CBaseEntity *pEntity, int caps );
 bool RegisterLuaNPC( const char *pszClassName );
 bool IsLuaEntityFactory( const char *pszClassName );
 void ResetLuaNPCFactories();
+void LuaNPCStartEngineSchedule( CAI_BaseNPC *pNPC, int scheduleID );
 bool LuaNPCShouldMaintainSchedule( CAI_BaseNPC *pNPC );
 void LuaNPCTaskComplete( CAI_BaseNPC *pNPC );
 void LuaNPCCondition( CAI_BaseNPC *pNPC, int condition );
