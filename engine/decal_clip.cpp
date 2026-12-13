@@ -266,7 +266,7 @@ void R_SetupDecalTextureSpaceBasis( decal_t *pDecal, Vector &vSurfNormal, IMater
 	R_DecalComputeBasis( vSurfNormal, (pDecal->flags & FDECAL_USESAXIS) ? &pDecal->saxis : 0, textureSpaceBasis );
 
 	// world width of decal = ptexture->width / pDecal->scale
-	// world height of decal = ptexture->height / pDecal->scale
+	// world height of decal = ptexture->height / (pDecal->scale * pDecal->scaleRatio)
 	// scale is inverse, scales world space to decal u/v space [0,1]
 	// OPTIMIZE: Get rid of these divides
 	if ( pDecal->flags & FDECAL_PLAYERSPRAY )
@@ -287,7 +287,7 @@ void R_SetupDecalTextureSpaceBasis( decal_t *pDecal, Vector &vSurfNormal, IMater
 	else
 	{
 		decalWorldScale[0] = pDecal->scale / pMaterial->GetMappingWidth();
-		decalWorldScale[1] = pDecal->scale / pMaterial->GetMappingHeight();
+		decalWorldScale[1] = pDecal->scale * pDecal->scaleRatio / pMaterial->GetMappingHeight();
 	}
 
 	VectorScale( textureSpaceBasis[0], decalWorldScale[0], textureSpaceBasis[0] );

@@ -37,6 +37,7 @@ struct decal_t
 	float		dx;				// Offsets into surface texture (in texture coordinates, so we don't need floats)
 	float		dy;
 	float		scale;			// Pixel scale
+	float		scaleRatio;		// Vertical to horizontal inverse scale
 	float		flSize;			// size of decal, used for rejecting on dispinfo planes
 	float		fadeDuration;				// Negative value means to fade in
 	float		fadeStartTime;

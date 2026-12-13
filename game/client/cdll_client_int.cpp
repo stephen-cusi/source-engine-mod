@@ -1198,6 +1198,8 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 #endif
 #ifdef LUA_SDK
 	{
+		extern void HL2SB_MaterialDecalConnect( CreateInterfaceFn );
+		HL2SB_MaterialDecalConnect( appSystemFactory );
 		extern void HL2SB_BrushSurfaceConnect( CreateInterfaceFn );
 		HL2SB_BrushSurfaceConnect( appSystemFactory );
 		extern void HL2SB_RenderBrushOverrideConnect( CreateInterfaceFn );

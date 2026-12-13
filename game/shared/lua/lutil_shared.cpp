@@ -44,6 +44,12 @@
 #include "istudiorender.h"
 #include "mathlib/lvmatrix.h"
 #include "materialsystem/imaterial.h"
+#include "materialsystem/limaterial.h"
+#include "engine/imaterialdecals.h"
+#include "engine/IStaticPropMgr.h"
+#include "engine/ICollideable.h"
+#include "engine/ivmodelinfo.h"
+#include "model_types.h"
 #include "c_te_effect_dispatch.h"
 #include "c_pixel_visibility.h"
 #include "physpropclientside.h"
@@ -881,6 +887,53 @@ static int luasrc_UTIL_DecalMaterial (lua_State *L) {
   lua_pushstring(L, material);
   return 1;
 }
+
+#ifdef CLIENT_DLL
+static IHL2SBMaterialDecals *s_MaterialDecals;
+
+void HL2SB_MaterialDecalConnect( CreateInterfaceFn factory )
+{
+  s_MaterialDecals = static_cast<IHL2SBMaterialDecals *>(factory(HL2SB_MATERIAL_DECALS_VERSION, NULL));
+}
+
+static int luasrc_UTIL_DecalEx (lua_State *L) {
+  IMaterial *material = luaL_checkmaterial(L, 1);
+  Vector position = luaL_checkvector(L, 3);
+  Vector normal = luaL_checkvector(L, 4);
+  Color color = lua_istable(L, 5) ? lua_tocolor(L, 5) : Color(255, 0, 255, 255);
+  const color32 rgba = { (byte)color.r(), (byte)color.g(), (byte)color.b(), (byte)color.a() };
+  float width = (float)luaL_checknumber(L, 6);
+  float height = (float)luaL_checknumber(L, 7);
+  CBaseEntity *entity = lua_toentity(L, 2);
+  if (!s_MaterialDecals || !entity || !entity->GetModel() || !material || material->IsErrorMaterial() ||
+      !position.IsValid() || !normal.IsValid() || normal.IsZero() ||
+      !IsFinite(width) || !IsFinite(height) || width <= 0 || height <= 0)
+    return 0;
+
+  MDLCACHE_CRITICAL_SECTION();
+  if (entity->IsWorld()) {
+    // Static props appear as world hits with a one-based hitbox number.
+    trace_t trace;
+    UTIL_TraceLine(position - normal, position + normal * 10.0f, MASK_SOLID, NULL, COLLISION_GROUP_NONE, &trace);
+    if (trace.DidHitWorld() && trace.hitbox > 0 && staticpropmgr) {
+      ICollideable *prop = staticpropmgr->GetStaticPropByIndex(trace.hitbox - 1);
+      IClientUnknown *unknown = prop ? prop->GetIClientUnknown() : NULL;
+      if (unknown)
+        s_MaterialDecals->ProjectMaterialDecal(material, unknown->GetClientRenderable(), 0, position, normal, rgba, width, height);
+    }
+  } else if (modelinfo->GetModelType(entity->GetModel()) == mod_brush) {
+    matrix3x4_t transform;
+    AngleMatrix(entity->GetAbsAngles(), entity->GetAbsOrigin(), transform);
+    Vector localPosition, localNormal;
+    VectorITransform(position, transform, localPosition);
+    VectorIRotate(normal, transform, localNormal);
+    position = localPosition;
+    normal = localNormal;
+  }
+  s_MaterialDecals->ProjectMaterialDecal(material, entity->GetClientRenderable(), entity->entindex(), position, normal, rgba, width, height);
+  return 0;
+}
+#endif
 
 static int luasrc_UTIL_Decal (lua_State *L) {
   const char *pszDecal = luaL_checkstring( L, 1 );
@@ -3191,6 +3244,9 @@ static const luaL_Reg util_funcs[] = {
   {"DecalTrace",  luasrc_UTIL_DecalTrace},
   {"DecalMaterial",  luasrc_UTIL_DecalMaterial},
   {"Decal",  luasrc_UTIL_Decal},
+#ifdef CLIENT_DLL
+  {"DecalEx", luasrc_UTIL_DecalEx},
+#endif
   // {"UTIL_IsSpaceEmpty",  luasrc_UTIL_IsSpaceEmpty},
   {"IsSpaceEmpty",  luasrc_UTIL_IsSpaceEmpty},
   // {"UTIL_PlayerByIndex",  luasrc_UTIL_PlayerByIndex},

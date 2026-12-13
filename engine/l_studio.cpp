@@ -54,6 +54,7 @@
 #include "tier1/UtlSortVector.h"
 #include "tier1/lzmaDecoder.h"
 #include "ipooledvballocator.h"
+#include "engine/imaterialdecals.h"
 #include "shaderapi/ishaderapi.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -811,10 +812,13 @@ public:
 //-----------------------------------------------------------------------------
 
 // UNDONE: Move this to hud export code, subsume previous functions
-class CModelRender : public IVModelRender,
+class CModelRender : public IVModelRender, public IHL2SBMaterialDecals,
 					 public CManagedDataCacheClient< CColorMeshData, colormeshparams_t >
 {
 public:
+	virtual void ProjectMaterialDecal( IMaterial *material, IClientRenderable *target, int entity,
+		const Vector &position, const Vector &normal, const color32 &color, float width, float height );
+
 	// members of the IVModelRender interface
 	virtual void ForcedMaterialOverride( IMaterial *newMaterial, OverrideType_t nOverrideType = OVERRIDE_NORMAL );
 	virtual int DrawModel( 	
@@ -989,7 +993,7 @@ private:
 		matrix3x4_t& matrix, Vector4D *pTempMem, color24 *pLighting );
 
 	// Internal Decal
-	void AddDecalInternal( ModelInstanceHandle_t handle, Ray_t const& ray, const Vector& decalUp, int decalIndex, int body, bool bUseColor, Color cColor, bool noPokeThru, int maxLODToDecal);
+	void AddDecalInternal( ModelInstanceHandle_t handle, Ray_t const& ray, const Vector& decalUp, int decalIndex, int body, bool bUseColor, Color cColor, bool noPokeThru, int maxLODToDecal, IMaterial *material = NULL, float width = 1.0f, float height = 1.0f );
 
 	// Model instance data
 	CUtlLinkedList< ModelInstance_t, ModelInstanceHandle_t > m_ModelInstances; 
@@ -1008,6 +1012,7 @@ private:
 
 
 static CModelRender s_ModelRender;
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CModelRender, IHL2SBMaterialDecals, HL2SB_MATERIAL_DECALS_VERSION, s_ModelRender );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CModelRender, IVModelRender, VENGINE_HUDMODEL_INTERFACE_VERSION, s_ModelRender );
 IVModelRender* modelrender = &s_ModelRender;
 
@@ -4674,16 +4679,59 @@ void CModelRender::GetMaterialOverride( IMaterial** ppOutForcedMaterial, Overrid
 }
 
 //-----------------------------------------------------------------------------
+void CModelRender::ProjectMaterialDecal( IMaterial *material, IClientRenderable *target, int entity,
+	const Vector &position, const Vector &normal, const color32 &color, float width, float height )
+{
+#ifndef SWDS
+	const model_t *model = target ? target->GetModel() : NULL;
+	if ( !model || !material || material->IsErrorMaterial() || !position.IsValid() || !normal.IsValid() ||
+		!IsFinite( width ) || !IsFinite( height ) || width <= 0 || height <= 0 )
+		return;
+
+	if ( model->type == mod_brush )
+	{
+		extern void R_ProjectMaterialDecal( IMaterial *, int, const model_t *, const Vector &, const Vector &, const color32 &, float, float );
+		R_ProjectMaterialDecal( material, entity, model, position, normal, color, width, height );
+		return;
+	}
+	if ( model->type != mod_studio )
+		return;
+
+	target->CreateModelInstance();
+	ModelInstanceHandle_t handle = target->GetModelInstance();
+	if ( !m_ModelInstances.IsValidIndex( handle ) || m_ModelInstances[handle].m_pModel != model )
+		return;
+
+	Ray_t ray;
+	ray.Init( position, position - normal );
+	Vector up = fabsf( normal.z ) > 0.99f ? Vector( 0, 1, 0 ) : Vector( 0, 0, 1 );
+	AddDecalInternal( handle, ray, up, -1, target->GetBody(), false, Color(), true,
+		ADDDECAL_TO_ALL_LODS, material, width, height );
+#endif
+}
+
 void CModelRender::AddDecalInternal( ModelInstanceHandle_t handle, Ray_t const& ray, 
-	const Vector& decalUp, int decalIndex, int body, bool bUseColor, Color cColor, bool noPokeThru, int maxLODToDecal)
+	const Vector& decalUp, int decalIndex, int body, bool bUseColor, Color cColor, bool noPokeThru, int maxLODToDecal,
+	IMaterial *material, float width, float height )
 {
 	if (handle == MODEL_INSTANCE_INVALID)
 		return;
 
 	// Get the decal material + radius
-	IMaterial* pDecalMaterial;
+	IMaterial* pDecalMaterial = material;
 	float w, h;
-	R_DecalGetMaterialAndSize( decalIndex, pDecalMaterial, w, h );
+	if ( material )
+	{
+		bool found;
+		IMaterialVar *scaleVar = material->FindVar( "$decalScale", &found, false );
+		float scale = found ? scaleVar->GetFloatValue() : 1.0f;
+		w = material->GetMappingWidth() * scale * width;
+		h = material->GetMappingHeight() * scale * height;
+	}
+	else
+	{
+		R_DecalGetMaterialAndSize( decalIndex, pDecalMaterial, w, h );
+	}
 	if ( !pDecalMaterial )
 	{
 		DevWarning("Bad decal index %d\n", decalIndex );

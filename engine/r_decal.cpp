@@ -50,6 +50,7 @@ struct decalinfo_t
 	int			m_Flags;
 	int			m_Entity;			// Entity the decal is applied to.
 	float		m_scale;
+	float		m_scaleRatio;
 	float		m_flFadeDuration;
 	float		m_flFadeStartTime;
 	int			m_decalWidth;
@@ -1170,7 +1171,7 @@ static bool R_DecalUnProject( decal_t *pdecal, decallist_t *entry )
 
 // Shoots a decal onto the surface of the BSP.  position is the center of the decal in world coords
 static void R_DecalShoot_( IMaterial *pMaterial, int entity, const model_t *model, 
-						  const Vector &position, const Vector *saxis, int flags, const color32 &rgbaColor, const Vector *pNormal, void *userdata = 0 )
+						  const Vector &position, const Vector *saxis, int flags, const color32 &rgbaColor, const Vector *pNormal, void *userdata = 0, float width = 1.0f, float height = 1.0f )
 {
 	decalinfo_t decalInfo;
 	decalInfo.m_flFadeDuration = 0;
@@ -1217,8 +1218,11 @@ static void R_DecalShoot_( IMaterial *pMaterial, int entity, const model_t *mode
 	}
 
 	// compute the decal dimensions in world space
+	decalInfo.m_Size *= MAX( width, height );
+	decalInfo.m_scaleRatio = width / height;
+	decalInfo.m_scale /= width;
 	decalInfo.m_decalWidth = pMaterial->GetMappingWidth() / decalInfo.m_scale;
-	decalInfo.m_decalHeight = pMaterial->GetMappingHeight() / decalInfo.m_scale;
+	decalInfo.m_decalHeight = pMaterial->GetMappingHeight() / ( decalInfo.m_scale * decalInfo.m_scaleRatio );
 	decalInfo.m_Color = rgbaColor;
 	decalInfo.m_pNormal = pNormal;
 	decalInfo.m_aApplySurfs.Purge();
@@ -1228,6 +1232,12 @@ static void R_DecalShoot_( IMaterial *pMaterial, int entity, const model_t *mode
 
 	mnode_t *pnodes = decalInfo.m_pBrush->nodes + decalInfo.m_pModel->brush.firstnode;
 	R_DecalNode( pnodes, &decalInfo );
+}
+
+void R_ProjectMaterialDecal( IMaterial *material, int entity, const model_t *model,
+	const Vector &position, const Vector &normal, const color32 &color, float width, float height )
+{
+	R_DecalShoot_( material, entity, model, position, NULL, FDECAL_DONTSAVE, color, &normal, NULL, width, height );
 }
 
 // Shoots a decal onto the surface of the BSP.  position is the center of the decal in world coords
@@ -1380,7 +1390,7 @@ static decal_t *R_DecalFindOverlappingDecals( decalinfo_t* decalinfo, SurfaceHan
 	// this is half the width in world space of the decal. 
 	float minProjectedWidth = (mapSize[0] / decalinfo->m_scale) * 0.5;
 	decalExtents[0] = decalinfo->m_Basis[0] * minProjectedWidth;
-	decalExtents[1] = decalinfo->m_Basis[1] * (mapSize[1] / decalinfo->m_scale) * 0.5f;
+	decalExtents[1] = decalinfo->m_Basis[1] * (mapSize[1] / ( decalinfo->m_scale * decalinfo->m_scaleRatio )) * 0.5f;
 
 	float areaThreshold = r_decal_overlap_area.GetFloat();
 	float lastArea = 0;
@@ -1714,6 +1724,7 @@ static void R_DecalCreate( decalinfo_t* decalinfo, SurfaceHandle_t surfID, float
 
 	// Set scaling
 	pdecal->scale = decalinfo->m_scale;
+	pdecal->scaleRatio = decalinfo->m_scaleRatio;
 	pdecal->entityIndex = decalinfo->m_Entity;
 
 	// Get dynamic information from the material (fade start, fade time)

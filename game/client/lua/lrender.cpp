@@ -729,6 +729,31 @@ LUA_BINDING_BEGIN( Renders, DrawBox, "library", "Draws an oriented box with the 
 }
 LUA_BINDING_END()
 
+LUA_BINDING_BEGIN( Renders, DrawSphere, "library", "Draws a sphere with the current material.", "client" )
+{
+    const Vector origin = luaL_checkvector( L, 1 );
+    const float radius = (float)luaL_checknumber( L, 2 );
+    const double longitude = luaL_checknumber( L, 3 );
+    const double latitude = luaL_checknumber( L, 4 );
+    const lua_Color color = luaL_optcolor( L, 5, Color( 255, 255, 255, 255 ) );
+    if ( !g_pHL2SBLastBoundMaterial || !origin.IsValid() || !IsFinite( radius ) )
+        return 0;
+
+    // RenderSphere closes the seam with an extra column and uses 16-bit indices.
+    if ( !( longitude >= 1 && longitude < 65536 && latitude >= 2 && latitude < 65536 ) )
+        return 0;
+    const int columns = (int)longitude + 1;
+    const int rows = (int)latitude;
+    CMatRenderContextPtr context( materials );
+    if ( 2LL * columns * (rows - 1) > context->GetMaxVerticesToRender( g_pHL2SBLastBoundMaterial ) ||
+         2LL * (columns + 1) * (rows - 1) > context->GetMaxIndicesToRender() )
+        return 0;
+    RenderSphere( origin, radius, columns, rows,
+        Color( color.r(), color.g(), color.b(), color.a() ), g_pHL2SBLastBoundMaterial );
+    return 0;
+}
+LUA_BINDING_END()
+
 LUA_BINDING_BEGIN( Renders, DrawWireframeBox, "library", "Draws a wireframe box in 3D space.", "client" )
 {
     const Vector origin = luaL_checkvector( L, 1 );

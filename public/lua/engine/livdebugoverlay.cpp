@@ -99,6 +99,48 @@ static int debugoverlay_Box(lua_State *L)
   return 0;
 }
 
+static int debugoverlay_BoxAngles(lua_State *L)
+{
+  if (!DebugOverlayEnabled())
+    return 0;
+  const Vector &origin = luaL_checkvector(L, 1);
+  const Vector &mins = luaL_checkvector(L, 2);
+  const Vector &maxs = luaL_checkvector(L, 3);
+  const QAngle &angles = luaL_checkangle(L, 4);
+  const float duration = luaL_optnumber(L, 5, 1);
+  const Color color = luaL_optcolor(L, 6, Color(255, 255, 255, 255));
+  NDebugOverlay::BoxAngles(origin, mins, maxs, angles, color.r(), color.g(), color.b(), color.a(), duration);
+  return 0;
+}
+
+static int debugoverlay_SweptBox(lua_State *L)
+{
+  if (!DebugOverlayEnabled())
+    return 0;
+  const Vector &start = luaL_checkvector(L, 1);
+  const Vector &end = luaL_checkvector(L, 2);
+  const Vector &mins = luaL_checkvector(L, 3);
+  const Vector &maxs = luaL_checkvector(L, 4);
+  const QAngle &angles = luaL_checkangle(L, 5);
+  const float duration = luaL_optnumber(L, 6, 1);
+  const Color color = luaL_optcolor(L, 7, Color(255, 255, 255, 255));
+  NDebugOverlay::SweptBox(start, end, mins, maxs, angles, color.r(), color.g(), color.b(), color.a(), duration);
+  return 0;
+}
+
+static int debugoverlay_Sphere(lua_State *L)
+{
+  if (!DebugOverlayEnabled())
+    return 0;
+  const Vector &origin = luaL_checkvector(L, 1);
+  const float radius = luaL_checknumber(L, 2);
+  const float duration = luaL_optnumber(L, 3, 1);
+  const Color color = luaL_optcolor(L, 4, Color(255, 255, 255, 255));
+  const bool ignoreZ = luaL_optboolean(L, 5, false);
+  NDebugOverlay::Sphere(origin, vec3_angle, radius, color.r(), color.g(), color.b(), color.a(), ignoreZ, duration);
+  return 0;
+}
+
 static int debugoverlay_Cross(lua_State *L)
 {
   if (!DebugOverlayEnabled())
@@ -190,6 +232,9 @@ static const luaL_Reg debugoverlaylib[] = {
   {"AddTriangleOverlay",   debugoverlay_AddTriangleOverlay},
   {"Axis", debugoverlay_Axis},
   {"Box", debugoverlay_Box},
+  {"BoxAngles", debugoverlay_BoxAngles},
+  {"SweptBox", debugoverlay_SweptBox},
+  {"Sphere", debugoverlay_Sphere},
   {"Cross", debugoverlay_Cross},
   {"Line", debugoverlay_Line},
   {"Text", debugoverlay_Text},
