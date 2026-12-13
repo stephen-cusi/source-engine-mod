@@ -19,6 +19,7 @@
 #include "snd_audio_source.h"
 #include "snd_io.h"
 #include "soundchars.h"
+#include "EngineSoundParameters.h"
 #include "tier0/vprof.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -225,23 +226,8 @@ void CEngineSoundServer::EmitSoundInternal( IRecipientFilter& filter, int iEntIn
 	AssertMsg( pDirection == NULL, "Direction specification not currently supported on server sounds" );
 	AssertMsg( bUpdatePositions, "Non-updated positions not currently supported on server sounds" );
 
-	if (flVolume < 0 || flVolume > 1)
-	{
-		Warning ("EmitSound: volume out of bounds = %f\n", flVolume);
+	if ( !ValidateEmitSoundParameters( flVolume, iSoundLevel, iPitch ) )
 		return;
-	}
-
-	if ( ( iSoundLevel < soundlevel_t(MIN_SNDLVL_VALUE) ) || ( iSoundLevel > soundlevel_t(MAX_SNDLVL_VALUE) ) )
-	{
-		Warning ("EmitSound: soundlevel out of bounds = %d\n", iSoundLevel);
-		return;
-	}
-
-	if (iPitch < 0 || iPitch > 255)
-	{
-		Warning ("EmitSound: pitch out of bounds = %i\n", iPitch);
-		return;
-	}
 
 	edict_t *pEdict = (iEntIndex >= 0) ? &sv.edicts[iEntIndex] : NULL; 
 	SV_StartSound( filter, pEdict, iChannel, pSample, flVolume, iSoundLevel, 

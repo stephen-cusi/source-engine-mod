@@ -17,6 +17,7 @@
 #if defined(_X360)
 #include "xmp.h"
 #endif
+#include "EngineSoundParameters.h"
 #include "tier0/vprof.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -167,23 +168,8 @@ void CEngineSoundClient::EmitSoundInternal( IRecipientFilter& filter, int iEntIn
 	const Vector *pOrigin, const Vector *pDirection, CUtlVector< Vector >* pUtlVecOrigins, bool bUpdatePositions, float soundtime /*= 0.0f*/, int speakerentity /*= -1*/ )
 {
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
-	if (flVolume < 0 || flVolume > 1)
-	{
-		Warning ("EmitSound: volume out of bounds = %f\n", flVolume);
+	if ( !ValidateEmitSoundParameters( flVolume, iSoundLevel, iPitch ) )
 		return;
-	}
-
-	if ( ( iSoundLevel < soundlevel_t(MIN_SNDLVL_VALUE) ) || ( iSoundLevel > soundlevel_t(MAX_SNDLVL_VALUE) ) )
-	{
-		Warning ("EmitSound: soundlevel out of bounds = %d\n", iSoundLevel);
-		return;
-	}
-
-	if (iPitch < 0 || iPitch > 255)
-	{
-		Warning ("EmitSound: pitch out of bounds = %i\n", iPitch);
-		return;
-	}
 
 	int iSoundSource = iEntIndex;
 
