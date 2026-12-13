@@ -483,6 +483,7 @@ ParticleForBlood_t	bloodCallbacks[] =
 	{ BLOOD_COLOR_ANTLION_WORKER,	"blood_impact_antlion_worker_01" },
 #elif defined( HL2SB )
 	{ 4, "blood_impact_antlion_01" },
+	{ 5, "blood_impact_zombie_01" },
 	{ 6, "blood_impact_antlion_worker_01" },
 #endif // HL2_EPISODIC
 };
