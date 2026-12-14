@@ -1357,6 +1357,30 @@ static int HL2SB_MenuIsSubscribed( lua_State *L )
 	return 1;
 }
 
+static const char kAddonPresetsFile[] = "settings/addonpresets.txt";
+
+static int HL2SB_MenuLoadAddonPresets( lua_State *L )
+{
+	CUtlBuffer data;
+	if ( !filesystem->ReadFile( kAddonPresetsFile, "MOD", data ) || !data.TellPut() )
+		return 0;
+
+	lua_pushlstring( L, static_cast<const char *>( data.Base() ), data.TellPut() );
+	return 1;
+}
+
+static int HL2SB_MenuSaveAddonPresets( lua_State *L )
+{
+	size_t length;
+	const char *json = luaL_checklstring( L, 1, &length );
+	CUtlBuffer data;
+	data.Put( json, static_cast<int>( length ) );
+	filesystem->CreateDirHierarchy( "settings", "MOD" );
+	if ( !filesystem->WriteFile( kAddonPresetsFile, "MOD", data ) )
+		Warning( "Failed to save %s\n", kAddonPresetsFile );
+	return 0;
+}
+
 int HL2SB_MenuFileInfo( lua_State *L );
 int HL2SB_MenuPreview( lua_State *L );
 
@@ -1500,6 +1524,8 @@ void HL2SB_LuaRegisterAddons( lua_State *L )
 	s_WorkshopAddonChoices.RemoveAll();
 	if ( HL2SB_IsGarrysModGameDirectory() )
 	{
+		lua_register( L, "LoadAddonPresets", HL2SB_MenuLoadAddonPresets );
+		lua_register( L, "SaveAddonPresets", HL2SB_MenuSaveAddonPresets );
 		lua_getglobal( L, "steamworks" );
 		if ( !lua_istable( L, -1 ) )
 		{
