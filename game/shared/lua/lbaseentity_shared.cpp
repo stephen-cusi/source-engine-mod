@@ -3276,15 +3276,14 @@ static int CBaseEntity_Fire (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *szInput = luaL_checkstring(L, 2);
   variant_t valueData;
-  if ( !lua_isnoneornil(L, 3) ) {
-    int nType = lua_type(L, 3);
-    if ( nType == LUA_TSTRING )
-      valueData.SetString( AllocPooledString( lua_tostring(L, 3) ) );
-    else if ( nType == LUA_TNUMBER )
-      valueData.SetFloat( (float)lua_tonumber(L, 3) );
-    else if ( nType == LUA_TBOOLEAN )
-      valueData.SetBool( lua_toboolean(L, 3) != 0 );
-  }
+  // Empty input parameters are strings so typed inputs can convert them.
+  const int nType = lua_type(L, 3);
+  if ( nType == LUA_TNUMBER )
+    valueData.SetFloat( (float)lua_tonumber(L, 3) );
+  else if ( nType == LUA_TBOOLEAN )
+    valueData.SetBool( lua_toboolean(L, 3) != 0 );
+  else
+    valueData.SetString( AllocPooledString( nType == LUA_TSTRING ? lua_tostring(L, 3) : "" ) );
   float flDelay = luaL_optnumber( L, 4, 0 );
   CBaseEntity *pActivator = lua_isnoneornil(L, 5) ? NULL : lua_toentity(L, 5);
   CBaseEntity *pCaller = lua_isnoneornil(L, 6) ? NULL : lua_toentity(L, 6);

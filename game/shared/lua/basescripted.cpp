@@ -1162,7 +1162,9 @@ void CBaseScripted::Precache( void )
 bool CBaseScripted::KeyValue( const char *szKeyName, const char *szValue )
 {
 #ifdef LUA_SDK
-	if ( L != NULL && m_nTableReference < 0 )
+	// OnEntityCreated can allocate a table before the script class is bound.
+	// Bind before dispatching the first map key, preserving that instance.
+	if ( L != NULL && ( m_nTableReference < 0 || !m_iScriptedClassname.Get()[0] ) )
 	{
 		// nextbots bind through CLuaNextBot::LoadNextBotScript instead
 		// (same guard as the bFreshBind branch in InitScriptedEntity).
