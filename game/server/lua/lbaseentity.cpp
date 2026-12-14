@@ -567,6 +567,20 @@ static int CBaseEntity_SUB_DoNothing (lua_State *L) {
   return 0;
 }
 
+static int CBaseEntity_Dissolve (lua_State *L) {
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+  CBaseAnimating *anim = entity->GetBaseAnimating();
+  if (!anim)
+    return 0;
+
+  const int type = clamp(luaL_optint(L, 2, 0), (int)ENTITY_DISSOLVE_NORMAL, (int)ENTITY_DISSOLVE_CORE);
+  const int magnitude = (int)(float)luaL_optnumber(L, 3, 0);
+  const Vector origin = lua_isnoneornil(L, 4) ? entity->GetAbsOrigin() : luaL_checkvector(L, 4);
+  const float delay = (float)luaL_optnumber(L, 5, 0);
+  anim->Dissolve(NULL, gpGlobals->curtime + delay, false, type, origin, magnitude);
+  return 0;
+}
+
 static int CBaseEntity_SUB_StartFadeOut (lua_State *L) {
   luaL_checkentity(L, 1)->SUB_StartFadeOut(luaL_optnumber(L, 2, 10.0f), luaL_optboolean(L, 3, true));
   return 0;
@@ -1228,6 +1242,7 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"EndBlocked", CBaseEntity_EndBlocked},
   {"PhysicsTouchTriggers", CBaseEntity_PhysicsTouchTriggers},
   {"SUB_DoNothing", CBaseEntity_SUB_DoNothing},
+  {"Dissolve", CBaseEntity_Dissolve},
   {"SUB_StartFadeOut", CBaseEntity_SUB_StartFadeOut},
   {"SUB_StartFadeOutInstant", CBaseEntity_SUB_StartFadeOutInstant},
   {"SUB_FadeOut", CBaseEntity_SUB_FadeOut},
