@@ -9,8 +9,8 @@
 #include "iframeencoder.h"
 
 #include <stdio.h>
-#include <opus/opus.h>
-#include <opus/opus_custom.h>
+#include <opus.h>
+#include <opus_custom.h>
 
 
 // NOTE: This has to be the last file included!

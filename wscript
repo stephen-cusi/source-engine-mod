@@ -188,8 +188,14 @@ def define_platform(conf):
 	conf.env.DEDICATED = conf.options.DEDICATED
 	conf.env.TESTS = conf.options.TESTS
 	conf.env.TOGLES = conf.options.TOGLES
-	conf.env.GL = conf.options.GL and not conf.options.TESTS and not conf.options.DEDICATED
-	conf.env.OPUS = conf.options.OPUS or bool(conf.options.OPUS_LIB)
+	if conf.options.DXVK is not None:
+		want_dxvk = bool(conf.options.DXVK)
+	else:
+		want_dxvk = bool(conf.env.WOA or conf.options.DXVK_D3D9 or conf.options.DXVK_PREFIX)
+	conf.env.DXVK = want_dxvk and not conf.options.TESTS and not conf.options.DEDICATED
+	conf.env.DXVK_NATIVE = bool(conf.env.DXVK and conf.env.DEST_OS != 'win32')
+	conf.env.GL = conf.options.GL and not conf.env.DXVK_NATIVE and not conf.options.TESTS and not conf.options.DEDICATED
+	conf.env.OPUS = bool(conf.options.OPUS)
 
 	arch32 = conf.run_test(CPP_32BIT_CHECK, 'Testing 32bit support')
 	arch64 = conf.run_test(CPP_64BIT_CHECK, 'Testing 64bit support')
@@ -213,6 +219,17 @@ def define_platform(conf):
 
 	if conf.options.TOGLES:
 		conf.env.append_unique('DEFINES', ['TOGLES'])
+
+	if conf.env.DXVK_NATIVE:
+		conf.env.append_unique('DEFINES', ['DXVK'])
+	elif conf.env.DXVK and conf.env.DEST_OS == 'win32':
+		conf.define('USE_DXVK', 1)
+		conf.env.DXVK_D3D9 = os.path.abspath(conf.options.DXVK_D3D9 or
+			os.path.join(conf.bldnode.abspath(), 'dxvk', 'src', 'd3d9', 'dxvk_d3d9.dll'))
+		conf.env.INSTALL_DXVK_LICENSE = bool(conf.env.WOA and not conf.options.DXVK_D3D9)
+	else:
+		conf.env.DXVK_D3D9 = ''
+		conf.env.INSTALL_DXVK_LICENSE = False
 
 	if conf.options.TESTS:
 		conf.define('UNITTESTS', 1)
@@ -296,9 +313,13 @@ def options(opt):
 	grp.add_option('-4', '--32bits', action = 'store_true', dest = 'TARGET32', default = False,
 		help = 'allow targetting 32-bit engine(Linux/Windows/OSX x86 only) [default: %default]')
 	grp.add_option('--woa', action='store_true', dest='WOA', default=False,
-		help='build the Windows ARM64 client with DXVK (use waf-woa.bat)')
+		help='build the Windows ARM64 client (use waf-woa.bat)')
+	grp.add_option('--use-dxvk', action='store', dest='DXVK', type='int', default=None,
+		help='build with the DXVK D3D9 backend (1=enable, 0=disable) [default: 1 for --woa, 0 otherwise]')
 	grp.add_option('--dxvk-d3d9', dest='DXVK_D3D9', default='',
-		help='path to the ARM64 DXVK D3D9 DLL for the WoA install')
+		help='path to the Windows DXVK D3D9 DLL to install')
+	grp.add_option('--dxvk-prefix', action='store', dest='DXVK_PREFIX', type='string', default='',
+		help='install prefix of Linux DXVK-native (include/dxvk, lib/libdxvk_d3d9.so) [default: dxvk-<arch>]')
 	grp.add_option('--curl-root', dest='CURL_ROOT', default='',
 		help='root of the target libcurl package for Windows or Android HL2SB')
 
@@ -317,7 +338,7 @@ def options(opt):
 	grp.add_option('--use-togl', action = 'store', dest = 'GL', type = 'int', default = sys.platform != 'win32',
 		help = 'build engine with ToGL [default: %default]')
 
-	grp.add_option('--build-games', action = 'store', dest = 'GAMES', type = 'string', default = 'hl2',
+	grp.add_option('--build-games', action = 'store', dest = 'GAMES', type = 'string', default = 'garrysmod',
 		help = 'build games [default: %default]')
 
 	grp.add_option('--cef-root', action = 'store', dest = 'CEF_ROOT', default = '',
@@ -337,11 +358,10 @@ def options(opt):
 	grp.add_option('--togles', action = 'store_true', dest = 'TOGLES', default = False,
 		help = 'build engine with ToGLES [default: %default]')
 
-	# TODO(nillerusr): add wscript for opus building
-	grp.add_option('--enable-opus', action = 'store_true', dest = 'OPUS', default = False,
-		help = 'build engine with Opus voice codec [default: %default]')
-	grp.add_option('--opus-lib', action='store', dest='OPUS_LIB', default='',
-		help='path to a static ARM64 Opus library built with custom modes for WoA')
+	grp.add_option('--enable-opus', action = 'store_true', dest = 'OPUS', default = True,
+		help = 'build engine with bundled Opus 1.6.1 voice codec [default: %default]')
+	grp.add_option('--disable-opus', action = 'store_false', dest = 'OPUS',
+		help = 'disable building the Opus voice codec')
 
 	grp.add_option('--sanitize', action = 'store', dest = 'SANITIZE', default = '',
 		help = 'build with sanitizers [default: %default]')
@@ -476,18 +496,24 @@ def check_deps(conf):
 					conf.check_cfg(package='openal', uselib_store='OPENAL', args=['--cflags', '--libs'])
 				conf.check_cfg(package='libjpeg', uselib_store='JPEG', args=['--cflags', '--libs'])
 				conf.check_cfg(package='libpng', uselib_store='PNG', args=['--cflags', '--libs'])
-			if not conf.options.DEDICATED or conf.options.GAMES == 'hl2sb':
+			if not conf.options.DEDICATED or conf.options.GAMES == 'garrysmod':
 				conf.check_cfg(package='libcurl', uselib_store='CURL', args=['--cflags', '--libs'])
 			conf.check_cfg(package='zlib', uselib_store='ZLIB', args=['--cflags', '--libs'])
 
-			if conf.options.OPUS:
-				conf.check_cfg(package='opus', uselib_store='OPUS', args=['--cflags', '--libs'])
+			if conf.env.DXVK_NATIVE:
+				prefix = os.path.abspath(conf.options.DXVK_PREFIX) if conf.options.DXVK_PREFIX else os.path.join(
+					conf.path.abspath(), 'dxvk-' + ('x86_64' if conf.env.DEST_CPU == 'amd64' else conf.env.DEST_CPU))
+				conf.env.DXVK_NATIVE_PREFIX = prefix
+				conf.env.INCLUDES_DXVK = [os.path.join(prefix, 'include', 'dxvk')]
+				conf.env.LIBPATH_DXVK = [os.path.join(prefix, 'lib')]
+				conf.check_cxx(lib='dxvk_d3d9', uselib_store='DXVK', use='DXVK', msg='Checking for DXVK-native d3d9 in ' + prefix)
+				conf.env.append_unique('INCLUDES', conf.env.INCLUDES_DXVK)
 	else:
 		conf.check(lib='SDL2', uselib_store='SDL2')
 		conf.check(lib='freetype2', uselib_store='FT2')
 		conf.check(lib='jpeg', uselib_store='JPEG', define_name='HAVE_JPEG')
 		conf.check(lib='png', uselib_store='PNG', define_name='HAVE_PNG')
-		if conf.options.GAMES == 'hl2sb':
+		if conf.options.GAMES == 'garrysmod':
 			configure_lua_http_curl(conf)
 		else:
 			conf.check(lib='curl', uselib_store='CURL', define_name='HAVE_CURL')
@@ -495,14 +521,13 @@ def check_deps(conf):
 		conf.check(lib='z', uselib_store='ZLIB', define_name='HAVE_ZLIB')
 		if conf.env.DEST_CPU != 'aarch64':
 			conf.check(lib='unwind', uselib_store='UNWIND')
-			if conf.options.GAMES != 'hl2sb':
+			if conf.options.GAMES != 'garrysmod':
 				conf.check(lib='crypto', uselib_store='CRYPTO')
 				conf.check(lib='ssl', uselib_store='SSL')
 		conf.check(lib='android_support', uselib_store='ANDROID_SUPPORT')
-		conf.check(lib='opus', uselib_store='OPUS')
 
 	if conf.env.DEST_OS == 'win32':
-		if conf.options.GAMES == 'hl2sb':
+		if conf.options.GAMES == 'garrysmod':
 			configure_lua_http_curl(conf)
 		# conf.check(lib='nvtc', uselib_store='NVTC')
 		# conf.check(lib='ati_compress_mt_vc10', uselib_store='ATI_COMPRESS_MT_VC10')
@@ -518,18 +543,6 @@ def check_deps(conf):
 			conf.check(lib='d3d9', uselib_store='D3D9')
 		conf.check(lib='dsound', uselib_store='DSOUND')
 		conf.check(lib='dxguid', uselib_store='DXGUID')
-		if conf.env.WOA and conf.env.OPUS:
-			conf.check_cc(fragment='''
-#include <opus/opus_custom.h>
-int main(void) {
-	OpusCustomMode *mode = opus_custom_mode_create(22050, 512, 0);
-	opus_custom_mode_destroy(mode);
-	return 0;
-}
-''', includes=[conf.srcnode.make_node('engine/voice_codecs/opus').abspath()],
-				linkflags=[conf.env.WOA_OPUS_LIB], msg='Checking ARM64 Opus custom modes')
-		elif conf.options.OPUS:
-			conf.check(lib='opus', uselib_store='OPUS')
 
 		# conf.multicheck(*a, run_all_tests = True, mandatory = True)
 
@@ -556,23 +569,12 @@ def configure(conf):
 		if sys.platform != 'win32' or not is_windows_arm64_host():
 			conf.fatal('--woa requires a Windows ARM64 host to run the LuaJIT build tools')
 		if conf.options.TARGET32 or conf.options.DEDICATED or conf.options.TESTS or conf.options.GL or conf.options.TOGLES:
-			conf.fatal('--woa requires a 64-bit Windows client with the DXVK renderer')
+			conf.fatal('--woa requires a 64-bit Windows client build')
 		woa_out = os.path.realpath(conf.srcnode.abspath() + '/build-woa')
 		if (os.path.normcase(conf.bldnode.abspath()) != os.path.normcase(woa_out)
 			or os.path.normcase(os.path.realpath(conf.env.PREFIX)) != os.path.normcase(os.path.join(woa_out, 'install'))):
 			conf.fatal('Use waf-woa.bat configure to keep WoA output, install, and lock files isolated')
 		conf.define('WOA', 1)
-		conf.env.DXVK_D3D9 = os.path.abspath(conf.options.DXVK_D3D9 or
-			os.path.join(woa_out, 'dxvk', 'src', 'd3d9', 'dxvk_d3d9.dll'))
-		conf.env.INSTALL_DXVK_LICENSE = not conf.options.DXVK_D3D9
-		if conf.options.OPUS or conf.options.OPUS_LIB:
-			if not conf.options.OPUS_LIB or not os.path.isfile(conf.options.OPUS_LIB):
-				conf.fatal('Use --opus-lib=PATH with a static ARM64 Opus library built with custom modes')
-			conf.env.WOA_OPUS_LIB = os.path.abspath(conf.options.OPUS_LIB)
-	elif conf.options.DXVK_D3D9:
-		conf.fatal('--dxvk-d3d9 requires --woa')
-	elif conf.options.OPUS_LIB:
-		conf.fatal('--opus-lib requires --woa')
 	conf.load('fwgslib reconfigure compiler_optimizations')
 
 	# Force XP compability, all build targets should add
@@ -647,7 +649,7 @@ def configure(conf):
 		if conf.env.WOA:
 			projects['game'] += ['utils/woa_image_libs']
 	if conf.env.OPUS or conf.env.DEST_OS == 'android':
-		projects['game'] += ['engine/voice_codecs/opus']
+		projects['game'] += ['thirdparty/opus', 'engine/voice_codecs/opus']
 
 	if conf.options.DISABLE_WARNS:
 		compiler_optional_flags = ['-w']
@@ -814,9 +816,9 @@ def configure(conf):
 def configure_holi(conf):
 	cpu = {'aarch64': 'arm64', 'amd64': 'x64', 'x86_64': 'x64'}.get(conf.env.DEST_CPU, conf.env.DEST_CPU)
 	machine = {'arm64': 0xaa64, 'x64': 0x8664}.get(cpu)
-	if (conf.env.DEST_OS != 'win32' or conf.options.GAMES != 'hl2sb' or not machine
+	if (conf.env.DEST_OS != 'win32' or conf.options.GAMES != 'garrysmod' or not machine
 		or conf.options.DEDICATED or conf.options.TESTS or conf.options.TARGET32):
-		conf.fatal('--enable-holi requires a Windows x64 or ARM64 HL2SB client build')
+		conf.fatal('--enable-holi requires a Windows x64 or ARM64 Garry\'s Mod client build')
 
 	package = 'thirdparty/holi/win32-%s' % cpu
 	dll = conf.srcnode.find_resource(package + '/bin/holi.dll')
@@ -839,15 +841,19 @@ def is_windows_dll(path, machines):
 		return False
 
 def install_woa_dependencies(bld):
-	path = bld.env.DXVK_D3D9
 	compiler = bld.env.WOA_D3DCOMPILER
 	if bld.cmd == 'install':
-		if not is_windows_dll(path, (0xaa64,)):
-			bld.fatal('Expected a native ARM64 DXVK D3D9 DLL at %s. Build DXVK or configure with --dxvk-d3d9.' % path)
 		# ARM64X contains a native ARM64 image alongside the ARM64EC image.
 		if not is_windows_dll(compiler, (0xaa64, 0xa64e)):
 			bld.fatal('Expected the native ARM64 d3dcompiler_47.dll redistributable. Run waf-woa.bat configure.')
 	bld.install_as(bld.env.LIBDIR + 'd3dcompiler_47.dll', bld.root.make_node(compiler))
+
+def install_dxvk_dependencies(bld):
+	path = bld.env.DXVK_D3D9
+	if bld.cmd == 'install':
+		expected_machines = (0xaa64,) if bld.env.WOA else ((0x014c,) if bld.env.DEST_CPU == 'x86' else (0x8664,))
+		if not is_windows_dll(path, expected_machines):
+			bld.fatal('Expected a matching DXVK D3D9 DLL at %s. Build DXVK, configure with --dxvk-d3d9, or disable with --use-dxvk=0.' % path)
 	bld.install_as(bld.env.LIBDIR + 'dxvk_d3d9.dll', bld.root.make_node(path))
 	pdb = os.path.splitext(path)[0] + '.pdb'
 	if bld.cmd == 'uninstall' or os.path.isfile(pdb):
@@ -866,6 +872,15 @@ def build(bld):
 
 	if bld.env.WOA and bld.cmd in ('install', 'uninstall'):
 		install_woa_dependencies(bld)
+	if bld.env.DXVK and bld.env.DEST_OS == 'win32' and bld.cmd in ('install', 'uninstall'):
+		install_dxvk_dependencies(bld)
+	if bld.env.DXVK_NATIVE and bld.env.DXVK_NATIVE_PREFIX and bld.cmd in ('install', 'uninstall'):
+		dxvk_lib_dir = os.path.join(bld.env.DXVK_NATIVE_PREFIX, 'lib')
+		if os.path.isdir(dxvk_lib_dir):
+			dxvk_sos = [os.path.join(dxvk_lib_dir, name) for name in sorted(os.listdir(dxvk_lib_dir))
+				if name.startswith('libdxvk_d3d9.so') and os.path.isfile(os.path.join(dxvk_lib_dir, name))]
+			if dxvk_sos:
+				bld.install_files(bld.env.LIBDIR, [bld.root.make_node(p) for p in dxvk_sos])
 	if bld.env.LUA_HTTP_CURL_DLLS:
 		bld.install_files(bld.env.LIBDIR, [bld.root.make_node(path) for path in bld.env.LUA_HTTP_CURL_DLLS])
 	if bld.env.LUA_HTTP_CURL_LICENSES:
@@ -878,7 +893,7 @@ def build(bld):
 			projects['game'] += ['utils/woa_image_libs']
 
 	if bld.env.OPUS or bld.env.DEST_OS == 'android':
-		projects['game'] += ['engine/voice_codecs/opus']
+		projects['game'] += ['thirdparty/opus', 'engine/voice_codecs/opus']
 
 	if bld.env.TESTS:
 		bld.add_subproject(projects['tests'])

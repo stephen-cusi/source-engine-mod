@@ -243,7 +243,7 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 	static struct
 	{
 		const char *pszToken;
-		wchar_t wszText[ARRAYSIZE( addonLanguages )][64];
+		const wchar_t *wszText[ARRAYSIZE( addonLanguages )];
 	} addonLabels[] = {
 		{ "HL2SB_MainMenu_Addons", {
 			L"Addons",
@@ -366,23 +366,23 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 			L"Workshop-ID"
 		} },
 		{ "HL2SB_NativeAddons_SelectVisible", {
-			L"Select all shown",
-			L"\u5168\u9009\u5f53\u524d\u7ed3\u679c",
-			L"\u5168\u9078\u76ee\u524d\u7d50\u679c",
-			L"\u8868\u793a\u9805\u76ee\u3092\u5168\u9078\u629e",
-			L"\u0412\u044b\u0431\u0440\u0430\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u044b\u0435",
-			L"Seleccionar visibles",
-			L"S\u00e9lectionner les r\u00e9sultats",
-			L"Sichtbare ausw\u00e4hlen"
+			L"Select all",
+			L"\u5168\u9009",
+			L"\u5168\u9078",
+			L"\u3059\u3079\u3066\u9078\u629e",
+			L"\u0412\u044b\u0431\u0440\u0430\u0442\u044c \u0432\u0441\u0435",
+			L"Seleccionar todo",
+			L"Tout s\u00e9lectionner",
+			L"Alle ausw\u00e4hlen"
 		} },
 		{ "HL2SB_NativeAddons_ClearSelection", {
-			L"Clear selection",
-			L"\u6e05\u9664\u9009\u62e9",
-			L"\u6e05\u9664\u9078\u53d6",
-			L"\u9078\u629e\u3092\u89e3\u9664",
+			L"Deselect all",
+			L"\u53d6\u6d88\u5168\u9009",
+			L"\u53d6\u6d88\u5168\u9078",
+			L"\u9078\u629e\u3092\u5168\u89e3\u9664",
 			L"\u0421\u043d\u044f\u0442\u044c \u0432\u044b\u0434\u0435\u043b\u0435\u043d\u0438\u0435",
-			L"Quitar selecci\u00f3n",
-			L"Effacer la s\u00e9lection",
+			L"Deseleccionar todo",
+			L"Tout d\u00e9s\u00e9lectionner",
 			L"Auswahl aufheben"
 		} },
 		{ "HL2SB_NativeAddons_MultiSelect", {
@@ -445,11 +445,311 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 			L"Impossible d\u2019enregistrer certains changements.",
 			L"Einige \u00c4nderungen konnten nicht gespeichert werden."
 		} },
+		{ "HL2SB_NativeAddons_Import", {
+			L"Import Addons",
+			L"\u63d2\u4ef6\u5bfc\u5165",
+			L"\u532f\u5165\u63d2\u4ef6",
+			L"\u30a2\u30c9\u30aa\u30f3\u3092\u53d6\u308a\u8fbc\u3080",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442 \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u0439",
+			L"Importar complementos",
+			L"Importer des extensions",
+			L"Add-ons importieren"
+		} },
+		{ "HL2SB_NativeAddons_ImportWorkshop", {
+			L"Import from Steam Workshop...",
+			L"\u5bfc\u5165 Steam \u521b\u610f\u5de5\u574a\u63d2\u4ef6...",
+			L"\u532f\u5165 Steam \u5de5\u4f5c\u574a\u63d2\u4ef6...",
+			L"Steam \u30ef\u30fc\u30af\u30b7\u30e7\u30c3\u30d7\u304b\u3089\u53d6\u308a\u8fbc\u3080...",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442 \u0438\u0437 \u043c\u0430\u0441\u0442\u0435\u0440\u0441\u043a\u043e\u0439 Steam...",
+			L"Importar de Steam Workshop...",
+			L"Importer depuis Steam Workshop...",
+			L"Aus Steam Workshop importieren..."
+		} },
+		{ "HL2SB_NativeAddons_ImportLocalDir", {
+			L"Import unpacked addon folder (to addons)...",
+			L"\u624b\u52a8\u9009\u62e9\u89e3\u5305\u63d2\u4ef6\u76ee\u5f55\uff08\u5bfc\u5165\u5230 addons\uff09...",
+			L"\u624b\u52d5\u9078\u64c7\u89e3\u5305\u63d2\u4ef6\u76ee\u9304\uff08\u532f\u5165\u5230 addons\uff09...",
+			L"\u5c55\u958b\u6e08\u307f\u30d5\u30a9\u30eb\u30c0\u3092\u53d6\u308a\u8fbc\u3080 (addons)...",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442 \u043f\u0430\u043f\u043a\u0438 \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u044f (addons)...",
+			L"Importar carpeta de complemento (a addons)...",
+			L"Importer un dossier d\u2019extension (vers addons)...",
+			L"Entpackten Add-on-Ordner importieren (addons)..."
+		} },
+		{ "HL2SB_NativeAddons_ImportLocalGma", {
+			L"Import .gma file(s) (to addons)...",
+			L"\u624b\u52a8\u9009\u62e9 .gma \u6587\u4ef6\uff08\u5bfc\u5165\u5230 addons\uff09...",
+			L"\u624b\u52d5\u9078\u64c7 .gma \u6a94\u6848\uff08\u532f\u5165\u5230 addons\uff09...",
+			L".gma \u30d5\u30a1\u30a4\u30eb\u3092\u53d6\u308a\u8fbc\u3080 (addons)...",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442 \u0444\u0430\u0439\u043b\u043e\u0432 .gma (addons)...",
+			L"Importar archivos .gma (a addons)...",
+			L"Importer des fichiers .gma (vers addons)...",
+			L".gma-Dateien importieren (addons)..."
+		} },
+		{ "HL2SB_NativeAddons_WorkshopTitle", {
+			L"Import Steam Workshop Addons",
+			L"\u5bfc\u5165 Steam \u521b\u610f\u5de5\u574a\u63d2\u4ef6",
+			L"\u532f\u5165 Steam \u5de5\u4f5c\u574a\u63d2\u4ef6",
+			L"Steam \u30ef\u30fc\u30af\u30b7\u30e7\u30c3\u30d7\u30a2\u30c9\u30aa\u30f3\u306e\u53d6\u308a\u8fbc\u307f",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442 \u0438\u0437 \u043c\u0430\u0441\u0442\u0435\u0440\u0441\u043a\u043e\u0439 Steam",
+			L"Importar de Steam Workshop",
+			L"Importer depuis Steam Workshop",
+			L"Steam Workshop-Add-ons importieren"
+		} },
+		{ "HL2SB_NativeAddons_BrowseFolder", {
+			L"Browse...",
+			L"\u6d4f\u89c8\u76ee\u5f55...",
+			L"\u700f\u89bd\u76ee\u9304...",
+			L"\u53c2\u7167...",
+			L"\u041e\u0431\u0437\u043e\u0440...",
+			L"Examinar...",
+			L"Parcourir...",
+			L"Durchsuchen..."
+		} },
+		{ "HL2SB_NativeAddons_ImportSymlink", {
+			L"Create Symlink (Save Space)",
+			L"\u521b\u5efa\u8f6f\u94fe\u63a5\uff08\u7701\u7a7a\u95f4\uff09",
+			L"\u5efa\u7acb\u8edf\u9023\u7d50\uff08\u7701\u7a7a\u9593\uff09",
+			L"\u30b7\u30f3\u30dc\u30ea\u30c3\u30af\u30ea\u30f3\u30af\u4f5c\u6210",
+			L"\u0421\u043e\u0437\u0434\u0430\u0442\u044c \u0441\u0441\u044b\u043b\u043a\u0443",
+			L"Crear enlace simb\u00f3lico",
+			L"Cr\u00e9er un lien symbolique",
+			L"Symlink erstellen"
+		} },
+		{ "HL2SB_NativeAddons_ImportCopy", {
+			L"Copy to content/garrysmod",
+			L"\u590d\u5236\u5230 content/garrysmod",
+			L"\u8907\u88fd\u5230 content/garrysmod",
+			L"content/garrysmod \u306b\u30b3\u30d4\u30fc",
+			L"\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u0432 content/garrysmod",
+			L"Copiar a content/garrysmod",
+			L"Copier vers content/garrysmod",
+			L"Nach content/garrysmod kopieren"
+		} },
+		{ "HL2SB_NativeAddons_Available", {
+			L"Available",
+			L"\u53ef\u5bfc\u5165",
+			L"\u53ef\u532f\u5165",
+			L"\u53d6\u308a\u8fbc\u307f\u53ef\u80fd",
+			L"\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e",
+			L"Disponible",
+			L"Disponible",
+			L"Verf\u00fcgbar"
+		} },
+		{ "HL2SB_NativeAddons_AvailableLegacy", {
+			L"Available (Legacy Compressed)",
+			L"\u53ef\u5bfc\u5165\uff08\u65e7\u7248\u538b\u7f29\u5305\uff09",
+			L"\u53ef\u532f\u5165\uff08\u820a\u7248\u58d3\u7e2e\u5305\uff09",
+			L"\u53d6\u308a\u8fbc\u307f\u53ef (\u65e7\u5727\u7e2e)",
+			L"\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e (\u0441\u0436\u0430\u0442\u044b\u0439)",
+			L"Disponible (Comprimido)",
+			L"Disponible (Compress\u00e9)",
+			L"Verf\u00fcgbar (Komprimiert)"
+		} },
+		{ "HL2SB_NativeAddons_ExtractLegacy", {
+			L"Decompress legacy.bin to .gma",
+			L"\u5bfc\u5165\u65f6\u89e3\u538b legacy.bin \u4e3a\u5e38\u89c4 .gma",
+			L"\u532f\u5165\u6642\u89e3\u58d3 legacy.bin \u70ba\u5e38\u898f .gma",
+			L"legacy.bin \u3092 .gma \u306b\u5c55\u958b",
+			L"\u0420\u0430\u0441\u043f\u0430\u043a\u043e\u0432\u0430\u0442\u044c legacy.bin \u0432 .gma",
+			L"Descomprimir legacy.bin a .gma",
+			L"D\u00e9compresser legacy.bin en .gma",
+			L"legacy.bin in .gma entpacken"
+		} },
+		{ "HL2SB_NativeAddons_Imported", {
+			L"Imported",
+			L"\u5df2\u5bfc\u5165",
+			L"\u5df2\u532f\u5165",
+			L"\u53d6\u308a\u8fbc\u307f\u6e08\u307f",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u043e",
+			L"Importado",
+			L"Import\u00e9",
+			L"Importiert"
+		} },
+		{ "HL2SB_NativeAddons_ImportedLink", {
+			L"Imported (Link)",
+			L"\u5df2\u5bfc\u5165\uff08\u8f6f\u94fe\u63a5\uff09",
+			L"\u5df2\u532f\u5165\uff08\u8edf\u9023\u7d50\uff09",
+			L"\u53d6\u308a\u8fbc\u307f\u6e08\u307f (\u30ea\u30f3\u30af)",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u043e (\u0441\u0441\u044b\u043b\u043a\u0430)",
+			L"Importado (Enlace)",
+			L"Import\u00e9 (Lien)",
+			L"Importiert (Link)"
+		} },
+		{ "HL2SB_NativeAddons_NotDownloaded", {
+			L"Incomplete",
+			L"\u672a\u4e0b\u8f7d\u5b8c\u6574",
+			L"\u672a\u4e0b\u8f09\u5b8c\u6574",
+			L"\u672a\u30c0\u30a6\u30f3\u30ed\u30fc\u30c9",
+			L"\u041d\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043e",
+			L"Incompleto",
+			L"Incomplet",
+			L"Unvollst\u00e4ndig"
+		} },
+		{ "HL2SB_NativeAddons_SteamNotFound", {
+			L"Steam / Garry's Mod Workshop not found. Click Browse... or use local folder/.gma import.",
+			L"\u672a\u68c0\u6d4b\u5230 Steam \u6216\u6b63\u7248 GMod \u521b\u610f\u5de5\u574a\u3002\u8bf7\u70b9\u51fb\u201c\u6d4f\u89c8\u76ee\u5f55...\u201d\u624b\u52a8\u6307\u5b9a\uff0c\u6216\u6539\u7528\u672c\u5730\u76ee\u5f55/.gma \u5bfc\u5165\u3002",
+			L"\u672a\u5075\u6e2c\u5230 Steam \u6216\u6b63\u7248 GMod \u5de5\u4f5c\u574a\u3002\u8acb\u9ede\u64ca\u300c\u700f\u89bd\u76ee\u9304...\u300d\u624b\u52d5\u6307\u5b9a\uff0c\u6216\u6539\u7528\u672c\u6a5f\u76ee\u9304/.gma \u532f\u5165\u3002",
+			L"Steam / Garry's Mod \u30ef\u30fc\u30af\u30b7\u30e7\u30c3\u30d7\u304c\u898b\u3064\u304b\u308a\u307e\u305b\u3093\u3002",
+			L"Steam / \u043c\u0430\u0441\u0442\u0435\u0440\u0441\u043a\u0430\u044f GMod \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b.",
+			L"No se encontr\u00f3 Steam / Garry's Mod Workshop.",
+			L"Steam / Atelier Garry's Mod introuvable.",
+			L"Steam / Garry's Mod Workshop nicht gefunden."
+		} },
+		{ "HL2SB_NativeAddons_WorkshopNotFound", {
+			L"Workshop directory is empty or missing. Click Browse... to select steamapps/workshop/content/4000.",
+			L"\u521b\u610f\u5de5\u574a\u76ee\u5f55\u4e3a\u7a7a\u6216\u4e0d\u5b58\u5728\uff0c\u8bf7\u70b9\u51fb\u201c\u6d4f\u89c8\u76ee\u5f55...\u201d\u9009\u62e9 steamapps/workshop/content/4000\u3002",
+			L"\u5de5\u4f5c\u574a\u76ee\u9304\u70ba\u7a7a\u6216\u4e0d\u5b58\u5728\uff0c\u8acb\u9ede\u64ca\u300c\u700f\u89bd\u76ee\u9304...\u300d\u9078\u64c7 steamapps/workshop/content/4000\u3002",
+			L"\u30ef\u30fc\u30af\u30b7\u30e7\u30c3\u30d7\u30d5\u30a9\u30eb\u30c0\u304c\u7a7a\u304b\u898b\u3064\u304b\u308a\u307e\u305b\u3093\u3002",
+			L"\u041f\u0430\u043f\u043a\u0430 \u043c\u0430\u0441\u0442\u0435\u0440\u0441\u043a\u043e\u0439 \u043f\u0443\u0441\u0442\u0430 \u0438\u043b\u0438 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u0430.",
+			L"La carpeta de Workshop est\u00e1 vac\u00eda o falta.",
+			L"Le dossier Workshop est vide ou manquant.",
+			L"Der Workshop-Ordner ist leer oder fehlt."
+		} },
+		{ "HL2SB_NativeAddons_ConfirmOverwriteTitle", {
+			L"Overwrite Existing Addons?",
+			L"\u662f\u5426\u8986\u76d6\u5df2\u5bfc\u5165\u63d2\u4ef6\uff1f",
+			L"\u662f\u5426\u8986\u84cb\u5df2\u532f\u5165\u63d2\u4ef6\uff1f",
+			L"\u65e2\u5b58\u30a2\u30c9\u30aa\u30f3\u3092\u4e0a\u66f8\u304d\u3057\u307e\u3059\u304b\uff1f",
+			L"\u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c \u0441\u0443\u0449\u0435\u0441\u0442\u0432\u0443\u044e\u0449\u0438\u0435 \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u044f?",
+			L"\u00bfSobrescribir complementos existentes?",
+			L"\u00c9craser les extensions existantes ?",
+			L"Vorhandene Add-ons \u00fcberschreiben?"
+		} },
+		{ "HL2SB_NativeAddons_OverwriteBtn", {
+			L"Overwrite",
+			L"\u8986\u76d6",
+			L"\u8986\u84cb",
+			L"\u4e0a\u66f8\u304d",
+			L"\u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c",
+			L"Sobrescribir",
+			L"\u00c9craser",
+			L"\u00dcberschreiben"
+		} },
+		{ "HL2SB_NativeAddons_SkipBtn", {
+			L"Skip existing",
+			L"\u8df3\u8fc7\u5df2\u6709",
+			L"\u8df3\u904e\u5df2\u6709",
+			L"\u65e2\u5b58\u3092\u30b9\u30ad\u30c3\u30d7",
+			L"\u041f\u0440\u043e\u043f\u0443\u0441\u0442\u0438\u0442\u044c",
+			L"Omitir existentes",
+			L"Ignorer",
+			L"\u00dcberspringen"
+		} },
+		{ "HL2SB_NativeAddons_ConfirmLocalFolderTitle", {
+			L"Unrecognized Addon Folder",
+			L"\u76ee\u5f55\u7ed3\u6784\u786e\u8ba4",
+			L"\u76ee\u9304\u7d50\u69cb\u78ba\u8a8d",
+			L"\u30d5\u30a9\u30eb\u30c0\u69cb\u9020\u306e\u78ba\u8a8d",
+			L"\u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0438\u0435 \u043f\u0430\u043f\u043a\u0438",
+			L"Carpeta no reconocida",
+			L"Dossier non reconnu",
+			L"Unbekannter Ordner"
+		} },
+		{ "HL2SB_NativeAddons_Fullscreen", {
+			L"Fullscreen",
+			L"\u5168\u5c4f",
+			L"\u5168\u87a2\u5e55",
+			L"\u5168\u753b\u9762",
+			L"\u041d\u0430 \u0432\u0435\u0441\u044c \u044d\u043a\u0440\u0430\u043d",
+			L"Pantalla completa",
+			L"Plein \u00e9cran",
+			L"Vollbild"
+		} },
+		{ "HL2SB_NativeAddons_Restore", {
+			L"Restore",
+			L"\u8fd8\u539f",
+			L"\u9084\u539f",
+			L"\u5143\u306b\u623b\u3059",
+			L"\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c",
+			L"Restaurar",
+			L"Restaurer",
+			L"Wiederherstellen"
+		} },
+		{ "HL2SB_NativeAddons_PromptOverwriteMixed", {
+			L"Selected addons include %d already imported item(s) and %d new item(s).\nOverwrite existing addons?",
+			L"\u6240\u9009\u63d2\u4ef6\u4e2d\u5305\u542b %d \u4e2a\u5df2\u5bfc\u5165\u63d2\u4ef6\u548c %d \u4e2a\u65b0\u63d2\u4ef6\u3002\n\u662f\u5426\u8986\u76d6\u5df2\u6709\u63d2\u4ef6\uff1f",
+			L"\u6240\u9078\u63d2\u4ef6\u4e2d\u5305\u542b %d \u500b\u5df2\u532f\u5165\u63d2\u4ef6\u548c %d \u500b\u65b0\u63d2\u4ef6\u3002\n\u662f\u5426\u8986\u84cb\u5df2\u6709\u63d2\u4ef6\uff1f",
+			L"\u9078\u629e\u3057\u305f\u30a2\u30c9\u30aa\u30f3\u306b %d \u500b\u306e\u53d6\u308a\u8fbc\u307f\u6e08\u307f\u3068 %d \u500b\u306e\u65b0\u898f\u304c\u542b\u307e\u308c\u3066\u3044\u307e\u3059\u3002\n\u4e0a\u66f8\u304d\u3057\u307e\u3059\u304b\uff1f",
+			L"\u0412\u044b\u0431\u0440\u0430\u043d\u043e %d \u0443\u0436\u0435 \u0438\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0445 \u0438 %d \u043d\u043e\u0432\u044b\u0445.\n\u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c?",
+			L"La selecci\u00f3n incluye %d ya importado(s) y %d nuevo(s).\n\u00bfSobrescribir?",
+			L"La s\u00e9lection inclut %d d\u00e9j\u00e0 import\u00e9(s) et %d nouveau(x).\n\u00c9craser ?",
+			L"Auswahl enth\u00e4lt %d vorhandene und %d neue.\n\u00dcberschreiben?"
+		} },
+		{ "HL2SB_NativeAddons_PromptOverwriteAll", {
+			L"All %d selected addon(s) are already imported.\nOverwrite existing files?",
+			L"\u6240\u9009\u7684 %d \u4e2a\u63d2\u4ef6\u5747\u5df2\u5bfc\u5165\u3002\n\u662f\u5426\u8986\u76d6\u5df2\u6709\u6587\u4ef6\uff1f",
+			L"\u6240\u9078\u7684 %d \u500b\u63d2\u4ef6\u5747\u5df2\u532f\u5165\u3002\n\u662f\u5426\u8986\u84cb\u5df2\u6709\u6a94\u6848\uff1f",
+			L"\u9078\u629e\u3057\u305f %d \u500b\u306f\u3059\u3079\u3066\u53d6\u308a\u8fbc\u307f\u6e08\u307f\u3067\u3059\u3002\n\u4e0a\u66f8\u304d\u3057\u307e\u3059\u304b\uff1f",
+			L"\u0412\u0441\u0435 %d \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u044b\u0445 \u0443\u0436\u0435 \u0438\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u044b.\n\u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c?",
+			L"Los %d seleccionado(s) ya existen.\n\u00bfSobrescribir?",
+			L"Les %d s\u00e9lectionn\u00e9(s) sont d\u00e9j\u00e0 import\u00e9s.\n\u00c9craser ?",
+			L"Alle %d ausgew\u00e4hlten sind bereits importiert.\n\u00dcberschreiben?"
+		} },
+		{ "HL2SB_NativeAddons_PromptLocalUnrecognized", {
+			L"This folder does not contain addon.json or standard addon directories (lua, materials, models, sound, maps).\nImport it into addons anyway?",
+			L"\u8be5\u76ee\u5f55\u4e0d\u5305\u542b addon.json \u6216\u5e38\u89c1\u63d2\u4ef6\u5b50\u76ee\u5f55\uff08lua\u3001materials\u3001models\u3001sound\u3001maps\uff09\u3002\n\u4ecd\u8981\u5c06\u5176\u5bfc\u5165\u5230 addons \u5417\uff1f",
+			L"\u6b64\u76ee\u9304\u4e0d\u5305\u542b addon.json \u6216\u5e38\u898b\u63d2\u4ef6\u5b50\u76ee\u9304\uff08lua\u3001materials\u3001models\u3001sound\u3001maps\uff09\u3002\n\u4ecd\u8981\u532f\u5165\u5230 addons \u55ce\uff1f",
+			L"\u3053\u306e\u30d5\u30a9\u30eb\u30c0\u306b\u306f addon.json \u3084\u6a19\u6e96\u30b5\u30d6\u30d5\u30a9\u30eb\u30c0\u304c\u3042\u308a\u307e\u305b\u3093\u3002\naddons \u306b\u53d6\u308a\u8fbc\u307f\u307e\u3059\u304b\uff1f",
+			L"\u041f\u0430\u043f\u043a\u0430 \u043d\u0435 \u0441\u043e\u0434\u0435\u0440\u0436\u0438\u0442 addon.json \u0438\u043b\u0438 \u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u044b\u0445 \u043f\u0430\u043f\u043e\u043a.\n\u0412\u0441\u0435 \u0440\u0430\u0432\u043d\u043e \u0438\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u0442\u044c?",
+			L"Esta carpeta no contiene addon.json ni carpetas est\u00e1ndar.\n\u00bfImportar igualmente?",
+			L"Ce dossier ne contient pas addon.json.\nImporter quand m\u00eame ?",
+			L"Ordner enth\u00e4lt kein addon.json.\nTrotzdem importieren?"
+		} },
+		{ "HL2SB_NativeAddons_PromptLocalOverwrite", {
+			L"Addon folder '%ls' already exists in addons.\nOverwrite existing files?",
+			L"\u63d2\u4ef6\u76ee\u5f55\u201c%ls\u201d\u5df2\u5b58\u5728\u4e8e addons \u4e2d\u3002\n\u662f\u5426\u8986\u76d6\u5df2\u6709\u6587\u4ef6\uff1f",
+			L"\u63d2\u4ef6\u76ee\u9304\u300c%ls\u300d\u5df2\u5b58\u5728\u65bc addons \u4e2d\u3002\n\u662f\u5426\u8986\u84cb\u5df2\u6709\u6a94\u6848\uff1f",
+			L"\u30d5\u30a9\u30eb\u30c0 '%ls' \u306f\u65e2\u306b addons \u306b\u5b58\u5728\u3057\u307e\u3059\u3002\n\u4e0a\u66f8\u304d\u3057\u307e\u3059\u304b\uff1f",
+			L"\u041f\u0430\u043f\u043a\u0430 '%ls' \u0443\u0436\u0435 \u0435\u0441\u0442\u044c \u0432 addons.\n\u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c?",
+			L"La carpeta '%ls' ya existe en addons.\n\u00bfSobrescribir?",
+			L"Le dossier '%ls' existe d\u00e9j\u00e0 dans addons.\n\u00c9craser ?",
+			L"Ordner '%ls' existiert bereits in addons.\n\u00dcberschreiben?"
+		} },
+		{ "HL2SB_NativeAddons_ImportSummary", {
+			L"Import: +%d new, %d overwritten, %d skipped, %d failed",
+			L"\u5bfc\u5165\u5b8c\u6210\uff1a\u65b0\u589e %d \u4e2a\uff0c\u8986\u76d6 %d \u4e2a\uff0c\u8df3\u8fc7 %d \u4e2a\uff0c\u5931\u8d25 %d \u4e2a",
+			L"\u532f\u5165\u5b8c\u6210\uff1a\u65b0\u589e %d \u500b\uff0c\u8986\u84cb %d \u500b\uff0c\u8df3\u904e %d \u500b\uff0c\u5931\u6557 %d \u500b",
+			L"\u53d6\u308a\u8fbc\u307f: \u65b0\u898f %d, \u4e0a\u66f8\u304d %d, \u30b9\u30ad\u30c3\u30d7 %d, \u5931\u6557 %d",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442: +%d \u043d\u043e\u0432., %d \u043f\u0435\u0440\u0435\u0437\u0430\u043f., %d \u043f\u0440\u043e\u043f., %d \u043e\u0448\u0438\u0431.",
+			L"Importaci\u00f3n: +%d nuevo(s), %d sobrescrito(s), %d omitido(s), %d fallido(s)",
+			L"Import: +%d nouveau(x), %d \u00e9cras\u00e9(s), %d ignor\u00e9(s), %d \u00e9chou\u00e9(s)",
+			L"Import: +%d neu, %d \u00fcberschrieben, %d \u00fcbersprungen, %d fehlgeschlagen"
+		} },
+		{ "HL2SB_NativeAddons_ImportSummaryRestart", {
+			L"Import: +%d new, %d overwritten, %d skipped, %d failed (restart to mount)",
+			L"\u5bfc\u5165\u5b8c\u6210\uff1a\u65b0\u589e %d \u4e2a\uff0c\u8986\u76d6 %d \u4e2a\uff0c\u8df3\u8fc7 %d \u4e2a\uff0c\u5931\u8d25 %d \u4e2a\uff08\u91cd\u542f\u6216\u9000\u56de\u4e3b\u83dc\u5355\u540e\u6302\u8f7d\uff09",
+			L"\u532f\u5165\u5b8c\u6210\uff1a\u65b0\u589e %d \u500b\uff0c\u8986\u84cb %d \u500b\uff0c\u8df3\u904e %d \u500b\uff0c\u5931\u6557 %d \u500b\uff08\u91cd\u555f\u5f8c\u639b\u8f09\uff09",
+			L"\u53d6\u308a\u8fbc\u307f: \u65b0\u898f %d, \u4e0a\u66f8\u304d %d, \u30b9\u30ad\u30c3\u30d7 %d, \u5931\u6557 %d (\u518d\u8d77\u52d5\u5f8c\u306b\u30de\u30a6\u30f3\u30c8)",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442: +%d \u043d\u043e\u0432., %d \u043f\u0435\u0440\u0435\u0437\u0430\u043f., %d \u043f\u0440\u043e\u043f., %d \u043e\u0448\u0438\u0431. (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a)",
+			L"Importaci\u00f3n: +%d nuevo(s), %d sobrescrito(s), %d omitido(s), %d fallido(s) (reiniciar)",
+			L"Import: +%d nouveau(x), %d \u00e9cras\u00e9(s), %d ignor\u00e9(s), %d \u00e9chou\u00e9(s) (red\u00e9marrer)",
+			L"Import: +%d neu, %d \u00fcberschrieben, %d \u00fcbersprungen, %d fehlgeschlagen (Neustart)"
+		} },
+		{ "HL2SB_NativeAddons_ImportSuccess", {
+			L"Import completed.",
+			L"\u63d2\u4ef6\u5bfc\u5165\u5b8c\u6210\u3002",
+			L"\u63d2\u4ef6\u532f\u5165\u5b8c\u6210\u3002",
+			L"\u53d6\u308a\u8fbc\u307f\u304c\u5b8c\u4e86\u3057\u307e\u3057\u305f\u3002",
+			L"\u0418\u043c\u043f\u043e\u0440\u0442 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d.",
+			L"Importaci\u00f3n completada.",
+			L"Importation termin\u00e9e.",
+			L"Import abgeschlossen."
+		} },
+		{ "HL2SB_NativeAddons_ImportFailed", {
+			L"Some addons could not be imported.",
+			L"\u90e8\u5206\u63d2\u4ef6\u5bfc\u5165\u5931\u8d25\u3002",
+			L"\u90e8\u5206\u63d2\u4ef6\u532f\u5165\u5931\u6557\u3002",
+			L"\u4e00\u90e8\u306e\u30a2\u30c9\u30aa\u30f3\u3092\u53d6\u308a\u8fbc\u3081\u307e\u305b\u3093\u3067\u3057\u305f\u3002",
+			L"\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0438\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u0447\u0430\u0441\u0442\u044c \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u0439.",
+			L"No se pudieron importar algunos complementos.",
+			L"Certaines extensions n\u2019ont pas pu \u00eatre import\u00e9es.",
+			L"Einige Add-ons konnten nicht importiert werden."
+		} },
 	};
 	for ( auto &label : addonLabels )
 	{
 		if ( !g_pVGuiLocalize->Find( label.pszToken ) )
-			g_pVGuiLocalize->AddString( label.pszToken, label.wszText[addonLanguage], "" );
+			g_pVGuiLocalize->AddString( label.pszToken, const_cast<wchar_t *>( label.wszText[addonLanguage] ), "" );
 	}
 
 	// load mod info

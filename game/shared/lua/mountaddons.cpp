@@ -13,6 +13,7 @@
 #include "filesystem/ihl2sblocaladdondiagnostics.h"
 #include "tier0/icommandline.h"
 #include "tier1/KeyValues.h"
+#include "tier1/checksum_md5.h"
 #include "tier1/utlbuffer.h"
 #ifdef CLIENT_DLL
 #include "vgui_int.h"
@@ -23,16 +24,32 @@
 #include "vgui/ISystem.h"
 #include "vgui_controls/Button.h"
 #include "vgui_controls/CheckButton.h"
+#include "vgui_controls/DirectorySelectDialog.h"
+#include "vgui_controls/FileOpenDialog.h"
 #include "vgui_controls/Frame.h"
 #include "vgui_controls/ListPanel.h"
+#include "vgui_controls/Menu.h"
+#include "vgui_controls/MenuButton.h"
+#include "vgui_controls/MessageBox.h"
+#include "vgui_controls/QueryBox.h"
 #include "vgui_controls/RichText.h"
 #include "vgui_controls/TextEntry.h"
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 #ifdef _WIN32
 #include <windows.h>
+#include <shobjidl.h>
+#include <winioctl.h>
 #undef ShellExecute
+#undef PostMessage
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 #endif
 
@@ -754,6 +771,1072 @@ bool HL2SB_SetAddonEnabled( const char *pszAddonName, bool bEnabled )
 #ifdef CLIENT_DLL
 namespace
 {
+static std::wstring ToUnicode( const char *text )
+{
+	if ( !text || !text[0] )
+		return std::wstring();
+	CUtlVector<wchar_t> buffer;
+	buffer.SetCount( V_strlen( text ) + 1 );
+	V_UTF8ToUnicode( text, buffer.Base(), buffer.Count() * sizeof( wchar_t ), STRINGCONVERT_REPLACE );
+	return std::wstring( buffer.Base() );
+}
+
+#ifdef _WIN32
+static std::string ToUtf8( const wchar_t *text )
+{
+	if ( !text || !text[0] )
+		return std::string();
+	const int bytes = static_cast<int>( wcslen( text ) * 4 + 4 );
+	CUtlVector<char> buffer;
+	buffer.SetCount( bytes );
+	V_UnicodeToUTF8( text, buffer.Base(), buffer.Count() );
+	return std::string( buffer.Base() );
+}
+#endif
+
+static std::string NormalizePath( std::string path )
+{
+	for ( size_t i = 0; i < path.size(); ++i )
+	{
+		if ( path[i] == '\\' )
+			path[i] = '/';
+	}
+	while ( path.size() > 1 && path[path.size() - 1] == '/' )
+	{
+		if ( path.size() == 3 && path[1] == ':' )
+			break;
+		path.erase( path.size() - 1 );
+	}
+	return path;
+}
+
+static std::string GetBaseName( const std::string &path )
+{
+	const std::string normalized = NormalizePath( path );
+	const size_t slash = normalized.rfind( '/' );
+	return slash == std::string::npos ? normalized : normalized.substr( slash + 1 );
+}
+
+static std::string GetAddonsDirectory()
+{
+	char addonsDir[MAX_PATH];
+	HL2SB_AddonsPath( LUA_PATH_ADDONS, addonsDir, sizeof( addonsDir ) );
+	return NormalizePath( addonsDir );
+}
+
+static std::string GetContentModDirectory()
+{
+	const char *gameDir = engine ? engine->GetGameDirectory() : NULL;
+	if ( !gameDir || !gameDir[0] )
+		return std::string();
+	const std::string normalized = NormalizePath( gameDir );
+	const size_t slash = normalized.rfind( '/' );
+	if ( slash == std::string::npos || slash + 1 >= normalized.size() )
+		return std::string();
+	const std::string base = normalized.substr( 0, slash + 1 );
+	const std::string mod = normalized.substr( slash + 1 );
+	return base + "content/" + mod;
+}
+
+static std::string GetContentWorkshopModDirectory()
+{
+	const char *gameDir = engine ? engine->GetGameDirectory() : NULL;
+	if ( !gameDir || !gameDir[0] )
+		return std::string();
+	const std::string normalized = NormalizePath( gameDir );
+	const size_t slash = normalized.rfind( '/' );
+	if ( slash == std::string::npos || slash + 1 >= normalized.size() )
+		return std::string();
+	const std::string base = normalized.substr( 0, slash + 1 );
+	const std::string mod = normalized.substr( slash + 1 );
+	return base + "content/workshop/" + mod;
+}
+
+static std::string GetCacheWorkshopDirectory()
+{
+	char cacheDir[MAX_PATH];
+	HL2SB_AddonsPath( "cache/workshop", cacheDir, sizeof( cacheDir ) );
+	return NormalizePath( cacheDir );
+}
+
+static bool PathsEqualCaseAware( const std::string &a, const std::string &b )
+{
+	const std::string na = NormalizePath( a );
+	const std::string nb = NormalizePath( b );
+#ifdef _WIN32
+	return V_stricmp( na.c_str(), nb.c_str() ) == 0;
+#else
+	return na == nb;
+#endif
+}
+
+static bool IsReparseOrSymlink( const std::string &path )
+{
+	if ( path.empty() )
+		return false;
+#ifdef _WIN32
+	const std::wstring wpath = ToUnicode( path.c_str() );
+	const DWORD attr = GetFileAttributesW( wpath.c_str() );
+	return attr != INVALID_FILE_ATTRIBUTES && ( attr & FILE_ATTRIBUTE_REPARSE_POINT ) != 0;
+#else
+	struct stat st;
+	return lstat( path.c_str(), &st ) == 0 && S_ISLNK( st.st_mode );
+#endif
+}
+
+static bool PathExistsNative( const std::string &path );
+static bool IsDirectoryNative( const std::string &path );
+#ifdef _WIN32
+static void QuerySteamRegPath( HKEY rootKey, const wchar_t *subKey, const wchar_t *valueName, std::vector<std::string> &outRoots );
+#endif
+
+static bool RemovePathSafe( const std::string &path )
+{
+	if ( path.empty() || !PathExistsNative( path ) )
+		return true;
+#ifdef _WIN32
+	const std::wstring wpath = ToUnicode( path.c_str() );
+	const DWORD attr = GetFileAttributesW( wpath.c_str() );
+	if ( attr == INVALID_FILE_ATTRIBUTES )
+		return true;
+	if ( attr & FILE_ATTRIBUTE_READONLY )
+		SetFileAttributesW( wpath.c_str(), attr & ~FILE_ATTRIBUTE_READONLY );
+	if ( attr & FILE_ATTRIBUTE_REPARSE_POINT )
+	{
+		// Never recurse into a symlink/junction target.
+		return ( attr & FILE_ATTRIBUTE_DIRECTORY ) ? ( RemoveDirectoryW( wpath.c_str() ) != 0 ) : ( DeleteFileW( wpath.c_str() ) != 0 );
+	}
+	if ( !( attr & FILE_ATTRIBUTE_DIRECTORY ) )
+		return DeleteFileW( wpath.c_str() ) != 0;
+
+	const std::wstring pattern = ToUnicode( ( path + "/*" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	bool ok = true;
+	if ( hFind != INVALID_HANDLE_VALUE )
+	{
+		do
+		{
+			if ( wcscmp( fd.cFileName, L"." ) == 0 || wcscmp( fd.cFileName, L".." ) == 0 )
+				continue;
+			ok &= RemovePathSafe( path + "/" + ToUtf8( fd.cFileName ) );
+		} while ( FindNextFileW( hFind, &fd ) );
+		FindClose( hFind );
+	}
+	return ok && ( RemoveDirectoryW( wpath.c_str() ) != 0 );
+#else
+	struct stat st;
+	if ( lstat( path.c_str(), &st ) != 0 )
+		return true;
+	if ( S_ISLNK( st.st_mode ) || !S_ISDIR( st.st_mode ) )
+		return unlink( path.c_str() ) == 0;
+	DIR *dir = opendir( path.c_str() );
+	if ( !dir )
+		return false;
+	bool ok = true;
+	while ( struct dirent *entry = readdir( dir ) )
+	{
+		if ( strcmp( entry->d_name, "." ) == 0 || strcmp( entry->d_name, ".." ) == 0 )
+			continue;
+		ok &= RemovePathSafe( path + "/" + entry->d_name );
+	}
+	closedir( dir );
+	return ok && ( rmdir( path.c_str() ) == 0 );
+#endif
+}
+
+static bool IsValidGmaFile( const std::string &filePath )
+{
+	std::ifstream file( filePath.c_str(), std::ios::binary );
+	if ( !file.is_open() )
+		return false;
+	char magic[4] = {};
+	file.read( magic, 4 );
+	return file.gcount() == 4 && memcmp( magic, "GMAD", 4 ) == 0;
+}
+
+static bool IsLegacyBinFileName( const char *name )
+{
+	if ( !name || !name[0] )
+		return false;
+	static const char kLegacySuffix[] = "_legacy.bin";
+	const size_t nameLen = V_strlen( name );
+	const size_t suffixLen = sizeof( kLegacySuffix ) - 1;
+	return nameLen > suffixLen && !V_stricmp( name + nameLen - suffixLen, kLegacySuffix );
+}
+
+static bool IsWorkshopArchiveFileName( const char *name )
+{
+	if ( !name || !name[0] )
+		return false;
+	const char *ext = V_GetFileExtension( name );
+	if ( ext && !V_stricmp( ext, "gma" ) )
+		return true;
+	return IsLegacyBinFileName( name );
+}
+
+static std::string FindLegacyBinInDir( const std::string &itemDir )
+{
+	if ( !IsDirectoryNative( itemDir ) )
+		return std::string();
+#ifdef _WIN32
+	const std::wstring pattern = ToUnicode( ( itemDir + "/*_legacy.bin" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	if ( hFind == INVALID_HANDLE_VALUE )
+		return std::string();
+	std::string found;
+	do
+	{
+		if ( !( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) && ( fd.nFileSizeLow > 0 || fd.nFileSizeHigh > 0 ) )
+		{
+			found = itemDir + "/" + ToUtf8( fd.cFileName );
+			break;
+		}
+	} while ( FindNextFileW( hFind, &fd ) );
+	FindClose( hFind );
+	return found;
+#else
+	DIR *dir = opendir( itemDir.c_str() );
+	if ( !dir )
+		return std::string();
+	std::string found;
+	while ( struct dirent *entry = readdir( dir ) )
+	{
+		if ( IsLegacyBinFileName( entry->d_name ) )
+		{
+			found = itemDir + "/" + entry->d_name;
+			break;
+		}
+	}
+	closedir( dir );
+	return found;
+#endif
+}
+
+static bool HasAnyDirectoryEntries( const std::string &dirPath )
+{
+	if ( !IsDirectoryNative( dirPath ) )
+		return false;
+#ifdef _WIN32
+	const std::wstring pattern = ToUnicode( ( dirPath + "/*" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	if ( hFind == INVALID_HANDLE_VALUE )
+		return false;
+	bool any = false;
+	do
+	{
+		if ( wcscmp( fd.cFileName, L"." ) != 0 && wcscmp( fd.cFileName, L".." ) != 0 )
+		{
+			any = true;
+			break;
+		}
+	} while ( FindNextFileW( hFind, &fd ) );
+	FindClose( hFind );
+	return any;
+#else
+	DIR *dir = opendir( dirPath.c_str() );
+	if ( !dir )
+		return false;
+	bool any = false;
+	while ( struct dirent *entry = readdir( dir ) )
+	{
+		if ( strcmp( entry->d_name, "." ) != 0 && strcmp( entry->d_name, ".." ) != 0 )
+		{
+			any = true;
+			break;
+		}
+	}
+	closedir( dir );
+	return any;
+#endif
+}
+
+static bool HasWorkshopItemPayload( const std::string &itemDir )
+{
+	if ( !IsDirectoryNative( itemDir ) )
+		return false;
+	if ( PathExistsNative( itemDir + "/addon.json" ) )
+		return true;
+#ifdef _WIN32
+	const std::wstring pattern = ToUnicode( ( itemDir + "/*" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	if ( hFind != INVALID_HANDLE_VALUE )
+	{
+		bool found = false;
+		do
+		{
+			if ( !( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) && ( fd.nFileSizeLow > 0 || fd.nFileSizeHigh > 0 ) )
+			{
+				const std::string name = ToUtf8( fd.cFileName );
+				if ( IsWorkshopArchiveFileName( name.c_str() ) )
+				{
+					found = true;
+					break;
+				}
+			}
+		} while ( FindNextFileW( hFind, &fd ) );
+		FindClose( hFind );
+		if ( found )
+			return true;
+	}
+#else
+	DIR *dir = opendir( itemDir.c_str() );
+	if ( dir )
+	{
+		while ( struct dirent *entry = readdir( dir ) )
+		{
+			if ( IsWorkshopArchiveFileName( entry->d_name ) )
+			{
+				closedir( dir );
+				return true;
+			}
+		}
+		closedir( dir );
+	}
+#endif
+	return false;
+}
+
+static bool LooksLikeUnpackedAddonFolder( const std::string &dirPath )
+{
+	if ( !IsDirectoryNative( dirPath ) )
+		return false;
+	static const char *const kMarkers[] = {
+		"addon.json", "addon.txt", "info.txt",
+		"lua", "materials", "models", "sound", "maps",
+		"gamemodes", "particles", "resource", "scripts", "scenes", "settings"
+	};
+	for ( size_t i = 0; i < ARRAYSIZE( kMarkers ); ++i )
+	{
+		if ( PathExistsNative( dirPath + "/" + kMarkers[i] ) )
+			return true;
+	}
+	return false;
+}
+
+static std::string ResolveWorkshopImportTargetDir( const std::string &wsid )
+{
+	const std::string contentDir = GetContentModDirectory();
+	const std::string workshopDir = GetContentWorkshopModDirectory();
+	if ( !contentDir.empty() && PathExistsNative( contentDir + "/" + wsid ) )
+		return contentDir + "/" + wsid;
+	if ( !workshopDir.empty() && PathExistsNative( workshopDir + "/" + wsid ) )
+		return workshopDir + "/" + wsid;
+	return contentDir.empty() ? std::string() : ( contentDir + "/" + wsid );
+}
+
+enum WorkshopImportStatus
+{
+	WORKSHOP_STATUS_AVAILABLE = 0,
+	WORKSHOP_STATUS_IMPORTED_COPY,
+	WORKSHOP_STATUS_IMPORTED_LINK,
+	WORKSHOP_STATUS_INCOMPLETE
+};
+
+static WorkshopImportStatus CheckWorkshopAddonStatus( const std::string &wsid, const std::string &sourceDir )
+{
+	if ( !HasWorkshopItemPayload( sourceDir ) )
+		return WORKSHOP_STATUS_INCOMPLETE;
+
+	const std::string contentDir = GetContentModDirectory();
+	const std::string workshopDir = GetContentWorkshopModDirectory();
+	const std::string addonsDir = GetAddonsDirectory();
+	const std::string cacheDir = GetCacheWorkshopDirectory();
+
+	const std::string dirCandidates[] = {
+		contentDir.empty() ? "" : ( contentDir + "/" + wsid ),
+		workshopDir.empty() ? "" : ( workshopDir + "/" + wsid ),
+		addonsDir.empty() ? "" : ( addonsDir + "/" + wsid ),
+	};
+	for ( size_t i = 0; i < ARRAYSIZE( dirCandidates ); ++i )
+	{
+		if ( !dirCandidates[i].empty() && PathExistsNative( dirCandidates[i] ) )
+			return IsReparseOrSymlink( dirCandidates[i] ) ? WORKSHOP_STATUS_IMPORTED_LINK : WORKSHOP_STATUS_IMPORTED_COPY;
+	}
+
+	const std::string fileCandidates[] = {
+		contentDir.empty() ? "" : ( contentDir + "/" + wsid + ".gma" ),
+		workshopDir.empty() ? "" : ( workshopDir + "/" + wsid + ".gma" ),
+		addonsDir.empty() ? "" : ( addonsDir + "/" + wsid + ".gma" ),
+		cacheDir.empty() ? "" : ( cacheDir + "/" + wsid + ".gma" ),
+	};
+	for ( size_t i = 0; i < ARRAYSIZE( fileCandidates ); ++i )
+	{
+		if ( !fileCandidates[i].empty() && PathExistsNative( fileCandidates[i] ) )
+			return WORKSHOP_STATUS_IMPORTED_COPY;
+	}
+
+	return WORKSHOP_STATUS_AVAILABLE;
+}
+
+static bool CheckAnySteamRootPresent()
+{
+	std::vector<std::string> steamRoots;
+#ifdef _WIN32
+	QuerySteamRegPath( HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", steamRoots );
+	QuerySteamRegPath( HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath", steamRoots );
+	QuerySteamRegPath( HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath", steamRoots );
+	steamRoots.push_back( "C:/Program Files (x86)/Steam" );
+	steamRoots.push_back( "C:/Program Files/Steam" );
+	steamRoots.push_back( "D:/Steam" );
+	steamRoots.push_back( "D:/SteamLibrary" );
+	steamRoots.push_back( "E:/Steam" );
+	steamRoots.push_back( "E:/SteamLibrary" );
+#else
+	const char *home = getenv( "HOME" );
+	if ( home && home[0] )
+	{
+		const std::string h = NormalizePath( home );
+		steamRoots.push_back( h + "/.local/share/Steam" );
+		steamRoots.push_back( h + "/.steam/steam" );
+		steamRoots.push_back( h + "/.var/app/com.valvesoftware.Steam/.local/share/Steam" );
+		steamRoots.push_back( h + "/Library/Application Support/Steam" );
+	}
+#endif
+	for ( size_t i = 0; i < steamRoots.size(); ++i )
+	{
+		if ( IsDirectoryNative( NormalizePath( steamRoots[i] ) ) )
+			return true;
+	}
+	return false;
+}
+
+static std::string ResolvePickedWorkshopDir( const std::string &picked )
+{
+	const std::string norm = NormalizePath( picked );
+	const std::string subCandidates[] = {
+		norm + "/steamapps/workshop/content/4000",
+		norm + "/workshop/content/4000",
+		norm + "/content/4000",
+		norm + "/4000",
+	};
+	for ( size_t i = 0; i < ARRAYSIZE( subCandidates ); ++i )
+	{
+		if ( IsDirectoryNative( subCandidates[i] ) )
+			return subCandidates[i];
+	}
+	return norm;
+}
+
+static void ParseSteamLibraryFoldersVdf( const std::string &steamRoot, std::vector<std::string> &outLibraries );
+
+static bool PathExistsNative( const std::string &path )
+{
+	if ( path.empty() )
+		return false;
+#ifdef _WIN32
+	const std::wstring wpath = ToUnicode( path.c_str() );
+	return GetFileAttributesW( wpath.c_str() ) != INVALID_FILE_ATTRIBUTES;
+#else
+	struct stat st;
+	return lstat( path.c_str(), &st ) == 0;
+#endif
+}
+
+static bool IsDirectoryNative( const std::string &path )
+{
+	if ( path.empty() )
+		return false;
+#ifdef _WIN32
+	const std::wstring wpath = ToUnicode( path.c_str() );
+	const DWORD attr = GetFileAttributesW( wpath.c_str() );
+	return attr != INVALID_FILE_ATTRIBUTES && ( attr & FILE_ATTRIBUTE_DIRECTORY ) != 0;
+#else
+	struct stat st;
+	return stat( path.c_str(), &st ) == 0 && S_ISDIR( st.st_mode );
+#endif
+}
+
+static bool EnsureDirectoryTree( const std::string &path )
+{
+	const std::string normalized = NormalizePath( path );
+	if ( normalized.empty() )
+		return false;
+	if ( IsDirectoryNative( normalized ) )
+		return true;
+	const size_t slash = normalized.rfind( '/' );
+	if ( slash != std::string::npos && slash > 0 )
+	{
+		const std::string parent = normalized.substr( 0, slash );
+		if ( !( parent.size() == 2 && parent[1] == ':' ) )
+		{
+			if ( !EnsureDirectoryTree( parent ) )
+				return false;
+		}
+	}
+#ifdef _WIN32
+	const std::wstring wpath = ToUnicode( normalized.c_str() );
+	return CreateDirectoryW( wpath.c_str(), NULL ) != 0 || GetLastError() == ERROR_ALREADY_EXISTS;
+#else
+	return mkdir( normalized.c_str(), 0755 ) == 0 || IsDirectoryNative( normalized );
+#endif
+}
+
+static bool ComputeFileMD5( const std::string &path, unsigned char digest[MD5_DIGEST_LENGTH] )
+{
+#ifdef _WIN32
+	const std::wstring wpath = ToUnicode( path.c_str() );
+	HANDLE hFile = CreateFileW( wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL );
+	if ( hFile == INVALID_HANDLE_VALUE )
+		return false;
+	MD5Context_t ctx;
+	MD5Init( &ctx );
+	std::vector<unsigned char> buf( 64 * 1024 );
+	DWORD readBytes = 0;
+	BOOL ok = TRUE;
+	while ( ( ok = ReadFile( hFile, &buf[0], static_cast<DWORD>( buf.size() ), &readBytes, NULL ) ) && readBytes > 0 )
+		MD5Update( &ctx, &buf[0], static_cast<unsigned int>( readBytes ) );
+	CloseHandle( hFile );
+	if ( !ok )
+		return false;
+	MD5Final( digest, &ctx );
+	return true;
+#else
+	std::ifstream file( path.c_str(), std::ios::binary );
+	if ( !file.is_open() )
+		return false;
+	MD5Context_t ctx;
+	MD5Init( &ctx );
+	std::vector<unsigned char> buf( 64 * 1024 );
+	while ( file.read( reinterpret_cast<char *>( &buf[0] ), buf.size() ) || file.gcount() > 0 )
+		MD5Update( &ctx, &buf[0], static_cast<unsigned int>( file.gcount() ) );
+	MD5Final( digest, &ctx );
+	return true;
+#endif
+}
+
+static bool CopyFileNative( const std::string &src, const std::string &dst )
+{
+	unsigned char srcDigest[MD5_DIGEST_LENGTH] = {};
+	if ( !ComputeFileMD5( src, srcDigest ) )
+		return false;
+#ifdef _WIN32
+	const std::wstring wsrc = ToUnicode( src.c_str() );
+	const std::wstring wdst = ToUnicode( dst.c_str() );
+	if ( !CopyFileW( wsrc.c_str(), wdst.c_str(), FALSE ) )
+		return false;
+#else
+	{
+		std::ifstream in( src.c_str(), std::ios::binary );
+		if ( !in.is_open() )
+			return false;
+		std::ofstream out( dst.c_str(), std::ios::binary | std::ios::trunc );
+		if ( !out.is_open() )
+			return false;
+		out << in.rdbuf();
+		if ( !out.good() )
+			return false;
+	}
+#endif
+	unsigned char dstDigest[MD5_DIGEST_LENGTH] = {};
+	if ( !ComputeFileMD5( dst, dstDigest ) || memcmp( srcDigest, dstDigest, MD5_DIGEST_LENGTH ) != 0 )
+	{
+		Warning( "[HL2SB] addons: MD5 verification failed copying '%s' -> '%s'\n", src.c_str(), dst.c_str() );
+		RemovePathSafe( dst );
+		return false;
+	}
+	return true;
+}
+
+static bool CopyDirectoryRecursive( const std::string &srcDir, const std::string &dstDir )
+{
+	if ( !EnsureDirectoryTree( dstDir ) )
+		return false;
+	bool ok = true;
+#ifdef _WIN32
+	const std::wstring pattern = ToUnicode( ( srcDir + "/*" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	if ( hFind == INVALID_HANDLE_VALUE )
+		return false;
+	do
+	{
+		if ( wcscmp( fd.cFileName, L"." ) == 0 || wcscmp( fd.cFileName, L".." ) == 0 )
+			continue;
+		const std::string name = ToUtf8( fd.cFileName );
+		const std::string childSrc = srcDir + "/" + name;
+		const std::string childDst = dstDir + "/" + name;
+		if ( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY )
+			ok &= CopyDirectoryRecursive( childSrc, childDst );
+		else
+			ok &= CopyFileNative( childSrc, childDst );
+	} while ( FindNextFileW( hFind, &fd ) );
+	FindClose( hFind );
+#else
+	DIR *dir = opendir( srcDir.c_str() );
+	if ( !dir )
+		return false;
+	while ( struct dirent *entry = readdir( dir ) )
+	{
+		if ( strcmp( entry->d_name, "." ) == 0 || strcmp( entry->d_name, ".." ) == 0 )
+			continue;
+		const std::string childSrc = srcDir + "/" + entry->d_name;
+		const std::string childDst = dstDir + "/" + entry->d_name;
+		if ( IsDirectoryNative( childSrc ) )
+			ok &= CopyDirectoryRecursive( childSrc, childDst );
+		else
+			ok &= CopyFileNative( childSrc, childDst );
+	}
+	closedir( dir );
+#endif
+	return ok;
+}
+
+#ifdef _WIN32
+struct HL2SBReparseMountPointBuffer
+{
+	DWORD ReparseTag;
+	WORD ReparseDataLength;
+	WORD Reserved;
+	WORD SubstituteNameOffset;
+	WORD SubstituteNameLength;
+	WORD PrintNameOffset;
+	WORD PrintNameLength;
+	WCHAR PathBuffer[1];
+};
+
+static bool CreateNtfsJunction( const std::wstring &targetWinPath, const std::wstring &linkWinPath )
+{
+	if ( !CreateDirectoryW( linkWinPath.c_str(), NULL ) )
+		return false;
+
+	HANDLE hDir = CreateFileW( linkWinPath.c_str(), GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL );
+	if ( hDir == INVALID_HANDLE_VALUE )
+	{
+		RemoveDirectoryW( linkWinPath.c_str() );
+		return false;
+	}
+
+	const std::wstring substituteName = L"\\??\\" + targetWinPath;
+	const std::wstring printName = targetWinPath;
+	const WORD substituteBytes = static_cast<WORD>( substituteName.size() * sizeof( WCHAR ) );
+	const WORD printBytes = static_cast<WORD>( printName.size() * sizeof( WCHAR ) );
+	const size_t totalSize = offsetof( HL2SBReparseMountPointBuffer, PathBuffer ) +
+		substituteBytes + sizeof( WCHAR ) + printBytes + sizeof( WCHAR );
+
+	std::vector<BYTE> storage( totalSize, 0 );
+	HL2SBReparseMountPointBuffer *reparse = reinterpret_cast<HL2SBReparseMountPointBuffer *>( &storage[0] );
+	reparse->ReparseTag = IO_REPARSE_TAG_MOUNT_POINT;
+	reparse->ReparseDataLength = static_cast<WORD>( totalSize - 8 );
+	reparse->Reserved = 0;
+	reparse->SubstituteNameOffset = 0;
+	reparse->SubstituteNameLength = substituteBytes;
+	reparse->PrintNameOffset = static_cast<WORD>( substituteBytes + sizeof( WCHAR ) );
+	reparse->PrintNameLength = printBytes;
+	memcpy( reparse->PathBuffer, substituteName.c_str(), substituteBytes );
+	memcpy( reinterpret_cast<BYTE *>( reparse->PathBuffer ) + reparse->PrintNameOffset, printName.c_str(), printBytes );
+
+	DWORD returned = 0;
+	const BOOL ok = DeviceIoControl( hDir, FSCTL_SET_REPARSE_POINT, reparse, static_cast<DWORD>( totalSize ),
+		NULL, 0, &returned, NULL );
+	CloseHandle( hDir );
+	if ( !ok )
+	{
+		RemoveDirectoryW( linkWinPath.c_str() );
+		return false;
+	}
+	return true;
+}
+#endif
+
+static bool CreateDirectoryLinkOrJunction( const std::string &targetDir, const std::string &linkPath )
+{
+	const size_t slash = linkPath.rfind( '/' );
+	if ( slash != std::string::npos && !EnsureDirectoryTree( linkPath.substr( 0, slash ) ) )
+		return false;
+#ifdef _WIN32
+	std::wstring targetW = ToUnicode( targetDir.c_str() );
+	std::wstring linkW = ToUnicode( linkPath.c_str() );
+	for ( size_t i = 0; i < targetW.size(); ++i )
+		if ( targetW[i] == L'/' )
+			targetW[i] = L'\\';
+	for ( size_t i = 0; i < linkW.size(); ++i )
+		if ( linkW[i] == L'/' )
+			linkW[i] = L'\\';
+	const DWORD kAllowUnprivileged = 0x2;
+	if ( CreateSymbolicLinkW( linkW.c_str(), targetW.c_str(), SYMBOLIC_LINK_FLAG_DIRECTORY | kAllowUnprivileged ) )
+		return true;
+	return CreateNtfsJunction( targetW, linkW );
+#else
+	return symlink( targetDir.c_str(), linkPath.c_str() ) == 0;
+#endif
+}
+
+static std::string ExtractJsonStringField( const std::string &json, const char *key )
+{
+	const std::string token = std::string( "\"" ) + key + "\"";
+	size_t pos = json.find( token );
+	if ( pos == std::string::npos )
+		return std::string();
+	pos = json.find( ':', pos + token.size() );
+	if ( pos == std::string::npos )
+		return std::string();
+	pos = json.find( '"', pos + 1 );
+	if ( pos == std::string::npos )
+		return std::string();
+	std::string out;
+	for ( size_t i = pos + 1; i < json.size(); ++i )
+	{
+		const char ch = json[i];
+		if ( ch == '\\' && i + 1 < json.size() )
+		{
+			++i;
+			out.push_back( json[i] );
+		}
+		else if ( ch == '"' )
+		{
+			break;
+		}
+		else
+		{
+			out.push_back( ch );
+		}
+	}
+	return out;
+}
+
+static void ParseSteamLibraryFoldersVdf( const std::string &steamRoot, std::vector<std::string> &outLibraries )
+{
+	const std::string vdfPath = steamRoot + "/steamapps/libraryfolders.vdf";
+	std::ifstream file( vdfPath.c_str() );
+	if ( !file.is_open() )
+		return;
+	std::string line;
+	while ( std::getline( file, line ) )
+	{
+		size_t q1 = line.find( '"' );
+		if ( q1 == std::string::npos ) continue;
+		size_t q2 = line.find( '"', q1 + 1 );
+		if ( q2 == std::string::npos ) continue;
+		const std::string key = line.substr( q1 + 1, q2 - q1 - 1 );
+		if ( V_stricmp( key.c_str(), "path" ) != 0 )
+			continue;
+		size_t q3 = line.find( '"', q2 + 1 );
+		if ( q3 == std::string::npos ) continue;
+		size_t q4 = line.find( '"', q3 + 1 );
+		if ( q4 == std::string::npos ) continue;
+		std::string raw = line.substr( q3 + 1, q4 - q3 - 1 );
+		std::string unescaped;
+		for ( size_t i = 0; i < raw.size(); ++i )
+		{
+			if ( raw[i] == '\\' && i + 1 < raw.size() && raw[i + 1] == '\\' )
+				++i;
+			unescaped.push_back( raw[i] );
+		}
+		unescaped = NormalizePath( unescaped );
+		if ( !unescaped.empty() )
+			outLibraries.push_back( unescaped );
+	}
+}
+
+#ifdef _WIN32
+static void QuerySteamRegPath( HKEY rootKey, const wchar_t *subKey, const wchar_t *valueName, std::vector<std::string> &outRoots )
+{
+	HKEY hKey = NULL;
+	if ( RegOpenKeyExW( rootKey, subKey, 0, KEY_READ, &hKey ) != ERROR_SUCCESS )
+		return;
+	wchar_t buf[MAX_PATH * 2];
+	DWORD bufBytes = sizeof( buf ) - sizeof( wchar_t );
+	DWORD type = 0;
+	if ( RegQueryValueExW( hKey, valueName, NULL, &type, reinterpret_cast<BYTE *>( buf ), &bufBytes ) == ERROR_SUCCESS &&
+		( type == REG_SZ || type == REG_EXPAND_SZ ) )
+	{
+		buf[bufBytes / sizeof( wchar_t )] = L'\0';
+		const std::string path = NormalizePath( ToUtf8( buf ) );
+		if ( !path.empty() )
+			outRoots.push_back( path );
+	}
+	RegCloseKey( hKey );
+}
+#endif
+
+static std::vector<std::string> DiscoverSteamWorkshop4000Dirs()
+{
+	std::vector<std::string> steamRoots;
+#ifdef _WIN32
+	QuerySteamRegPath( HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", steamRoots );
+	QuerySteamRegPath( HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath", steamRoots );
+	QuerySteamRegPath( HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath", steamRoots );
+	steamRoots.push_back( "C:/Program Files (x86)/Steam" );
+	steamRoots.push_back( "C:/Program Files/Steam" );
+	steamRoots.push_back( "D:/Steam" );
+	steamRoots.push_back( "D:/SteamLibrary" );
+	steamRoots.push_back( "E:/Steam" );
+	steamRoots.push_back( "E:/SteamLibrary" );
+#else
+	const char *home = getenv( "HOME" );
+	if ( home && home[0] )
+	{
+		const std::string h = NormalizePath( home );
+		steamRoots.push_back( h + "/.local/share/Steam" );
+		steamRoots.push_back( h + "/.steam/steam" );
+		steamRoots.push_back( h + "/.var/app/com.valvesoftware.Steam/.local/share/Steam" );
+		steamRoots.push_back( h + "/Library/Application Support/Steam" );
+	}
+#endif
+
+	std::vector<std::string> libraries;
+	for ( size_t i = 0; i < steamRoots.size(); ++i )
+	{
+		const std::string root = NormalizePath( steamRoots[i] );
+		if ( root.empty() )
+			continue;
+		libraries.push_back( root );
+		ParseSteamLibraryFoldersVdf( root, libraries );
+	}
+
+	std::vector<std::string> candidates;
+	// Also check if the game itself resides inside a steamapps/common/... tree.
+	const char *gameDir = engine ? engine->GetGameDirectory() : NULL;
+	if ( gameDir && gameDir[0] )
+	{
+		std::string cur = NormalizePath( gameDir );
+		for ( int depth = 0; depth < 5; ++depth )
+		{
+			const size_t slash = cur.rfind( '/' );
+			if ( slash == std::string::npos )
+				break;
+			cur = cur.substr( 0, slash );
+			candidates.push_back( cur + "/workshop/content/4000" );
+			candidates.push_back( cur + "/steamapps/workshop/content/4000" );
+		}
+	}
+
+	for ( size_t i = 0; i < libraries.size(); ++i )
+		candidates.push_back( libraries[i] + "/steamapps/workshop/content/4000" );
+
+	std::vector<std::string> found;
+	std::set<std::string> seen;
+	for ( size_t i = 0; i < candidates.size(); ++i )
+	{
+		const std::string norm = NormalizePath( candidates[i] );
+		char lowerKey[MAX_PATH * 2];
+		V_strncpy( lowerKey, norm.c_str(), sizeof( lowerKey ) );
+		V_strlower( lowerKey );
+		if ( seen.insert( lowerKey ).second && IsDirectoryNative( norm ) )
+			found.push_back( norm );
+	}
+	return found;
+}
+
+struct SteamWorkshopEntry
+{
+	std::string id;
+	std::string title;
+	std::string sourceDir;
+	WorkshopImportStatus status;
+	bool isLegacyBin;
+};
+
+static std::string ReadWorkshopItemTitle( const std::string &itemDir, const std::string &wsid )
+{
+	HL2SBLocalGMAMetadata metadata;
+#ifdef _WIN32
+	const std::wstring pattern = ToUnicode( ( itemDir + "/*" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	if ( hFind != INVALID_HANDLE_VALUE )
+	{
+		do
+		{
+			if ( !( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) )
+			{
+				const std::string name = ToUtf8( fd.cFileName );
+				if ( IsWorkshopArchiveFileName( name.c_str() ) )
+				{
+					const std::string archivePath = itemDir + "/" + name;
+					if ( HL2SB_ReadLocalGMAMetadata( archivePath.c_str(), metadata ) && !metadata.title.empty() )
+						break;
+				}
+			}
+		} while ( FindNextFileW( hFind, &fd ) );
+		FindClose( hFind );
+	}
+#else
+	DIR *dir = opendir( itemDir.c_str() );
+	if ( dir )
+	{
+		while ( struct dirent *entry = readdir( dir ) )
+		{
+			if ( IsWorkshopArchiveFileName( entry->d_name ) )
+			{
+				const std::string archivePath = itemDir + "/" + entry->d_name;
+				if ( HL2SB_ReadLocalGMAMetadata( archivePath.c_str(), metadata ) && !metadata.title.empty() )
+					break;
+			}
+		}
+		closedir( dir );
+	}
+#endif
+	if ( !metadata.title.empty() )
+		return metadata.title;
+
+	std::ifstream addonJson( ( itemDir + "/addon.json" ).c_str() );
+	if ( addonJson.is_open() )
+	{
+		std::string contents( ( std::istreambuf_iterator<char>( addonJson ) ), std::istreambuf_iterator<char>() );
+		const std::string title = ExtractJsonStringField( contents, "title" );
+		if ( !title.empty() )
+			return title;
+	}
+	return wsid;
+}
+
+static void ScanWorkshopDirectory( const std::string &workshopDir,
+	std::vector<SteamWorkshopEntry> &entries, std::set<std::string> &seenIds )
+{
+	// Handle picking a single Workshop item directory directly (e.g. .../4000/<wsid>).
+	const std::string base = GetBaseName( workshopDir );
+	if ( HL2SB_IsWorkshopAddonId( base.c_str() ) && HasWorkshopItemPayload( workshopDir ) && seenIds.insert( base ).second )
+	{
+		SteamWorkshopEntry item;
+		item.id = base;
+		item.sourceDir = workshopDir;
+		item.title = ReadWorkshopItemTitle( workshopDir, base );
+		item.status = CheckWorkshopAddonStatus( base, workshopDir );
+		item.isLegacyBin = !FindLegacyBinInDir( workshopDir ).empty();
+		entries.push_back( item );
+		return;
+	}
+
+#ifdef _WIN32
+	const std::wstring pattern = ToUnicode( ( workshopDir + "/*" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	if ( hFind == INVALID_HANDLE_VALUE )
+		return;
+	do
+	{
+		if ( !( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) )
+			continue;
+		const std::string name = ToUtf8( fd.cFileName );
+		const std::string itemPath = workshopDir + "/" + name;
+		if ( !HL2SB_IsWorkshopAddonId( name.c_str() ) || !HasAnyDirectoryEntries( itemPath ) || !seenIds.insert( name ).second )
+			continue;
+		SteamWorkshopEntry item;
+		item.id = name;
+		item.sourceDir = itemPath;
+		item.title = ReadWorkshopItemTitle( item.sourceDir, name );
+		item.status = CheckWorkshopAddonStatus( name, item.sourceDir );
+		item.isLegacyBin = !FindLegacyBinInDir( item.sourceDir ).empty();
+		entries.push_back( item );
+	} while ( FindNextFileW( hFind, &fd ) );
+	FindClose( hFind );
+#else
+	DIR *dir = opendir( workshopDir.c_str() );
+	if ( !dir )
+		return;
+	while ( struct dirent *entry = readdir( dir ) )
+	{
+		const std::string name = entry->d_name;
+		if ( !HL2SB_IsWorkshopAddonId( name.c_str() ) )
+			continue;
+		const std::string full = workshopDir + "/" + name;
+		if ( !IsDirectoryNative( full ) || !HasAnyDirectoryEntries( full ) || !seenIds.insert( name ).second )
+			continue;
+		SteamWorkshopEntry item;
+		item.id = name;
+		item.sourceDir = full;
+		item.title = ReadWorkshopItemTitle( full, name );
+		item.status = CheckWorkshopAddonStatus( name, full );
+		item.isLegacyBin = !FindLegacyBinInDir( full ).empty();
+		entries.push_back( item );
+	}
+	closedir( dir );
+#endif
+}
+
+#ifdef _WIN32
+static bool PickLocalFolderWin32( std::string &outFolder )
+{
+	const HRESULT hrInit = CoInitializeEx( NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE );
+	IFileOpenDialog *pDialog = NULL;
+	HRESULT hr = CoCreateInstance( CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &pDialog ) );
+	bool ok = false;
+	if ( SUCCEEDED( hr ) && pDialog )
+	{
+		DWORD options = 0;
+		if ( SUCCEEDED( pDialog->GetOptions( &options ) ) )
+			pDialog->SetOptions( options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST );
+		if ( SUCCEEDED( pDialog->Show( NULL ) ) )
+		{
+			IShellItem *pItem = NULL;
+			if ( SUCCEEDED( pDialog->GetResult( &pItem ) ) && pItem )
+			{
+				PWSTR pszPath = NULL;
+				if ( SUCCEEDED( pItem->GetDisplayName( SIGDN_FILESYSPATH, &pszPath ) ) && pszPath )
+				{
+					outFolder = NormalizePath( ToUtf8( pszPath ) );
+					CoTaskMemFree( pszPath );
+					ok = !outFolder.empty();
+				}
+				pItem->Release();
+			}
+		}
+		pDialog->Release();
+	}
+	if ( SUCCEEDED( hrInit ) )
+		CoUninitialize();
+	return ok;
+}
+
+static bool PickLocalGmaFilesWin32( std::vector<std::string> &outFiles )
+{
+	const HRESULT hrInit = CoInitializeEx( NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE );
+	IFileOpenDialog *pDialog = NULL;
+	HRESULT hr = CoCreateInstance( CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &pDialog ) );
+	bool ok = false;
+	if ( SUCCEEDED( hr ) && pDialog )
+	{
+		DWORD options = 0;
+		if ( SUCCEEDED( pDialog->GetOptions( &options ) ) )
+			pDialog->SetOptions( options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT );
+		const COMDLG_FILTERSPEC filters[] = {
+			{ L"GMA Addons (*.gma)", L"*.gma" },
+			{ L"All Files (*.*)", L"*.*" }
+		};
+		pDialog->SetFileTypes( ARRAYSIZE( filters ), filters );
+		if ( SUCCEEDED( pDialog->Show( NULL ) ) )
+		{
+			IShellItemArray *pItems = NULL;
+			if ( SUCCEEDED( pDialog->GetResults( &pItems ) ) && pItems )
+			{
+				DWORD count = 0;
+				pItems->GetCount( &count );
+				for ( DWORD i = 0; i < count; ++i )
+				{
+					IShellItem *pItem = NULL;
+					if ( SUCCEEDED( pItems->GetItemAt( i, &pItem ) ) && pItem )
+					{
+						PWSTR pszPath = NULL;
+						if ( SUCCEEDED( pItem->GetDisplayName( SIGDN_FILESYSPATH, &pszPath ) ) && pszPath )
+						{
+							const std::string file = NormalizePath( ToUtf8( pszPath ) );
+							CoTaskMemFree( pszPath );
+							if ( !file.empty() )
+								outFiles.push_back( file );
+						}
+						pItem->Release();
+					}
+				}
+				pItems->Release();
+				ok = !outFiles.empty();
+			}
+		}
+		pDialog->Release();
+	}
+	if ( SUCCEEDED( hrInit ) )
+		CoUninitialize();
+	return ok;
+}
+#endif
+
+class CHL2SBNativeAddonsDialog;
+
 class CHL2SBNativeAddonList : public vgui::ListPanel
 {
 	DECLARE_CLASS_SIMPLE( CHL2SBNativeAddonList, vgui::ListPanel );
@@ -806,6 +1889,512 @@ private:
 	vgui::CheckButton *m_pMultiSelect;
 };
 
+class CHL2SBWorkshopImportDialog : public vgui::Frame
+{
+	DECLARE_CLASS_SIMPLE( CHL2SBWorkshopImportDialog, vgui::Frame );
+
+public:
+	CHL2SBWorkshopImportDialog( vgui::Panel *pParent, vgui::Panel *pOwner ) :
+		BaseClass( pParent, "WorkshopImportDialog" )
+	{
+		m_pOwner.Set( pOwner );
+		SetTitle( "#HL2SB_NativeAddons_WorkshopTitle", false );
+		SetSizeable( true );
+		SetMinimizeButtonVisible( false );
+		SetMaximizeButtonVisible( true );
+		SetDeleteSelfOnClose( true );
+
+		int screenWidth, screenHeight;
+		vgui::surface()->GetScreenSize( screenWidth, screenHeight );
+		SetMinimumSize( MIN( 540, screenWidth - 24 ), MIN( 380, screenHeight - 24 ) );
+		SetSize( MIN( 800, screenWidth - 24 ), MIN( 560, screenHeight - 24 ) );
+
+		m_pSearchLabel = new vgui::Label( this, "WorkshopSearchLabel", "#HL2SB_NativeAddons_Search" );
+		m_pSearch = new vgui::TextEntry( this, "WorkshopSearch" );
+		m_pSearch->SetMaximumCharCount( 255 );
+		m_pSearch->SetAllowNonAsciiCharacters( true );
+		m_pSearch->AddActionSignalTarget( this );
+		m_pBrowse = new vgui::Button( this, "BrowseWorkshop", "#HL2SB_NativeAddons_BrowseFolder", this, "browse" );
+		m_pFullscreen = new vgui::Button( this, "ToggleFullscreen", "#HL2SB_NativeAddons_Fullscreen", this, "toggle_fullscreen" );
+
+		m_pMultiSelect = new vgui::CheckButton( this, "WorkshopMultiSelect", "#HL2SB_NativeAddons_MultiSelect" );
+		m_pSelectAll = new vgui::Button( this, "WorkshopSelectAll", "#HL2SB_NativeAddons_SelectVisible", this, "selectall" );
+		m_pDeselectAll = new vgui::Button( this, "WorkshopDeselectAll", "#HL2SB_NativeAddons_ClearSelection", this, "deselectall" );
+
+		m_pList = new CHL2SBNativeAddonList( this, m_pMultiSelect );
+		m_pList->AddActionSignalTarget( this );
+		const int secondaryWidth = MIN( 140, GetWide() / 4 );
+		m_pList->AddColumnHeader( 0, "addon", "#HL2SB_NativeAddons_Name", GetWide() - 40 - 2 * secondaryWidth,
+			vgui::ListPanel::COLUMN_RESIZEWITHWINDOW );
+		m_pList->AddColumnHeader( 1, "id", "#HL2SB_NativeAddons_WorkshopId", secondaryWidth );
+		m_pList->AddColumnHeader( 2, "state", "#HL2SB_NativeAddons_State", secondaryWidth );
+
+		m_pStatus = new vgui::Label( this, "WorkshopStatus", "" );
+		m_pExtractLegacy = new vgui::CheckButton( this, "ExtractLegacy", "#HL2SB_NativeAddons_ExtractLegacy" );
+		m_pSymlink = new vgui::Button( this, "ImportSymlink", "#HL2SB_NativeAddons_ImportSymlink", this, "import_symlink" );
+		m_pCopy = new vgui::Button( this, "ImportCopy", "#HL2SB_NativeAddons_ImportCopy", this, "import_copy" );
+		m_pClose = new vgui::Button( this, "Close", "#GameUI_Close", this, "Close" );
+	}
+
+	void ScanDefaultDirs()
+	{
+		m_WorkshopDirs = DiscoverSteamWorkshop4000Dirs();
+		ReloadList();
+	}
+
+protected:
+	void PerformLayout() OVERRIDE
+	{
+		BaseClass::PerformLayout();
+#ifdef __ANDROID__
+		const int buttonHeight = 42;
+#else
+		const int buttonHeight = 28;
+#endif
+		const int contentWidth = GetWide() - 24;
+		const int searchLabelWidth = MIN( 72, contentWidth / 6 );
+		const int browseWidth = MIN( 128, contentWidth / 4 );
+		const int fullWidth = MIN( 84, contentWidth / 6 );
+		const int multiWidth = MIN( 110, contentWidth / 4 );
+		const int selBtnWidth = MIN( 130, ( contentWidth - multiWidth - 16 ) / 2 );
+		const int actionWidth = MIN( 220, ( contentWidth - 116 ) / 2 );
+		const int closeWidth = MIN( 100, contentWidth / 5 );
+		const int buttonY = GetTall() - buttonHeight - 12;
+		const int listY = 40 + 2 * buttonHeight;
+
+		m_pSearchLabel->SetBounds( 12, 28, searchLabelWidth, buttonHeight );
+		m_pSearch->SetBounds( 20 + searchLabelWidth, 28, MAX( 60, contentWidth - searchLabelWidth - browseWidth - fullWidth - 24 ), buttonHeight );
+		m_pBrowse->SetBounds( GetWide() - 12 - fullWidth - 8 - browseWidth, 28, browseWidth, buttonHeight );
+		m_pFullscreen->SetBounds( GetWide() - 12 - fullWidth, 28, fullWidth, buttonHeight );
+		m_pMultiSelect->SetBounds( 12, 34 + buttonHeight, multiWidth, buttonHeight );
+		m_pSelectAll->SetBounds( 20 + multiWidth, 34 + buttonHeight, selBtnWidth, buttonHeight );
+		m_pDeselectAll->SetBounds( 28 + multiWidth + selBtnWidth, 34 + buttonHeight, selBtnWidth, buttonHeight );
+		const int extractHeight = m_bHasLegacyItems ? 24 : 0;
+		m_pList->SetBounds( 12, listY, contentWidth, MAX( 1, buttonY - 32 - extractHeight - listY ) );
+		m_pStatus->SetBounds( 12, buttonY - 28 - extractHeight, contentWidth, 22 );
+		m_pExtractLegacy->SetVisible( m_bHasLegacyItems );
+		if ( m_bHasLegacyItems )
+			m_pExtractLegacy->SetBounds( 12, buttonY - 28, contentWidth, 22 );
+		m_pSymlink->SetBounds( 12, buttonY, actionWidth, buttonHeight );
+		m_pCopy->SetBounds( 20 + actionWidth, buttonY, actionWidth, buttonHeight );
+		m_pClose->SetBounds( GetWide() - 12 - closeWidth, buttonY, closeWidth, buttonHeight );
+	}
+
+	void OnThink() OVERRIDE
+	{
+		BaseClass::OnThink();
+		if ( m_bUpdateSelection )
+			UpdateButtons();
+	}
+
+	void OnCommand( const char *command ) OVERRIDE
+	{
+		if ( !V_stricmp( command, "selectall" ) )
+		{
+			m_pMultiSelect->SetSelected( true );
+			const int count = m_pList->GetItemCount();
+			for ( int i = 0; i < count; ++i )
+			{
+				const int item = m_pList->GetItemIDFromRow( i );
+				if ( !m_pList->IsItemSelected( item ) )
+					m_pList->AddSelectedItem( item );
+			}
+			m_pList->Repaint();
+			UpdateButtons();
+			return;
+		}
+		if ( !V_stricmp( command, "deselectall" ) )
+		{
+			m_pList->ClearSelectedItems();
+			m_pList->Repaint();
+			UpdateButtons();
+			return;
+		}
+		if ( !V_stricmp( command, "browse" ) )
+		{
+#ifdef _WIN32
+			std::string picked;
+			if ( PickLocalFolderWin32( picked ) )
+			{
+				m_WorkshopDirs.clear();
+				m_WorkshopDirs.push_back( ResolvePickedWorkshopDir( picked ) );
+				ReloadList();
+			}
+#else
+			vgui::DirectorySelectDialog *pDlg = new vgui::DirectorySelectDialog( this, "#HL2SB_NativeAddons_BrowseFolder" );
+			pDlg->AddActionSignalTarget( this );
+			pDlg->DoModal();
+#endif
+			return;
+		}
+		if ( !V_stricmp( command, "toggle_fullscreen" ) )
+		{
+			if ( !m_bFullscreen )
+			{
+				GetBounds( m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
+				int sw, sh;
+				vgui::surface()->GetScreenSize( sw, sh );
+				SetBounds( 0, 0, sw, sh );
+				m_bFullscreen = true;
+				m_pFullscreen->SetText( "#HL2SB_NativeAddons_Restore" );
+			}
+			else
+			{
+				SetBounds( m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
+				m_bFullscreen = false;
+				m_pFullscreen->SetText( "#HL2SB_NativeAddons_Fullscreen" );
+			}
+			InvalidateLayout();
+			return;
+		}
+		if ( !V_stricmp( command, "confirm_import_overwrite" ) )
+		{
+			ExecuteImport( m_bPendingSymlink, true );
+			return;
+		}
+		if ( !V_stricmp( command, "confirm_import_skip" ) )
+		{
+			ExecuteImport( m_bPendingSymlink, false );
+			return;
+		}
+		const bool symlinkMode = !V_stricmp( command, "import_symlink" );
+		if ( symlinkMode || !V_stricmp( command, "import_copy" ) )
+		{
+			StartImport( symlinkMode );
+			return;
+		}
+		BaseClass::OnCommand( command );
+	}
+
+private:
+	MESSAGE_FUNC( OnTextChanged, "TextChanged" )
+	{
+		ApplySearch();
+	}
+
+	MESSAGE_FUNC( OnItemSelected, "ItemSelected" )
+	{
+		m_bUpdateSelection = true;
+	}
+
+	MESSAGE_FUNC( OnItemDeselected, "ItemDeselected" )
+	{
+		m_bUpdateSelection = true;
+	}
+
+	MESSAGE_FUNC_CHARPTR( OnDirectorySelected, "DirectorySelected", dir )
+	{
+		if ( dir && dir[0] )
+		{
+			m_WorkshopDirs.clear();
+			m_WorkshopDirs.push_back( ResolvePickedWorkshopDir( NormalizePath( dir ) ) );
+			ReloadList();
+		}
+	}
+
+	void ReloadList()
+	{
+		m_pList->RemoveAll();
+		std::vector<SteamWorkshopEntry> entries;
+		std::set<std::string> seenIds;
+		for ( size_t i = 0; i < m_WorkshopDirs.size(); ++i )
+			ScanWorkshopDirectory( m_WorkshopDirs[i], entries, seenIds );
+
+		const wchar_t *availText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_Available" );
+		const wchar_t *availLegacyText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_AvailableLegacy" );
+		const wchar_t *importedText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_Imported" );
+		const wchar_t *importedLinkText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ImportedLink" );
+		const wchar_t *incompleteText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_NotDownloaded" );
+		m_bHasLegacyItems = false;
+		for ( size_t i = 0; i < entries.size(); ++i )
+		{
+			const SteamWorkshopEntry &entry = entries[i];
+			if ( entry.isLegacyBin )
+				m_bHasLegacyItems = true;
+			KeyValues::AutoDelete row( entry.id.c_str() );
+			row->SetString( "srcdir", entry.sourceDir.c_str() );
+			row->SetInt( "status", static_cast<int>( entry.status ) );
+			row->SetBool( "legacy", entry.isLegacyBin );
+			row->SetBool( "imported", entry.status == WORKSHOP_STATUS_IMPORTED_COPY || entry.status == WORKSHOP_STATUS_IMPORTED_LINK );
+			row->SetWString( "addon", ToUnicode( entry.title.c_str() ).c_str() );
+			row->SetWString( "id", ToUnicode( entry.id.c_str() ).c_str() );
+			const wchar_t *stateLabel = entry.isLegacyBin
+				? ( availLegacyText ? availLegacyText : L"Available (Legacy Compressed)" )
+				: ( availText ? availText : L"Available" );
+			if ( entry.status == WORKSHOP_STATUS_IMPORTED_LINK )
+				stateLabel = importedLinkText ? importedLinkText : L"Imported (Link)";
+			else if ( entry.status == WORKSHOP_STATUS_IMPORTED_COPY )
+				stateLabel = importedText ? importedText : L"Imported";
+			else if ( entry.status == WORKSHOP_STATUS_INCOMPLETE )
+				stateLabel = incompleteText ? incompleteText : L"Incomplete";
+			row->SetWString( "state", stateLabel );
+			const std::wstring search = ToUnicode( ( entry.id + "\n" + entry.title ).c_str() );
+			CUtlVector<wchar_t> filter;
+			filter.CopyArray( search.c_str(), search.size() + 1 );
+			row->SetWString( "search", V_wcslower( filter.Base() ) );
+			m_pList->AddItem( row, 0, false, false );
+		}
+
+		m_pList->SetSortColumn( 0 );
+		m_pList->ResetScrollBar();
+		ApplySearch();
+		if ( m_WorkshopDirs.empty() )
+			m_pStatus->SetText( CheckAnySteamRootPresent() ? "#HL2SB_NativeAddons_WorkshopNotFound" : "#HL2SB_NativeAddons_SteamNotFound" );
+		else if ( entries.empty() )
+			m_pStatus->SetText( "#HL2SB_NativeAddons_WorkshopNotFound" );
+		else
+			m_pStatus->SetText( ToUnicode( m_WorkshopDirs[0].c_str() ).c_str() );
+		if ( !m_bHasLegacyItems )
+			m_pExtractLegacy->SetSelected( false );
+		InvalidateLayout();
+		UpdateButtons();
+	}
+
+	void ApplySearch()
+	{
+		wchar_t query[256];
+		m_pSearch->GetText( query, sizeof( query ) );
+		std::wstring search = V_wcslower( query );
+		const size_t first = search.find_first_not_of( L" \t" );
+		if ( first == std::wstring::npos )
+			search.clear();
+		else
+			search = search.substr( first, search.find_last_not_of( L" \t" ) - first + 1 );
+		for ( int item = m_pList->FirstItem(); item != m_pList->InvalidItemID(); item = m_pList->NextItem( item ) )
+		{
+			KeyValues *row = m_pList->GetItem( item );
+			m_pList->SetItemVisible( item, search.empty() || wcsstr( row->GetWString( "search" ), search.c_str() ) );
+		}
+		const char *emptyToken = m_WorkshopDirs.empty() && !CheckAnySteamRootPresent()
+			? "#HL2SB_NativeAddons_SteamNotFound"
+			: "#HL2SB_NativeAddons_WorkshopNotFound";
+		m_pList->SetEmptyListText( search.empty() ? emptyToken : "#HL2SB_NativeAddons_NoMatches" );
+		m_pList->SortList();
+		m_pList->InvalidateLayout();
+		UpdateButtons();
+	}
+
+	void UpdateButtons()
+	{
+		m_bUpdateSelection = false;
+		const int selected = m_pList->GetSelectedItemsCount();
+		const int total = m_pList->GetItemCount();
+		bool anySelectedLegacy = false;
+		for ( int i = 0; i < selected; ++i )
+		{
+			KeyValues *row = m_pList->GetItem( m_pList->GetSelectedItem( i ) );
+			if ( row && row->GetBool( "legacy" ) )
+			{
+				anySelectedLegacy = true;
+				break;
+			}
+		}
+		m_pExtractLegacy->SetEnabled( m_bHasLegacyItems && ( selected == 0 || anySelectedLegacy ) );
+		m_pSelectAll->SetEnabled( total > 0 && selected < total );
+		m_pDeselectAll->SetEnabled( selected > 0 );
+		m_pSymlink->SetEnabled( selected > 0 );
+		m_pCopy->SetEnabled( selected > 0 );
+	}
+
+	void StartImport( bool symlinkMode )
+	{
+		const std::string contentModDir = GetContentModDirectory();
+		if ( contentModDir.empty() || !EnsureDirectoryTree( contentModDir ) )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
+			return;
+		}
+
+		int existingCount = 0;
+		int validNewCount = 0;
+		int incompleteCount = 0;
+		const int count = m_pList->GetSelectedItemsCount();
+		for ( int i = 0; i < count; ++i )
+		{
+			KeyValues *row = m_pList->GetItem( m_pList->GetSelectedItem( i ) );
+			if ( !row )
+				continue;
+			const char *wsid = row->GetName();
+			const char *srcDir = row->GetString( "srcdir" );
+			if ( !wsid || !wsid[0] || !srcDir || !srcDir[0] )
+				continue;
+			if ( !HasWorkshopItemPayload( srcDir ) )
+			{
+				++incompleteCount;
+				continue;
+			}
+			const std::string targetDir = ResolveWorkshopImportTargetDir( wsid );
+			if ( row->GetBool( "imported" ) || ( !targetDir.empty() && PathExistsNative( targetDir ) ) )
+				++existingCount;
+			else
+				++validNewCount;
+		}
+
+		if ( existingCount == 0 && validNewCount == 0 )
+		{
+			m_pStatus->SetText( incompleteCount > 0 ? "#HL2SB_NativeAddons_NotDownloaded" : "#HL2SB_NativeAddons_ImportFailed" );
+			return;
+		}
+
+		if ( existingCount > 0 )
+		{
+			m_bPendingSymlink = symlinkMode;
+			const wchar_t *title = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ConfirmOverwriteTitle" );
+			const wchar_t *fmt = g_pVGuiLocalize->Find( validNewCount > 0 ?
+				"#HL2SB_NativeAddons_PromptOverwriteMixed" : "#HL2SB_NativeAddons_PromptOverwriteAll" );
+			wchar_t prompt[512];
+			if ( validNewCount > 0 )
+			{
+				V_swprintf_safe( prompt, fmt ? fmt : L"Selected addons include %d already imported item(s) and %d new item(s).\nOverwrite existing addons?",
+					existingCount, validNewCount );
+			}
+			else
+			{
+				V_swprintf_safe( prompt, fmt ? fmt : L"All %d selected addon(s) are already imported.\nOverwrite existing files?", existingCount );
+			}
+			vgui::QueryBox *pQuery = new vgui::QueryBox( title ? title : L"Overwrite Existing Addons?", prompt, this );
+			pQuery->AddActionSignalTarget( this );
+			if ( const wchar_t *okBtn = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_OverwriteBtn" ) )
+				pQuery->SetOKButtonText( okBtn );
+			pQuery->SetOKCommand( new KeyValues( "Command", "command", "confirm_import_overwrite" ) );
+			if ( validNewCount > 0 )
+			{
+				if ( const wchar_t *skipBtn = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_SkipBtn" ) )
+					pQuery->SetCancelButtonText( skipBtn );
+				pQuery->SetCancelCommand( new KeyValues( "Command", "command", "confirm_import_skip" ) );
+			}
+			pQuery->DoModal( this );
+			return;
+		}
+
+		ExecuteImport( symlinkMode, false );
+	}
+
+	void ExecuteImport( bool symlinkMode, bool overwrite )
+	{
+		const std::string contentModDir = GetContentModDirectory();
+		if ( contentModDir.empty() || !EnsureDirectoryTree( contentModDir ) )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
+			return;
+		}
+		int addedCount = 0;
+		int overwrittenCount = 0;
+		int skippedCount = 0;
+		int failedCount = 0;
+		const int count = m_pList->GetSelectedItemsCount();
+		for ( int i = 0; i < count; ++i )
+		{
+			KeyValues *row = m_pList->GetItem( m_pList->GetSelectedItem( i ) );
+			if ( !row )
+				continue;
+			const char *wsid = row->GetName();
+			const char *srcDir = row->GetString( "srcdir" );
+			if ( !wsid || !wsid[0] || !srcDir || !srcDir[0] )
+				continue;
+			if ( !HasWorkshopItemPayload( srcDir ) )
+			{
+				++failedCount;
+				continue;
+			}
+
+			const std::string targetDir = ResolveWorkshopImportTargetDir( wsid );
+			const std::string dstDir = targetDir.empty() ? ( contentModDir + "/" + wsid ) : targetDir;
+			if ( PathsEqualCaseAware( srcDir, dstDir ) )
+			{
+				++skippedCount;
+				continue;
+			}
+
+			const bool alreadyExists = PathExistsNative( dstDir );
+			if ( alreadyExists )
+			{
+				if ( !overwrite )
+				{
+					++skippedCount;
+					continue;
+				}
+				if ( !HL2SB_AddonsApplyLive() )
+					HL2SB_UnmountWorkshopAddon( wsid );
+				else
+					HL2SB_UnmountWorkshopAddon( wsid );
+				if ( !RemovePathSafe( dstDir ) )
+				{
+					++failedCount;
+					continue;
+				}
+			}
+
+			const std::string legacyBin = m_pExtractLegacy->IsSelected() ? FindLegacyBinInDir( srcDir ) : std::string();
+			bool ok = false;
+			if ( !legacyBin.empty() )
+			{
+				const std::string dstGma = dstDir + "/" + wsid + ".gma";
+				ok = EnsureDirectoryTree( dstDir ) &&
+					HL2SB_ExtractLegacyWorkshopBin( legacyBin.c_str(), dstGma.c_str() ) &&
+					IsValidGmaFile( dstGma );
+				if ( !ok )
+					RemovePathSafe( dstDir );
+			}
+			else
+			{
+				ok = symlinkMode ? CreateDirectoryLinkOrJunction( srcDir, dstDir ) :
+					CopyDirectoryRecursive( srcDir, dstDir );
+			}
+			if ( ok )
+			{
+				if ( alreadyExists )
+					++overwrittenCount;
+				else
+					++addedCount;
+			}
+			else
+			{
+				++failedCount;
+			}
+		}
+
+		if ( ( addedCount + overwrittenCount ) > 0 && HL2SB_AddonsApplyLive() && !CommandLine()->HasParm( "-noworkshop" ) )
+		{
+			HL2SB_MountGMAAddons( true );
+			s_ScanLocalConflicts = true;
+		}
+		ReloadList();
+		const wchar_t *sumFmt = g_pVGuiLocalize->Find( ( !HL2SB_AddonsApplyLive() && ( addedCount + overwrittenCount ) > 0 ) ?
+			"#HL2SB_NativeAddons_ImportSummaryRestart" : "#HL2SB_NativeAddons_ImportSummary" );
+		wchar_t summary[256];
+		V_swprintf_safe( summary, sumFmt ? sumFmt : L"Import: +%d new, %d overwritten, %d skipped, %d failed",
+			addedCount, overwrittenCount, skippedCount, failedCount );
+		m_pStatus->SetText( summary );
+		if ( m_pOwner.Get() )
+			PostMessage( m_pOwner.Get(), new KeyValues( "Command", "command", "refresh_addons" ) );
+	}
+
+	vgui::PHandle m_pOwner;
+	std::vector<std::string> m_WorkshopDirs;
+	vgui::Label *m_pSearchLabel;
+	vgui::TextEntry *m_pSearch;
+	vgui::Button *m_pBrowse;
+	vgui::Button *m_pFullscreen;
+	vgui::CheckButton *m_pMultiSelect;
+	vgui::Button *m_pSelectAll;
+	vgui::Button *m_pDeselectAll;
+	CHL2SBNativeAddonList *m_pList;
+	vgui::Label *m_pStatus;
+	vgui::CheckButton *m_pExtractLegacy;
+	vgui::Button *m_pSymlink;
+	vgui::Button *m_pCopy;
+	vgui::Button *m_pClose;
+	bool m_bUpdateSelection = false;
+	bool m_bPendingSymlink = true;
+	bool m_bHasLegacyItems = false;
+	bool m_bFullscreen = false;
+	int m_iRestoreX = 0;
+	int m_iRestoreY = 0;
+	int m_iRestoreW = 0;
+	int m_iRestoreH = 0;
+};
+
 class CHL2SBNativeAddonsDialog : public vgui::Frame
 {
 	DECLARE_CLASS_SIMPLE( CHL2SBNativeAddonsDialog, vgui::Frame );
@@ -814,27 +2403,37 @@ public:
 	explicit CHL2SBNativeAddonsDialog( vgui::Panel *pParent ) : BaseClass( pParent, "NativeAddonsDialog" )
 	{
 		SetTitle( "#HL2SB_MainMenu_Addons", false );
-		SetSizeable( false );
+		SetSizeable( true );
 		SetMinimizeButtonVisible( false );
-		SetMaximizeButtonVisible( false );
+		SetMaximizeButtonVisible( true );
 		SetDeleteSelfOnClose( true );
 
 		int screenWidth, screenHeight;
 		vgui::surface()->GetScreenSize( screenWidth, screenHeight );
-		SetSize( MIN( 760, screenWidth - 16 ), MIN( 560, screenHeight - 16 ) );
+		SetMinimumSize( MIN( 540, screenWidth - 16 ), MIN( 400, screenHeight - 16 ) );
+		SetSize( MIN( 800, screenWidth - 16 ), MIN( 580, screenHeight - 16 ) );
 
 		m_pSearchLabel = new vgui::Label( this, "AddonSearchLabel", "#HL2SB_NativeAddons_Search" );
 		m_pSearch = new vgui::TextEntry( this, "AddonSearch" );
 		m_pSearch->SetMaximumCharCount( 255 );
 		m_pSearch->SetAllowNonAsciiCharacters( true );
 		m_pSearch->AddActionSignalTarget( this );
+		m_pImport = new vgui::MenuButton( this, "ImportAddons", "#HL2SB_NativeAddons_Import" );
+		vgui::Menu *pImportMenu = new vgui::Menu( m_pImport, "ImportAddonsMenu" );
+		pImportMenu->AddMenuItem( "ImportWorkshop", "#HL2SB_NativeAddons_ImportWorkshop", "import_workshop", this );
+		pImportMenu->AddMenuItem( "ImportLocalDir", "#HL2SB_NativeAddons_ImportLocalDir", "import_local_dir", this );
+		pImportMenu->AddMenuItem( "ImportLocalGma", "#HL2SB_NativeAddons_ImportLocalGma", "import_local_gma", this );
+		m_pImport->SetMenu( pImportMenu );
+		m_pImport->SetOpenDirection( vgui::Menu::DOWN );
+		m_pFullscreen = new vgui::Button( this, "ToggleFullscreen", "#HL2SB_NativeAddons_Fullscreen", this, "toggle_fullscreen" );
 		m_pMultiSelect = new vgui::CheckButton( this, "MultiSelect", "#HL2SB_NativeAddons_MultiSelect" );
 		m_pSelectVisible = new vgui::Button( this, "SelectVisible", "#HL2SB_NativeAddons_SelectVisible", this, "selectvisible" );
 		m_pClearSelection = new vgui::Button( this, "ClearSelection", "#HL2SB_NativeAddons_ClearSelection", this, "clearselection" );
 		m_pAddons = new CHL2SBNativeAddonList( this, m_pMultiSelect );
 		m_pAddons->AddActionSignalTarget( this );
-		const int secondaryWidth = MIN( 128, GetWide() / 4 );
-		m_pAddons->AddColumnHeader( 0, "addon", "#HL2SB_NativeAddons_Name", GetWide() - 40 - 2 * secondaryWidth );
+		const int secondaryWidth = MIN( 140, GetWide() / 4 );
+		m_pAddons->AddColumnHeader( 0, "addon", "#HL2SB_NativeAddons_Name", GetWide() - 40 - 2 * secondaryWidth,
+			vgui::ListPanel::COLUMN_RESIZEWITHWINDOW );
 		m_pAddons->AddColumnHeader( 1, "id", "#HL2SB_NativeAddons_WorkshopId", secondaryWidth );
 		m_pAddons->AddColumnHeader( 2, "state", "#HL2SB_NativeAddons_State", secondaryWidth );
 		m_pDetails = new vgui::RichText( this, "AddonDetails" );
@@ -897,18 +2496,23 @@ protected:
 		const int buttonHeight = 28;
 #endif
 		const int contentWidth = GetWide() - 24;
-		const int searchLabelWidth = MIN( 144, contentWidth / 3 );
-		const int selectorWidth = ( contentWidth - 16 ) / 3;
-		const int buttonWidth = MIN( 126, selectorWidth );
+		const int searchLabelWidth = MIN( 72, contentWidth / 6 );
+		const int importWidth = MIN( 140, contentWidth / 4 );
+		const int fullWidth = MIN( 84, contentWidth / 6 );
+		const int multiWidth = MIN( 110, contentWidth / 4 );
+		const int selBtnWidth = MIN( 130, ( contentWidth - multiWidth - 16 ) / 2 );
+		const int buttonWidth = MIN( 126, ( contentWidth - 16 ) / 3 );
 		const int buttonY = GetTall() - buttonHeight - 12;
 		const int listY = 40 + 2 * buttonHeight;
 		const int detailsHeight = MIN( 132, MAX( 32, ( buttonY - listY - 34 ) / 3 ) );
 		const int detailsY = buttonY - 30 - detailsHeight;
 		m_pSearchLabel->SetBounds( 12, 28, searchLabelWidth, buttonHeight );
-		m_pSearch->SetBounds( 20 + searchLabelWidth, 28, contentWidth - searchLabelWidth - 8, buttonHeight );
-		m_pMultiSelect->SetBounds( 12, 34 + buttonHeight, selectorWidth, buttonHeight );
-		m_pSelectVisible->SetBounds( 20 + selectorWidth, 34 + buttonHeight, selectorWidth, buttonHeight );
-		m_pClearSelection->SetBounds( 28 + 2 * selectorWidth, 34 + buttonHeight, selectorWidth, buttonHeight );
+		m_pSearch->SetBounds( 20 + searchLabelWidth, 28, MAX( 60, contentWidth - searchLabelWidth - importWidth - fullWidth - 24 ), buttonHeight );
+		m_pImport->SetBounds( GetWide() - 12 - fullWidth - 8 - importWidth, 28, importWidth, buttonHeight );
+		m_pFullscreen->SetBounds( GetWide() - 12 - fullWidth, 28, fullWidth, buttonHeight );
+		m_pMultiSelect->SetBounds( 12, 34 + buttonHeight, multiWidth, buttonHeight );
+		m_pSelectVisible->SetBounds( 20 + multiWidth, 34 + buttonHeight, selBtnWidth, buttonHeight );
+		m_pClearSelection->SetBounds( 28 + multiWidth + selBtnWidth, 34 + buttonHeight, selBtnWidth, buttonHeight );
 		m_pAddons->SetBounds( 12, listY, contentWidth, MAX( 1, detailsY - listY - 6 ) );
 		m_pDetails->SetBounds( 12, detailsY, contentWidth, detailsHeight );
 		m_pStatus->SetBounds( 12, buttonY - 26, contentWidth, 22 );
@@ -926,8 +2530,92 @@ protected:
 
 	void OnCommand( const char *command ) OVERRIDE
 	{
+		if ( !V_stricmp( command, "refresh_addons" ) )
+		{
+			Refresh();
+			return;
+		}
+		if ( !V_stricmp( command, "toggle_fullscreen" ) )
+		{
+			if ( !m_bFullscreen )
+			{
+				GetBounds( m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
+				int sw, sh;
+				vgui::surface()->GetScreenSize( sw, sh );
+				SetBounds( 0, 0, sw, sh );
+				m_bFullscreen = true;
+				m_pFullscreen->SetText( "#HL2SB_NativeAddons_Restore" );
+			}
+			else
+			{
+				SetBounds( m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
+				m_bFullscreen = false;
+				m_pFullscreen->SetText( "#HL2SB_NativeAddons_Fullscreen" );
+			}
+			InvalidateLayout();
+			return;
+		}
+		if ( !V_stricmp( command, "confirm_local_dir_unrecognized" ) )
+		{
+			ImportLocalDirectory( m_PendingLocalDir, true, false );
+			return;
+		}
+		if ( !V_stricmp( command, "confirm_local_dir_overwrite" ) )
+		{
+			ImportLocalDirectory( m_PendingLocalDir, true, true );
+			return;
+		}
+		if ( !V_stricmp( command, "confirm_local_gma_overwrite" ) )
+		{
+			ExecuteLocalGmaImport( m_PendingLocalGmas, true );
+			return;
+		}
+		if ( !V_stricmp( command, "confirm_local_gma_skip" ) )
+		{
+			ExecuteLocalGmaImport( m_PendingLocalGmas, false );
+			return;
+		}
+		if ( !V_stricmp( command, "import_workshop" ) )
+		{
+			if ( !m_hWorkshopImport.Get() )
+			{
+				m_hWorkshopImport = new CHL2SBWorkshopImportDialog( GetParent(), this );
+				m_hWorkshopImport->MoveToCenterOfScreen();
+			}
+			m_hWorkshopImport->ScanDefaultDirs();
+			m_hWorkshopImport->Activate();
+			return;
+		}
+		if ( !V_stricmp( command, "import_local_dir" ) )
+		{
+#ifdef _WIN32
+			std::string picked;
+			if ( PickLocalFolderWin32( picked ) )
+				ImportLocalDirectory( picked );
+#else
+			vgui::DirectorySelectDialog *pDlg = new vgui::DirectorySelectDialog( this, "#HL2SB_NativeAddons_ImportLocalDir" );
+			pDlg->AddActionSignalTarget( this );
+			pDlg->DoModal();
+#endif
+			return;
+		}
+		if ( !V_stricmp( command, "import_local_gma" ) )
+		{
+#ifdef _WIN32
+			std::vector<std::string> files;
+			if ( PickLocalGmaFilesWin32( files ) )
+				ImportLocalGmaFiles( files );
+#else
+			vgui::FileOpenDialog *pDlg = new vgui::FileOpenDialog( this, "#HL2SB_NativeAddons_ImportLocalGma", true );
+			pDlg->AddFilter( "*.gma", "GMA Addons (*.gma)", true );
+			pDlg->AddActionSignalTarget( this );
+			pDlg->DoModal( false );
+#endif
+			return;
+		}
 		if ( !V_stricmp( command, "selectvisible" ) )
 		{
+			m_pMultiSelect->SetSelected( true );
 			const int count = m_pAddons->GetItemCount();
 			for ( int i = 0; i < count; ++i )
 			{
@@ -935,12 +2623,15 @@ protected:
 				if ( !m_pAddons->IsItemSelected( item ) )
 					m_pAddons->AddSelectedItem( item );
 			}
+			m_pAddons->Repaint();
+			UpdateSelection();
 			return;
 		}
 		if ( !V_stricmp( command, "clearselection" ) )
 		{
 			m_pAddons->ClearSelectedItems();
 			m_pAddons->Repaint();
+			UpdateSelection();
 			return;
 		}
 		const bool enable = !V_stricmp( command, "enable" );
@@ -969,17 +2660,220 @@ private:
 		m_bUpdateSelection = true;
 	}
 
+	MESSAGE_FUNC_CHARPTR( OnDirectorySelected, "DirectorySelected", dir )
+	{
+		if ( dir && dir[0] )
+			ImportLocalDirectory( NormalizePath( dir ) );
+	}
+
+	MESSAGE_FUNC_CHARPTR( OnFileSelected, "FileSelected", fullpath )
+	{
+		if ( fullpath && fullpath[0] )
+		{
+			std::vector<std::string> files;
+			files.push_back( NormalizePath( fullpath ) );
+			ImportLocalGmaFiles( files );
+		}
+	}
+
+	void ImportLocalDirectory( const std::string &srcDir, bool skipStructureCheck = false, bool allowOverwrite = false )
+	{
+		const std::string addonsDir = GetAddonsDirectory();
+		const std::string folderName = GetBaseName( srcDir );
+		const std::string gameDir = engine && engine->GetGameDirectory() ? NormalizePath( engine->GetGameDirectory() ) : std::string();
+		if ( addonsDir.empty() || folderName.empty() || PathsEqualCaseAware( srcDir, addonsDir ) ||
+			( !gameDir.empty() && PathsEqualCaseAware( srcDir, gameDir ) ) || !EnsureDirectoryTree( addonsDir ) )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
+			return;
+		}
+
+		if ( !skipStructureCheck && !LooksLikeUnpackedAddonFolder( srcDir ) )
+		{
+			m_PendingLocalDir = srcDir;
+			const wchar_t *title = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ConfirmLocalFolderTitle" );
+			const wchar_t *body = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_PromptLocalUnrecognized" );
+			vgui::QueryBox *pQuery = new vgui::QueryBox(
+				title ? title : L"Unrecognized Addon Folder",
+				body ? body : L"This folder does not contain addon.json or standard addon directories (lua, materials, models, sound, maps).\nImport it into addons anyway?",
+				this );
+			pQuery->AddActionSignalTarget( this );
+			pQuery->SetOKCommand( new KeyValues( "Command", "command", "confirm_local_dir_unrecognized" ) );
+			pQuery->DoModal( this );
+			return;
+		}
+
+		const std::string dstDir = addonsDir + "/" + folderName;
+		if ( PathsEqualCaseAware( srcDir, dstDir ) )
+		{
+			Refresh();
+			m_pStatus->SetText( "#HL2SB_NativeAddons_ImportSuccess" );
+			return;
+		}
+		if ( PathExistsNative( dstDir ) )
+		{
+			if ( !allowOverwrite )
+			{
+				m_PendingLocalDir = srcDir;
+				const wchar_t *title = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ConfirmOverwriteTitle" );
+				const wchar_t *fmt = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_PromptLocalOverwrite" );
+				wchar_t prompt[512];
+				V_swprintf_safe( prompt, fmt ? fmt : L"Addon folder '%ls' already exists in addons.\nOverwrite existing files?",
+					ToUnicode( folderName.c_str() ).c_str() );
+				vgui::QueryBox *pQuery = new vgui::QueryBox( title ? title : L"Overwrite Existing Addons?", prompt, this );
+				pQuery->AddActionSignalTarget( this );
+				if ( const wchar_t *okBtn = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_OverwriteBtn" ) )
+					pQuery->SetOKButtonText( okBtn );
+				pQuery->SetOKCommand( new KeyValues( "Command", "command", "confirm_local_dir_overwrite" ) );
+				pQuery->DoModal( this );
+				return;
+			}
+			filesystem->RemoveSearchPath( dstDir.c_str(), "MOD" );
+			filesystem->RemoveSearchPath( dstDir.c_str(), "GAME" );
+			if ( !RemovePathSafe( dstDir ) )
+			{
+				m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
+				return;
+			}
+		}
+		if ( !CopyDirectoryRecursive( srcDir, dstDir ) )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
+			return;
+		}
+		if ( HL2SB_AddonsApplyLive() && !CommandLine()->HasParm( "-noaddons" ) )
+		{
+			filesystem->AddSearchPath( dstDir.c_str(), "MOD", PATH_ADD_TO_TAIL );
+			filesystem->AddSearchPath( dstDir.c_str(), "GAME", PATH_ADD_TO_TAIL );
+			s_ScanLocalConflicts = true;
+		}
+		Refresh();
+		m_pStatus->SetText( "#HL2SB_NativeAddons_ImportSuccess" );
+	}
+
+	void ImportLocalGmaFiles( const std::vector<std::string> &files )
+	{
+		const std::string addonsDir = GetAddonsDirectory();
+		if ( addonsDir.empty() || !EnsureDirectoryTree( addonsDir ) )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
+			return;
+		}
+		int existingCount = 0;
+		int newCount = 0;
+		int invalidCount = 0;
+		for ( size_t i = 0; i < files.size(); ++i )
+		{
+			const std::string fileName = GetBaseName( files[i] );
+			const char *ext = V_GetFileExtension( fileName.c_str() );
+			if ( fileName.empty() || !ext || V_stricmp( ext, "gma" ) != 0 || !IsValidGmaFile( files[i] ) )
+			{
+				++invalidCount;
+				continue;
+			}
+			const std::string dstFile = addonsDir + "/" + fileName;
+			if ( PathsEqualCaseAware( files[i], dstFile ) )
+				continue;
+			if ( PathExistsNative( dstFile ) )
+				++existingCount;
+			else
+				++newCount;
+		}
+		if ( existingCount > 0 )
+		{
+			m_PendingLocalGmas = files;
+			const wchar_t *title = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ConfirmOverwriteTitle" );
+			const wchar_t *fmt = g_pVGuiLocalize->Find( newCount > 0 ?
+				"#HL2SB_NativeAddons_PromptOverwriteMixed" : "#HL2SB_NativeAddons_PromptOverwriteAll" );
+			wchar_t prompt[512];
+			if ( newCount > 0 )
+			{
+				V_swprintf_safe( prompt, fmt ? fmt : L"Selected files include %d existing .gma addon(s) and %d new addon(s).\nOverwrite existing files?",
+					existingCount, newCount );
+			}
+			else
+			{
+				V_swprintf_safe( prompt, fmt ? fmt : L"All %d selected .gma addon(s) already exist in addons.\nOverwrite existing files?", existingCount );
+			}
+			vgui::QueryBox *pQuery = new vgui::QueryBox( title ? title : L"Overwrite Existing Addons?", prompt, this );
+			pQuery->AddActionSignalTarget( this );
+			if ( const wchar_t *okBtn = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_OverwriteBtn" ) )
+				pQuery->SetOKButtonText( okBtn );
+			pQuery->SetOKCommand( new KeyValues( "Command", "command", "confirm_local_gma_overwrite" ) );
+			if ( newCount > 0 )
+			{
+				if ( const wchar_t *skipBtn = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_SkipBtn" ) )
+					pQuery->SetCancelButtonText( skipBtn );
+				pQuery->SetCancelCommand( new KeyValues( "Command", "command", "confirm_local_gma_skip" ) );
+			}
+			pQuery->DoModal( this );
+			return;
+		}
+		ExecuteLocalGmaImport( files, false );
+	}
+
+	void ExecuteLocalGmaImport( const std::vector<std::string> &files, bool overwrite )
+	{
+		const std::string addonsDir = GetAddonsDirectory();
+		if ( addonsDir.empty() || !EnsureDirectoryTree( addonsDir ) )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
+			return;
+		}
+		int addedCount = 0;
+		int overwrittenCount = 0;
+		int skippedCount = 0;
+		int failedCount = 0;
+		for ( size_t i = 0; i < files.size(); ++i )
+		{
+			const std::string fileName = GetBaseName( files[i] );
+			const char *ext = V_GetFileExtension( fileName.c_str() );
+			if ( fileName.empty() || !ext || V_stricmp( ext, "gma" ) != 0 || !IsValidGmaFile( files[i] ) )
+			{
+				++failedCount;
+				continue;
+			}
+			const std::string dstFile = addonsDir + "/" + fileName;
+			if ( PathsEqualCaseAware( files[i], dstFile ) )
+			{
+				++skippedCount;
+				continue;
+			}
+			const bool exists = PathExistsNative( dstFile );
+			if ( exists && !overwrite )
+			{
+				++skippedCount;
+				continue;
+			}
+			if ( CopyFileNative( files[i], dstFile ) )
+			{
+				if ( exists )
+					++overwrittenCount;
+				else
+					++addedCount;
+			}
+			else
+			{
+				++failedCount;
+			}
+		}
+		if ( ( addedCount + overwrittenCount ) > 0 && HL2SB_AddonsApplyLive() )
+		{
+			HL2SB_MountGMAAddons( true );
+			s_ScanLocalConflicts = true;
+		}
+		Refresh();
+		const wchar_t *sumFmt = g_pVGuiLocalize->Find( ( !HL2SB_AddonsApplyLive() && ( addedCount + overwrittenCount ) > 0 ) ?
+			"#HL2SB_NativeAddons_ImportSummaryRestart" : "#HL2SB_NativeAddons_ImportSummary" );
+		wchar_t summary[256];
+		V_swprintf_safe( summary, sumFmt ? sumFmt : L"Import: +%d new, %d overwritten, %d skipped, %d failed",
+			addedCount, overwrittenCount, skippedCount, failedCount );
+		m_pStatus->SetText( summary );
+	}
+
 	static bool AddonsDisabledAtLaunch()
 	{
 		return CommandLine()->HasParm( "-noaddons" ) && CommandLine()->HasParm( "-noworkshop" );
-	}
-
-	static std::wstring ToUnicode( const char *text )
-	{
-		CUtlVector<wchar_t> buffer;
-		buffer.SetCount( V_strlen( text ) + 1 );
-		V_UTF8ToUnicode( text, buffer.Base(), buffer.Count() * sizeof( wchar_t ), STRINGCONVERT_REPLACE );
-		return std::wstring( buffer.Base() );
 	}
 
 	static std::string GetLuaStringField( lua_State *lua, const char *key )
@@ -1170,6 +3064,8 @@ private:
 
 	vgui::Label *m_pSearchLabel;
 	vgui::TextEntry *m_pSearch;
+	vgui::MenuButton *m_pImport;
+	vgui::Button *m_pFullscreen;
 	vgui::CheckButton *m_pMultiSelect;
 	vgui::Button *m_pSelectVisible;
 	vgui::Button *m_pClearSelection;
@@ -1179,8 +3075,16 @@ private:
 	vgui::Button *m_pEnable;
 	vgui::Button *m_pDisable;
 	vgui::Button *m_pClose;
+	vgui::DHANDLE<CHL2SBWorkshopImportDialog> m_hWorkshopImport;
+	std::string m_PendingLocalDir;
+	std::vector<std::string> m_PendingLocalGmas;
 	bool m_bUpdateSelection = false;
+	bool m_bFullscreen = false;
 	int m_iDetailItem = -1;
+	int m_iRestoreX = 0;
+	int m_iRestoreY = 0;
+	int m_iRestoreW = 0;
+	int m_iRestoreH = 0;
 };
 
 vgui::DHANDLE<CHL2SBNativeAddonsDialog> s_NativeAddonsDialog;

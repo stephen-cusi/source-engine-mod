@@ -279,15 +279,23 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 	gGL = ToGLConnectLibraries( factory );
 #endif
 
+#if defined( DXVK )
+	// DXVK-native must be told which window system the HWNDs belong to: the engine's
+	// windows are SDL2 windows. Respect an explicit choice from the environment.
+	setenv( "DXVK_WSI_DRIVER", "SDL2", 0 );
+#endif
+
 #if defined(IS_WINDOWS_PC) && defined(SHADERAPIDX9) && !defined(RECORDING) && !defined( DX_TO_GL_ABSTRACTION )
 	m_pD3D = NULL;
 	bool bD3D9ExForceDisable = ( CommandLine()->FindParm( "-nod3d9ex" ) != 0 ) ||
 								( CommandLine()->ParmValue( "-dxlevel", 95 ) < 90 );
 	bool bD3D9ExAvailable = false;
-	// The WoA build always uses the DXVK backend.
-#if !defined( WOA )
-	if ( CommandLine()->FindParm( "-vulkan" ) )
+#if defined( USE_DXVK )
+	const bool bUseDXVK = !CommandLine()->FindParm( "-nodxvk" );
+#else
+	const bool bUseDXVK = CommandLine()->FindParm( "-vulkan" ) != 0;
 #endif
+	if ( bUseDXVK )
 	{
 		g_ShaderDeviceUsingD3D9Ex = false;
 		m_pD3D = CreateDXVKD3D9( bD3D9ExForceDisable, bD3D9ExAvailable );
@@ -300,7 +308,6 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 		return true;
 	}
 
-#if !defined( WOA )
 	// Attempt to create a D3D9Ex device (Windows Vista and later) if possible
 	if ( HMODULE hMod = ::LoadLibraryA( "d3d9.dll" ) )
 	{
@@ -325,17 +332,32 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 				}
 			}
 		}
+#if defined( WOA )
+		if ( !m_pD3D )
+		{
+			typedef IDirect3D9 *( WINAPI *CreateD3D9Func_t )( UINT );
+			if ( CreateD3D9Func_t pfnCreateD3D9 = (CreateD3D9Func_t) ::GetProcAddress( hMod, "Direct3DCreate9" ) )
+			{
+				g_ShaderDeviceUsingD3D9Ex = false;
+				m_pD3D = (*pfnCreateD3D9)( D3D_SDK_VERSION );
+			}
+		}
+		if ( !m_pD3D )
+			::FreeLibrary( hMod );
+#else
 		::FreeLibrary( hMod );
+#endif
 	}
 
+#if !defined( WOA )
 	if ( !m_pD3D )
 	{
 		g_ShaderDeviceUsingD3D9Ex = false;
 		m_pD3D = Direct3DCreate9(D3D_SDK_VERSION);
 	}
+#endif
 	
 	mat_supports_d3d9ex.SetValue( bD3D9ExAvailable ? 1 : 0 );
-#endif
 #else
 	#if defined( DO_DX9_HOOK )
 		m_pD3D = Direct3DCreate9Hook(D3D_SDK_VERSION);

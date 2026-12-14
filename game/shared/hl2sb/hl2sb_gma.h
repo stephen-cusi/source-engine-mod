@@ -35,6 +35,7 @@ void HL2SB_MountGMAAddons( bool bReportWorkshop = false );
 bool HL2SB_IsWorkshopAddonId( const char *name );
 bool HL2SB_IsWorkshopAddonDirectory( const char *pszName );
 void HL2SB_UnmountWorkshopAddon( const char *pszName );
+bool HL2SB_ExtractLegacyWorkshopBin( const char *pszSource, const char *pszDestination );
 
 struct lua_State;
 struct HL2SBLocalGMAMetadata

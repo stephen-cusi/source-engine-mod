@@ -6,7 +6,7 @@ set "VSLANG=1033"
 set "WAFLOCK=.lock-waf_woa"
 pushd "%~dp0" || exit /b 1
 if /i "%~1"=="configure" (
-	python waf -T release --build-games=hl2sb %* --woa --out=build-woa --prefix=build-woa/install
+	python waf -T release %* --woa --out=build-woa --prefix=build-woa/install
 ) else (
 	python waf %*
 )

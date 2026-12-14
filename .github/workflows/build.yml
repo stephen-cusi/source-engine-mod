@@ -47,13 +47,31 @@ jobs:
             libjpeg-dev \
             libnss3 \
             libopenal-dev \
-            libopus-dev \
             libpng-dev \
             libsdl2-dev \
             libx11-dev \
             libxcomposite1 \
             libxdamage1 \
+            glslang-tools \
+            meson \
+            ninja-build \
             zlib1g-dev
+
+      - name: Build DXVK-native (default branch)
+        run: |
+          git clone --depth 1 --recursive https://github.com/stephen-cusi/dxvk.git dxvk-src
+          meson setup build-dxvk dxvk-src \
+            --buildtype=release \
+            --prefix="$PWD/dxvk-x86_64" \
+            --libdir=lib \
+            -Denable_dxgi=false \
+            -Denable_d3d8=false \
+            -Denable_d3d10=false \
+            -Denable_d3d11=false \
+            -Dnative_sdl2=enabled \
+            -Dnative_sdl3=disabled \
+            -Dnative_glfw=disabled
+          ninja -C build-dxvk -j2 install
 
       - name: Prepare prebuilt CEF SDK
         run: |
@@ -66,7 +84,8 @@ jobs:
           -T release
           --disable-warns
           --prefix="${{ github.workspace }}/linux"
-          --build-games=hl2sb
+          --use-dxvk=1
+          --dxvk-prefix="${{ github.workspace }}/dxvk-x86_64"
           --enable-opus
           --cef-root="$CEF_SDK_ROOT"
 
@@ -80,8 +99,9 @@ jobs:
         run: |
           engine_bin=$(realpath linux/bin)
           test -s "$engine_bin/liblua_shared.so"
+          test -s "$engine_bin/libdxvk_d3d9.so"
           for module in client server; do
-            dependencies=$(LD_LIBRARY_PATH="$engine_bin" ldd "linux/hl2sb/bin/lib$module.so")
+            dependencies=$(LD_LIBRARY_PATH="$engine_bin" ldd "linux/bin/lib$module.so")
             if grep -Fq 'not found' <<< "$dependencies"; then
               printf '%s\n' "$dependencies"
               exit 1
@@ -203,7 +223,6 @@ jobs:
             --android=aarch64,host,21 \
             --target=../android_build/aarch64 \
             --disable-warns \
-            --build-games=hl2sb \
             --togles
 
       - name: Build and install
@@ -243,14 +262,38 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "CEF_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
 
+      - name: Build DXVK D3D9 (x86, default branch)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install meson==1.12.1 ninja==1.13.2
+          $glslangZip = Join-Path $env:RUNNER_TEMP 'glslang-x64.zip'
+          $glslangDir = Join-Path $env:RUNNER_TEMP 'glslang'
+          Invoke-WebRequest -Uri 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip' -OutFile $glslangZip
+          Expand-Archive -LiteralPath $glslangZip -DestinationPath $glslangDir -Force
+          $glslangBin = Join-Path $glslangDir 'bin'
+          $dxvkSrc = Join-Path $env:RUNNER_TEMP 'dxvk-x86-src'
+          $dxvkOut = Join-Path $env:RUNNER_TEMP 'dxvk-x86-build'
+          git clone --depth 1 --recursive https://github.com/stephen-cusi/dxvk.git $dxvkSrc
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath 'VC/Auxiliary/Build/vcvarsall.bat'
+          $env:PATH = "$glslangBin;$env:PATH"
+          cmd /c "call `"$vcvars`" x86 && python -m mesonbuild.mesonmain setup `"$dxvkOut`" `"$dxvkSrc`" --buildtype=release -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false && python -m mesonbuild.mesonmain compile -C `"$dxvkOut`""
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = Join-Path $dxvkOut 'src/d3d9/dxvk_d3d9.dll'
+          Copy-Item -LiteralPath (Join-Path $dxvkOut 'src/d3d9/d3d9.dll') -Destination $dll
+          "DXVK_D3D9_X86=$dll" >> $env:GITHUB_ENV
+
       - name: Configure
         run: >-
           ./waf.bat configure
           -T release
           --prefix=./win
           --disable-warns
-          --build-games=hl2sb
           --32bits
+          --use-dxvk=1
+          "--dxvk-d3d9=$env:DXVK_D3D9_X86"
           --enable-opus
           "--cef-root=$env:CEF_SDK_ROOT"
 
@@ -290,6 +333,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "CEF_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
 
+      - name: Build DXVK D3D9 (x64, default branch)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install meson==1.12.1 ninja==1.13.2
+          $glslangZip = Join-Path $env:RUNNER_TEMP 'glslang-x64.zip'
+          $glslangDir = Join-Path $env:RUNNER_TEMP 'glslang'
+          Invoke-WebRequest -Uri 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip' -OutFile $glslangZip
+          Expand-Archive -LiteralPath $glslangZip -DestinationPath $glslangDir -Force
+          $glslangBin = Join-Path $glslangDir 'bin'
+          $dxvkSrc = Join-Path $env:RUNNER_TEMP 'dxvk-x64-src'
+          $dxvkOut = Join-Path $env:RUNNER_TEMP 'dxvk-x64-build'
+          git clone --depth 1 --recursive https://github.com/stephen-cusi/dxvk.git $dxvkSrc
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath 'VC/Auxiliary/Build/vcvarsall.bat'
+          $env:PATH = "$glslangBin;$env:PATH"
+          cmd /c "call `"$vcvars`" x64 && python -m mesonbuild.mesonmain setup `"$dxvkOut`" `"$dxvkSrc`" --buildtype=release -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false && python -m mesonbuild.mesonmain compile -C `"$dxvkOut`""
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = Join-Path $dxvkOut 'src/d3d9/dxvk_d3d9.dll'
+          Copy-Item -LiteralPath (Join-Path $dxvkOut 'src/d3d9/d3d9.dll') -Destination $dll
+          "DXVK_D3D9_X64=$dll" >> $env:GITHUB_ENV
+
       - name: Configure
         shell: pwsh
         run: >-
@@ -297,7 +363,8 @@ jobs:
           -T release
           --prefix=./win
           --disable-warns
-          --build-games=hl2sb
+          --use-dxvk=1
+          "--dxvk-d3d9=$env:DXVK_D3D9_X64"
           --enable-opus
           "--cef-root=$env:CEF_SDK_ROOT"
 
@@ -382,45 +449,13 @@ jobs:
 
           $dxvkSource = Join-Path $deps 'dxvk-source'
           $dxvkOutput = Join-Path $PWD 'build-woa/dxvk'
-          git clone --branch woa-v3.2 https://github.com/stephen-cusi/dxvk.git $dxvkSource
-          git -C $dxvkSource checkout --detach 0bd7615bd6aa7407d5602a4e8943b8e2f3a0c9d7
-          git -C $dxvkSource submodule update --init --recursive
+          git clone --depth 1 --branch woa-v3.2 --recursive https://github.com/stephen-cusi/dxvk.git $dxvkSource
           python -m mesonbuild.mesonmain setup $dxvkOutput $dxvkSource `
             --cross-file (Join-Path $dxvkSource 'build-arm64-msvc.txt') --buildtype=release -Ddebug=true `
             -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false
           python -m mesonbuild.mesonmain compile -C $dxvkOutput
           $d3d9 = Join-Path $dxvkOutput 'src/d3d9'
           Copy-Item -LiteralPath (Join-Path $d3d9 'd3d9.dll') -Destination (Join-Path $d3d9 'dxvk_d3d9.dll')
-
-          $opusTar = Join-Path $deps 'opus-1.3.1.tar.gz'
-          $opusSource = Join-Path $deps 'opus-1.3.1'
-          $opusOutput = Join-Path $deps 'opus-build'
-          Get-VerifiedArchive 'https://downloads.xiph.org/releases/opus/opus-1.3.1.tar.gz' $opusTar '65b58e1e25b2a114157014736a3d9dfeaad8d41be1c8179866f144a2fb44ff9d'
-          tar -xf $opusTar -C $deps
-          # The release tar omits this helper. It has no effect with an explicit build type.
-          Set-Content -LiteralPath (Join-Path $opusSource 'opus_buildtype.cmake') '# Release is selected on the CMake command line.'
-          # Backport Xiph 06a651547f4a197c29b6abc23b530833855ee358 for Opus Custom.
-          $decoder = Join-Path $opusSource 'celt/celt_decoder.c'
-          $source = Get-Content -LiteralPath $decoder -Raw
-          $assertion = '   celt_assert(st->end <= 21);'
-          if ([regex]::Matches($source, [regex]::Escape($assertion)).Count -ne 1) {
-            throw 'Expected exactly one CELT decoder band assertion to patch.'
-          }
-          $customAssertion = @'
-          #ifndef CUSTOM_MODES
-             celt_assert(st->end <= 21);
-          #else
-             celt_assert(st->end <= 25);
-          #endif
-          '@
-          Set-Content -LiteralPath $decoder -Value $source.Replace($assertion, $customAssertion) -NoNewline
-          cmake -S $opusSource -B $opusOutput -G Ninja '-DCMAKE_POLICY_VERSION_MINIMUM=3.15' `
-            -DCMAKE_C_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
-            -DCMAKE_TRY_COMPILE_CONFIGURATION=Release -DCMAKE_POLICY_DEFAULT_CMP0141=NEW `
-            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
-            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
-            -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DOPUS_CUSTOM_MODES=ON
-          cmake --build $opusOutput --target opus
 
           python scripts/prepare_lua_http_curl.py win32-arm64 --msvc-ninja
 
@@ -435,8 +470,7 @@ jobs:
         env:
           PYTHONUNBUFFERED: '1'
         run: |
-          $opus = (Resolve-Path 'build-woa/ci/opus-build/opus.lib').Path
-          .\waf-woa.bat configure --enable-opus "--opus-lib=$opus" "--cef-root=$env:CEF_SDK_ROOT"
+          .\waf-woa.bat configure "--cef-root=$env:CEF_SDK_ROOT"
           if ($LASTEXITCODE -ne 0) {
             throw "WoA Waf configuration failed with exit code $LASTEXITCODE."
           }
@@ -444,7 +478,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "WoA Waf installation failed with exit code $LASTEXITCODE."
           }
-          Copy-Item -LiteralPath build-woa/ci/opus-1.3.1/COPYING -Destination build-woa/install/bin/opus-license.txt
+          Copy-Item -LiteralPath thirdparty/opus/COPYING -Destination build-woa/install/bin/opus-license.txt
 
       - name: Verify ARM64 binaries
         shell: pwsh
@@ -454,7 +488,7 @@ jobs:
           $required = @(
             'hl2_launcher.exe', 'bin/launcher.dll', 'bin/engine.dll', 'bin/SDL2.dll',
             'bin/shaderapidx9.dll', 'bin/dxvk_d3d9.dll', 'bin/d3dcompiler_47.dll',
-            'bin/lua_shared.dll', 'bin/vaudio_opus.dll', 'hl2sb/bin/client.dll', 'hl2sb/bin/server.dll',
+            'bin/lua_shared.dll', 'bin/vaudio_opus.dll', 'bin/client.dll', 'bin/server.dll',
             'bin/chromium/html_cef.dll', 'bin/chromium/html_cef_helper.exe'
           )
           foreach ($path in $required) {
@@ -543,27 +577,12 @@ jobs:
       - name: Install build dependencies
         run: brew install curl fontconfig freetype jpeg-turbo libpng pkgconf sdl2 zlib
 
-      - name: Build Opus with Custom Modes
-        run: |
-          deps="$RUNNER_TEMP/hl2sb-opus"
-          mkdir -p "$deps"
-          archive="$deps/opus-1.6.1.tar.gz"
-          curl --fail --location --retry 3 https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz -o "$archive"
-          printf '%s  %s\n' 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1 "$archive" | shasum -a 256 -c -
-          tar -xf "$archive" -C "$deps"
-          cmake -S "$deps/opus-1.6.1" -B "$deps/build" -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$deps/install" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF -DOPUS_CUSTOM_MODES=ON
-          cmake --build "$deps/build" --parallel 3
-          cmake --install "$deps/build"
-          nm -gU "$deps/install/lib/libopus.a" | grep ' T _opus_custom_encoder_create$'
-
       - name: Configure
         run: |
           test "$(uname -m)" = arm64
           test "$(python3 -c 'import platform; print(platform.machine())')" = arm64
-          export PKG_CONFIG_PATH="$RUNNER_TEMP/hl2sb-opus/install/lib/pkgconfig:$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix zlib)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-          if ! python3 ./waf configure -T release --disable-warns --build-games=hl2sb --prefix="$PWD/macos" --enable-opus; then
+          export PKG_CONFIG_PATH="$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix zlib)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          if ! python3 ./waf configure -T release --disable-warns --prefix="$PWD/macos"; then
             tail -n 180 build/config.log
             exit 1
           fi
@@ -575,7 +594,7 @@ jobs:
 
       - name: Verify packaged macOS launcher dependencies
         run: |
-          for file in macos/bin/*.dylib macos/hl2sb/bin/*.dylib; do
+          for file in macos/bin/*.dylib; do
             dependencies=$(otool -L "$file")
             if grep -F "$PWD/build/" <<< "$dependencies"; then
               echo "::error file=$file::The installed library still references the CI build directory"
@@ -619,7 +638,7 @@ jobs:
             "$chromium/libhtml_cef.dylib" "$framework/Chromium Embedded Framework" "$helper"; do
             test "$(lipo -archs "$file")" = arm64
           done
-          cp "$RUNNER_TEMP/hl2sb-opus/opus-1.6.1/COPYING" macos/bin/opus-license.txt
+          cp thirdparty/opus/COPYING macos/bin/opus-license.txt
           tar -czf source-engine-macos-arm64.tar.gz -C macos .
 
       - name: Upload macOS build

@@ -5,8 +5,8 @@
 //-----------------------------------------------------------------------------
 
 $Macro SRCDIR		"..\.."
-$Macro GAMENAME 	"hl2sb" [!$SOURCESDK]
-$Macro GAMENAME 	"mod_hl2sb" [$SOURCESDK]
+$Macro GAMENAME 	"garrysmod" [!$SOURCESDK]
+$Macro GAMENAME 	"mod_garrysmod" [$SOURCESDK]
 
 $Include "$SRCDIR\game\client\client_base.vpc"
 
@@ -19,7 +19,7 @@ $Configuration
 	}
 }
 
-$Project "Client (HL2SB)"
+$Project "Client (Garry's Mod)"
 {
 	//---------------------------------------------------------------------
 	// HL2SB: the client half of a NextBot.

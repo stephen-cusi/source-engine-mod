@@ -5,8 +5,8 @@
 //-----------------------------------------------------------------------------
 
 $Macro SRCDIR		"..\.."
-$Macro GAMENAME 	"hl2mp" [!$SOURCESDK]
-$Macro GAMENAME 	"mod_hl2mp" [$SOURCESDK]
+$Macro GAMENAME 	"garrysmod" [!$SOURCESDK]
+$Macro GAMENAME 	"mod_garrysmod" [$SOURCESDK]
 
 $Include "$SRCDIR\game\server\server_base.vpc"
 
@@ -47,7 +47,7 @@ $Configuration
 	}
 }
 
-$Project "Server (HL2MP)"
+$Project "Server (Garry's Mod)"
 {
 	$Folder "Half-Life Source"
 	{

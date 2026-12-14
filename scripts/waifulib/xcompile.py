@@ -442,8 +442,7 @@ def apply_darwin_library_paths(self):
 	if self.env.DEST_OS != 'darwin':
 		return
 
-	# Resolve sibling libraries and the engine's bin directory when loading
-	# game modules from hl2sb/bin. Installed artifacts cannot use build paths.
+	# Resolve sibling libraries in bin/. Installed artifacts cannot use build paths.
 	self.env.append_unique('RPATH', ['@loader_path', '@executable_path/bin'])
 	if 'cshlib' in self.features or 'cxxshlib' in self.features:
 		if not getattr(self, 'vnum', None):

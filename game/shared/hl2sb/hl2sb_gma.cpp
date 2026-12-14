@@ -486,6 +486,11 @@ static bool EnsureWorkshopArchive( const char *pszSource, const char *pszDestina
 	return true;
 }
 
+bool HL2SB_ExtractLegacyWorkshopBin( const char *pszSource, const char *pszDestination )
+{
+	return EnsureWorkshopArchive( pszSource, pszDestination );
+}
+
 static void CollectLegacyWorkshopBins( const char *directory, const char *pszAddonId, CUtlVector< CUtlString > &archives )
 {
 	if ( !filesystem || !pszAddonId || !HL2SB_IsWorkshopAddonId( pszAddonId ) )
@@ -1039,7 +1044,22 @@ bool HL2SB_ReadLocalGMAMetadata( const char *absolutePath, HL2SBLocalGMAMetadata
 	if ( file == FILESYSTEM_INVALID_HANDLE )
 		return false;
 
-	const bool result = ReadGMAMetadata( file, filesystem->Size( file ), metadata );
+	const unsigned int archiveSize = filesystem->Size( file );
+	bool result = false;
+	unsigned char header[kLegacyBinHeaderSize];
+	const int bytes = filesystem->Read( header, sizeof( header ), file );
+	if ( archiveSize >= 22 && IsPlainGMAHeader( header, bytes ) )
+	{
+		filesystem->Seek( file, 0, FILESYSTEM_SEEK_HEAD );
+		result = ReadGMAMetadata( file, archiveSize, metadata );
+	}
+	else if ( IsLegacyBinName( absolutePath ) )
+	{
+		unsigned char properties[5] = { 0, 0, 0, 0, 0 };
+		uint64 nUncompressedSize = 0;
+		if ( ParseLegacyBinHeader( header, bytes, properties, &nUncompressedSize ) )
+			result = ReadLegacyGMAMetadata( file, archiveSize, static_cast<unsigned int>( nUncompressedSize ), properties, metadata );
+	}
 	filesystem->Close( file );
 	return result;
 }

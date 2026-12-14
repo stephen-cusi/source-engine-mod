@@ -25,6 +25,12 @@ def configure(conf):
 			'USE_ACTUAL_DX',
 		])
 
+	if conf.env.DXVK_NATIVE:
+		# these break <cstring> (included by DXVK's windows headers): string.h is already
+		# parsed with the macro active, so ::strncpy is never declared
+		conf.env.DEFINES.remove('strncpy=use_Q_strncpy_instead')
+		conf.env.DEFINES.remove('_snprintf=use_Q_snprintf_instead')
+
 
 def build(bld):
 	source = [
@@ -58,6 +64,9 @@ def build(bld):
 	elif bld.env.WOA:
 		source += ['d3dx9_woa.cpp']
 
+	if bld.env.DXVK_NATIVE:
+		source += ['dxvk_d3dx9.cpp']
+
 	includes = [
 		'.',
 		'../../public',
@@ -70,9 +79,12 @@ def build(bld):
 	defines = []
 
 	libs = ['tier0','tier1','tier2','vstdlib']
-	if not bld.env.WOA:
+	if not bld.env.WOA and not bld.env.DXVK_NATIVE:
 		libs += ['togl']
 	libs += ['bitmap','mathlib']
+
+	if bld.env.DXVK_NATIVE:
+		libs += ['DXVK', 'SDL2']
 
 	if bld.env.DEST_OS == 'android':
 		libs += ['ANDROID_SUPPORT']

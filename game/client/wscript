@@ -22,7 +22,7 @@ games = {
 	'hl1mp': ['client_base.vpc', 'client_hl1mp.vpc'],
 	'cstrike': ['client_base.vpc', 'client_cstrike.vpc'],
 	'dod': ['client_base.vpc', 'client_dod.vpc'],
-	'hl2sb': ['client_base.vpc', 'client_hl2mp.vpc', 'client_lua.vpc'],
+	'garrysmod': ['client_base.vpc', 'client_hl2mp.vpc', 'client_lua.vpc'],
 }
 
 def configure(conf):
@@ -50,7 +50,7 @@ def build(bld):
 	# leaving the client loadable when the optional module is absent.
 	required_holi = bld.env.HOLI_RUNTIME_DIR
 	ffmpeg_root = ''
-	if bld.env.GAMES == 'hl2sb' and not required_holi:
+	if bld.env.GAMES == 'garrysmod' and not required_holi:
 		ffmpeg_root = os.environ.get('HL2SB_HOLI_FFMPEG_ROOT', '')
 
 	includes = [
@@ -92,14 +92,12 @@ def build(bld):
 		'sqlite3_amalg',
 	]
 
-	install_path = bld.env.PREFIX
-	if bld.env.DEST_OS != 'android':
-		install_path += '/'+bld.env.GAMES+'/bin'
+	install_path = bld.env.LIBDIR
 
 	source = [ 'in_touch.cpp' ]
 	if bld.env.DEST_OS == 'win32':
-		libs += ['USER32']
-	if bld.env.GAMES == 'hl2sb':
+		libs += ['USER32', 'ADVAPI32', 'OLE32', 'SHELL32']
+	if bld.env.GAMES == 'garrysmod':
 		source += ['hl1/hl1_fx_gauss.cpp', 'hl1/hl1_fx_gibs.cpp', 'hl1/hl1_fx_shelleject.cpp']
 		if bld.env.DEST_OS == 'win32':
 			libs += ['WININET', 'LUA_HTTP_CURL']
@@ -132,7 +130,7 @@ def build(bld):
 	# + the lua_shared import lib (use=['lua_shared'] thunk) is the standard
 	# no-dllimport linking and works for everything.
 
-	if (bld.env.GAMES == 'hl2sb' and bld.env.DEST_OS == 'android' and
+	if (bld.env.GAMES == 'garrysmod' and bld.env.DEST_OS == 'android' and
 		bld.env.DEST_CPU == 'aarch64' and not ffmpeg_root and stage_android_holi(bld)):
 		# Schedule the runtime copy alongside client without linking it into client.
 		libs += ['holi']
@@ -150,11 +148,11 @@ def build(bld):
 		idx      = bld.get_taskgen_count()
 	)
 
-	if bld.env.GAMES == 'hl2sb':
+	if bld.env.GAMES == 'garrysmod':
 		client.add_install_files(install_to=bld.env.PREFIX + '/garrysmod/touch',
 			install_from=bld.srcnode.ant_glob('game/garrysmod/touch/*.png'))
 
-	if game and bld.env.GAMES == 'hl2sb':
+	if game and bld.env.GAMES == 'garrysmod':
 		module_env = bld.env.derive()
 		if bld.env.DEST_OS == 'linux':
 			module_env.cxxshlib_PATTERN = '%s.so'
