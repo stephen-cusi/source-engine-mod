@@ -1357,7 +1357,79 @@ static int HL2SB_MenuIsSubscribed( lua_State *L )
 	return 1;
 }
 
-static int HL2SB_MenuUnsubscribe( lua_State *L )
+int HL2SB_MenuFileInfo( lua_State *L );
+int HL2SB_MenuPreview( lua_State *L );
+
+static int HL2SB_MenuOpenWorkshop( lua_State * )
+{
+	if ( vgui::system() )
+		vgui::system()->ShellExecute( "open", "https://steamcommunity.com/app/4000/workshop/" );
+	return 0;
+}
+
+static int HL2SB_MenuDownloadedItems( lua_State *L )
+{
+	HL2SB_PushLocalWorkshopContent( L, engine->GetGameDirectory() );
+	const int items = lua_gettop( L );
+	const int count = (int)lua_objlen( L, items );
+	lua_createtable( L, count, 0 );
+	for ( int i = 1; i <= count; ++i )
+	{
+		lua_rawgeti( L, items, i );
+		lua_getfield( L, -1, "wsid" );
+		lua_rawseti( L, -3, i );
+		lua_pop( L, 1 );
+	}
+	return 1;
+}
+
+// The menu always consumes a result, even without a Steam UGC provider.
+// Keep remote search separate from the installed/subscribed items.
+static int HL2SB_MenuGetList( lua_State *L )
+{
+	luaL_checktype( L, 7, LUA_TFUNCTION );
+	lua_pushvalue( L, 7 );
+	lua_newtable( L );
+	lua_pushinteger( L, 0 ); lua_setfield( L, -2, "totalresults" );
+	lua_newtable( L ); lua_setfield( L, -2, "results" );
+	luasrc_pcall( L, 1, 0, 0 );
+	return 0;
+}
+
+static int HL2SB_MenuFileUserInfo( lua_State *L )
+{
+	luaL_checktype( L, 2, LUA_TFUNCTION );
+	lua_pushvalue( L, 2 );
+	lua_newtable( L );
+	lua_pushliteral( L, "Steam UGC unavailable" ); lua_setfield( L, -2, "error" );
+	luasrc_pcall( L, 1, 0, 0 );
+	return 0;
+}
+
+static int HL2SB_MenuUnavailable( lua_State *L )
+{
+	if ( lua_isfunction( L, 2 ) )
+	{
+		lua_pushvalue( L, 2 );
+		lua_pushnil( L );
+		luasrc_pcall( L, 1, 0, 0 );
+	}
+	return 0;
+}
+
+static int HL2SB_MenuPublish( lua_State *L )
+{
+	if ( lua_isfunction( L, 6 ) )
+	{
+		lua_pushvalue( L, 6 );
+		lua_pushnil( L );
+		lua_pushliteral( L, "Steam UGC unavailable" );
+		luasrc_pcall( L, 2, 0, 0 );
+	}
+	return 0;
+}
+
+static int HL2SB_MenuSteamAction( lua_State * )
 {
 	// TODO: Steam UGC. Never remove a local archive or linked Workshop directory.
 	return 0;
@@ -1434,18 +1506,29 @@ void HL2SB_LuaRegisterAddons( lua_State *L )
 			lua_pop( L, 1 );
 			lua_newtable( L );
 		}
-		lua_pushcfunction( L, HL2SB_MenuViewFile );
-		lua_setfield( L, -2, "ViewFile" );
-		lua_pushcfunction( L, HL2SB_MenuIsSubscribed );
-		lua_setfield( L, -2, "IsSubscribed" );
-		lua_pushcfunction( L, HL2SB_MenuUnsubscribe );
-		lua_setfield( L, -2, "Unsubscribe" );
-		lua_pushcfunction( L, HL2SB_LuaShouldMountAddon );
-		lua_setfield( L, -2, "ShouldMountAddon" );
-		lua_pushcfunction( L, HL2SB_LuaSetShouldMountAddon );
-		lua_setfield( L, -2, "SetShouldMountAddon" );
-		lua_pushcfunction( L, HL2SB_LuaApplyAddons );
-		lua_setfield( L, -2, "ApplyAddons" );
+		static const luaL_Reg functions[] = {
+			{ "ViewFile", HL2SB_MenuViewFile },
+			{ "OpenWorkshop", HL2SB_MenuOpenWorkshop },
+			{ "GetList", HL2SB_MenuGetList },
+			{ "GetDownloadedItems", HL2SB_MenuDownloadedItems },
+			{ "FileInfo", HL2SB_MenuFileInfo },
+			{ "Download", HL2SB_MenuPreview },
+			{ "FileUserInfo", HL2SB_MenuFileUserInfo },
+			{ "DownloadUGC", HL2SB_MenuUnavailable },
+			{ "RequestPlayerInfo", HL2SB_MenuUnavailable },
+			{ "Publish", HL2SB_MenuPublish },
+			{ "IsSubscribed", HL2SB_MenuIsSubscribed },
+			{ "Subscribe", HL2SB_MenuSteamAction },
+			{ "Unsubscribe", HL2SB_MenuSteamAction },
+			{ "SetFavorite", HL2SB_MenuSteamAction },
+			{ "Vote", HL2SB_MenuSteamAction },
+			{ "MarkDownloadedItemAsUnused", HL2SB_MenuSteamAction },
+			{ "ShouldMountAddon", HL2SB_LuaShouldMountAddon },
+			{ "SetShouldMountAddon", HL2SB_LuaSetShouldMountAddon },
+			{ "ApplyAddons", HL2SB_LuaApplyAddons },
+			{ NULL, NULL }
+		};
+		luaL_register( L, NULL, functions );
 		lua_setglobal( L, "steamworks" );
 	}
 #endif

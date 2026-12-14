@@ -595,6 +595,48 @@ void HL2SB_WorkshopCancelPreviewDownloads( lua_State *state )
 #endif
 }
 
+// Menu FileInfo can complete locally without an active Steam session.
+int HL2SB_MenuFileInfo( lua_State *state )
+{
+	const char *id = luaL_checkstring( state, 1 );
+	luaL_checktype( state, 2, LUA_TFUNCTION );
+	lua_pushvalue( state, 2 );
+	HL2SBLocalGMAMetadata metadata;
+	if ( !HL2SB_ReadWorkshopMetadata( engine->GetGameDirectory(), id, metadata ) )
+		lua_pushnil( state );
+	else
+	{
+		WorkshopInfo info;
+		time_t modified = 0;
+		ReadCachedInfo( id, info, modified );
+		if ( info.title.empty() ) info.title = metadata.title.empty() ? id : metadata.title;
+		if ( info.description.empty() ) info.description = metadata.description;
+		if ( info.tags.empty() ) info.tags = metadata.tags;
+		PushWorkshopInfo( state, &info );
+		lua_pushstring( state, id ); lua_setfield( state, -2, "id" );
+		lua_pushstring( state, metadata.author.c_str() ); lua_setfield( state, -2, "ownername" );
+		if ( !info.preview.empty() )
+		{
+			lua_pushfstring( state, "local:%s", id );
+			lua_setfield( state, -2, "previewid" );
+		}
+	}
+	luasrc_pcall( state, 1, 0, 0 );
+	return 0;
+}
+
+int HL2SB_MenuPreview( lua_State *state )
+{
+	const char *handle = luaL_checkstring( state, 1 );
+	luaL_checktype( state, 3, LUA_TFUNCTION );
+	std::string path;
+	if ( !V_strncmp( handle, "local:", 6 ) && HL2SB_IsWorkshopAddonId( handle + 6 ) )
+		path = CachedPreview( CacheDirectory( handle + 6 ) );
+	lua_pushvalue( state, 3 );
+	CallWorkshopPreviewCallback( state, path.empty() ? NULL : path.c_str() );
+	return 0;
+}
+
 int HL2SBWorkshopInfo( lua_State *state )
 {
 	size_t length;

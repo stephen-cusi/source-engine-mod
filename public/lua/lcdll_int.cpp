@@ -108,6 +108,8 @@ static int menu_GetAddonStatus (lua_State *L) {
   return 2;
 }
 
+#include <map>
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -412,17 +414,23 @@ static int engine_GetAddons (lua_State *L) {
 
   if ( L == LGameUI && HL2SB_IsGarrysModGameDirectory() ) {
     int next = static_cast<int>( lua_objlen( L, -1 ) ) + 1;
-    HL2SB_PushLocalWorkshopContent( L, engine->GetGameDirectory() );
+    std::map<std::string, int> mountedIndices;
+    for ( int i = static_cast<int>( addons.size() ) + 1; i < next; ++i ) {
+      lua_rawgeti( L, -1, i );
+      lua_getfield( L, -1, "wsid" );
+      mountedIndices[lua_tostring( L, -1 )] = i;
+      lua_pop( L, 2 );
+    }
+    HL2SB_PushLocalWorkshopContent( L, engine->GetGameDirectory(), true );
     const int count = static_cast<int>( lua_objlen( L, -1 ) );
     for ( int i = 1; i <= count; ++i ) {
       lua_rawgeti( L, -1, i );
-      lua_getfield( L, -1, "mounted" );
-      const bool mounted = lua_toboolean( L, -1 );
+      lua_getfield( L, -1, "wsid" );
+      const auto mounted = mountedIndices.find( lua_tostring( L, -1 ) );
       lua_pop( L, 1 );
-      if ( mounted )
-        lua_pop( L, 1 );
-      else
-        lua_rawseti( L, -3, next++ );
+      lua_pushinteger( L, 0 );
+      lua_setfield( L, -2, "models" );
+      lua_rawseti( L, -3, mounted == mountedIndices.end() ? next++ : mounted->second );
     }
     lua_pop( L, 1 );
   }

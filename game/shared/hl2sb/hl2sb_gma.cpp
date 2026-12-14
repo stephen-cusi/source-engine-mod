@@ -1132,6 +1132,23 @@ static bool ReadWorkshopItem( const WorkshopContentRoot &root, const std::string
 	return !flatArchive.empty() && ReadWorkshopArchive( flatArchive, fileStart, item, cacheArchive );
 }
 
+bool HL2SB_ReadWorkshopMetadata( const char *gameDirectory, const char *id, HL2SBLocalGMAMetadata &metadata )
+{
+	if ( !filesystem || !HL2SB_IsWorkshopAddonId( id ) )
+		return false;
+	const std::string directory = NormalizeGameDirectory( gameDirectory );
+	for ( const WorkshopContentRoot &root : LocalWorkshopRoots( directory ) )
+	{
+		LocalWorkshopItem item = {};
+		if ( ReadWorkshopItem( root, id, &item, WorkshopCacheArchivePath( directory, id ) ) )
+		{
+			metadata = item.metadata;
+			return true;
+		}
+	}
+	return false;
+}
+
 bool HL2SB_HasLocalWorkshopContent( const char *gameDirectory, const char *id )
 {
 	if ( !filesystem || !HL2SB_IsWorkshopAddonId( id ) )

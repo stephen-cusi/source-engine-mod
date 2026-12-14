@@ -51,6 +51,7 @@ bool HL2SB_ReadLocalGMAMetadata( const char *absolutePath, HL2SBLocalGMAMetadata
 bool HL2SB_WorkshopScriptSource( const char *path, char *title, size_t titleSize, char *id, size_t idSize );
 void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex );
 void HL2SB_PushLocalWorkshopContent( lua_State *L, const char *gameDirectory, bool includeMetadata = false );
+bool HL2SB_ReadWorkshopMetadata( const char *gameDirectory, const char *id, HL2SBLocalGMAMetadata &metadata );
 bool HL2SB_HasLocalWorkshopContent( const char *gameDirectory, const char *id );
 
 // HL2SB: is this addon switched off in <gamedir>/addons_disabled.txt?  The list
