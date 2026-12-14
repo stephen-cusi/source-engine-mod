@@ -333,6 +333,24 @@ static void NotifyViewModelChanged( CBaseViewModel *pViewModel, const char *pszC
 
 void CBaseViewModel::SetWeaponModel( const char *modelname, CBaseCombatWeapon *weapon )
 {
+#if defined( CLIENT_DLL ) && defined( HL2SB ) && defined( LUA_SDK )
+	// A shared slot must not carry appearance overrides into the next model.
+	if ( m_hWeapon.Get() && m_hWeapon.Get() != weapon )
+	{
+		m_nSkin = 0;
+		m_nBody = 0;
+		if ( GetModel() && ( !IsServerEntity() || m_bClientSideAnimation ) )
+		{
+			CStudioHdr *pHdr = GetModelPtr();
+			if ( pHdr )
+			{
+				const int nCount = MIN( pHdr->GetNumPoseParameters(), MAXSTUDIOPOSEPARAM );
+				for ( int i = 0; i < nCount; ++i )
+					SetPoseParameter( pHdr, i, 0.0f );
+			}
+		}
+	}
+#endif
 	m_hWeapon = weapon;
 
 #if defined( CLIENT_DLL )

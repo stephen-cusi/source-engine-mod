@@ -1406,20 +1406,22 @@ bool CBaseCombatWeapon::IsWeaponVisible( void )
 //-----------------------------------------------------------------------------
 bool CBaseCombatWeapon::ReloadOrSwitchWeapons( void )
 {
-	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
-	Assert( pOwner );
-
 	m_bFireOnEmpty = false;
 
-	// If we don't have any ammo, switch to the next best weapon
+	// Empty weapons stay selected in GMod. Auto-reload still needs reserve ammo.
 	if ( !HasAnyAmmo() && m_flNextPrimaryAttack < gpGlobals->curtime && m_flNextSecondaryAttack < gpGlobals->curtime )
 	{
-		// weapon isn't useable, switch.
+#if defined( HL2SB )
+		return false;
+#else
+		CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
+		Assert( pOwner );
 		if ( ( (GetWeaponFlags() & ITEM_FLAG_NOAUTOSWITCHEMPTY) == false ) && ( g_pGameRules->SwitchToNextBestWeapon( pOwner, this ) ) )
 		{
 			m_flNextPrimaryAttack = gpGlobals->curtime + 0.3;
 			return true;
 		}
+#endif
 	}
 	else
 	{
@@ -1451,12 +1453,18 @@ bool CBaseCombatWeapon::DefaultDeploy( char *szViewModel, char *szWeaponModel, i
 {
 	// Msg( "deploy %s at %f\n", GetClassname(), gpGlobals->curtime );
 
-	// Weapons that don't autoswitch away when they run out of ammo 
-	// can still be deployed when they have no ammo.
-	if ( !HasAnyAmmo() && AllowsAutoSwitchFrom() )
-		return false;
-
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
+	if ( !HasAnyAmmo() && AllowsAutoSwitchFrom() )
+	{
+#if defined( HL2SB )
+		// Clear the old attack lock and continue through the normal draw animation.
+		if ( pOwner )
+			pOwner->SetNextAttack( gpGlobals->curtime );
+#else
+		return false;
+#endif
+	}
+
 	float flDeploySpeed = MAX( 0.1f, m_flDeploySpeed );
 #if defined( LUA_SDK )
 	if ( !IsScripted() )

@@ -710,12 +710,17 @@ void CWeaponShotgun::ItemPostFrame(void)
 
 		if (!HasAnyAmmo() && m_flNextPrimaryAttack < gpGlobals->curtime)
 		{
+#if defined( HL2SB )
+			WeaponIdle();
+			return;
+#else
 			// weapon isn't useable, switch.
 			if (!(GetWeaponFlags() & ITEM_FLAG_NOAUTOSWITCHEMPTY) && pOwner->SwitchToNextBestWeapon(this))
 			{
 				m_flNextPrimaryAttack = gpGlobals->curtime + 0.3;
 				return;
 			}
+#endif
 		}
 		else
 		{

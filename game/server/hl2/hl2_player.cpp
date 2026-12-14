@@ -2657,6 +2657,11 @@ int CHL2_Player::GiveAmmo( int nCount, int nAmmoIndex, bool bSuppressSound)
 	if (nAmmoIndex < 0)
 		return 0;
 
+#if defined( HL2SB )
+	// Weapon_Equip grants reserve ammo before Equip sets the owner.
+	// Leave selection to the player once the pickup has completed.
+	return BaseClass::GiveAmmo( nCount, nAmmoIndex, bSuppressSound );
+#else
 	bool bCheckAutoSwitch = false;
 	if (!HasAnyAmmoOfType(nAmmoIndex))
 	{
@@ -2690,6 +2695,7 @@ int CHL2_Player::GiveAmmo( int nCount, int nAmmoIndex, bool bSuppressSound)
 	}
 
 	return nAdd;
+#endif
 }
 
 //-----------------------------------------------------------------------------
