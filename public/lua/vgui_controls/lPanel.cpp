@@ -1691,7 +1691,7 @@ static int Panel_Remove (lua_State *L) {
   if (!pPanel || pPanel == GetClientHudPanel() || pPanel == s_ParentToHUDPanel.Get()) return 0;
 
   if ( pPanel && vgui::ivgui() ) {
-    vgui::ivgui()->MarkPanelForDeletion(pPanel->GetVPanel());
+    pPanel->MarkForDeletion();
   }
 
   return 0;

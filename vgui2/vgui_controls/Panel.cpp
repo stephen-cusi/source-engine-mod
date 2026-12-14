@@ -1251,6 +1251,7 @@ extern "C" void VGUI_SetScreenshotPanelVisibleCallback( bool (*fn)(Panel *) )
 
 void Panel::PaintTraverse( bool repaint, bool allowForce )
 {
+	if ( IsMarkedForDeletion() ) return;
 	if ( s_pScreenshotPanelVisible && !s_pScreenshotPanelVisible( this ) ) return;
 	if (this != s_ManualPaintRoot && HL2SB_PanelIsPaintedManually(this)) return;
 
@@ -1342,8 +1343,9 @@ void Panel::PaintTraverse( bool repaint, bool allowForce )
 
 	// traverse and paint all our children
 	CUtlVector< VPANEL > &children = ipanel()->GetChildren( vpanel );
+	// Paint can remove this panel before its children run their Lua callbacks.
 	int childCount = children.Count();
-	for (int i = 0; i < childCount; i++)
+	for (int i = 0; i < childCount && !IsMarkedForDeletion(); i++)
 	{
 		VPANEL child = children[ i ];
 		bool bVisible = ipanel()->IsVisible( child );
@@ -1369,7 +1371,7 @@ void Panel::PaintTraverse( bool repaint, bool allowForce )
 	}
 
 	// draw the border last
-	if ( repaint )
+	if ( repaint && !IsMarkedForDeletion() )
 	{
 		if ( !bBorderPaintFirst && _flags.IsFlagSet( PAINT_BORDER_ENABLED ) && ( _border != null ) )
 		{
