@@ -20,6 +20,7 @@
 #include "vgui/IInput.h"
 #include "vgui/ILocalize.h"
 #include "vgui/ISurface.h"
+#include "vgui/ISystem.h"
 #include "vgui_controls/Button.h"
 #include "vgui_controls/CheckButton.h"
 #include "vgui_controls/Frame.h"
@@ -31,6 +32,7 @@
 #include <string>
 #ifdef _WIN32
 #include <windows.h>
+#undef ShellExecute
 #endif
 #endif
 
@@ -1318,6 +1320,49 @@ static int HL2SB_LuaAddonsLive( lua_State *L )
 }
 
 #ifdef CLIENT_DLL
+static int HL2SB_MenuViewFile( lua_State *L )
+{
+	const char *id = luaL_checkstring( L, 1 );
+	if ( HL2SB_IsWorkshopAddonId( id ) && vgui::system() )
+	{
+		char url[128];
+		V_snprintf( url, sizeof( url ), "https://steamcommunity.com/sharedfiles/filedetails/?id=%s", id );
+		vgui::system()->ShellExecute( "open", url );
+	}
+	return 0;
+}
+
+static int HL2SB_MenuIsSubscribed( lua_State *L )
+{
+	// The menu polls this twice per group per frame. Use local installation
+	// status until the menu has a Steam subscription provider.
+	const char *id = luaL_checkstring( L, 1 );
+	static std::map<std::string, bool> installed;
+	static double refreshAt = 0;
+	const double now = Plat_FloatTime();
+	if ( now >= refreshAt )
+	{
+		installed.clear();
+		refreshAt = now + 2.0;
+	}
+	bool present = false;
+	if ( HL2SB_IsWorkshopAddonId( id ) )
+	{
+		auto it = installed.find( id );
+		if ( it == installed.end() )
+			it = installed.emplace( id, HL2SB_HasLocalWorkshopContent( engine->GetGameDirectory(), id ) ).first;
+		present = it->second;
+	}
+	lua_pushboolean( L, present );
+	return 1;
+}
+
+static int HL2SB_MenuUnsubscribe( lua_State *L )
+{
+	// TODO: Steam UGC. Never remove a local archive or linked Workshop directory.
+	return 0;
+}
+
 static int HL2SB_LuaShouldMountAddon( lua_State *L )
 {
 	const char *id = luaL_checkstring( L, 1 );
@@ -1389,6 +1434,12 @@ void HL2SB_LuaRegisterAddons( lua_State *L )
 			lua_pop( L, 1 );
 			lua_newtable( L );
 		}
+		lua_pushcfunction( L, HL2SB_MenuViewFile );
+		lua_setfield( L, -2, "ViewFile" );
+		lua_pushcfunction( L, HL2SB_MenuIsSubscribed );
+		lua_setfield( L, -2, "IsSubscribed" );
+		lua_pushcfunction( L, HL2SB_MenuUnsubscribe );
+		lua_setfield( L, -2, "Unsubscribe" );
 		lua_pushcfunction( L, HL2SB_LuaShouldMountAddon );
 		lua_setfield( L, -2, "ShouldMountAddon" );
 		lua_pushcfunction( L, HL2SB_LuaSetShouldMountAddon );

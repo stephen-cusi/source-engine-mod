@@ -56,6 +56,7 @@ extern "C" __declspec( dllimport ) unsigned short __stdcall
 #include "hl2sb_lua_errors.h"
 #include "../../../lua/luajit/src/hl2sb/hl2sb_lua_error_report.h"
 #include "mountaddons.h"
+#include "hl2sb_gma.h"
 
 // HL2SB: defined in mountaddons.cpp but deliberately kept out of its header --
 // a local declaration here keeps this a .cpp-only change (AGENTS.md 搂2: editing
@@ -1876,18 +1877,21 @@ extern bool HL2SB_LocalGameRelativePath( const char *absolute, char *relative, s
 
 // Recursive table serialization often reports every frame from the same Lua
 // file. Cache even a negative lookup, but recheck mounts on the next frame.
-static bool ResolveLuaErrorAddon( const char *filename, char *out, size_t capacity )
+static bool ResolveLuaErrorAddon( const char *filename, char *out, size_t capacity, char *id, size_t idSize )
 {
 	static int cachedFrame = -1;
 	static char cachedFile[MAX_PATH];
 	static char cachedAddon[MAX_PATH];
+	static char cachedId[32];
 	if ( !gpGlobals || cachedFrame != gpGlobals->framecount || Q_strcmp( cachedFile, filename ) )
 	{
 		cachedFrame = gpGlobals ? gpGlobals->framecount : -1;
 		Q_strncpy( cachedFile, filename, sizeof( cachedFile ) );
 		cachedAddon[0] = '\0';
-		char fullPath[MAX_PATH], fromGame[MAX_PATH];
+		cachedId[0] = '\0';
+		char fullPath[MAX_PATH * 4], fromGame[MAX_PATH];
 		if ( filesystem->RelativePathToFullPath( filename, "MOD", fullPath, sizeof( fullPath ) ) &&
+			!HL2SB_WorkshopScriptSource( fullPath, cachedAddon, sizeof( cachedAddon ), cachedId, sizeof( cachedId ) ) &&
 			HL2SB_LocalGameRelativePath( fullPath, fromGame, sizeof( fromGame ) ) &&
 			!V_strnicmp( fromGame, "addons/", 7 ) )
 		{
@@ -1900,11 +1904,13 @@ static bool ResolveLuaErrorAddon( const char *filename, char *out, size_t capaci
 	if ( !cachedAddon[0] || size_t( Q_strlen( cachedAddon ) ) >= capacity )
 		return false;
 	Q_strncpy( out, cachedAddon, capacity );
+	Q_strncpy( id, cachedId, idSize );
 	return true;
 }
 
-static void HL2SB_ErrorAddonFromTraceback( const char *pszTraceback, char *pszOut, size_t outLen )
+static void HL2SB_ErrorAddonFromTraceback( const char *pszTraceback, char *pszOut, size_t outLen, char *id, size_t idSize )
 {
+	id[0] = '\0';
 	Q_strncpy( pszOut, "Other", outLen );
 	if ( !pszTraceback )
 		return;
@@ -1940,7 +1946,7 @@ static void HL2SB_ErrorAddonFromTraceback( const char *pszTraceback, char *pszOu
 			{
 				V_memcpy( filename, line, length );
 				filename[length] = '\0';
-				if ( ResolveLuaErrorAddon( filename, pszOut, outLen ) )
+				if ( ResolveLuaErrorAddon( filename, pszOut, outLen, id, idSize ) )
 					return;
 			}
 		}
@@ -2287,8 +2293,8 @@ void HL2SB_DispatchLuaErrorHooks( lua_State *L, const char *pszError, const char
 
 	// Feed the process-wide collector BEFORE the hooks -- a hook may error
 	// itself (the guard above only stops recursion of THIS function).
-	char szErrAddon[128];
-	HL2SB_ErrorAddonFromTraceback( szTraceback, szErrAddon, sizeof( szErrAddon ) );
+	char szErrAddon[MAX_PATH], workshopId[32];
+	HL2SB_ErrorAddonFromTraceback( szTraceback, szErrAddon, sizeof( szErrAddon ), workshopId, sizeof( workshopId ) );
 	HL2SB_RecordLuaError( L, pszError, szTraceback, szErrAddon );
 
 #ifdef CLIENT_DLL
@@ -2306,18 +2312,18 @@ void HL2SB_DispatchLuaErrorHooks( lua_State *L, const char *pszError, const char
 	// GMod's error hook:
 	//     hook.Run( "OnLuaError", error, realm, stack, name, id )
 	// `stack` is an array of { File, Line, Function } frames; `name` is the
-	// addon folder when the traceback names one (this fork has no workshop
-	// metadata, so `id` is always nil).
+	// Workshop title or local folder. Only Workshop sources have an ID.
+	const bool hasAddon = Q_stricmp( szErrAddon, "Other" ) != 0;
 	LUA_CALL_HOOK_FOR_STATE_BEGIN(L, "OnLuaError");
 		lua_pushstring(L, pszError);
 		lua_pushstring(L, pszRealm);
 		HL2SB_PushErrorStackLua(L, szTraceback);
-		if (Q_stricmp(szErrAddon, "Other") == 0)
-			lua_pushnil(L);
-		else
-			lua_pushstring(L, szErrAddon);
-		lua_pushnil(L);   // id: no workshop id available in this fork
-	LUA_CALL_HOOK_FOR_STATE_END(L, 5, 0);
+		if ( hasAddon )
+		{
+			lua_pushstring( L, szErrAddon );
+			lua_pushstring( L, workshopId[0] ? workshopId : "0" );
+		}
+	LUA_CALL_HOOK_FOR_STATE_END( L, ( hasAddon ? 5 : 3 ), 0 );
 
 	g_bReportingLuaError = false;
 }
@@ -2362,21 +2368,22 @@ void HL2SB_FlushMenuLuaErrors()
 		};
 		if ( !HL2SB_ConsumeLocalLuaError( copyError, &error ) )
 			break;
-		char addon[128];
-		HL2SB_ErrorAddonFromTraceback( error.traceback, addon, sizeof( addon ) );
+		char addon[MAX_PATH], workshopId[32];
+		HL2SB_ErrorAddonFromTraceback( error.traceback, addon, sizeof( addon ), workshopId, sizeof( workshopId ) );
 		if ( error.realm == HL2SB_LUA_ERROR_SERVER )
 			HL2SB_StoreLuaError( error.realm, error.message, error.traceback, addon );
 		g_bReportingLuaError = true;
+		const bool hasAddon = Q_stricmp( addon, "Other" ) != 0;
 		LUA_CALL_HOOK_FOR_STATE_BEGIN( menu, "OnLuaError" );
 			lua_pushstring( menu, error.message );
 			lua_pushstring( menu, HL2SB_ErrorRealmName( error.realm ) );
 			HL2SB_PushErrorStackLua( menu, error.traceback );
-			if ( !Q_strcmp( addon, "Other" ) )
-				lua_pushnil( menu );
-			else
+			if ( hasAddon )
+			{
 				lua_pushstring( menu, addon );
-			lua_pushnil( menu );
-		LUA_CALL_HOOK_FOR_STATE_END( menu, 5, 0 );
+				lua_pushstring( menu, workshopId[0] ? workshopId : "0" );
+			}
+		LUA_CALL_HOOK_FOR_STATE_END( menu, ( hasAddon ? 5 : 3 ), 0 );
 		g_bReportingLuaError = false;
 	}
 }

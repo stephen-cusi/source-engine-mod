@@ -157,6 +157,28 @@ static std::string WorkshopIdForPath( const std::string &path, const std::string
 	return id;
 }
 
+// Resolve the pack selected by the filesystem, not another addon with the same Lua path.
+bool HL2SB_WorkshopScriptSource( const char *path, char *title, size_t titleSize, char *id, size_t idSize )
+{
+	std::string archive( path );
+	std::replace( archive.begin(), archive.end(), '\\', '/' );
+	const char *ext = V_stristr( archive.c_str(), ".gma/" );
+	if ( !ext )
+		return false;
+	archive.resize( ext - archive.c_str() + 4 );
+	const std::string gameDirectory = CurrentGameDirectory();
+	size_t fileStart;
+	const std::string wsid = WorkshopIdForPath( archive, gameDirectory, LocalWorkshopRoots( gameDirectory ), fileStart );
+	if ( wsid.empty() || wsid.size() >= idSize )
+		return false;
+
+	HL2SBLocalGMAMetadata metadata;
+	HL2SB_ReadLocalGMAMetadata( archive.c_str(), metadata );
+	V_strncpy( title, metadata.title.empty() ? wsid.c_str() : metadata.title.c_str(), titleSize );
+	V_strncpy( id, wsid.c_str(), idSize );
+	return true;
+}
+
 // Use the same paths and item IDs as mounting, including for files inside packs.
 bool HL2SB_IsDisabledWorkshopAddonPath( const char *path )
 {
