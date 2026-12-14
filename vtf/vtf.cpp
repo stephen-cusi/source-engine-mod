@@ -468,6 +468,11 @@ bool CVTFTexture::Init( int nWidth, int nHeight, int nDepth, ImageFormat fmt, in
 		m_nMipCount = nForceMipCount;
 	}
 
+	// Scratch VTFs are reused across file loads and generated textures.
+	// A newly initialized image owns its entire mip chain.
+	m_nFinestMipmapLevel = 0;
+	m_nCoarsestMipmapLevel = m_nMipCount - 1;
+
 	m_nFrameCount = iFrameCount;
 
 	m_nFaceCount = (iFlags & TEXTUREFLAGS_ENVMAP) ? CUBEMAP_FACE_COUNT : 1;
