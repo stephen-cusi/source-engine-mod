@@ -169,7 +169,7 @@ public:
 
 	virtual const char *GetDeathMessageText( void ) { return "GAMEOVER_ALYXDEAD"; }
 
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	PassengerState_e	GetPassengerState( void );
 #endif
 

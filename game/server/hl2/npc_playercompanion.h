@@ -19,6 +19,8 @@
 
 #ifdef HL2_EPISODIC
 #include "ai_behavior_operator.h"
+#endif
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 #include "ai_behavior_passenger_companion.h"
 #endif
 
@@ -191,7 +193,7 @@ public:
 
 	void			InputGiveWeapon( inputdata_t &inputdata );
 
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	//---------------------------------
 	// Vehicle passenger
 	//---------------------------------
@@ -369,8 +371,10 @@ protected:
 	CAI_ActBusyBehavior				m_ActBusyBehavior;
 #ifdef HL2_EPISODIC
 	CAI_OperatorBehavior			m_OperatorBehavior;
-	CAI_PassengerBehaviorCompanion	m_PassengerBehavior;
 	CAI_FearBehavior				m_FearBehavior;
+#endif
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
+	CAI_PassengerBehaviorCompanion	m_PassengerBehavior;
 #endif
 	//-----------------------------------------------------
 

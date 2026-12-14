@@ -147,7 +147,7 @@ IMPLEMENT_SERVERCLASS_ST( CPropJeep, DT_PropJeep )
 END_SEND_TABLE();
 
 // This is overriden for the episodic jeep
-#ifndef HL2_EPISODIC
+#if !defined( HL2_EPISODIC ) && !defined( HL2SB )
 LINK_ENTITY_TO_CLASS( prop_vehicle_jeep, CPropJeep );
 LINK_ENTITY_TO_CLASS( prop_vehicle_jeep_old, CPropJeep );
 #endif

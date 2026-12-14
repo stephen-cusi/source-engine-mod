@@ -53,7 +53,7 @@ BEGIN_DATADESC( CPropVehicle )
 	DEFINE_FIELD( m_hPhysicsAttacker, FIELD_EHANDLE ),
 	DEFINE_FIELD( m_flLastPhysicsInfluenceTime, FIELD_TIME ),
 
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	DEFINE_UTLVECTOR( m_hPhysicsChildren, FIELD_EHANDLE ),
 #endif // HL2_EPISODIC
 
@@ -302,7 +302,7 @@ Vector CPropVehicle::GetSmoothedVelocity( void )
 }
 
 //=============================================================================
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 
 //-----------------------------------------------------------------------------
 // Purpose: Add an entity to a list which receives physics callbacks from the vehicle
@@ -1004,7 +1004,7 @@ void CPropVehicleDriveable::VPhysicsCollision( int index, gamevcollisionevent_t 
 {
 
 //=============================================================================
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 
 	// Notify all children
 	for ( int i = 0; i < m_hPhysicsChildren.Count(); i++ )
@@ -1112,7 +1112,7 @@ void CPropVehicleDriveable::TraceAttack( const CTakeDamageInfo &info, const Vect
 			SetNextThink( gpGlobals->curtime );
 		}
 
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 		// Notify all children
 		for ( int i = 0; i < m_hPhysicsChildren.Count(); i++ )
 		{

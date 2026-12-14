@@ -42,7 +42,6 @@ public:
 	Vector	m_vecRadarContactPos[ RADAR_MAX_CONTACTS ];
 	int		m_iRadarContactType[ RADAR_MAX_CONTACTS ];
 };
-C_PropJeepEpisodic *g_pJalopy = NULL;
 
 IMPLEMENT_CLIENTCLASS_DT( C_PropJeepEpisodic, DT_CPropJeepEpisodic, CPropJeepEpisodic )
 	//CNetworkVar( int, m_iNumRadarContacts );
@@ -62,25 +61,27 @@ END_RECV_TABLE()
 void __MsgFunc_UpdateJalopyRadar(bf_read &msg) 
 {
 	// Radar code here!
-	if( !GetHudRadar() )
+	CHudRadar *radar = GetHudRadar();
+	C_PropJeepEpisodic *vehicle = radar ? dynamic_cast<C_PropJeepEpisodic *>( radar->GetVehicle() ) : NULL;
+	if ( !vehicle )
 		return;
 
 	// Sometimes we update more quickly when we need to track something in high resolution.
 	// Usually we do not, so default to false.
-	GetHudRadar()->m_bUseFastUpdate = false;
+	radar->m_bUseFastUpdate = false;
 
-	for( int i = 0 ; i < g_pJalopy->m_iNumRadarContacts ; i++ )
+	for( int i = 0 ; i < vehicle->m_iNumRadarContacts ; i++ )
 	{
-		if( g_pJalopy->m_iRadarContactType[i] == RADAR_CONTACT_DOG )
+		if( vehicle->m_iRadarContactType[i] == RADAR_CONTACT_DOG )
 		{
-			GetHudRadar()->m_bUseFastUpdate = true;
+			radar->m_bUseFastUpdate = true;
 			break;
 		}
 	}
 
 	float flContactTimeToLive;
 
-	if( GetHudRadar()->m_bUseFastUpdate )
+	if( radar->m_bUseFastUpdate )
 	{
 		flContactTimeToLive = RADAR_UPDATE_FREQUENCY_FAST;
 	}
@@ -89,9 +90,9 @@ void __MsgFunc_UpdateJalopyRadar(bf_read &msg)
 		flContactTimeToLive = RADAR_UPDATE_FREQUENCY;
 	}
 
-	for( int i = 0 ; i < g_pJalopy->m_iNumRadarContacts ; i++ )
+	for( int i = 0 ; i < vehicle->m_iNumRadarContacts ; i++ )
 	{
-		GetHudRadar()->AddRadarContact( g_pJalopy->m_vecRadarContactPos[i], g_pJalopy->m_iRadarContactType[i], flContactTimeToLive );	
+		radar->AddRadarContact( vehicle->m_vecRadarContactPos[i], vehicle->m_iRadarContactType[i], flContactTimeToLive );
 	}
 }
 
@@ -99,12 +100,14 @@ void __MsgFunc_UpdateJalopyRadar(bf_read &msg)
 //-----------------------------------------------------------------------------
 C_PropJeepEpisodic::C_PropJeepEpisodic()
 {
-	if( g_pJalopy == NULL )
+	static bool hooked = false;
+	if ( !hooked )
 	{
 		usermessages->HookMessage( "UpdateJalopyRadar", __MsgFunc_UpdateJalopyRadar );
+		hooked = true;
 	}
 
-	g_pJalopy = this;
+	m_iNumRadarContacts = 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -112,14 +115,10 @@ C_PropJeepEpisodic::C_PropJeepEpisodic()
 //-----------------------------------------------------------------------------
 void C_PropJeepEpisodic::Simulate( void )
 {
-	// Keep trying to hook to the radar.
-	if( GetHudRadar() != NULL )
-	{
-		// This is not our ideal long-term solution. This will only work if you only have 
-		// one jalopy in a given level. The Jalopy and the Radar Screen are currently both
-		// assumed to be singletons. This is appropriate for EP2, however. (sjb)
-		GetHudRadar()->SetVehicle( this );
-	}
+	// A sandbox may have several jeeps. Only the screen owner supplies contacts.
+	CHudRadar *radar = GetHudRadar();
+	if ( radar && radar->GetVehicle() == this )
+		radar->SetVehicle( this );
 
 	BaseClass::Simulate();
 }

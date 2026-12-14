@@ -315,6 +315,9 @@ LINK_ENTITY_TO_CLASS( info_target_vehicle_transition, CInfoTargetVehicleTransiti
 //
 
 LINK_ENTITY_TO_CLASS( prop_vehicle_jeep, CPropJeepEpisodic );
+#ifdef HL2SB
+LINK_ENTITY_TO_CLASS( prop_vehicle_jeep_old, CPropJeepEpisodic );
+#endif
 
 BEGIN_DATADESC( CPropJeepEpisodic )
 
@@ -428,8 +431,10 @@ void CPropJeepEpisodic::Precache( void )
 	PrecacheScriptSound( "JNK_Radar_Ping_Friendly" );
 	PrecacheScriptSound( "Physics.WaterSplash" );
 
+#ifndef HL2SB
 	PrecacheParticleSystem( "WheelDust" );
 	PrecacheParticleSystem( "WheelSplash" );
+#endif
 
 	BaseClass::Precache();
 }
@@ -467,7 +472,10 @@ void CPropJeepEpisodic::Spawn( void )
 
 
 	SetBodygroup( JEEP_HOPPER_BODYGROUP, m_bBusterHopperVisible ? 1 : 0);
-	CreateCargoTrigger();
+#ifdef HL2SB
+	if ( m_bBusterHopperVisible )
+#endif
+		CreateCargoTrigger();
 
 	// carbar bodygroup is always on
 	SetBodygroup( JEEP_CARBAR_BODYGROUP, 1 );
@@ -618,6 +626,13 @@ void CPropJeepEpisodic::InputEnableRadarDetectEnemies( inputdata_t &data )
 //-----------------------------------------------------------------------------
 void CPropJeepEpisodic::InputAddBusterToCargo( inputdata_t &data )
 {
+	if ( !m_hCargoTrigger )
+	{
+		CreateCargoTrigger();
+		if ( !m_hCargoTrigger )
+			return;
+	}
+
 	if ( m_hCargoProp != NULL)
 	{
 		ReleasePropFromCargoHold();
@@ -976,6 +991,8 @@ void CPropJeepEpisodic::UpdateRadar( bool forceUpdate )
 #else
 	CBasePlayer *pPlayer = AI_GetSinglePlayer();
 #endif
+	if ( !pPlayer )
+		return;
 	CSingleUserRecipientFilter filter(pPlayer);
 	UserMessageBegin( filter, "UpdateJalopyRadar" );
 	WRITE_BYTE( 0 ); // end marker
@@ -1090,8 +1107,10 @@ void CPropJeepEpisodic::Think( void )
 	// Update our cargo entering our hold
 	UpdateCargoEntry();
 
-	// See if the wheel dust should be on or off
-	UpdateWheelDust();	
+#ifndef HL2SB
+	// Do not create eight persistent particle entities per sandbox jeep.
+	UpdateWheelDust();
+#endif
 
 	// Update the radar, of course.
 	UpdateRadar();
@@ -1462,6 +1481,10 @@ void CPropJeepEpisodic::SetBusterHopperVisibility(bool visible)
 
 	SetBodygroup( JEEP_HOPPER_BODYGROUP, visible ? 1 : 0);
 	m_bBusterHopperVisible = visible;
+#ifdef HL2SB
+	if ( visible )
+		CreateCargoTrigger();
+#endif
 }
 
 
@@ -1626,6 +1649,9 @@ void CPropJeepEpisodic::InputOutsideTransition( inputdata_t &inputdata )
 #else
 	CBasePlayer *pPlayer = AI_GetSinglePlayer();
 #endif
+	if ( !pPlayer )
+		return;
+
 	Vector vecTeleportPos;
 	QAngle vecTeleportAngles;
 

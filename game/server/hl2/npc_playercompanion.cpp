@@ -89,6 +89,8 @@ BEGIN_DATADESC( CNPC_PlayerCompanion )
 //------------------------------------------------------------------------------
 #ifdef HL2_EPISODIC
 	DEFINE_FIELD( m_hFlare, FIELD_EHANDLE ),
+#endif
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 
 	DEFINE_INPUTFUNC( FIELD_STRING,	"EnterVehicle",				InputEnterVehicle ),
 	DEFINE_INPUTFUNC( FIELD_STRING, "EnterVehicleImmediately",	InputEnterVehicleImmediately ),
@@ -150,6 +152,8 @@ bool CNPC_PlayerCompanion::CreateBehaviors()
 {
 #ifdef HL2_EPISODIC
 	AddBehavior( &m_FearBehavior );
+#endif
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	AddBehavior( &m_PassengerBehavior );
 #endif // HL2_EPISODIC	
 
@@ -536,7 +540,7 @@ void CNPC_PlayerCompanion::DoCustomSpeechAI( void )
 #endif
 	
 	// Don't allow this when we're getting in the car
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	bool bPassengerInTransition = ( IsInAVehicle() && ( m_PassengerBehavior.GetPassengerState() == PASSENGER_STATE_ENTERING || m_PassengerBehavior.GetPassengerState() == PASSENGER_STATE_EXITING ) );
 #else
 	bool bPassengerInTransition = false;
@@ -689,7 +693,7 @@ bool CNPC_PlayerCompanion::ShouldIgnoreSound( CSound *pSound )
 		if ( pSound->IsSoundType( SOUND_DANGER ) && !SoundIsVisible(pSound) )
 			return true;
 
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 		// Ignore vehicle sounds when we're driving in them
 		if ( pSound->m_hOwner && pSound->m_hOwner->GetServerVehicle() != NULL )
 		{
@@ -709,7 +713,7 @@ int CNPC_PlayerCompanion::SelectSchedule()
 {
 	m_bMovingAwayFromPlayer = false;
 
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	// Always defer to passenger if it's running
 	if ( ShouldDeferToPassengerBehavior() )
 	{
@@ -3311,7 +3315,7 @@ void CNPC_PlayerCompanion::UnlockReadiness( void )
 }
 
 //------------------------------------------------------------------------------
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 
 //-----------------------------------------------------------------------------
 // Purpose: 

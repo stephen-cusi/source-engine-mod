@@ -38,6 +38,7 @@ public:
 	virtual void SetVisible(bool state);
 
 	void MsgFunc_UpdateRadar(bf_read &msg );
+	C_BaseEntity *GetVehicle() const { return GetEntity() ? GetEntity()->GetMoveParent() : NULL; }
 	void SetVehicle( C_BaseEntity *pVehicle )	{ m_pVehicle = pVehicle; }
 
 	void AddRadarContact( const Vector &vecOrigin, int iType, float flTimeToLive );
@@ -65,7 +66,7 @@ private:
 
 	CRadarContact	m_radarContacts[RADAR_MAX_CONTACTS];
 	int				m_iNumRadarContacts;
-	C_BaseEntity	*m_pVehicle;
+	EHANDLE		m_pVehicle;
 	int				m_iImageID;
 	int				m_textureID_IconLambda;
 	int				m_textureID_IconBuster;

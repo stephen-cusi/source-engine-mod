@@ -612,7 +612,7 @@ void CNPC_Alyx::PrescheduleThink( void )
 	if ( GetMoveType() == MOVETYPE_NONE && !GetMoveParent() )
 	{
 		// Don't confuse the passenger behavior with just removing Alyx's parent!
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 		if ( m_PassengerBehavior.IsEnabled() == false )
 #endif
 		{
@@ -845,7 +845,7 @@ void CNPC_Alyx::GatherConditions()
 	// ROBIN: This was here to solve a problem in a playtest. We've since found what we think was the cause.
 	// It's a useful piece of debug to have lying there, so I've left it in.
 	if ( (GetFlags() & FL_FLY) && m_NPCState != NPC_STATE_SCRIPT && !m_ActBusyBehavior.IsActive()
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 		&& !m_PassengerBehavior.IsEnabled()
 #endif
 		)
@@ -1073,7 +1073,7 @@ void CNPC_Alyx::CombineBallSocketed( int iNumBounces )
 //-----------------------------------------------------------------------------
 bool CNPC_Alyx::RunningPassengerBehavior( void )
 {
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	// Must be active and not outside the vehicle
 	if ( m_PassengerBehavior.IsRunning() && m_PassengerBehavior.GetPassengerState() != PASSENGER_STATE_OUTSIDE )
 		return true;
@@ -2907,7 +2907,7 @@ void CNPC_Alyx::AimGun( void )
 	}
 
 	// Always allow the passenger behavior to handle this
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	if ( m_PassengerBehavior.IsEnabled() )
 	{
 		m_PassengerBehavior.AimGun();
@@ -3196,7 +3196,7 @@ void CNPC_Alyx::BarnacleDeathSound( void )
 // Purpose: 
 // Output : PassengerState_e
 //-----------------------------------------------------------------------------
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 PassengerState_e CNPC_Alyx::GetPassengerState( void )
 {
 	return m_PassengerBehavior.GetPassengerState();
@@ -3208,7 +3208,7 @@ PassengerState_e CNPC_Alyx::GetPassengerState( void )
 void CNPC_Alyx::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value )
 {
 	// if I'm in the vehicle, the player is probably trying to use the vehicle
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	if ( GetPassengerState() == PASSENGER_STATE_INSIDE && pActivator->IsPlayer() && GetParent() )
 	{
 		GetParent()->Use( pActivator, pCaller, useType, value );
@@ -3312,7 +3312,7 @@ void CNPC_Alyx::SpeakAttacking( void )
 //-----------------------------------------------------------------------------
 bool CNPC_Alyx::ForceVehicleInteraction( const char *lpszInteractionName, CBaseCombatCharacter *pOther )
 {
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 	return m_PassengerBehavior.ForceVehicleInteraction( lpszInteractionName, pOther );
 #else
 	return false;
@@ -3386,7 +3386,7 @@ void CNPC_Alyx::InputOutsideTransition( inputdata_t &inputdata )
 			return;
 
 		// Enter immediately
-#ifdef HL2_EPISODIC
+#if defined( HL2_EPISODIC ) || defined( HL2SB )
 		EnterVehicle( pPlayer->GetVehicleEntity(), true );
 #endif
 		return;
