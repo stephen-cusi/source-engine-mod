@@ -368,6 +368,10 @@ void COptionsSubAudio::OnCommand( const char *command )
 			RunTestSpeakers();
 		}
 	}
+	else if ( !Q_stricmp( command, "ShowThirdPartyAudioCredits" ) )
+	{
+		OpenThirdPartySoundCreditsDialog();
+	}
 
 	BaseClass::OnCommand( command );
 }

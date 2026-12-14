@@ -16,6 +16,7 @@
 #include <vgui/IVGui.h>
 #include <vgui/IInput.h>
 #include <vgui/ISurface.h>
+#include <vgui/ISystem.h>
 #include <vgui/IPanel.h>
 #include <vgui/IPanelFocusExt.h>
 #include <Color.h>
@@ -67,6 +68,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #undef GetClassName
+#undef ShellExecute
 #elif (defined(__linux__) && !defined(__ANDROID__)) || HL2SB_MAC_CEF
 #include <dlfcn.h>
 #include <sys/stat.h>
@@ -3283,6 +3285,8 @@ public:
   }
 
 #if HL2SB_DESKTOP_CEF
+  virtual bool HandlePrivateCEFEvent(const HtmlEvent &) { return false; }
+
   virtual void UploadCEFFrame(const HtmlFrame &frame)
   {
     m_servoPixels.resize(static_cast<size_t>(frame.width) * frame.height * 4);
@@ -3309,6 +3313,7 @@ public:
       s_htmlCefAPI->pump(s_htmlCefRuntime);
       HtmlEvent event;
       while (m_cef && s_htmlCefAPI->poll(m_cef, &event)) {
+        if (HandlePrivateCEFEvent(event)) continue;
         const char *value = event.a ? event.a : "";
         if (event.type == HTML_EVENT_ASSET_REQUEST) {
           std::string path;
@@ -3880,6 +3885,124 @@ public:
 #if HL2SB_DESKTOP_CEF
 namespace
 {
+// The credits ship as a standalone file. Serve it only to this window,
+// without allowing general chrome: or file: navigation in addon browsers.
+const char kCreditsURL[] = "asset://credits/CREDITS.html";
+const char kCreditsFile[] = "bin/chromium/CREDITS.html";
+const char kProjectURL[] = "https://github.com/stephen-cusi/source-engine-mod";
+
+class CLegalBrowser : public CHL2SBLuaHTML
+{
+public:
+  CLegalBrowser(Panel *parent, bool project)
+    : CHL2SBLuaHTML(parent, "LegalBrowser", LGameUI), m_project(project)
+  {
+    if (m_cef)
+      s_htmlCefAPI->navigate(m_cef, project ? kProjectURL : kCreditsURL);
+  }
+
+  // Neither page participates in the menu's Lua/JavaScript bridge.
+  bool HandlePrivateCEFEvent(const HtmlEvent &event) override
+  {
+    const char *value = event.a ? event.a : "";
+    if (event.type == HTML_EVENT_ASSET_REQUEST) {
+      CUtlBuffer bytes;
+      const bool found = !m_project && !Q_strcmp(value, kCreditsURL) &&
+        filesystem->ReadFile(kCreditsFile, "BASE_PATH", bytes);
+      s_htmlCefAPI->asset_reply(m_cef, event.id, found ? 200 : 404,
+        found ? "text/html" : "text/plain", found ? static_cast<const uint8_t *>(bytes.Base()) : NULL,
+        found ? bytes.TellPut() : 0);
+    } else if (event.type == HTML_EVENT_JS_CALL) {
+      s_htmlCefAPI->reply(m_cef, event.id, "[]");
+    } else if (event.type == HTML_EVENT_NAV_REQUEST) {
+      const bool allowed = m_project ? IsWebURL(value) : !Q_strcmp(value, kCreditsURL);
+      s_htmlCefAPI->reply(m_cef, event.id, allowed ? "true" : "false");
+    } else if (!m_project && event.type == HTML_EVENT_DOCUMENT_READY && !Q_strcmp(value, kCreditsURL)) {
+      // The standalone license page does not include Chromium's internal stylesheets.
+      s_htmlCefAPI->eval_js(m_cef,
+        "const style=document.createElement('style');"
+        "style.textContent=`body{font:14px sans-serif;margin:20px}.page-title{font-size:22px}"
+        ".product{padding:12px 0;border-bottom:1px solid #8886}.title{font-weight:bold}"
+        ".show{cursor:pointer;color:LinkText;float:right}.show:after{content:'Show license'}"
+        ".show-all:after{content:'Show all licenses'}.show:has(:checked):after{content:'Hide license'}"
+        ".show-all:has(:checked):after{content:'Hide all licenses'}.open-sourced{margin:12px 0}"
+        ".license{display:none}.show:has(:checked)+.license,body:has(.show-all :checked) .license{display:block}"
+        "pre{white-space:pre-wrap;overflow-wrap:anywhere}`;"
+        "document.head.appendChild(style);"
+        "document.addEventListener('click',e=>{const a=e.target.closest('a');"
+        "if(e.isTrusted&&a&&/^https?:$/.test(a.protocol)){e.preventDefault();console.log('credits-link:'+a.href);}});");
+    } else if (!m_project && event.type == HTML_EVENT_CONSOLE && event.b && !Q_strcmp(event.b, kCreditsURL) &&
+               !Q_strncmp(value, "credits-link:", 13) && IsWebURL(value + 13)) {
+      vgui::system()->ShellExecute("open", value + 13);
+    }
+    return true;
+  }
+
+private:
+  static bool IsWebURL(const char *url)
+  {
+    return !Q_strnicmp(url, "https://", 8) || !Q_strnicmp(url, "http://", 7);
+  }
+  bool m_project;
+};
+
+class CLegalBrowserFrame : public vgui::Frame
+{
+public:
+  CLegalBrowserFrame(Panel *parent, bool project)
+    : Frame(parent, "LegalBrowserFrame", false)
+  {
+    SetDeleteSelfOnClose(true);
+    SetSizeable(true);
+    SetTitle(project ? "Open gmod project" : "Chromium Embedded Framework Credits", false);
+    int wide, tall;
+    surface()->GetScreenSize(wide, tall);
+    if (project) {
+      SetSize(wide * 3 / 4, tall * 3 / 4);
+      MoveToCenterOfScreen();
+    } else {
+      SetBounds(16, 16, MIN(720, wide - 32), MIN(400, tall - 32));
+    }
+    m_browser = new CLegalBrowser(this, project);
+  }
+
+  void PerformLayout() override
+  {
+    Frame::PerformLayout();
+    if (m_browser.Get()) {
+      int x, y, wide, tall;
+      GetClientArea(x, y, wide, tall);
+      m_browser->SetBounds(x, y, wide, tall);
+    }
+  }
+
+  bool HasBrowser() { return m_browser.Get() && m_browser->m_cef != NULL; }
+
+private:
+  DHANDLE<CLegalBrowser> m_browser;
+};
+
+CON_COMMAND(hl2sb_legal_browser, "Open the Chromium credits or Open gmod project page")
+{
+  if (args.ArgC() != 2) return;
+  const bool project = !Q_stricmp(args[1], "project");
+  if (!project && Q_stricmp(args[1], "credits")) return;
+  Panel *root = VGui_GetGameUIPanel();
+  if (root && LGameUI && HL2SB_UseCEF() && HL2SB_InitializeCEF()) {
+    CLegalBrowserFrame *frame = new CLegalBrowserFrame(root, project);
+    if (frame->HasBrowser()) {
+      frame->Activate();
+      return;
+    }
+    frame->MarkForDeletion();
+  }
+  char path[MAX_PATH];
+  if (project)
+    vgui::system()->ShellExecute("open", kProjectURL);
+  else if (filesystem->RelativePathToFullPath(kCreditsFile, "BASE_PATH", path, sizeof(path), FILTER_CULLPACK))
+    vgui::system()->ShellExecute("open", path);
+}
+
 // This view has no registered JavaScript functions or RunLua handler. Its
 // stock page only receives data from the loading session.
 class CHL2SBMapLoadingHTML : public CHL2SBLuaHTML
