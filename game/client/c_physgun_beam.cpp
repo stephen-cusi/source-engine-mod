@@ -10,6 +10,7 @@
 #include "c_baseplayer.h"
 #include "c_basecombatweapon.h"
 #include "c_baseviewmodel.h"
+#include "view.h"
 #include "viewrender.h"
 #include "luamanager.h"		// HL2SB: the DrawPhysgunBeam Lua hook dispatch
 #include "luasrclib.h"
@@ -54,7 +55,7 @@ public:
 	}
 
 private:
-	void DrawEffects( C_BasePlayer *pOwner, C_BaseAnimating *pAnchor );
+	void DrawEffects( C_BasePlayer *pOwner, const Vector &vecMuzzle, const QAngle &angMuzzle );
 
 	EHANDLE			m_hPlayer;
 	EHANDLE			m_hTargetEnt;
@@ -161,7 +162,12 @@ int C_PhysBeam::DrawModel( int flags )
 	const bool firstPerson = pWeapon->ShouldDrawUsingViewModel();
 	C_BaseAnimating *pAnchor = pWeapon;
 	if ( firstPerson )
-		pAnchor = pOwner->GetViewModel( 0 );
+	{
+		C_BaseViewModel *pViewModel = pOwner->GetViewModel( 0 );
+		if ( !pOwner->m_Local.m_bDrawViewmodel || !pViewModel || pViewModel->GetOwningWeapon() != pWeapon )
+			return 0;
+		pAnchor = pViewModel;
+	}
 	else if ( !PhysgunAnchorVisible( pOwner ) )
 		return 0;
 
@@ -195,27 +201,28 @@ int C_PhysBeam::DrawModel( int flags )
 	if ( m_bIsOn && !physgun_drawbeams.GetBool() )
 		return 0;
 
+	// The viewmodel may still be changing after a vehicle exit. Never place
+	// muzzle sprites at the eye position when the attachment is unavailable.
+	Vector vecMuzzle;
+	QAngle angMuzzle;
+	if ( !pAnchor->GetAttachment( 1, vecMuzzle, angMuzzle ) || !vecMuzzle.IsValid() || !angMuzzle.IsValid() )
+		return 0;
+	if ( firstPerson && DotProduct( vecMuzzle - CurrentViewOrigin(), CurrentViewForward() ) <= VIEW_NEARZ )
+		return 0;
+
 	// This runs in the translucent world pass. Only the local viewmodel
 	// uses the compressed range, including the idle muzzle sprites.
 	CMatRenderContextPtr context( materials );
 	if ( firstPerson )
 		context->DepthRange( 0.0f, 0.01f );
-	DrawEffects( pOwner, pAnchor );
+	DrawEffects( pOwner, vecMuzzle, angMuzzle );
 	if ( firstPerson )
 		context->DepthRange( 0.0f, 1.0f );
 	return 1;
 }
 
-void C_PhysBeam::DrawEffects( C_BasePlayer *pOwner, C_BaseAnimating *pAnchor )
+void C_PhysBeam::DrawEffects( C_BasePlayer *pOwner, const Vector &vecMuzzle, const QAngle &angMuzzle )
 {
-	Vector vecMuzzle;
-	QAngle angMuzzle;
-	if ( !pAnchor->GetAttachment( 1, vecMuzzle, angMuzzle ) )
-	{
-		vecMuzzle = pOwner->Weapon_ShootPosition();
-		angMuzzle = pOwner->EyeAngles();
-	}
-
 	// Every sprite and the ribbon carry the HOLDER's weapon colour.  The sprite
 	// path is a byte pipeline (as the reference engine's sprites are), so HDR
 	// components above 1 clamp here - only the material proxies keep the float.

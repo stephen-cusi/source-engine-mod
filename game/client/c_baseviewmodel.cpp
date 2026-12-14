@@ -261,10 +261,6 @@ void C_BaseViewModel::ApplyBoneMatrixTransform( matrix3x4_t& transform )
 //-----------------------------------------------------------------------------
 bool C_BaseViewModel::ShouldDraw()
 {
-	// HL2SB: don't draw first-person weapon model in mirror reflection
-	if ( g_bRenderingReflection )
-		return false;
-
 	if ( engine->IsHLTV() )
 	{
 		return ( HLTVCamera()->GetMode() == OBS_MODE_IN_EYE &&
@@ -277,23 +273,7 @@ bool C_BaseViewModel::ShouldDraw()
 				 ReplayCamera()->GetPrimaryTarget() == GetOwner() );
 	}
 #endif
-	else
-	{
-		// HL2SB: a viewmodel is only ever meant for its owner's screen - the
-		// server gates them to owner/in-eye spectators in ShouldTransmit. A
-		// remote viewmodel that reaches this client (transmit gate missed)
-		// renders as a weapon parked at its raw networked origin - never
-		// positioned, no move parent - while playing its owner's weapon
-		// animations, i.e. the "second weapon floating in the world" that
-		// keeps syncing with the other player's attacks. Draw only the local
-		// player's own viewmodel slots; HLTV/Replay in-eye above keep their
-		// reference behavior.
-		C_BasePlayer *pLocal = C_BasePlayer::GetLocalPlayer();
-		if ( pLocal && this != pLocal->GetViewModel( 0 ) && this != pLocal->GetViewModel( 1 ) )
-			return false;
-
-		return BaseClass::ShouldDraw();
-	}
+	return BaseClass::ShouldDraw();
 }
 
 //-----------------------------------------------------------------------------
@@ -317,10 +297,19 @@ int C_BaseViewModel::DrawModel( int flags )
 		return 0;
 	}
 
-	if ( !m_bReadyToDraw )
+	if ( !m_bReadyToDraw || g_bRenderingReflection )
 		return 0;
 
 	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
+	// ShouldDraw controls leaf registration. The local slots can change after
+	// the viewmodel leaves dormancy without another visibility update.
+	if ( pPlayer && !engine->IsHLTV()
+#if defined( REPLAY_ENABLED )
+		&& !g_pEngineClientReplay->IsPlayingReplayDemo()
+#endif
+		&& this != pPlayer->GetViewModel( 0 ) && this != pPlayer->GetViewModel( 1 ) )
+		return 0;
+
 	C_BaseCombatWeapon *pWeapon = GetOwningWeapon();
 	if ( pWeapon == NULL )
 	{

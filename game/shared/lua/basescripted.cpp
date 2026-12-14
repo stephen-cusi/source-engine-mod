@@ -1406,6 +1406,13 @@ void CBaseScripted::VPhysicsUpdate( IPhysicsObject *pPhysics )
 // The table carries GMod's documented keys.  (The script here only reads self,
 // but the shape is what addons are written against.)
 //-----------------------------------------------------------------------------
+static bool s_bInLuaPhysicsCollide = false;
+
+bool HL2SB_InLuaPhysicsCollide()
+{
+	return s_bInLuaPhysicsCollide;
+}
+
 static ConVar hl2sb_physicscollide_debug(
 	"hl2sb_physicscollide_debug", "0", FCVAR_ARCHIVE,
 	"Log every ENT:PhysicsCollide dispatch (entity hit, speed, contact point)" );
@@ -1557,6 +1564,7 @@ void CBaseScripted::VPhysicsCollision( int index, gamevcollisionevent_t *pEvent 
 			pEvent->pObjects[ index ] ? "ok" : "NULL" );
 	}
 
+	const bool bWasInPhysicsCollide = s_bInLuaPhysicsCollide;
 	BEGIN_LUA_CALL_ENTITY_METHOD( "PhysicsCollide" );
 		{
 			lua_createtable( L, 0, 17 );
@@ -1609,7 +1617,9 @@ void CBaseScripted::VPhysicsCollision( int index, gamevcollisionevent_t *pEvent 
 			lua_setfield( L, -2, "HitPhysicsObject" ); // Existing project alias.
 		}
 		lua_pushphysicsobject( L, pEvent->pObjects[ index ] );
+		s_bInLuaPhysicsCollide = true;
 	END_LUA_CALL_ENTITY_METHOD( 2, 0 );
+	s_bInLuaPhysicsCollide = bWasInPhysicsCollide;
 #endif
 }
 

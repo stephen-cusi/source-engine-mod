@@ -1433,6 +1433,14 @@ static int IPhysicsObject_SetVelocity (lua_State *L) {
   IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
   Vector velocity = luaL_checkvector(L, 2);
   if (velocity.IsValid()) {
+#ifndef CLIENT_DLL
+    // Collision response still owns the angular velocity until the step ends.
+    extern bool HL2SB_InLuaPhysicsCollide();
+    if (HL2SB_InLuaPhysicsCollide()) {
+      PhysCallbackSetVelocity(object, velocity);
+      return 0;
+    }
+#endif
     Vector oldVelocity, angularVelocity;
     object->GetVelocity(&oldVelocity, &angularVelocity);
     object->SetVelocity(&velocity, &angularVelocity);
