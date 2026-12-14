@@ -472,8 +472,6 @@ void CMatSystemTexture::SetTextureRGBA( const char *rgba, int wide, int tall, Im
 		pTexture->DecrementReferenceCount();
 
 		SetMaterial( pMaterial );
-		m_iInputTall = tall;
-		m_iInputWide = wide;
 
 		// undo the extra +1 refCount
 		pMaterial->DecrementReferenceCount();
@@ -482,19 +480,17 @@ void CMatSystemTexture::SetTextureRGBA( const char *rgba, int wide, int tall, Im
 	Assert( wide <= m_iWide );
 	Assert( tall <= m_iTall );
 
-	// Padded allocation: map the draw quad onto the uploaded sub-rect.  Inset
-	// by half a texel so linear filtering does not blend the last real row or
-	// column with the never-uploaded padding (which reads back as noise).
-	if ( bFixupTextCoords && ( wide != width || tall != height ) )
+	// Region updates read from the latest source image, even when a smaller
+	// image reuses an existing allocation.
+	m_iInputWide = wide;
+	m_iInputTall = tall;
+
+	// Sample only the uploaded area of the actual backing texture. Its size
+	// can exceed the power-of-two minimum after a window or video mode change.
+	if ( bFixupTextCoords && m_iWide > 0 && m_iTall > 0 )
 	{
-		m_s1 = ( (double)wide - 0.5 ) / width;
-		m_t1 = ( (double)tall - 0.5 ) / height;
-	}
-	else if ( bFixupTextCoords )
-	{
-		// exact fit - restore the full-range coordinates SetMaterial computed
-		m_s1 = 1.0f - 0.5f / width;
-		m_t1 = 1.0f - 0.5f / height;
+		m_s1 = ( wide - 0.5f ) / m_iWide;
+		m_t1 = ( tall - 0.5f ) / m_iTall;
 	}
 
 	// Just replace the whole thing
