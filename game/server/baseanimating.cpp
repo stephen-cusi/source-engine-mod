@@ -1262,7 +1262,7 @@ float CBaseAnimating::SetPoseParameter( CStudioHdr *pStudioHdr, int iParameter, 
 		return flValue;
 	}
 
-	if (iParameter >= 0)
+	if ( iParameter >= 0 && iParameter < NUM_POSEPAREMETERS && iParameter < pStudioHdr->GetNumPoseParameters() )
 	{
 		float flNewValue;
 		flValue = Studio_SetPoseParameter( pStudioHdr, iParameter, flValue, flNewValue );
@@ -1294,7 +1294,7 @@ float CBaseAnimating::GetPoseParameter( int iParameter )
 		return 0;
 	}
 
-	if (iParameter >= 0)
+	if ( iParameter >= 0 && iParameter < NUM_POSEPAREMETERS && iParameter < pstudiohdr->GetNumPoseParameters() )
 	{
 		return Studio_GetPoseParameter( pstudiohdr, iParameter, m_flPoseParameter[ iParameter ] );
 	}

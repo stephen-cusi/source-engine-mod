@@ -73,9 +73,8 @@
 //     * SetExpression / ClearExpression / GetExpression dynamic_cast to
 //       CAI_BaseActor exactly like GMod's bindings do, and do nothing for
 //       NPCs that are not actors (GMod behaves identically).
-//     * GetFOV / SetFOV: GMod keeps a per-NPC FOV in radians (its binding
-//       converts with 114.59 and 0.0027777).  This engine has no such field,
-//       so the value is kept per entity (Lua field table) and defaults to 90.
+//     * GetFOV / SetFOV convert between full angles in degrees and the
+//       cosine of the half-angle used by FInViewCone.
 //     * SetStepHeight / GetStepHeight:  this engine's step height is virtual
 //       (CAI_BaseNPC::StepHeight, CAI_Motor::StepHeight) with no setter; the
 //       write is kept per entity and answered back, documented as not
@@ -176,7 +175,7 @@ static bool IsVectorArg (lua_State *L, int nArg) {
 /*
 ** ===========================================================================
 ** Per-entity storage for the values GMod keeps on fields this fork has no
-** accessible setter for (FOV, step height, ideal sequence, move velocity).
+** accessible setter for (step height, move velocity).
 ** Written into the entity's own Lua field table -- the same table the
 ** CBaseEntity __newindex fills, keyed by the entity and released with it (the
 ** exact mechanism lvehicle_shared.cpp uses).  Server realm only: every
@@ -184,7 +183,6 @@ static bool IsVectorArg (lua_State *L, int nArg) {
 ** ===========================================================================
 */
 
-static const char *const s_pszKeyFOV           = "hl2sb_npc_fov";
 static const char *const s_pszKeyStepHeight    = "hl2sb_npc_stepheight";
 static const char *const s_pszKeyMoveVelocity  = "hl2sb_npc_movevelocity";
 
@@ -391,40 +389,24 @@ static int NPC_GetEnemyLKP (lua_State *L) {
   return 1;
 }
 
-/* GetEnemyLastKnownPos([enemy]) -- the enemy memory's LastKnownPosition,
-** falling back to the NPC's single GetEnemyLKP when there is no memory
-** entry (same quantity). */
+/* Let CAI_Enemies apply its danger-memory and last-position fallbacks. */
 static int NPC_GetEnemyLastKnownPos (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-  CBaseEntity *pEnemy = NPCArgEnemyOrCurrent(L, pNPC);
-
-  if (pNPC != NULL && pEnemy != NULL) {
-    CAI_Enemies *pEnemies = pNPC->GetEnemies();
-    if (pEnemies != NULL && pEnemies->Find(pEnemy) != NULL) {
-      lua_pushvector(L, pEnemies->LastKnownPosition(pEnemy));
-      return 1;
-    }
-    lua_pushvector(L, pNPC->GetEnemyLKP());
-    return 1;
-  }
-
-  lua_pushvector(L, vec3_origin);
+  CAI_Enemies *pEnemies = pNPC != NULL ? pNPC->GetEnemies() : NULL;
+  if (pEnemies == NULL)
+    return 0;
+  CBaseEntity *pEnemy = lua_isnoneornil(L, 2) ? pNPC->GetEnemy() : luaL_checkentity(L, 2);
+  lua_pushvector(L, pEnemies->LastKnownPosition(pEnemy));
   return 1;
 }
 
 static int NPC_GetEnemyLastSeenPos (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-  CBaseEntity *pEnemy = NPCArgEnemyOrCurrent(L, pNPC);
-
-  if (pNPC != NULL && pEnemy != NULL) {
-    CAI_Enemies *pEnemies = pNPC->GetEnemies();
-    if (pEnemies != NULL && pEnemies->Find(pEnemy) != NULL) {
-      lua_pushvector(L, pEnemies->LastSeenPosition(pEnemy));
-      return 1;
-    }
-  }
-
-  lua_pushvector(L, vec3_origin);
+  CAI_Enemies *pEnemies = pNPC != NULL ? pNPC->GetEnemies() : NULL;
+  if (pEnemies == NULL)
+    return 0;
+  CBaseEntity *pEnemy = lua_isnoneornil(L, 2) ? pNPC->GetEnemy() : luaL_checkentity(L, 2);
+  lua_pushvector(L, pEnemies->LastSeenPosition(pEnemy));
   return 1;
 }
 
@@ -1303,30 +1285,19 @@ static int NPC_SetViewOffset (lua_State *L) {
   return 0;
 }
 
-/* GMod keeps a per-NPC FOV in RADIANS (its binding converts with 114.59 /
-** 0.0027777); this engine has no per-NPC FOV field -- m_flFieldOfView is a
-** cosine used by the view-cone tests.  The value is kept per entity in
-** DEGREES (the unit the wiki documents) and defaults to 90. */
 static int NPC_GetFOV (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-
-  float flStored = 0.0f;
-  if (pNPC != NULL && NPC_GetExtraNumber(L, pNPC, s_pszKeyFOV, &flStored)) {
-    lua_pushnumber(L, flStored);
-    return 1;
-  }
-
-  lua_pushnumber(L, 90.0f);
+  if (pNPC == NULL)
+    return 0;
+  lua_pushnumber(L, (float)(acosf(pNPC->GetViewConeDot()) * (360.0 / M_PI)));
   return 1;
 }
 
 static int NPC_SetFOV (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
   float flFOV = (float)luaL_checknumber(L, 2);
-  if (pNPC != NULL) {
-    lua_pushnumber(L, flFOV);
-    NPC_SetExtraField(L, pNPC, s_pszKeyFOV);
-  }
+  if (pNPC != NULL)
+    pNPC->SetViewConeDot((float)cos((flFOV * (1.0f / 360.0f)) * M_PI));
   return 0;
 }
 

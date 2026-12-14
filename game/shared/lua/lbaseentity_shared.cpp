@@ -637,11 +637,6 @@ static int CBaseEntity_BlocksLOS (lua_State *L) {
   return 1;
 }
 
-static int CBaseEntity_BloodColor (lua_State *L) {
-  lua_pushinteger(L, luaL_checkentity(L, 1)->BloodColor());
-  return 1;
-}
-
 static int CBaseEntity_BoundingRadius (lua_State *L) {
   lua_pushnumber(L, luaL_checkentity(L, 1)->BoundingRadius());
   return 1;
@@ -3276,14 +3271,6 @@ static int CBaseEntity_KeyValue (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod SWEP compat: entity:Fire( input, value = "", delay = 0,
-// activator = NULL ) - the GMod signature. Server-only (AcceptInput is a
-// server-side CBaseEntity method). The previous HL2SB signature here was
-// (input, delay, activator): the stock Ultimate Admin Gun calls
-// ent:Fire("Explode", 0, 0), and its numeric 0 landed in the activator slot,
-// which luaL_checkentity rejects - SecondaryAttack aborted before exploding.
-// GMod's delay queues the input; AcceptInput fires immediately, which matches
-// every stock SWEP (they pass 0).
 #ifndef CLIENT_DLL
 static int CBaseEntity_Fire (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
@@ -3298,19 +3285,13 @@ static int CBaseEntity_Fire (lua_State *L) {
     else if ( nType == LUA_TBOOLEAN )
       valueData.SetBool( lua_toboolean(L, 3) != 0 );
   }
-  // HL2SB GMod compat: GMod's signature is Fire( input, param, delay, activator,
-  // caller ).  Arg 4 used to be read as the ACTIVATOR, so scp049's
-  // bleed:Fire( "Kill", "", time ) queued the kill input with a string where an
-  // entity belonged and fired it immediately -- the particle died the frame it
-  // was born.  A delay routes through the server event queue like a real I/O.
   float flDelay = luaL_optnumber( L, 4, 0 );
   CBaseEntity *pActivator = lua_isnoneornil(L, 5) ? NULL : lua_toentity(L, 5);
   CBaseEntity *pCaller = lua_isnoneornil(L, 6) ? NULL : lua_toentity(L, 6);
 
-  if ( flDelay > 0 )
-    g_EventQueue.AddEvent( pEntity, szInput, valueData, flDelay, pActivator, pCaller );
-  else
-    pEntity->AcceptInput( szInput, pActivator, pCaller, valueData, 0 );
+  // Fire queues even zero-delay inputs. Entity:Input is the synchronous path.
+  // AddEvent stores the name by pointer, so it must outlive the Lua string.
+  g_EventQueue.AddEvent( pEntity, STRING( AllocPooledString( szInput ) ), valueData, flDelay, pActivator, pCaller );
   return 0;
 }
 #endif
@@ -7383,6 +7364,33 @@ static int CBaseEntity_LookupAttachment (lua_State *L) {
 // player, which never reaches the animating-only registrations here).  These
 // entity-level forms accept the pose/flex NAME like the reference does.
 //-----------------------------------------------------------------------------
+static int CBaseEntity_GetNumPoseParameters (lua_State *L) {
+  CBaseAnimating *pAnim = luaL_checkentity(L, 1)->GetBaseAnimating();
+  CStudioHdr *pHdr = pAnim && !pAnim->IsMarkedForDeletion() ? pAnim->GetModelPtr() : NULL;
+  lua_pushinteger(L, pHdr ? pHdr->GetNumPoseParameters() : 0);
+  return 1;
+}
+
+static int CBaseEntity_GetPoseParameterName (lua_State *L) {
+  CBaseAnimating *pAnim = luaL_checkentity(L, 1)->GetBaseAnimating();
+  CStudioHdr *pHdr = pAnim && !pAnim->IsMarkedForDeletion() ? pAnim->GetModelPtr() : NULL;
+  int nIndex = pHdr ? (int)luaL_checknumber(L, 2) : -1;
+  lua_pushstring(L, pHdr && nIndex >= 0 && nIndex < pHdr->GetNumPoseParameters()
+    ? pHdr->pPoseParameter(nIndex).pszName() : "");
+  return 1;
+}
+
+static int CBaseEntity_ClearPoseParameters (lua_State *L) {
+  CBaseAnimating *pAnim = luaL_checkentity(L, 1)->GetBaseAnimating();
+  CStudioHdr *pHdr = pAnim && !pAnim->IsMarkedForDeletion() ? pAnim->GetModelPtr() : NULL;
+  if (pHdr) {
+    const int nCount = pHdr->GetNumPoseParameters();
+    for (int i = 0; i < nCount; ++i)
+      pAnim->SetPoseParameter(pHdr, i, 0.0f);
+  }
+  return 0;
+}
+
 static int CBaseEntity_GetPoseParameter (lua_State *L) {
   CBaseAnimating *pAnim = luaL_checkentity(L, 1)->GetBaseAnimating();
   int nIndex = ( lua_type(L, 2) == LUA_TSTRING )
@@ -7974,7 +7982,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"ApplyAbsVelocityImpulse", CBaseEntity_ApplyAbsVelocityImpulse},
   {"ApplyLocalAngularVelocityImpulse", CBaseEntity_ApplyLocalAngularVelocityImpulse},
   {"BlocksLOS", CBaseEntity_BlocksLOS},
-  {"BloodColor", CBaseEntity_BloodColor},
   {"GetBloodColor", CBaseEntity_GetBloodColor},
   {"BoundingRadius", CBaseEntity_BoundingRadius},
   {"ChangeTeam", CBaseEntity_ChangeTeam},
@@ -8049,6 +8056,9 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetAttachment", CBaseEntity_GetAttachment},
   {"GetAttachments", CBaseEntity_GetAttachments},
   {"GetAnimTime", CBaseEntity_GetAnimTime},
+  {"GetNumPoseParameters", CBaseEntity_GetNumPoseParameters},
+  {"GetPoseParameterName", CBaseEntity_GetPoseParameterName},
+  {"ClearPoseParameters", CBaseEntity_ClearPoseParameters},
   {"GetPoseParameter", CBaseEntity_GetPoseParameter},
   {"SetPoseParameter", CBaseEntity_SetPoseParameter},
   {"LookupPoseParameter", CBaseEntity_LookupPoseParameter},

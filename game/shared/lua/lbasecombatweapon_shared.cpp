@@ -721,11 +721,6 @@ static int CBaseCombatWeapon_IsLocked (lua_State *L) {
   return 1;
 }
 
-static int CBaseCombatWeapon_IsMeleeWeapon (lua_State *L) {
-  lua_pushboolean(L, luaL_checkweapon(L, 1)->IsMeleeWeapon());
-  return 1;
-}
-
 static int CBaseCombatWeapon_IsPredicted (lua_State *L) {
   lua_pushboolean(L, luaL_checkweapon(L, 1)->IsPredicted());
   return 1;
@@ -1295,7 +1290,6 @@ static const luaL_Reg CBaseCombatWeaponmeta[] = {
   {"IsCarriedByLocalPlayer", CBaseCombatWeapon_IsCarriedByLocalPlayer},
 #endif
   {"IsLocked", CBaseCombatWeapon_IsLocked},
-  {"IsMeleeWeapon", CBaseCombatWeapon_IsMeleeWeapon},
   {"IsPredicted", CBaseCombatWeapon_IsPredicted},
   {"IsScripted", CBaseCombatWeapon_IsScripted},
   {"IsViewModelSequenceFinished", CBaseCombatWeapon_IsViewModelSequenceFinished},

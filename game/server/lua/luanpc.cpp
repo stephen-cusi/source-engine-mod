@@ -1,5 +1,6 @@
 #include "cbase.h"
 #include "ai_baseactor.h"
+#include "ai_movetypes.h"
 #include "luanpc.h"
 #include "luamanager.h"
 #include "basescripted.h"
@@ -7,6 +8,7 @@
 #include "luanextbot.h"
 #include "weapon_hl2mpbase_scriptedweapon.h"
 #include "lbaseentity_shared.h"
+#include "mathlib/lvector.h"
 #include "ltakedamageinfo.h"
 #include "npcevent.h"
 #include "physics_bone_follower.h"
@@ -77,18 +79,20 @@ public:
 			luasrc_pcall( L, 1, 0, 0 );
 	}
 
-	float Number( const char *pszMethod, float fallback )
-	{
-		if ( !Begin( pszMethod ) || !CallNPCWithResult( 1 ) )
-			return fallback;
-		const float value = lua_isnumber( L, -1 ) ? (float)lua_tonumber( L, -1 ) : fallback;
-		lua_pop( L, 1 );
-		return IsFinite( value ) ? value : fallback;
-	}
-
 	float MaxYawSpeed() override
 	{
-		return Number( "GetMaxYawSpeed", BaseClass::MaxYawSpeed() );
+		if ( !PushField( "m_fMaxYawSpeed" ) )
+			return BaseClass::MaxYawSpeed();
+		const float value = lua_isnumber( L, -1 ) ? (float)lua_tonumber( L, -1 ) : 0.0f;
+		lua_pop( L, 1 );
+		return IsFinite( value ) ? value : 0.0f;
+	}
+
+	int SelectSchedule() override
+	{
+		// Release Lua's engine-schedule flag before selecting its replacement.
+		Call( "EngineScheduleFinish" );
+		return BaseClass::SelectSchedule();
 	}
 
 	Class_T Classify() override
@@ -139,6 +143,44 @@ public:
 		return BaseClass::OverrideMove( flInterval );
 	}
 
+	bool OverrideMoveFacing( const AILocalMoveGoal_t &move, float flInterval ) override
+	{
+		if ( Begin( "OverrideMoveFacing" ) )
+		{
+			lua_pushnumber( L, flInterval );
+			lua_createtable( L, 0, 10 );
+			lua_pushboolean( L, move.bHasTraced );
+			lua_setfield( L, -2, "hasTraced" );
+			lua_pushnumber( L, move.curExpectedDist );
+			lua_setfield( L, -2, "expectedDist" );
+			lua_pushinteger( L, move.flags );
+			lua_setfield( L, -2, "flags" );
+			lua_pushnumber( L, move.maxDist );
+			lua_setfield( L, -2, "maxDist" );
+			lua_pushinteger( L, move.navType );
+			lua_setfield( L, -2, "navType" );
+			lua_pushnumber( L, move.speed );
+			lua_setfield( L, -2, "speed" );
+			lua_pushentity( L, move.pMoveTarget );
+			lua_setfield( L, -2, "moveTarget" );
+			lua_pushvector( L, move.dir );
+			lua_setfield( L, -2, "dir" );
+			lua_pushvector( L, move.facing );
+			lua_setfield( L, -2, "facing" );
+			lua_pushvector( L, move.target );
+			lua_setfield( L, -2, "target" );
+			if ( CallNPCWithResult( 3 ) )
+			{
+				const bool bBoolean = lua_isboolean( L, -1 );
+				const bool bOverride = lua_toboolean( L, -1 ) != 0;
+				lua_pop( L, 1 );
+				if ( bBoolean )
+					return bOverride;
+			}
+		}
+		return BaseClass::OverrideMoveFacing( move, flInterval );
+	}
+
 	int GetSoundInterests() override
 	{
 		if ( gpGlobals->curtime >= m_flNextSoundPoll )
@@ -171,12 +213,15 @@ public:
 		BaseClass::Spawn();
 		if ( !m_bBound )
 			m_bBound = LuaNPCBindTable( this, GetClassname() );
-		if ( !Begin( "Initialize" ) || luasrc_pcall( L, 1, 0, 0 ) != 0 ||
+		Call( "CreateSchedulesInternal" );
+		if ( IsMarkedForDeletion() || !Begin( "Initialize" ) || luasrc_pcall( L, 1, 0, 0 ) != 0 ||
 			IsMarkedForDeletion() || !GetModelPtr() )
 		{
 			UTIL_Remove( this );
 			return;
 		}
+		// Scripted NPCs start with a 120-degree cone before sensing begins.
+		m_flFieldOfView = 0.5f;
 		NPCInit();
 		if ( IsMarkedForDeletion() )
 			return;

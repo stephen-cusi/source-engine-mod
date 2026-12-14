@@ -1049,13 +1049,6 @@ static int CBaseAnimating_SetFlexWeight (lua_State *L) {
   return 0;
 }
 
-static int CBaseAnimating_GetNumPoseParameters (lua_State *L) {
-  C_BaseAnimating *pEntity = luaL_checkanimating(L, 1);
-  CStudioHdr hdr( HL2SB_GetStudioHdrSafe( pEntity ) );
-  lua_pushinteger(L, hdr.IsValid() ? hdr.GetNumPoseParameters() : 0);
-  return 1;
-}
-
 // HL2SB GMod compat (2026-09-24): Entity:GetModelRenderBounds() -> mins, maxs.
 static int CBaseAnimating_GetModelRenderBounds (lua_State *L) {
   C_BaseAnimating *pEntity = luaL_checkanimating(L, 1);
@@ -1088,21 +1081,6 @@ static int CBaseAnimating_SetupBones (lua_State *L) {
   pEntity->InvalidateBoneCache();
   pEntity->SetupBones( NULL, -1, BONE_USED_BY_ANYTHING, gpGlobals->curtime );
   return 0;
-}
-
-// HL2SB GMod compat (2026-09-25): Entity:GetPoseParameterName( id ) -> string.
-static int CBaseAnimating_GetPoseParameterName (lua_State *L) {
-  C_BaseAnimating *pEntity = luaL_checkanimating(L, 1);
-  int nParam = luaL_checkint(L, 2);
-  studiohdr_t *pHdr = HL2SB_GetStudioHdrSafe( pEntity );
-  CStudioHdr hdr( pHdr );
-  if ( !hdr.IsValid() || nParam < 0 || nParam >= hdr.GetNumPoseParameters() )
-  {
-    lua_pushnil( L );
-    return 1;
-  }
-  lua_pushstring( L, hdr.pPoseParameter( nParam ).pszName() );
-  return 1;
 }
 
 // Store the bounded local offset. Client writes do not start a bone build.
@@ -2129,7 +2107,6 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"GetFlexScale", CBaseAnimating_GetFlexScale},
   {"GetFlexWeight", CBaseAnimating_GetFlexWeight},
   {"GetModelRenderBounds", CBaseAnimating_GetModelRenderBounds},
-  {"GetNumPoseParameters", CBaseAnimating_GetNumPoseParameters},
   {"ManipulateBoneScale", CBaseAnimating_ManipulateBoneScale},
   {"ManipulateBoneAngles", CBaseAnimating_ManipulateBoneAngles},
   {"FindBodygroupByName", CBaseAnimating_FindBodygroupByName},
@@ -2231,7 +2208,6 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"SetRenderClipPlaneEnabled", CBaseAnimating_SetRenderClipPlaneEnabled},
   {"SetFlexScale", CBaseAnimating_SetFlexScale},
   {"SetFlexWeight", CBaseAnimating_SetFlexWeight},
-  {"GetPoseParameterName", CBaseAnimating_GetPoseParameterName},
   {"ManipulateBonePosition", CBaseAnimating_ManipulateBonePosition},
   {"SetLOD", CBaseAnimating_SetLOD},
   {"SetupBones", CBaseAnimating_SetupBones},

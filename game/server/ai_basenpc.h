@@ -977,6 +977,8 @@ public:
 	const CAI_Senses *	GetSenses() const	{ return m_pSenses; }
 	
 	void				SetDistLook( float flDistLook );
+	float				GetViewConeDot() const { return m_flFieldOfView; }
+	void				SetViewConeDot( float flDot ) { m_flFieldOfView = flDot; }
 
 	virtual bool		QueryHearSound( CSound *pSound );
 	virtual bool		QuerySeeEntity( CBaseEntity *pEntity, bool bOnlyHateOrFearIfNPC = false );

@@ -663,7 +663,10 @@ static int CBaseEntity_BodyTarget (lua_State *L) {
 }
 
 static int CBaseEntity_HeadTarget (lua_State *L) {
-  lua_pushvector(L, luaL_checkentity(L, 1)->HeadTarget(luaL_checkvector(L, 2)));
+  CBaseCombatCharacter *pCharacter = luaL_checkentity(L, 1)->MyCombatCharacterPointer();
+  if (pCharacter == NULL)
+    return 0;
+  lua_pushvector(L, pCharacter->HeadTarget(luaL_checkvector(L, 2)));
   return 1;
 }
 
