@@ -284,6 +284,36 @@ void LoadPropertiesFile( lua_State *L, int phrases, const char *path )
 	}
 }
 
+const char *LocalizationGamemode()
+{
+	static ConVarRef mode( "gamemode", true );
+	return mode.IsValid() ? mode.GetString() : "";
+}
+
+void LoadGamemodeProperties( lua_State *L, int phrases, const char *directory )
+{
+	const char *mode = LocalizationGamemode();
+	if ( !g_pFullFileSystem || !*mode || strpbrk( mode, "/\\:" ) || !V_strcmp( mode, "." ) || !V_strcmp( mode, ".." ) )
+		return;
+
+	// The new-game menu reads settings before the map mounts gamemode content.
+	char folder[MAX_PATH], pattern[MAX_PATH];
+	V_snprintf( folder, sizeof( folder ), "gamemodes/%s/content/resource/localization/%s", mode, directory );
+	V_snprintf( pattern, sizeof( pattern ), "%s/*.properties", folder );
+	FileFindHandle_t handle = FILESYSTEM_INVALID_FIND_HANDLE;
+	for ( const char *file = g_pFullFileSystem->FindFirstEx( pattern, "GAME", &handle );
+		file; file = g_pFullFileSystem->FindNext( handle ) )
+	{
+		if ( g_pFullFileSystem->FindIsDirectory( handle ) )
+			continue;
+		char path[MAX_PATH];
+		V_snprintf( path, sizeof( path ), "%s/%s", folder, file );
+		LoadPropertiesFile( L, phrases, path );
+	}
+	if ( handle != FILESYSTEM_INVALID_FIND_HANDLE )
+		g_pFullFileSystem->FindClose( handle );
+}
+
 void LoadProperties( lua_State *L, int phrases, const char *directory )
 {
 	const char *const files[] =
@@ -298,18 +328,23 @@ void LoadProperties( lua_State *L, int phrases, const char *directory )
 		V_snprintf( path, sizeof( path ), "resource/localization/%s/%s", directory, files[i] );
 		LoadPropertiesFile( L, phrases, path );
 	}
+	LoadGamemodeProperties( L, phrases, directory );
+	if ( !V_stricmp( directory, "es-es" ) )
+		LoadGamemodeProperties( L, phrases, "es_ES" );
 }
 
 void RefreshLanguage( lua_State *L, const char *language )
 {
+	char resourceKey[MAX_PATH + 32];
+	V_snprintf( resourceKey, sizeof( resourceKey ), "%s:%s", language, LocalizationGamemode() );
 	lua_getfield( L, LUA_REGISTRYINDEX, kResourceLanguage );
 	const char *previous = lua_tostring( L, -1 );
-	const bool unchanged = previous && !V_strcmp( previous, language );
+	const bool unchanged = previous && !V_strcmp( previous, resourceKey );
 	lua_pop( L, 1 );
 	if ( unchanged )
 		return;
 
-	lua_pushstring( L, language );
+	lua_pushstring( L, resourceKey );
 	lua_setfield( L, LUA_REGISTRYINDEX, kResourceLanguage );
 	lua_newtable( L );
 	const int phrases = lua_gettop( L );
@@ -442,14 +477,14 @@ static int MenuLanguageThink( lua_State *L )
 {
 	char language[32];
 	GetLanguage( language, sizeof( language ) );
+	const char *mode = LocalizationGamemode();
+	const char *lastMode = lua_tostring( L, lua_upvalueindex( 2 ) );
 	const char *notified = lua_tostring( L, lua_upvalueindex( 1 ) );
-	if ( notified && !V_strcmp( notified, language ) )
+	const bool modeChanged = !lastMode || V_strcmp( lastMode, mode );
+	const bool languageChanged = !notified || V_strcmp( notified, language );
+	if ( !modeChanged && !languageChanged )
 		return 0;
 
-	RefreshLanguage( L, language );
-	lua_getglobal( L, "LanguageChanged" );
-	if ( !lua_isfunction( L, -1 ) )
-		return 0;
 	lua_getglobal( L, "IsValid" );
 	if ( !lua_isfunction( L, -1 ) )
 		return 0;
@@ -460,6 +495,22 @@ static int MenuLanguageThink( lua_State *L )
 	if ( !hasMenu )
 		return 0;
 
+	RefreshLanguage( L, language );
+	if ( modeChanged )
+	{
+		lua_pushstring( L, LocalizationGamemode() );
+		lua_replace( L, lua_upvalueindex( 2 ) );
+		lua_getglobal( L, "UpdateServerSettings" );
+		if ( lua_isfunction( L, -1 ) )
+			lua_call( L, 0, 0 );
+		else
+			lua_pop( L, 1 );
+	}
+	if ( !languageChanged )
+		return 0;
+	lua_getglobal( L, "LanguageChanged" );
+	if ( !lua_isfunction( L, -1 ) )
+		return 0;
 	lua_pushstring( L, language );
 	lua_replace( L, lua_upvalueindex( 1 ) );
 	lua_pushstring( L, language );
@@ -509,7 +560,8 @@ void HL2SB_InstallMenuLanguageRefresh( lua_State *L )
 			lua_pushliteral( L, "Think" );
 			lua_pushliteral( L, "HL2SBLanguageChanged" );
 			lua_pushstring( L, language );
-			lua_pushcclosure( L, MenuLanguageThink, 1 );
+			lua_pushstring( L, LocalizationGamemode() );
+			lua_pushcclosure( L, MenuLanguageThink, 2 );
 			luasrc_pcall( L, 3, 0, 0 );
 		}
 	}

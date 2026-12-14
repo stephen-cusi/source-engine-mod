@@ -1637,7 +1637,7 @@ const char *CHL2MPRules::GetGameDescription( void )
 #if !defined( HL2SB )
 	return "Deathmatch"; 
 #else
-	return "Half-Life 2 Sandbox";
+	return "My Garry's Mod Server";
 #endif
 //	if( uldm.GetBool() )
 //		return "Ultimate Deathmatch";
