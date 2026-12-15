@@ -519,11 +519,6 @@ static int CBaseEntity_Team (lua_State *L) {
   return 1;
 }
 
-static int CBaseEntity_GetEnemy (lua_State *L) {
-  lua_pushentity(L, luaL_checkentity(L, 1)->GetEnemy());
-  return 1;
-}
-
 static int CBaseEntity_VelocityPunch (lua_State *L) {
   luaL_checkentity(L, 1)->VelocityPunch(luaL_checkvector(L, 2));
   return 0;
@@ -1248,7 +1243,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"IsInAnyTeam", CBaseEntity_IsInAnyTeam},
   {"TeamID", CBaseEntity_TeamID},
   {"CanStandOn", CBaseEntity_CanStandOn},
-  {"GetEnemy", CBaseEntity_GetEnemy},
   {"Team", CBaseEntity_Team},
   {"VelocityPunch", CBaseEntity_VelocityPunch},
   {"GetNextTarget", CBaseEntity_GetNextTarget},

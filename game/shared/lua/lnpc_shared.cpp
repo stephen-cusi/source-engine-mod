@@ -2751,17 +2751,6 @@ static int NextBot___index (lua_State *L) {
     return 1;
   }
 
-  /* NextBot checks script functions first, then this
-  ** metatable, then CBaseAnimating's __index owns the rest of the chain. */
-  if (lua_isrefvalid(L, pEntity->m_nTableReference)) {
-    lua_getref(L, pEntity->m_nTableReference);
-    lua_pushvalue(L, 2);
-    lua_rawget(L, -2);
-    if (lua_isfunction(L, -1))
-      return 1;
-    lua_pop(L, 2);
-  }
-
   lua_getmetatable(L, 1);
   if (lua_istable(L, -1)) {
     lua_pushvalue(L, 2);

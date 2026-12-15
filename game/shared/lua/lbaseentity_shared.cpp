@@ -2730,16 +2730,14 @@ static int CBaseEntity_StopSound (lua_State *L) {
   return 0;
 }
 
-// HL2SB GMod compat: Entity:GetParent(), LocalToWorld(), SetTrigger(),
-// ManipulateBoneAngles().
-//
-// The first three have real engine equivalents (GetMoveParent, a rotation into
-// world space, FSOLID_TRIGGER).  The last two do not: this fork has no bone
-// manipulation system and no spawn-effect flag, so they accept their arguments
-// and do nothing rather than raising -- a stock addon calls them in its spawn
-// path (windgrin_npc does) and a nil method there costs the whole entity.
+// The server keeps the logical parent separate from the movement hierarchy.
+// Only the movement parent is networked to clients.
 static int CBaseEntity_GetParent (lua_State *L) {
+#ifdef CLIENT_DLL
   lua_pushentity(L, luaL_checkentity(L, 1)->GetMoveParent());
+#else
+  lua_pushentity(L, luaL_checkentity(L, 1)->GetParent());
+#endif
   return 1;
 }
 
@@ -5779,6 +5777,13 @@ static int CBaseEntity___index (lua_State *L) {
     HL2SB_PushNullEntityIndex( L, lua_tostring( L, 2 ) );
     return 1;
   }
+  // Match the shared Entity lookup even before extensions/entity.lua loads.
+  lua_getmetatable(L, 1);
+  lua_pushvalue(L, 2);
+  lua_rawget(L, -2);
+  if (!lua_isnil(L, -1))
+    return 1;
+  lua_pop(L, 2);
   const char *field = luaL_checkstring(L, 2);
   if (Q_strcmp(field, "m_bAllowPrecache") == 0)
     lua_pushboolean(L, pEntity->m_bAllowPrecache);
@@ -5813,24 +5818,7 @@ static int CBaseEntity___index (lua_State *L) {
     lua_pushinteger(L, pEntity->m_nModelIndex);
   else if (Q_strcmp(field, "touchStamp") == 0)
     lua_pushinteger(L, pEntity->touchStamp);
-  /* HL2SB GMod compat: instance fields first (script overrides beat C
-  ** methods), EXCEPT a non-function field never shadows a C method.
-  **
-  ** The plain order matters in both directions:
-  **   * npc_scp_049.lua:107 overrides GetEnemy() in Lua and stores the enemy
-  **     in self.Enemy -- nextbots keep their enemy on the script side, so the
-  **     script function MUST win over the C {"GetEnemy"} (reading the CAI
-  **     enemy, always NULL for a nextbot).  A C-method-first order turned
-  **     every GetEnemy into NULL, GetPos() into the NULL-entity false, and
-  **     Path:Compute threw "Vector expected, got boolean" once per behaviour
-  **     tick -- that is what froze the 049 bots mid-chase (2026-09-20).
-  **   * scp0492base.lua:38 declares ENT.Health = 0; the copy on the instance
-  **     table shadowed {"Health"} and self:Health() died with "attempt to
-  **     call a number value (method 'Health')".  So: if the table's value for
-  **     the key is not a function while the C metatable HAS one, the C method
-  **     wins -- data fields (Enemy, C4s, PrintName, ...) still resolve from
-  **     the table, Lua function overrides still override.
-  */
+  // The client still allows script functions to override shared methods.
   else if (lua_isrefvalid(L, pEntity->m_nTableReference)) {
     lua_getref(L, pEntity->m_nTableReference);
     lua_getfield(L, -1, field);
@@ -6341,7 +6329,7 @@ static int CBaseEntity_NextThink (lua_State *L) {
 //
 //   SetHullType( hull ) / SetHullSizeNormal()   -- npc_scp173 Initialize
 //   CapabilitiesAdd( caps )                     -- bit.bor of the CAP_* globals
-//   SetCondition( cond ) / SetEnemy( ent )      -- the chase-enemy path
+//   SetCondition( cond )                       -- the chase-enemy path
 //   SetSchedule( sched )                        -- SCHED_* ids; resolves through
 //                                                 GetScheduleOfType, the same
 //                                                 translation Source's own
@@ -6381,15 +6369,6 @@ static int CBaseEntity_SetCondition (lua_State *L) {
   if ( pNPC == NULL )
     return 0;
   pNPC->SetCondition( luaL_checkint( L, 2 ) );
-  return 0;
-}
-
-static int CBaseEntity_SetEnemy (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
-  CAI_BaseNPC *pNPC = pEntity->MyNPCPointer();
-  if ( pNPC == NULL )
-    return 0;
-  pNPC->SetEnemy( lua_toentity( L, 2 ), luaL_optboolean( L, 3, true ) != 0 );
   return 0;
 }
 
@@ -8015,7 +7994,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetHullSizeNormal", CBaseEntity_SetHullSizeNormal},
   {"CapabilitiesAdd", CBaseEntity_CapabilitiesAdd},
   {"SetCondition", CBaseEntity_SetCondition},
-  {"SetEnemy", CBaseEntity_SetEnemy},
   {"SetSchedule", CBaseEntity_SetSchedule},
   {"StopMoving", CBaseEntity_StopMoving},
 #endif
