@@ -5946,6 +5946,9 @@ static int CBaseEntity___newindex (lua_State *L) {
     return 0;
   }
   const char *field = luaL_checkstring(L, 2);
+#ifdef CLIENT_DLL
+  pEntity->UpdateScriptedRenderTransform( L, field, 3 );
+#endif
   if (Q_strcmp(field, "m_bAllowPrecache") == 0)
     pEntity->m_bAllowPrecache = luaL_checkboolean(L, 3);
   else if (Q_strcmp(field, "m_flAnimTime") == 0)

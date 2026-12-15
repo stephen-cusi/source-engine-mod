@@ -1090,6 +1090,9 @@ static int CBaseCombatWeapon___newindex (lua_State *L) {
     return 0;
   }
   const char *field = luaL_checkstring(L, 2);
+#ifdef CLIENT_DLL
+  pWeapon->UpdateScriptedRenderTransform( L, field, 3 );
+#endif
   if (Q_strcmp(field, "m_bAltFiresUnderwater") == 0)
     pWeapon->m_bAltFiresUnderwater = luaL_checkboolean(L, 3);
   else if (Q_strcmp(field, "m_bFireOnEmpty") == 0)

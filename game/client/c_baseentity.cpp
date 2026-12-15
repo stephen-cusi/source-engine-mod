@@ -1073,6 +1073,7 @@ C_BaseEntity::C_BaseEntity() :
 	// HL2SB GMod compat: Entity:SetRenderBounds() - no override until a script asks
 	// for one (see PushScriptedRenderBounds in c_baseentity.h).
 	m_bScriptedRenderBounds = false;
+	m_bScriptedRenderOrigin = m_bScriptedRenderAngles = false;
 	m_vecScriptedRenderBoundsMin.Init();
 	m_vecScriptedRenderBoundsMax.Init();
 
@@ -1387,6 +1388,7 @@ void C_BaseEntity::Term()
 	// Its old registry index must not survive the current Lua state.
 	if ( L && m_nTableReference > 0 && lua_isrefvalid( L, m_nTableReference ) )
 		lua_unref( L, m_nTableReference );
+	m_bScriptedRenderOrigin = m_bScriptedRenderAngles = false;
 	m_nTableReference = LUA_NOREF;
 #endif
 }
@@ -1820,46 +1822,32 @@ int C_BaseEntity::GetSoundSourceIndex() const
 //-----------------------------------------------------------------------------
 // Get render origin and angles
 //-----------------------------------------------------------------------------
+// Particle worker traces also query these transforms. Copy overrides on
+// Lua assignment so the render getters never touch the VM or its userdata.
+void C_BaseEntity::UpdateScriptedRenderTransform( lua_State *state, const char *field, int value )
+{
+	if ( !Q_strcmp( field, "m_RenderOrigin" ) )
+	{
+		m_bScriptedRenderOrigin = luaL_testudata( state, value, "Vector" ) != NULL;
+		if ( m_bScriptedRenderOrigin )
+			m_vecScriptedRenderOrigin = luaL_checkvector( state, value );
+	}
+	else if ( !Q_strcmp( field, "m_RenderAngles" ) )
+	{
+		m_bScriptedRenderAngles = luaL_testudata( state, value, "Angle" ) != NULL;
+		if ( m_bScriptedRenderAngles )
+			m_angScriptedRenderAngles = luaL_checkangle( state, value );
+	}
+}
+
 const Vector& C_BaseEntity::GetRenderOrigin( void )
 {
-	if ( L != NULL && m_nTableReference >= 0 && lua_isrefvalid( L, m_nTableReference ) )
-	{
-		lua_getref( L, m_nTableReference );
-		if ( lua_istable( L, -1 ) )
-		{
-			lua_getfield( L, -1, "m_RenderOrigin" );
-			if ( luaL_testudata( L, -1, "Vector" ) != NULL )
-			{
-				const Vector& res = luaL_checkvector( L, -1 );
-				lua_pop( L, 2 );
-				return res;
-			}
-			lua_pop( L, 1 );
-		}
-		lua_pop( L, 1 );
-	}
-	return GetAbsOrigin();
+	return m_bScriptedRenderOrigin ? m_vecScriptedRenderOrigin : GetAbsOrigin();
 }
 
 const QAngle& C_BaseEntity::GetRenderAngles( void )
 {
-	if ( L != NULL && m_nTableReference >= 0 && lua_isrefvalid( L, m_nTableReference ) )
-	{
-		lua_getref( L, m_nTableReference );
-		if ( lua_istable( L, -1 ) )
-		{
-			lua_getfield( L, -1, "m_RenderAngles" );
-			if ( luaL_testudata( L, -1, "Angle" ) != NULL )
-			{
-				const QAngle& res = luaL_checkangle( L, -1 );
-				lua_pop( L, 2 );
-				return res;
-			}
-			lua_pop( L, 1 );
-		}
-		lua_pop( L, 1 );
-	}
-	return GetAbsAngles();
+	return m_bScriptedRenderAngles ? m_angScriptedRenderAngles : GetAbsAngles();
 }
 
 const matrix3x4_t &C_BaseEntity::RenderableToWorldTransform()

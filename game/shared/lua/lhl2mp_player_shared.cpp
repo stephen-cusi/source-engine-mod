@@ -670,6 +670,9 @@ static int CHL2MP_Player___newindex (lua_State *L) {
   }
   const char *field = luaL_checkstring(L, 2);
 #ifdef CLIENT_DLL
+  pPlayer->UpdateScriptedRenderTransform( L, field, 3 );
+#endif
+#ifdef CLIENT_DLL
   if (Q_strcmp(field, "m_fNextThinkPushAway") == 0)
   {
     // HL2SB (2026-09-25): leftover debug Msg removed.

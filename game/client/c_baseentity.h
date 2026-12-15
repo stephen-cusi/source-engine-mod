@@ -298,6 +298,7 @@ public:
 // Methods of IClientRenderable
 public:
 
+	void							UpdateScriptedRenderTransform( lua_State *state, const char *field, int value );
 	virtual const Vector&			GetRenderOrigin( void );
 	virtual const QAngle&			GetRenderAngles( void );
 	virtual Vector					GetObserverCamOrigin( void ) { return GetRenderOrigin(); }	// Return the origin for player observers tracking this target
@@ -1303,6 +1304,10 @@ public:
 
 	// HL2SB GMod compat: Entity:SetRenderBounds() (see the setter above).
 	bool							m_bScriptedRenderBounds;
+	bool							m_bScriptedRenderOrigin;
+	bool							m_bScriptedRenderAngles;
+	Vector							m_vecScriptedRenderOrigin;
+	QAngle							m_angScriptedRenderAngles;
 	Vector							m_vecScriptedRenderBoundsMin;
 	Vector							m_vecScriptedRenderBoundsMax;
 

@@ -1986,6 +1986,7 @@ static int CBaseAnimating___newindex (lua_State *L) {
     return 0;
   }
   const char *field = luaL_checkstring(L, 2);
+  pEntity->UpdateScriptedRenderTransform( L, field, 3 );
   if (Q_strcmp(field, "m_bClientSideAnimation") == 0)
     pEntity->m_bClientSideAnimation = luaL_checkboolean(L, 3);
   else if (Q_strcmp(field, "m_bLastClientSideFrameReset") == 0)

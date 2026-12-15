@@ -2096,6 +2096,9 @@ static int CBasePlayer___newindex (lua_State *L) {
     return 0;
   }
   const char *field = luaL_checkstring(L, 2);
+#ifdef CLIENT_DLL
+  pPlayer->UpdateScriptedRenderTransform( L, field, 3 );
+#endif
   if (Q_strcmp(field, "m_afButtonLast") == 0)
     pPlayer->m_afButtonLast = luaL_checkint(L, 3);
   else if (Q_strcmp(field, "m_afButtonPressed") == 0)
