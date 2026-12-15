@@ -128,15 +128,29 @@ bool HL2SB_LocalGameRelativePath( const char *absolute, char *relative, size_t c
 #ifdef CLIENT_DLL
 static IHL2SBLocalAddonDiagnostics *s_LocalAddonDiagnostics;
 static bool s_ScanLocalConflicts;
+static bool s_ScanBrokenLinks;
 static bool s_CheckReadonlyFiles;
 static std::map<std::string, std::string> s_ReportedLocalConflicts;
+static std::set<std::string> s_ReportedBrokenLinks;
+
+struct HL2SBBrokenAddonLink
+{
+	std::string path;
+	std::string name;
+	std::string target;
+	std::string title;
+	bool isWorkshop;
+};
+
+static void CollectBrokenAddonLinks( std::vector<HL2SBBrokenAddonLink> &out );
 
 void HL2SB_LocalAddonDiagnosticsConnect( CreateInterfaceFn factory )
 {
 	s_LocalAddonDiagnostics = factory ? static_cast<IHL2SBLocalAddonDiagnostics *>(
 		factory( HL2SB_LOCAL_ADDON_DIAGNOSTICS_VERSION, NULL ) ) : NULL;
-	s_ScanLocalConflicts = s_CheckReadonlyFiles = factory != NULL;
+	s_ScanLocalConflicts = s_ScanBrokenLinks = s_CheckReadonlyFiles = factory != NULL;
 	s_ReportedLocalConflicts.clear();
+	s_ReportedBrokenLinks.clear();
 }
 
 // The existing markup consumer interprets angle brackets and line breaks.
@@ -314,6 +328,48 @@ static void ReportLocalAddonMountProblem( lua_State *menu, const HL2SBLocalFileP
 	ReportMenuAddonProblem( menu, id, text, 2 );
 }
 
+static void ReportBrokenAddonLinks( lua_State *menu, const std::vector<HL2SBBrokenAddonLink> &links )
+{
+	std::set<std::string> current;
+	for ( size_t i = 0; i < links.size(); ++i )
+	{
+		const HL2SBBrokenAddonLink &link = links[i];
+		const std::string id = "hl2sb_broken_link:" + link.path;
+		current.insert( id );
+		if ( s_ReportedBrokenLinks.find( id ) == s_ReportedBrokenLinks.end() )
+		{
+			std::string name = link.title.empty() ? link.name : link.title;
+			std::string target = link.target;
+			if ( !name.empty() )
+				SanitizeProblemText( &name[0] );
+			if ( !target.empty() )
+				SanitizeProblemText( &target[0] );
+			std::string text = "Workshop symlink '" + name + "' target is missing (unsubscribed in Steam or drive disconnected)";
+			if ( !target.empty() )
+				text += ": " + target;
+			text += ". Open Addons Manager to clean broken links.";
+			ReportMenuAddonProblem( menu, id.c_str(), text.c_str(), 1 );
+		}
+	}
+	for ( std::set<std::string>::const_iterator it = s_ReportedBrokenLinks.begin(); it != s_ReportedBrokenLinks.end(); ++it )
+	{
+		if ( current.find( *it ) == current.end() )
+		{
+			lua_getglobal( menu, "ClearProblem" );
+			if ( lua_isfunction( menu, -1 ) )
+			{
+				lua_pushstring( menu, it->c_str() );
+				luasrc_pcall( menu, 1, 0, 0 );
+			}
+			else
+			{
+				lua_pop( menu, 1 );
+			}
+		}
+	}
+	s_ReportedBrokenLinks.swap( current );
+}
+
 void HL2SB_FlushLocalAddonDiagnostics( lua_State *menu )
 {
 	if ( !menu )
@@ -324,6 +380,13 @@ void HL2SB_FlushLocalAddonDiagnostics( lua_State *menu )
 	if ( !ready )
 		return;
 
+	if ( s_ScanBrokenLinks )
+	{
+		s_ScanBrokenLinks = false;
+		std::vector<HL2SBBrokenAddonLink> brokenLinks;
+		CollectBrokenAddonLinks( brokenLinks );
+		ReportBrokenAddonLinks( menu, brokenLinks );
+	}
 	if ( s_ScanLocalConflicts && s_LocalAddonDiagnostics )
 	{
 		s_ScanLocalConflicts = false;
@@ -543,7 +606,13 @@ static bool HL2SB_WriteDisabledAddons( const CUtlVector< CUtlString > &addons )
 	if ( !szFull[0] )
 		return false;
 
+#ifdef _WIN32
+	wchar_t wszFull[MAX_PATH] = {};
+	V_UTF8ToUnicode( szFull, wszFull, sizeof( wszFull ), STRINGCONVERT_REPLACE );
+	FILE *fp = wszFull[0] ? _wfopen( wszFull, L"w" ) : NULL;
+#else
 	FILE *fp = fopen( szFull, "w" );
+#endif
 	if ( fp == NULL )
 	{
 		luasrc_LuaWarnMsgF( "[HL2SB] addons: could not write %s\n", szFull );
@@ -870,18 +939,40 @@ static bool PathsEqualCaseAware( const std::string &a, const std::string &b )
 #endif
 }
 
-static bool IsReparseOrSymlink( const std::string &path )
+static bool IsAncestorOrSamePath( const std::string &ancestor, const std::string &descendant )
 {
-	if ( path.empty() )
+	const std::string na = NormalizePath( ancestor );
+	const std::string nd = NormalizePath( descendant );
+	if ( na.empty() || nd.empty() )
+		return false;
+	if ( PathsEqualCaseAware( na, nd ) )
+		return true;
+	if ( nd.size() <= na.size() || nd[na.size()] != '/' )
 		return false;
 #ifdef _WIN32
-	const std::wstring wpath = ToUnicode( path.c_str() );
-	const DWORD attr = GetFileAttributesW( wpath.c_str() );
-	return attr != INVALID_FILE_ATTRIBUTES && ( attr & FILE_ATTRIBUTE_REPARSE_POINT ) != 0;
+	return V_strnicmp( nd.c_str(), na.c_str(), na.size() ) == 0;
 #else
-	struct stat st;
-	return lstat( path.c_str(), &st ) == 0 && S_ISLNK( st.st_mode );
+	return nd.compare( 0, na.size(), na ) == 0;
 #endif
+}
+
+static FILE *OpenFileUtf8( const std::string &path, const wchar_t *wmode, const char *amode )
+{
+	if ( path.empty() )
+		return NULL;
+#ifdef _WIN32
+	(void)amode;
+	const std::wstring wpath = ToUnicode( path.c_str() );
+	return wpath.empty() ? NULL : _wfopen( wpath.c_str(), wmode );
+#else
+	(void)wmode;
+	return fopen( path.c_str(), amode );
+#endif
+}
+
+static bool IsReparseOrSymlink( const std::string &path )
+{
+	return HL2SB_IsPathSymlink( path.c_str() );
 }
 
 static bool PathExistsNative( const std::string &path );
@@ -945,14 +1036,70 @@ static bool RemovePathSafe( const std::string &path )
 #endif
 }
 
+static bool GetFileStatsNative( const std::string &filePath, uint64 &outSize, time_t &outMtime )
+{
+#ifdef _WIN32
+	const std::wstring wpath = ToUnicode( filePath.c_str() );
+	WIN32_FILE_ATTRIBUTE_DATA fad;
+	if ( wpath.empty() || !GetFileAttributesExW( wpath.c_str(), GetFileExInfoStandard, &fad ) ||
+		( fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) )
+		return false;
+	outSize = ( static_cast<uint64>( fad.nFileSizeHigh ) << 32 ) | fad.nFileSizeLow;
+	ULARGE_INTEGER ft;
+	ft.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+	ft.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+	outMtime = ft.QuadPart >= 116444736000000000ULL ?
+		static_cast<time_t>( ( ft.QuadPart - 116444736000000000ULL ) / 10000000ULL ) : 0;
+	return true;
+#else
+	struct stat st;
+	if ( stat( filePath.c_str(), &st ) != 0 || S_ISDIR( st.st_mode ) )
+		return false;
+	outSize = static_cast<uint64>( st.st_size );
+	outMtime = st.st_mtime;
+	return true;
+#endif
+}
+
 static bool IsValidGmaFile( const std::string &filePath )
 {
-	std::ifstream file( filePath.c_str(), std::ios::binary );
-	if ( !file.is_open() )
+	uint64 size = 0;
+	time_t mtime = 0;
+	if ( !GetFileStatsNative( filePath, size, mtime ) || size < 22 )
 		return false;
-	char magic[4] = {};
-	file.read( magic, 4 );
-	return file.gcount() == 4 && memcmp( magic, "GMAD", 4 ) == 0;
+	FILE *fp = OpenFileUtf8( filePath, L"rb", "rb" );
+	if ( !fp )
+		return false;
+	unsigned char header[5] = {};
+	const size_t bytes = fread( header, 1, sizeof( header ), fp );
+	fclose( fp );
+	return bytes == 5 && memcmp( header, "GMAD", 4 ) == 0 && header[4] >= 1 && header[4] <= 3;
+}
+
+static bool IsValidLegacyBinFile( const std::string &filePath )
+{
+	uint64 size = 0;
+	time_t mtime = 0;
+	if ( !GetFileStatsNative( filePath, size, mtime ) || size <= 13 )
+		return false;
+	FILE *fp = OpenFileUtf8( filePath, L"rb", "rb" );
+	if ( !fp )
+		return false;
+	unsigned char raw[13] = {};
+	const size_t bytes = fread( raw, 1, sizeof( raw ), fp );
+	fclose( fp );
+	if ( bytes < sizeof( raw ) )
+		return false;
+	if ( raw[0] >= 9 * 5 * 5 )
+		return false;
+	const uint32 dict = static_cast<uint32>( raw[1] ) | ( static_cast<uint32>( raw[2] ) << 8 ) |
+		( static_cast<uint32>( raw[3] ) << 16 ) | ( static_cast<uint32>( raw[4] ) << 24 );
+	if ( dict < ( 1u << 12 ) )
+		return false;
+	uint64 uncompressed = 0;
+	for ( int i = 0; i < 8; ++i )
+		uncompressed |= static_cast<uint64>( raw[5 + i] ) << ( 8 * i );
+	return uncompressed > 0 && uncompressed <= 0xFFFFFFFFull;
 }
 
 static bool IsLegacyBinFileName( const char *name )
@@ -1053,12 +1200,26 @@ static bool HasAnyDirectoryEntries( const std::string &dirPath )
 #endif
 }
 
+static bool HasUnpackedAddonAssetDirs( const std::string &dirPath )
+{
+	if ( !IsDirectoryNative( dirPath ) )
+		return false;
+	static const char *const kAssetDirs[] = {
+		"lua", "materials", "models", "sound", "maps",
+		"gamemodes", "particles", "resource", "scripts", "scenes", "settings"
+	};
+	for ( size_t i = 0; i < ARRAYSIZE( kAssetDirs ); ++i )
+	{
+		if ( IsDirectoryNative( dirPath + "/" + kAssetDirs[i] ) )
+			return true;
+	}
+	return false;
+}
+
 static bool HasWorkshopItemPayload( const std::string &itemDir )
 {
-	if ( !IsDirectoryNative( itemDir ) )
+	if ( itemDir.empty() || HL2SB_IsBrokenSymlink( itemDir.c_str() ) || !IsDirectoryNative( itemDir ) )
 		return false;
-	if ( PathExistsNative( itemDir + "/addon.json" ) )
-		return true;
 #ifdef _WIN32
 	const std::wstring pattern = ToUnicode( ( itemDir + "/*" ).c_str() );
 	WIN32_FIND_DATAW fd;
@@ -1071,7 +1232,14 @@ static bool HasWorkshopItemPayload( const std::string &itemDir )
 			if ( !( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) && ( fd.nFileSizeLow > 0 || fd.nFileSizeHigh > 0 ) )
 			{
 				const std::string name = ToUtf8( fd.cFileName );
-				if ( IsWorkshopArchiveFileName( name.c_str() ) )
+				const std::string full = itemDir + "/" + name;
+				const char *ext = V_GetFileExtension( name.c_str() );
+				if ( ext && !V_stricmp( ext, "gma" ) && IsValidGmaFile( full ) )
+				{
+					found = true;
+					break;
+				}
+				if ( IsLegacyBinFileName( name.c_str() ) && IsValidLegacyBinFile( full ) )
 				{
 					found = true;
 					break;
@@ -1088,7 +1256,14 @@ static bool HasWorkshopItemPayload( const std::string &itemDir )
 	{
 		while ( struct dirent *entry = readdir( dir ) )
 		{
-			if ( IsWorkshopArchiveFileName( entry->d_name ) )
+			const std::string full = itemDir + "/" + entry->d_name;
+			const char *ext = V_GetFileExtension( entry->d_name );
+			if ( ext && !V_stricmp( ext, "gma" ) && IsValidGmaFile( full ) )
+			{
+				closedir( dir );
+				return true;
+			}
+			if ( IsLegacyBinFileName( entry->d_name ) && IsValidLegacyBinFile( full ) )
 			{
 				closedir( dir );
 				return true;
@@ -1097,6 +1272,8 @@ static bool HasWorkshopItemPayload( const std::string &itemDir )
 		closedir( dir );
 	}
 #endif
+	if ( PathExistsNative( itemDir + "/addon.json" ) && HasUnpackedAddonAssetDirs( itemDir ) )
+		return true;
 	return false;
 }
 
@@ -1105,16 +1282,73 @@ static bool LooksLikeUnpackedAddonFolder( const std::string &dirPath )
 	if ( !IsDirectoryNative( dirPath ) )
 		return false;
 	static const char *const kMarkers[] = {
-		"addon.json", "addon.txt", "info.txt",
-		"lua", "materials", "models", "sound", "maps",
-		"gamemodes", "particles", "resource", "scripts", "scenes", "settings"
+		"addon.json", "addon.txt", "info.txt"
 	};
 	for ( size_t i = 0; i < ARRAYSIZE( kMarkers ); ++i )
 	{
 		if ( PathExistsNative( dirPath + "/" + kMarkers[i] ) )
 			return true;
 	}
-	return false;
+	return HasUnpackedAddonAssetDirs( dirPath );
+}
+
+static bool GetWorkshopArchiveStamp( const std::string &dirPath, uint64 &outSize, time_t &outMtime, bool &outHasLegacy )
+{
+	outSize = 0;
+	outMtime = 0;
+	outHasLegacy = false;
+	bool found = false;
+#ifdef _WIN32
+	const std::wstring pattern = ToUnicode( ( dirPath + "/*" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	if ( hFind != INVALID_HANDLE_VALUE )
+	{
+		do
+		{
+			if ( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY )
+				continue;
+			const std::string name = ToUtf8( fd.cFileName );
+			if ( !IsWorkshopArchiveFileName( name.c_str() ) )
+				continue;
+			uint64 fsize = 0;
+			time_t fmtime = 0;
+			if ( GetFileStatsNative( dirPath + "/" + name, fsize, fmtime ) )
+			{
+				found = true;
+				outSize += fsize;
+				if ( fmtime > outMtime )
+					outMtime = fmtime;
+				if ( IsLegacyBinFileName( name.c_str() ) )
+					outHasLegacy = true;
+			}
+		} while ( FindNextFileW( hFind, &fd ) );
+		FindClose( hFind );
+	}
+#else
+	DIR *dir = opendir( dirPath.c_str() );
+	if ( dir )
+	{
+		while ( struct dirent *entry = readdir( dir ) )
+		{
+			if ( !IsWorkshopArchiveFileName( entry->d_name ) )
+				continue;
+			uint64 fsize = 0;
+			time_t fmtime = 0;
+			if ( GetFileStatsNative( dirPath + "/" + entry->d_name, fsize, fmtime ) )
+			{
+				found = true;
+				outSize += fsize;
+				if ( fmtime > outMtime )
+					outMtime = fmtime;
+				if ( IsLegacyBinFileName( entry->d_name ) )
+					outHasLegacy = true;
+			}
+		}
+		closedir( dir );
+	}
+#endif
+	return found;
 }
 
 static std::string ResolveWorkshopImportTargetDir( const std::string &wsid )
@@ -1133,18 +1367,30 @@ enum WorkshopImportStatus
 	WORKSHOP_STATUS_AVAILABLE = 0,
 	WORKSHOP_STATUS_IMPORTED_COPY,
 	WORKSHOP_STATUS_IMPORTED_LINK,
+	WORKSHOP_STATUS_OUTDATED,
+	WORKSHOP_STATUS_BROKEN_LINK,
 	WORKSHOP_STATUS_INCOMPLETE
 };
 
+static bool IsCopiedArchiveOutdated( const std::string &sourceDir, uint64 dstSize, time_t dstMtime, bool dstIsLegacy )
+{
+	uint64 srcSize = 0;
+	time_t srcMtime = 0;
+	bool srcIsLegacy = false;
+	if ( !GetWorkshopArchiveStamp( sourceDir, srcSize, srcMtime, srcIsLegacy ) )
+		return false;
+	if ( srcMtime > dstMtime + 2 )
+		return true;
+	if ( srcIsLegacy == dstIsLegacy && srcSize != dstSize )
+		return true;
+	return false;
+}
+
 static WorkshopImportStatus CheckWorkshopAddonStatus( const std::string &wsid, const std::string &sourceDir )
 {
-	if ( !HasWorkshopItemPayload( sourceDir ) )
-		return WORKSHOP_STATUS_INCOMPLETE;
-
 	const std::string contentDir = GetContentModDirectory();
 	const std::string workshopDir = GetContentWorkshopModDirectory();
 	const std::string addonsDir = GetAddonsDirectory();
-	const std::string cacheDir = GetCacheWorkshopDirectory();
 
 	const std::string dirCandidates[] = {
 		contentDir.empty() ? "" : ( contentDir + "/" + wsid ),
@@ -1153,28 +1399,51 @@ static WorkshopImportStatus CheckWorkshopAddonStatus( const std::string &wsid, c
 	};
 	for ( size_t i = 0; i < ARRAYSIZE( dirCandidates ); ++i )
 	{
-		if ( !dirCandidates[i].empty() && PathExistsNative( dirCandidates[i] ) )
-			return IsReparseOrSymlink( dirCandidates[i] ) ? WORKSHOP_STATUS_IMPORTED_LINK : WORKSHOP_STATUS_IMPORTED_COPY;
+		if ( dirCandidates[i].empty() || !PathExistsNative( dirCandidates[i] ) )
+			continue;
+		if ( HL2SB_IsBrokenSymlink( dirCandidates[i].c_str() ) )
+			return WORKSHOP_STATUS_BROKEN_LINK;
+		if ( !HasWorkshopItemPayload( dirCandidates[i] ) )
+			continue;
+		if ( IsReparseOrSymlink( dirCandidates[i] ) )
+			return HasWorkshopItemPayload( sourceDir ) ? WORKSHOP_STATUS_IMPORTED_LINK : WORKSHOP_STATUS_INCOMPLETE;
+		if ( !HasWorkshopItemPayload( sourceDir ) )
+			return WORKSHOP_STATUS_INCOMPLETE;
+		uint64 dstSize = 0;
+		time_t dstMtime = 0;
+		bool dstIsLegacy = false;
+		if ( GetWorkshopArchiveStamp( dirCandidates[i], dstSize, dstMtime, dstIsLegacy ) &&
+			IsCopiedArchiveOutdated( sourceDir, dstSize, dstMtime, dstIsLegacy ) )
+			return WORKSHOP_STATUS_OUTDATED;
+		return WORKSHOP_STATUS_IMPORTED_COPY;
 	}
 
 	const std::string fileCandidates[] = {
 		contentDir.empty() ? "" : ( contentDir + "/" + wsid + ".gma" ),
 		workshopDir.empty() ? "" : ( workshopDir + "/" + wsid + ".gma" ),
 		addonsDir.empty() ? "" : ( addonsDir + "/" + wsid + ".gma" ),
-		cacheDir.empty() ? "" : ( cacheDir + "/" + wsid + ".gma" ),
 	};
 	for ( size_t i = 0; i < ARRAYSIZE( fileCandidates ); ++i )
 	{
-		if ( !fileCandidates[i].empty() && PathExistsNative( fileCandidates[i] ) )
-			return WORKSHOP_STATUS_IMPORTED_COPY;
+		if ( fileCandidates[i].empty() || !PathExistsNative( fileCandidates[i] ) || !IsValidGmaFile( fileCandidates[i] ) )
+			continue;
+		if ( !HasWorkshopItemPayload( sourceDir ) )
+			return WORKSHOP_STATUS_INCOMPLETE;
+		uint64 dstSize = 0;
+		time_t dstMtime = 0;
+		if ( GetFileStatsNative( fileCandidates[i], dstSize, dstMtime ) &&
+			IsCopiedArchiveOutdated( sourceDir, dstSize, dstMtime, false ) )
+			return WORKSHOP_STATUS_OUTDATED;
+		return WORKSHOP_STATUS_IMPORTED_COPY;
 	}
 
+	if ( !HasWorkshopItemPayload( sourceDir ) )
+		return WORKSHOP_STATUS_INCOMPLETE;
 	return WORKSHOP_STATUS_AVAILABLE;
 }
 
-static bool CheckAnySteamRootPresent()
+static void CollectCandidateSteamRoots( std::vector<std::string> &steamRoots )
 {
-	std::vector<std::string> steamRoots;
 #ifdef _WIN32
 	QuerySteamRegPath( HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", steamRoots );
 	QuerySteamRegPath( HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath", steamRoots );
@@ -1193,9 +1462,17 @@ static bool CheckAnySteamRootPresent()
 		steamRoots.push_back( h + "/.local/share/Steam" );
 		steamRoots.push_back( h + "/.steam/steam" );
 		steamRoots.push_back( h + "/.var/app/com.valvesoftware.Steam/.local/share/Steam" );
+		steamRoots.push_back( h + "/.var/app/com.valvesoftware.Steam/.steam/steam" );
+		steamRoots.push_back( h + "/snap/steam/common/.local/share/Steam" );
 		steamRoots.push_back( h + "/Library/Application Support/Steam" );
 	}
 #endif
+}
+
+static bool CheckAnySteamRootPresent()
+{
+	std::vector<std::string> steamRoots;
+	CollectCandidateSteamRoots( steamRoots );
 	for ( size_t i = 0; i < steamRoots.size(); ++i )
 	{
 		if ( IsDirectoryNative( NormalizePath( steamRoots[i] ) ) )
@@ -1318,6 +1595,9 @@ static bool CopyFileNative( const std::string &src, const std::string &dst )
 	const std::wstring wdst = ToUnicode( dst.c_str() );
 	if ( !CopyFileW( wsrc.c_str(), wdst.c_str(), FALSE ) )
 		return false;
+	const DWORD dstAttr = GetFileAttributesW( wdst.c_str() );
+	if ( dstAttr != INVALID_FILE_ATTRIBUTES && ( dstAttr & FILE_ATTRIBUTE_READONLY ) )
+		SetFileAttributesW( wdst.c_str(), dstAttr & ~FILE_ATTRIBUTE_READONLY );
 #else
 	{
 		std::ifstream in( src.c_str(), std::ios::binary );
@@ -1443,6 +1723,35 @@ static bool CreateNtfsJunction( const std::wstring &targetWinPath, const std::ws
 }
 #endif
 
+static bool SupportsSymlinkOrJunction( const std::string &targetPath )
+{
+#ifdef _WIN32
+	std::string norm = NormalizePath( targetPath );
+	std::wstring wroot;
+	if ( norm.size() >= 2 && norm[1] == ':' )
+		wroot = ToUnicode( ( norm.substr( 0, 2 ) + "/" ).c_str() );
+	else if ( norm.compare( 0, 2, "//" ) == 0 )
+	{
+		const size_t s1 = norm.find( '/', 2 );
+		const size_t s2 = s1 != std::string::npos ? norm.find( '/', s1 + 1 ) : std::string::npos;
+		if ( s2 != std::string::npos )
+			wroot = ToUnicode( ( norm.substr( 0, s2 ) + "/" ).c_str() );
+	}
+	if ( wroot.empty() )
+		return true;
+	for ( size_t i = 0; i < wroot.size(); ++i )
+		if ( wroot[i] == L'/' )
+			wroot[i] = L'\\';
+	DWORD fsFlags = 0;
+	if ( GetVolumeInformationW( wroot.c_str(), NULL, 0, NULL, NULL, &fsFlags, NULL, 0 ) )
+		return ( fsFlags & FILE_SUPPORTS_REPARSE_POINTS ) != 0;
+	return true;
+#else
+	(void)targetPath;
+	return true;
+#endif
+}
+
 static bool CreateDirectoryLinkOrJunction( const std::string &targetDir, const std::string &linkPath )
 {
 	const size_t slash = linkPath.rfind( '/' );
@@ -1499,15 +1808,15 @@ static std::string ExtractJsonStringField( const std::string &json, const char *
 	return out;
 }
 
-static void ParseSteamLibraryFoldersVdf( const std::string &steamRoot, std::vector<std::string> &outLibraries )
+static void ParseLibraryFoldersVdfFile( const std::string &vdfPath, std::vector<std::string> &outLibraries )
 {
-	const std::string vdfPath = steamRoot + "/steamapps/libraryfolders.vdf";
-	std::ifstream file( vdfPath.c_str() );
-	if ( !file.is_open() )
+	FILE *fp = OpenFileUtf8( vdfPath, L"r", "r" );
+	if ( !fp )
 		return;
-	std::string line;
-	while ( std::getline( file, line ) )
+	char buf[2048];
+	while ( fgets( buf, sizeof( buf ), fp ) )
 	{
+		const std::string line( buf );
 		size_t q1 = line.find( '"' );
 		if ( q1 == std::string::npos ) continue;
 		size_t q2 = line.find( '"', q1 + 1 );
@@ -1531,6 +1840,13 @@ static void ParseSteamLibraryFoldersVdf( const std::string &steamRoot, std::vect
 		if ( !unescaped.empty() )
 			outLibraries.push_back( unescaped );
 	}
+	fclose( fp );
+}
+
+static void ParseSteamLibraryFoldersVdf( const std::string &steamRoot, std::vector<std::string> &outLibraries )
+{
+	ParseLibraryFoldersVdfFile( steamRoot + "/steamapps/libraryfolders.vdf", outLibraries );
+	ParseLibraryFoldersVdfFile( steamRoot + "/config/libraryfolders.vdf", outLibraries );
 }
 
 #ifdef _WIN32
@@ -1557,27 +1873,7 @@ static void QuerySteamRegPath( HKEY rootKey, const wchar_t *subKey, const wchar_
 static std::vector<std::string> DiscoverSteamWorkshop4000Dirs()
 {
 	std::vector<std::string> steamRoots;
-#ifdef _WIN32
-	QuerySteamRegPath( HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", steamRoots );
-	QuerySteamRegPath( HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath", steamRoots );
-	QuerySteamRegPath( HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath", steamRoots );
-	steamRoots.push_back( "C:/Program Files (x86)/Steam" );
-	steamRoots.push_back( "C:/Program Files/Steam" );
-	steamRoots.push_back( "D:/Steam" );
-	steamRoots.push_back( "D:/SteamLibrary" );
-	steamRoots.push_back( "E:/Steam" );
-	steamRoots.push_back( "E:/SteamLibrary" );
-#else
-	const char *home = getenv( "HOME" );
-	if ( home && home[0] )
-	{
-		const std::string h = NormalizePath( home );
-		steamRoots.push_back( h + "/.local/share/Steam" );
-		steamRoots.push_back( h + "/.steam/steam" );
-		steamRoots.push_back( h + "/.var/app/com.valvesoftware.Steam/.local/share/Steam" );
-		steamRoots.push_back( h + "/Library/Application Support/Steam" );
-	}
-#endif
+	CollectCandidateSteamRoots( steamRoots );
 
 	std::vector<std::string> libraries;
 	for ( size_t i = 0; i < steamRoots.size(); ++i )
@@ -1675,10 +1971,15 @@ static std::string ReadWorkshopItemTitle( const std::string &itemDir, const std:
 	if ( !metadata.title.empty() )
 		return metadata.title;
 
-	std::ifstream addonJson( ( itemDir + "/addon.json" ).c_str() );
-	if ( addonJson.is_open() )
+	FILE *jsonFp = OpenFileUtf8( itemDir + "/addon.json", L"rb", "rb" );
+	if ( jsonFp )
 	{
-		std::string contents( ( std::istreambuf_iterator<char>( addonJson ) ), std::istreambuf_iterator<char>() );
+		char chunk[4096];
+		std::string contents;
+		size_t n = 0;
+		while ( ( n = fread( chunk, 1, sizeof( chunk ), jsonFp ) ) > 0 && contents.size() < 65536 )
+			contents.append( chunk, n );
+		fclose( jsonFp );
 		const std::string title = ExtractJsonStringField( contents, "title" );
 		if ( !title.empty() )
 			return title;
@@ -1749,6 +2050,201 @@ static void ScanWorkshopDirectory( const std::string &workshopDir,
 	closedir( dir );
 #endif
 }
+
+static std::string ResolveExistingAddonLocation( const std::string &id, bool isWorkshop, bool &outIsSymlink )
+{
+	outIsSymlink = false;
+	const std::string contentDir = GetContentModDirectory();
+	const std::string workshopDir = GetContentWorkshopModDirectory();
+	const std::string addonsDir = GetAddonsDirectory();
+
+	std::vector<std::string> candidates;
+	if ( isWorkshop )
+	{
+		if ( !workshopDir.empty() )
+		{
+			candidates.push_back( workshopDir + "/" + id );
+			candidates.push_back( workshopDir + "/" + id + ".gma" );
+		}
+		if ( !contentDir.empty() )
+		{
+			candidates.push_back( contentDir + "/" + id );
+			candidates.push_back( contentDir + "/" + id + ".gma" );
+		}
+	}
+	if ( !addonsDir.empty() )
+	{
+		candidates.push_back( addonsDir + "/" + id );
+		candidates.push_back( addonsDir + "/" + id + ".gma" );
+	}
+
+	for ( size_t i = 0; i < candidates.size(); ++i )
+	{
+		if ( PathExistsNative( candidates[i] ) )
+		{
+			outIsSymlink = IsReparseOrSymlink( candidates[i] );
+			return candidates[i];
+		}
+	}
+	return std::string();
+}
+
+static void RemoveWorkshopImportCopiesAndCache( const std::string &wsid )
+{
+	if ( !HL2SB_IsWorkshopAddonId( wsid.c_str() ) )
+		return;
+
+	HL2SB_UnmountWorkshopAddon( wsid.c_str() );
+	const std::string contentDir = GetContentModDirectory();
+	const std::string workshopDir = GetContentWorkshopModDirectory();
+	const std::string addonsDir = GetAddonsDirectory();
+	const std::string cacheDir = GetCacheWorkshopDirectory();
+
+	const std::string targets[] = {
+		contentDir.empty() ? "" : ( contentDir + "/" + wsid ),
+		contentDir.empty() ? "" : ( contentDir + "/" + wsid + ".gma" ),
+		workshopDir.empty() ? "" : ( workshopDir + "/" + wsid ),
+		workshopDir.empty() ? "" : ( workshopDir + "/" + wsid + ".gma" ),
+		addonsDir.empty() ? "" : ( addonsDir + "/" + wsid ),
+		addonsDir.empty() ? "" : ( addonsDir + "/" + wsid + ".gma" ),
+		cacheDir.empty() ? "" : ( cacheDir + "/" + wsid + ".gma" ),
+	};
+	for ( size_t i = 0; i < ARRAYSIZE( targets ); ++i )
+	{
+		if ( !targets[i].empty() && PathExistsNative( targets[i] ) )
+		{
+			filesystem->RemoveSearchPath( targets[i].c_str(), "MOD" );
+			filesystem->RemoveSearchPath( targets[i].c_str(), "GAME" );
+			RemovePathSafe( targets[i] );
+		}
+	}
+}
+
+static void RemoveDisabledListEntries( const std::string &id, bool isWorkshop )
+{
+	if ( id.empty() )
+		return;
+	HL2SB_LoadDisabledAddons();
+	if ( HL2SB_FindDisabledAddon( s_DisabledAddons, id.c_str() ) >= 0 )
+	{
+		for ( int i = s_DisabledAddons.Count() - 1; i >= 0; --i )
+		{
+			if ( !V_stricmp( s_DisabledAddons[i].String(), id.c_str() ) )
+				s_DisabledAddons.Remove( i );
+		}
+		HL2SB_WriteDisabledAddons( s_DisabledAddons );
+	}
+	if ( isWorkshop && HL2SB_IsGarrysModGameDirectory() && HL2SB_IsWorkshopAddonId( id.c_str() ) )
+	{
+		HL2SB_LoadDisabledWorkshopAddons( true );
+		if ( s_WorkshopDisabledValid && HL2SB_FindDisabledAddon( s_DisabledWorkshopAddons, id.c_str() ) >= 0 )
+		{
+			for ( int i = s_DisabledWorkshopAddons.Count() - 1; i >= 0; --i )
+			{
+				if ( !V_stricmp( s_DisabledWorkshopAddons[i].String(), id.c_str() ) )
+					s_DisabledWorkshopAddons.Remove( i );
+			}
+			HL2SB_SaveWorkshopDisabledAddons( s_DisabledWorkshopAddons );
+		}
+	}
+}
+
+static void ScanBrokenLinksInDirectory( const std::string &dirPath, bool workshopOnly,
+	std::vector<HL2SBBrokenAddonLink> &out, std::set<std::string> &seenPaths )
+{
+	if ( dirPath.empty() || !IsDirectoryNative( dirPath ) )
+		return;
+	const std::string cacheDir = GetCacheWorkshopDirectory();
+#ifdef _WIN32
+	const std::wstring pattern = ToUnicode( ( dirPath + "/*" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	if ( hFind == INVALID_HANDLE_VALUE )
+		return;
+	do
+	{
+		if ( wcscmp( fd.cFileName, L"." ) == 0 || wcscmp( fd.cFileName, L".." ) == 0 )
+			continue;
+		if ( !( fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ) )
+			continue;
+		const std::string name = ToUtf8( fd.cFileName );
+		if ( workshopOnly && !HL2SB_IsWorkshopAddonId( name.c_str() ) )
+			continue;
+		const std::string full = dirPath + "/" + name;
+		if ( !HL2SB_IsBrokenSymlink( full.c_str() ) )
+			continue;
+		char lower[MAX_PATH * 2];
+		V_strncpy( lower, full.c_str(), sizeof( lower ) );
+		V_strlower( lower );
+		if ( !seenPaths.insert( lower ).second )
+			continue;
+		HL2SBBrokenAddonLink entry;
+		entry.path = full;
+		entry.name = name;
+		entry.target = HL2SB_GetSymlinkTarget( full.c_str() );
+		entry.isWorkshop = HL2SB_IsWorkshopAddonId( name.c_str() );
+		if ( entry.isWorkshop && !cacheDir.empty() )
+		{
+			const std::string cacheGma = cacheDir + "/" + name + ".gma";
+			if ( PathExistsNative( cacheGma ) )
+			{
+				HL2SBLocalGMAMetadata meta;
+				if ( HL2SB_ReadLocalGMAMetadata( cacheGma.c_str(), meta ) )
+					entry.title = meta.title;
+			}
+		}
+		out.push_back( entry );
+	} while ( FindNextFileW( hFind, &fd ) );
+	FindClose( hFind );
+#else
+	DIR *dir = opendir( dirPath.c_str() );
+	if ( !dir )
+		return;
+	while ( struct dirent *entry = readdir( dir ) )
+	{
+		if ( strcmp( entry->d_name, "." ) == 0 || strcmp( entry->d_name, ".." ) == 0 )
+			continue;
+		const std::string name = entry->d_name;
+		if ( workshopOnly && !HL2SB_IsWorkshopAddonId( name.c_str() ) )
+			continue;
+		const std::string full = dirPath + "/" + name;
+		if ( !HL2SB_IsBrokenSymlink( full.c_str() ) )
+			continue;
+		if ( !seenPaths.insert( full ).second )
+			continue;
+		HL2SBBrokenAddonLink item;
+		item.path = full;
+		item.name = name;
+		item.target = HL2SB_GetSymlinkTarget( full.c_str() );
+		item.isWorkshop = HL2SB_IsWorkshopAddonId( name.c_str() );
+		if ( item.isWorkshop && !cacheDir.empty() )
+		{
+			const std::string cacheGma = cacheDir + "/" + name + ".gma";
+			if ( PathExistsNative( cacheGma ) )
+			{
+				HL2SBLocalGMAMetadata meta;
+				if ( HL2SB_ReadLocalGMAMetadata( cacheGma.c_str(), meta ) )
+					item.title = meta.title;
+			}
+		}
+		out.push_back( item );
+	}
+	closedir( dir );
+#endif
+}
+
+}
+
+static void CollectBrokenAddonLinks( std::vector<HL2SBBrokenAddonLink> &out )
+{
+	out.clear();
+	std::set<std::string> seenPaths;
+	ScanBrokenLinksInDirectory( GetContentWorkshopModDirectory(), true, out, seenPaths );
+	ScanBrokenLinksInDirectory( GetContentModDirectory(), true, out, seenPaths );
+	ScanBrokenLinksInDirectory( GetAddonsDirectory(), false, out, seenPaths );
+}
+
+namespace {
 
 #ifdef _WIN32
 static bool PickLocalFolderWin32( std::string &outFolder )
@@ -2104,6 +2600,8 @@ private:
 		const wchar_t *availLegacyText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_AvailableLegacy" );
 		const wchar_t *importedText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_Imported" );
 		const wchar_t *importedLinkText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ImportedLink" );
+		const wchar_t *outdatedText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_UpdateAvailable" );
+		const wchar_t *brokenLinkText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_BrokenLink" );
 		const wchar_t *incompleteText = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_NotDownloaded" );
 		m_bHasLegacyItems = false;
 		for ( size_t i = 0; i < entries.size(); ++i )
@@ -2115,7 +2613,8 @@ private:
 			row->SetString( "srcdir", entry.sourceDir.c_str() );
 			row->SetInt( "status", static_cast<int>( entry.status ) );
 			row->SetBool( "legacy", entry.isLegacyBin );
-			row->SetBool( "imported", entry.status == WORKSHOP_STATUS_IMPORTED_COPY || entry.status == WORKSHOP_STATUS_IMPORTED_LINK );
+			row->SetBool( "imported", entry.status == WORKSHOP_STATUS_IMPORTED_COPY ||
+				entry.status == WORKSHOP_STATUS_IMPORTED_LINK || entry.status == WORKSHOP_STATUS_OUTDATED );
 			row->SetWString( "addon", ToUnicode( entry.title.c_str() ).c_str() );
 			row->SetWString( "id", ToUnicode( entry.id.c_str() ).c_str() );
 			const wchar_t *stateLabel = entry.isLegacyBin
@@ -2125,6 +2624,10 @@ private:
 				stateLabel = importedLinkText ? importedLinkText : L"Imported (Link)";
 			else if ( entry.status == WORKSHOP_STATUS_IMPORTED_COPY )
 				stateLabel = importedText ? importedText : L"Imported";
+			else if ( entry.status == WORKSHOP_STATUS_OUTDATED )
+				stateLabel = outdatedText ? outdatedText : L"Update Available";
+			else if ( entry.status == WORKSHOP_STATUS_BROKEN_LINK )
+				stateLabel = brokenLinkText ? brokenLinkText : L"Broken Link";
 			else if ( entry.status == WORKSHOP_STATUS_INCOMPLETE )
 				stateLabel = incompleteText ? incompleteText : L"Incomplete";
 			row->SetWString( "state", stateLabel );
@@ -2204,6 +2707,11 @@ private:
 			m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
 			return;
 		}
+		if ( symlinkMode && !m_pExtractLegacy->IsSelected() && !SupportsSymlinkOrJunction( contentModDir ) )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_SymlinkUnsupported" );
+			return;
+		}
 
 		int existingCount = 0;
 		int validNewCount = 0;
@@ -2223,11 +2731,19 @@ private:
 				++incompleteCount;
 				continue;
 			}
-			const std::string targetDir = ResolveWorkshopImportTargetDir( wsid );
-			if ( row->GetBool( "imported" ) || ( !targetDir.empty() && PathExistsNative( targetDir ) ) )
+			const int status = row->GetInt( "status", WORKSHOP_STATUS_AVAILABLE );
+			if ( row->GetBool( "imported" ) )
 				++existingCount;
-			else
+			else if ( status == WORKSHOP_STATUS_BROKEN_LINK )
 				++validNewCount;
+			else
+			{
+				const std::string targetDir = ResolveWorkshopImportTargetDir( wsid );
+				if ( !targetDir.empty() && PathExistsNative( targetDir ) && !HL2SB_IsBrokenSymlink( targetDir.c_str() ) )
+					++existingCount;
+				else
+					++validNewCount;
+			}
 		}
 
 		if ( existingCount == 0 && validNewCount == 0 )
@@ -2238,6 +2754,11 @@ private:
 
 		if ( existingCount > 0 )
 		{
+			if ( !HL2SB_AddonsApplyLive() && validNewCount == 0 )
+			{
+				m_pStatus->SetText( "#HL2SB_NativeAddons_CannotModifyInMap" );
+				return;
+			}
 			m_bPendingSymlink = symlinkMode;
 			const wchar_t *title = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ConfirmOverwriteTitle" );
 			const wchar_t *fmt = g_pVGuiLocalize->Find( validNewCount > 0 ?
@@ -2282,6 +2803,8 @@ private:
 		int overwrittenCount = 0;
 		int skippedCount = 0;
 		int failedCount = 0;
+		bool blockedByMap = false;
+		bool symlinkFailed = false;
 		const int count = m_pList->GetSelectedItemsCount();
 		for ( int i = 0; i < count; ++i )
 		{
@@ -2306,7 +2829,11 @@ private:
 				continue;
 			}
 
-			const bool alreadyExists = PathExistsNative( dstDir );
+			bool existingSymlink = false;
+			const std::string existingLoc = ResolveExistingAddonLocation( wsid, true, existingSymlink );
+			const bool hasBroken = row->GetInt( "status", WORKSHOP_STATUS_AVAILABLE ) == WORKSHOP_STATUS_BROKEN_LINK ||
+				( !existingLoc.empty() && HL2SB_IsBrokenSymlink( existingLoc.c_str() ) );
+			const bool alreadyExists = !hasBroken && ( !existingLoc.empty() || row->GetBool( "imported" ) );
 			if ( alreadyExists )
 			{
 				if ( !overwrite )
@@ -2315,14 +2842,16 @@ private:
 					continue;
 				}
 				if ( !HL2SB_AddonsApplyLive() )
-					HL2SB_UnmountWorkshopAddon( wsid );
-				else
-					HL2SB_UnmountWorkshopAddon( wsid );
-				if ( !RemovePathSafe( dstDir ) )
 				{
+					blockedByMap = true;
 					++failedCount;
 					continue;
 				}
+				RemoveWorkshopImportCopiesAndCache( wsid );
+			}
+			else if ( hasBroken )
+			{
+				RemoveWorkshopImportCopiesAndCache( wsid );
 			}
 
 			const std::string legacyBin = m_pExtractLegacy->IsSelected() ? FindLegacyBinInDir( srcDir ) : std::string();
@@ -2338,8 +2867,16 @@ private:
 			}
 			else
 			{
-				ok = symlinkMode ? CreateDirectoryLinkOrJunction( srcDir, dstDir ) :
-					CopyDirectoryRecursive( srcDir, dstDir );
+				if ( symlinkMode )
+				{
+					ok = CreateDirectoryLinkOrJunction( srcDir, dstDir );
+					if ( !ok )
+						symlinkFailed = true;
+				}
+				else
+				{
+					ok = CopyDirectoryRecursive( srcDir, dstDir );
+				}
 			}
 			if ( ok )
 			{
@@ -2354,18 +2891,33 @@ private:
 			}
 		}
 
-		if ( ( addedCount + overwrittenCount ) > 0 && HL2SB_AddonsApplyLive() && !CommandLine()->HasParm( "-noworkshop" ) )
+		if ( ( addedCount + overwrittenCount ) > 0 )
 		{
-			HL2SB_MountGMAAddons( true );
-			s_ScanLocalConflicts = true;
+			s_ScanBrokenLinks = true;
+			if ( HL2SB_AddonsApplyLive() && !CommandLine()->HasParm( "-noworkshop" ) )
+			{
+				HL2SB_MountGMAAddons( true );
+				s_ScanLocalConflicts = true;
+			}
 		}
 		ReloadList();
-		const wchar_t *sumFmt = g_pVGuiLocalize->Find( ( !HL2SB_AddonsApplyLive() && ( addedCount + overwrittenCount ) > 0 ) ?
-			"#HL2SB_NativeAddons_ImportSummaryRestart" : "#HL2SB_NativeAddons_ImportSummary" );
-		wchar_t summary[256];
-		V_swprintf_safe( summary, sumFmt ? sumFmt : L"Import: +%d new, %d overwritten, %d skipped, %d failed",
-			addedCount, overwrittenCount, skippedCount, failedCount );
-		m_pStatus->SetText( summary );
+		if ( addedCount == 0 && overwrittenCount == 0 && blockedByMap )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_CannotModifyInMap" );
+		}
+		else if ( addedCount == 0 && overwrittenCount == 0 && symlinkFailed )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_SymlinkUnsupported" );
+		}
+		else
+		{
+			const wchar_t *sumFmt = g_pVGuiLocalize->Find( ( !HL2SB_AddonsApplyLive() && ( addedCount + overwrittenCount ) > 0 ) ?
+				"#HL2SB_NativeAddons_ImportSummaryRestart" : "#HL2SB_NativeAddons_ImportSummary" );
+			wchar_t summary[256];
+			V_swprintf_safe( summary, sumFmt ? sumFmt : L"Import: +%d new, %d overwritten, %d skipped, %d failed",
+				addedCount, overwrittenCount, skippedCount, failedCount );
+			m_pStatus->SetText( summary );
+		}
 		if ( m_pOwner.Get() )
 			PostMessage( m_pOwner.Get(), new KeyValues( "Command", "command", "refresh_addons" ) );
 	}
@@ -2441,12 +2993,16 @@ public:
 		m_pStatus = new vgui::Label( this, "AddonStatus", "" );
 		m_pEnable = new vgui::Button( this, "Enable", "#HL2SB_NativeAddons_Enable", this, "enable" );
 		m_pDisable = new vgui::Button( this, "Disable", "#HL2SB_NativeAddons_Disable", this, "disable" );
+		m_pRemove = new vgui::Button( this, "Remove", "#HL2SB_NativeAddons_Remove", this, "remove_selected" );
+		m_pCleanBroken = new vgui::Button( this, "CleanBroken", "#HL2SB_NativeAddons_CleanBroken", this, "clean_broken" );
 		m_pClose = new vgui::Button( this, "Close", "#GameUI_Close", this, "Close" );
 	}
 
-	void Refresh()
+	void Refresh( bool updateStatus = true )
 	{
 		m_pAddons->RemoveAll();
+		m_iDetailItem = -1;
+		CollectBrokenAddonLinks( m_BrokenLinks );
 		std::set<std::string> seen;
 		// Read Workshop first so a second representation of the same addon cannot hide its metadata.
 		LoadWorkshopAddons( seen );
@@ -2455,15 +3011,19 @@ public:
 		HL2SB_AddonsPath( LUA_PATH_ADDONS, addonRoot, sizeof( addonRoot ) );
 		if ( addonRoot[0] )
 		{
+			const std::string normAddonRoot = NormalizePath( addonRoot );
 			V_ComposeFileName( addonRoot, "*", addonPattern, sizeof( addonPattern ) );
 			FileFindHandle_t find = FILESYSTEM_INVALID_FIND_HANDLE;
 			for ( const char *name = filesystem->FindFirst( addonPattern, &find ); name; name = filesystem->FindNext( find ) )
 			{
 				if ( name[0] == '.' )
 					continue;
+				const std::string entryPath = normAddonRoot + "/" + name;
 				if ( filesystem->FindIsDirectory( find ) )
 				{
-					AddAddon( name, name, HL2SB_IsWorkshopAddonDirectory( name ), HL2SBLocalGMAMetadata(), seen );
+					if ( HL2SB_IsBrokenSymlink( entryPath.c_str() ) )
+						continue;
+					AddAddon( name, name, HL2SB_IsWorkshopAddonDirectory( name ), HL2SBLocalGMAMetadata(), seen, entryPath );
 					continue;
 				}
 				const char *extension = V_GetFileExtension( name );
@@ -2472,18 +3032,21 @@ public:
 				char id[MAX_PATH];
 				V_StripExtension( name, id, sizeof( id ) );
 				HL2SBLocalGMAMetadata metadata;
-				const std::string archive = std::string( addonRoot ) + "/" + name;
-				HL2SB_ReadLocalGMAMetadata( archive.c_str(), metadata );
-				AddAddon( id, name, HL2SB_IsWorkshopAddonId( id ), metadata, seen );
+				HL2SB_ReadLocalGMAMetadata( entryPath.c_str(), metadata );
+				AddAddon( id, name, HL2SB_IsWorkshopAddonId( id ), metadata, seen, entryPath );
 			}
 			if ( find != FILESYSTEM_INVALID_FIND_HANDLE )
 				filesystem->FindClose( find );
 		}
 
+		for ( size_t i = 0; i < m_BrokenLinks.size(); ++i )
+			AddBrokenLinkRow( m_BrokenLinks[i], seen );
+
 		m_pAddons->SetSortColumn( 0 );
 		m_pAddons->ResetScrollBar();
 		ApplySearch();
-		SetStatusMessage( false );
+		if ( updateStatus )
+			SetStatusMessage( false );
 	}
 
 protected:
@@ -2501,7 +3064,7 @@ protected:
 		const int fullWidth = MIN( 84, contentWidth / 6 );
 		const int multiWidth = MIN( 110, contentWidth / 4 );
 		const int selBtnWidth = MIN( 130, ( contentWidth - multiWidth - 16 ) / 2 );
-		const int buttonWidth = MIN( 126, ( contentWidth - 16 ) / 3 );
+		const int buttonWidth = MIN( 116, ( contentWidth - 32 ) / 5 );
 		const int buttonY = GetTall() - buttonHeight - 12;
 		const int listY = 40 + 2 * buttonHeight;
 		const int detailsHeight = MIN( 132, MAX( 32, ( buttonY - listY - 34 ) / 3 ) );
@@ -2518,6 +3081,8 @@ protected:
 		m_pStatus->SetBounds( 12, buttonY - 26, contentWidth, 22 );
 		m_pEnable->SetBounds( 12, buttonY, buttonWidth, buttonHeight );
 		m_pDisable->SetBounds( 20 + buttonWidth, buttonY, buttonWidth, buttonHeight );
+		m_pRemove->SetBounds( 28 + 2 * buttonWidth, buttonY, buttonWidth, buttonHeight );
+		m_pCleanBroken->SetBounds( 36 + 3 * buttonWidth, buttonY, buttonWidth, buttonHeight );
 		m_pClose->SetBounds( GetWide() - 12 - buttonWidth, buttonY, buttonWidth, buttonHeight );
 	}
 
@@ -2634,6 +3199,26 @@ protected:
 			UpdateSelection();
 			return;
 		}
+		if ( !V_stricmp( command, "remove_selected" ) )
+		{
+			PromptRemoveSelected();
+			return;
+		}
+		if ( !V_stricmp( command, "confirm_remove_selected" ) )
+		{
+			ExecuteRemoveSelected();
+			return;
+		}
+		if ( !V_stricmp( command, "clean_broken" ) )
+		{
+			PromptCleanBrokenLinks();
+			return;
+		}
+		if ( !V_stricmp( command, "confirm_clean_broken" ) )
+		{
+			ExecuteCleanBrokenLinks();
+			return;
+		}
 		const bool enable = !V_stricmp( command, "enable" );
 		if ( enable || !V_stricmp( command, "disable" ) )
 		{
@@ -2681,8 +3266,11 @@ private:
 		const std::string addonsDir = GetAddonsDirectory();
 		const std::string folderName = GetBaseName( srcDir );
 		const std::string gameDir = engine && engine->GetGameDirectory() ? NormalizePath( engine->GetGameDirectory() ) : std::string();
-		if ( addonsDir.empty() || folderName.empty() || PathsEqualCaseAware( srcDir, addonsDir ) ||
-			( !gameDir.empty() && PathsEqualCaseAware( srcDir, gameDir ) ) || !EnsureDirectoryTree( addonsDir ) )
+		const std::string dstDir = ( !addonsDir.empty() && !folderName.empty() ) ? ( addonsDir + "/" + folderName ) : std::string();
+		if ( addonsDir.empty() || folderName.empty() || dstDir.empty() ||
+			IsAncestorOrSamePath( srcDir, addonsDir ) || IsAncestorOrSamePath( srcDir, dstDir ) ||
+			IsAncestorOrSamePath( dstDir, srcDir ) ||
+			( !gameDir.empty() && IsAncestorOrSamePath( srcDir, gameDir ) ) || !EnsureDirectoryTree( addonsDir ) )
 		{
 			m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
 			return;
@@ -2703,7 +3291,6 @@ private:
 			return;
 		}
 
-		const std::string dstDir = addonsDir + "/" + folderName;
 		if ( PathsEqualCaseAware( srcDir, dstDir ) )
 		{
 			Refresh();
@@ -2714,6 +3301,11 @@ private:
 		{
 			if ( !allowOverwrite )
 			{
+				if ( !HL2SB_AddonsApplyLive() )
+				{
+					m_pStatus->SetText( "#HL2SB_NativeAddons_CannotModifyInMap" );
+					return;
+				}
 				m_PendingLocalDir = srcDir;
 				const wchar_t *title = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ConfirmOverwriteTitle" );
 				const wchar_t *fmt = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_PromptLocalOverwrite" );
@@ -2728,8 +3320,17 @@ private:
 				pQuery->DoModal( this );
 				return;
 			}
+			if ( !HL2SB_AddonsApplyLive() )
+			{
+				m_pStatus->SetText( "#HL2SB_NativeAddons_CannotModifyInMap" );
+				return;
+			}
+			const std::string relDir = std::string( LUA_PATH_ADDONS ) + "/" + folderName;
 			filesystem->RemoveSearchPath( dstDir.c_str(), "MOD" );
 			filesystem->RemoveSearchPath( dstDir.c_str(), "GAME" );
+			filesystem->RemoveSearchPath( relDir.c_str(), "MOD" );
+			filesystem->RemoveSearchPath( relDir.c_str(), "GAME" );
+			HL2SB_UnmountWorkshopAddon( folderName.c_str() );
 			if ( !RemovePathSafe( dstDir ) )
 			{
 				m_pStatus->SetText( "#HL2SB_NativeAddons_ImportFailed" );
@@ -2747,7 +3348,7 @@ private:
 			filesystem->AddSearchPath( dstDir.c_str(), "GAME", PATH_ADD_TO_TAIL );
 			s_ScanLocalConflicts = true;
 		}
-		Refresh();
+		Refresh( false );
 		m_pStatus->SetText( "#HL2SB_NativeAddons_ImportSuccess" );
 	}
 
@@ -2781,6 +3382,11 @@ private:
 		}
 		if ( existingCount > 0 )
 		{
+			if ( !HL2SB_AddonsApplyLive() && newCount == 0 )
+			{
+				m_pStatus->SetText( "#HL2SB_NativeAddons_CannotModifyInMap" );
+				return;
+			}
 			m_PendingLocalGmas = files;
 			const wchar_t *title = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ConfirmOverwriteTitle" );
 			const wchar_t *fmt = g_pVGuiLocalize->Find( newCount > 0 ?
@@ -2840,10 +3446,24 @@ private:
 				continue;
 			}
 			const bool exists = PathExistsNative( dstFile );
-			if ( exists && !overwrite )
+			if ( exists && ( !overwrite || !HL2SB_AddonsApplyLive() ) )
 			{
-				++skippedCount;
+				if ( overwrite && !HL2SB_AddonsApplyLive() )
+					++failedCount;
+				else
+					++skippedCount;
 				continue;
+			}
+			if ( exists )
+			{
+				const std::string relGma = std::string( LUA_PATH_ADDONS ) + "/" + fileName;
+				char stem[MAX_PATH];
+				V_StripExtension( fileName.c_str(), stem, sizeof( stem ) );
+				filesystem->RemoveSearchPath( dstFile.c_str(), "MOD" );
+				filesystem->RemoveSearchPath( dstFile.c_str(), "GAME" );
+				filesystem->RemoveSearchPath( relGma.c_str(), "MOD" );
+				filesystem->RemoveSearchPath( relGma.c_str(), "GAME" );
+				HL2SB_UnmountWorkshopAddon( stem );
 			}
 			if ( CopyFileNative( files[i], dstFile ) )
 			{
@@ -2862,7 +3482,7 @@ private:
 			HL2SB_MountGMAAddons( true );
 			s_ScanLocalConflicts = true;
 		}
-		Refresh();
+		Refresh( false );
 		const wchar_t *sumFmt = g_pVGuiLocalize->Find( ( !HL2SB_AddonsApplyLive() && ( addedCount + overwrittenCount ) > 0 ) ?
 			"#HL2SB_NativeAddons_ImportSummaryRestart" : "#HL2SB_NativeAddons_ImportSummary" );
 		wchar_t summary[256];
@@ -2908,7 +3528,9 @@ private:
 					metadata.tags = GetLuaStringField( LGameUI, "tags" );
 					metadata.author = GetLuaStringField( LGameUI, "author" );
 					metadata.description = GetLuaStringField( LGameUI, "description" );
-					AddAddon( id.c_str(), id.c_str(), true, metadata, seen );
+					bool isSym = false;
+					const std::string loc = ResolveExistingAddonLocation( id, true, isSym );
+					AddAddon( id.c_str(), id.c_str(), true, metadata, seen, loc );
 				}
 			}
 			lua_pop( LGameUI, 1 );
@@ -2918,8 +3540,21 @@ private:
 
 	void SetStatusMessage( bool failed )
 	{
-		m_pStatus->SetText( failed ? "#HL2SB_NativeAddons_ApplyFailed" :
-			AddonsDisabledAtLaunch() ? "#HL2SB_NativeAddons_DisabledAtLaunch" :
+		if ( failed )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_ApplyFailed" );
+			return;
+		}
+		if ( !m_BrokenLinks.empty() )
+		{
+			const wchar_t *fmt = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_BrokenDetected" );
+			wchar_t msg[256];
+			V_swprintf_safe( msg, fmt ? fmt : L"Found %d broken Workshop symlink(s) (target missing).",
+				static_cast<int>( m_BrokenLinks.size() ) );
+			m_pStatus->SetText( msg );
+			return;
+		}
+		m_pStatus->SetText( AddonsDisabledAtLaunch() ? "#HL2SB_NativeAddons_DisabledAtLaunch" :
 			HL2SB_AddonsApplyLive() ? "" : "#HL2SB_NativeAddons_Deferred" );
 	}
 
@@ -2931,16 +3566,17 @@ private:
 		{
 			const int item = m_pAddons->GetSelectedItem( i );
 			KeyValues *row = m_pAddons->GetItem( item );
-			if ( !row || row->GetBool( "disabled" ) != enable )
+			if ( !row || row->GetBool( "broken" ) || row->GetBool( "disabled" ) != enable )
 				continue;
 			changed.AddToTail( item );
+			const char *addonId = row->GetString( "addonid", row->GetName() );
 			if ( row->GetBool( "workshop" ) && HL2SB_IsGarrysModGameDirectory() )
 			{
-				const WorkshopAddonChoice choice = { CUtlString( row->GetName() ), enable };
+				const WorkshopAddonChoice choice = { CUtlString( addonId ), enable };
 				workshop.AddToTail( choice );
 			}
 			else
-				HL2SB_SetAddonEnabled( row->GetName(), enable );
+				HL2SB_SetAddonEnabled( addonId, enable );
 		}
 		bool failed = workshop.Count() > 0 && !HL2SB_ApplyWorkshopAddonChoices( workshop.Base(), workshop.Count() );
 		for ( int i = 0; i < changed.Count(); ++i )
@@ -2952,6 +3588,142 @@ private:
 		}
 		SetStatusMessage( failed );
 		UpdateSelection();
+	}
+
+	void PromptRemoveSelected()
+	{
+		const int count = m_pAddons->GetSelectedItemsCount();
+		if ( count <= 0 )
+			return;
+		bool anyNonBroken = false;
+		for ( int i = 0; i < count; ++i )
+		{
+			KeyValues *row = m_pAddons->GetItem( m_pAddons->GetSelectedItem( i ) );
+			if ( row && !row->GetBool( "broken" ) )
+			{
+				anyNonBroken = true;
+				break;
+			}
+		}
+		if ( anyNonBroken && !HL2SB_AddonsApplyLive() )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_CannotModifyInMap" );
+			return;
+		}
+		const wchar_t *title = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ConfirmRemoveTitle" );
+		const wchar_t *fmt = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_PromptRemove" );
+		wchar_t prompt[512];
+		V_swprintf_safe( prompt, fmt ? fmt : L"Remove %d selected addon(s)?\nSymlinks only remove the link itself and never delete Steam files.", count );
+		vgui::QueryBox *pQuery = new vgui::QueryBox( title ? title : L"Remove Selected Addons?", prompt, this );
+		pQuery->AddActionSignalTarget( this );
+		if ( const wchar_t *okBtn = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_RemoveBtn" ) )
+			pQuery->SetOKButtonText( okBtn );
+		pQuery->SetOKCommand( new KeyValues( "Command", "command", "confirm_remove_selected" ) );
+		pQuery->DoModal( this );
+	}
+
+	void ExecuteRemoveSelected()
+	{
+		int removed = 0;
+		bool blocked = false;
+		const int count = m_pAddons->GetSelectedItemsCount();
+		for ( int i = 0; i < count; ++i )
+		{
+			KeyValues *row = m_pAddons->GetItem( m_pAddons->GetSelectedItem( i ) );
+			if ( !row )
+				continue;
+			const bool isBroken = row->GetBool( "broken" );
+			if ( !isBroken && !HL2SB_AddonsApplyLive() )
+			{
+				blocked = true;
+				continue;
+			}
+			const bool isWorkshop = row->GetBool( "workshop" );
+			const std::string addonId = row->GetString( "addonid", row->GetName() );
+			const std::string loc = row->GetString( "location", "" );
+			bool ok = false;
+			if ( isWorkshop )
+			{
+				RemoveWorkshopImportCopiesAndCache( addonId );
+				ok = true;
+			}
+			if ( !loc.empty() && PathExistsNative( loc ) )
+			{
+				filesystem->RemoveSearchPath( loc.c_str(), "MOD" );
+				filesystem->RemoveSearchPath( loc.c_str(), "GAME" );
+				const std::string relAddons = std::string( LUA_PATH_ADDONS ) + "/" + GetBaseName( loc );
+				filesystem->RemoveSearchPath( relAddons.c_str(), "MOD" );
+				filesystem->RemoveSearchPath( relAddons.c_str(), "GAME" );
+				ok = RemovePathSafe( loc );
+			}
+			if ( ok )
+			{
+				RemoveDisabledListEntries( addonId, isWorkshop );
+				++removed;
+			}
+		}
+		if ( removed > 0 )
+		{
+			s_ScanBrokenLinks = true;
+			s_ScanLocalConflicts = true;
+		}
+		Refresh( false );
+		if ( removed == 0 && blocked )
+		{
+			m_pStatus->SetText( "#HL2SB_NativeAddons_CannotModifyInMap" );
+			return;
+		}
+		const wchar_t *fmt = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_RemoveSummary" );
+		wchar_t summary[256];
+		V_swprintf_safe( summary, fmt ? fmt : L"Removed %d addon(s).", removed );
+		m_pStatus->SetText( summary );
+	}
+
+	void PromptCleanBrokenLinks()
+	{
+		if ( m_BrokenLinks.empty() )
+			return;
+		const wchar_t *title = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_ConfirmCleanTitle" );
+		const wchar_t *fmt = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_PromptCleanBroken" );
+		wchar_t prompt[512];
+		V_swprintf_safe( prompt, fmt ? fmt : L"Clean %d broken symlink(s) whose Steam target folder is missing?",
+			static_cast<int>( m_BrokenLinks.size() ) );
+		vgui::QueryBox *pQuery = new vgui::QueryBox( title ? title : L"Clean Broken Symlinks?", prompt, this );
+		pQuery->AddActionSignalTarget( this );
+		if ( const wchar_t *okBtn = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_CleanBtn" ) )
+			pQuery->SetOKButtonText( okBtn );
+		pQuery->SetOKCommand( new KeyValues( "Command", "command", "confirm_clean_broken" ) );
+		pQuery->DoModal( this );
+	}
+
+	void ExecuteCleanBrokenLinks()
+	{
+		int cleaned = 0;
+		const std::string cacheDir = GetCacheWorkshopDirectory();
+		for ( size_t i = 0; i < m_BrokenLinks.size(); ++i )
+		{
+			const HL2SBBrokenAddonLink &link = m_BrokenLinks[i];
+			if ( RemovePathSafe( link.path ) )
+			{
+				++cleaned;
+				if ( link.isWorkshop )
+				{
+					if ( !cacheDir.empty() )
+						RemovePathSafe( cacheDir + "/" + link.name + ".gma" );
+					RemoveDisabledListEntries( link.name, true );
+				}
+				else
+				{
+					RemoveDisabledListEntries( link.name, false );
+				}
+			}
+		}
+		s_ScanBrokenLinks = true;
+		Refresh( false );
+		const wchar_t *fmt = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_CleanSummary" );
+		wchar_t summary[256];
+		V_swprintf_safe( summary, fmt ? fmt : L"Cleaned %d broken link(s).", cleaned );
+		m_pStatus->SetText( summary );
 	}
 
 	void ApplySearch()
@@ -2990,20 +3762,29 @@ private:
 	{
 		m_bUpdateSelection = false;
 		const int count = m_pAddons->GetSelectedItemsCount();
-		bool enable = false, disable = false;
+		bool enable = false, disable = false, anyValidLocation = false;
 		for ( int i = 0; i < count; ++i )
 		{
 			KeyValues *row = m_pAddons->GetItem( m_pAddons->GetSelectedItem( i ) );
 			if ( row )
 			{
-				const bool disabled = row->GetBool( "disabled" );
-				enable |= disabled;
-				disable |= !disabled;
+				const bool broken = row->GetBool( "broken" );
+				if ( !broken )
+				{
+					const bool disabled = row->GetBool( "disabled" );
+					enable |= disabled;
+					disable |= !disabled;
+				}
+				const char *loc = row->GetString( "location", "" );
+				if ( ( loc && loc[0] ) || row->GetBool( "workshop" ) )
+					anyValidLocation = true;
 			}
 		}
 		const bool blocked = AddonsDisabledAtLaunch();
 		m_pEnable->SetEnabled( !blocked && enable );
 		m_pDisable->SetEnabled( !blocked && disable );
+		m_pRemove->SetEnabled( count > 0 && anyValidLocation );
+		m_pCleanBroken->SetEnabled( !m_BrokenLinks.empty() );
 		m_pSelectVisible->SetEnabled( count < m_pAddons->GetItemCount() );
 		m_pClearSelection->SetEnabled( count > 0 );
 		const int detailItem = count == 1 ? m_pAddons->GetSelectedItem( 0 ) : m_pAddons->InvalidItemID();
@@ -3014,7 +3795,15 @@ private:
 		if ( KeyValues *row = m_pAddons->GetItem( detailItem ) )
 		{
 			details = row->GetWString( "addon" );
+			if ( row->GetBool( "broken" ) )
+			{
+				const wchar_t *brokenMsg = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_BrokenDetailsMissing" );
+				details += L"\n";
+				details += brokenMsg ? brokenMsg : L"Target missing (unsubscribed in Steam or library drive disconnected).";
+			}
 			AppendDetail( details, row->GetWString( "id" ), "#HL2SB_NativeAddons_WorkshopId", L"Workshop ID" );
+			AppendDetail( details, row->GetWString( "location_w" ), "#HL2SB_NativeAddons_SourcePath", L"Location" );
+			AppendDetail( details, row->GetWString( "target_w" ), "#HL2SB_NativeAddons_LinkTarget", L"Link Target" );
 			AppendDetail( details, row->GetWString( "type" ), "#HL2SB_NativeAddons_Type", L"Type" );
 			AppendDetail( details, row->GetWString( "tags" ), "#HL2SB_NativeAddons_Tags", L"Tags" );
 			AppendDetail( details, row->GetWString( "author" ), "#HL2SB_NativeAddons_Author", L"Author" );
@@ -3026,19 +3815,26 @@ private:
 			}
 		}
 		m_pDetails->SetText( details.c_str() );
-		}
+	}
 
 	void SetRowStatus( KeyValues *row )
 	{
-		const bool disabled = row->GetBool( "workshop" ) ? HL2SB_IsWorkshopAddonDisabled( row->GetName() ) :
-			HL2SB_IsAddonDisabled( row->GetName() );
+		if ( row->GetBool( "broken" ) )
+		{
+			const wchar_t *broken = g_pVGuiLocalize->Find( "#HL2SB_NativeAddons_BrokenLink" );
+			row->SetWString( "state", broken ? broken : L"Broken Link" );
+			return;
+		}
+		const char *addonId = row->GetString( "addonid", row->GetName() );
+		const bool disabled = row->GetBool( "workshop" ) ? HL2SB_IsWorkshopAddonDisabled( addonId ) :
+			HL2SB_IsAddonDisabled( addonId );
 		row->SetBool( "disabled", disabled );
 		const wchar_t *status = g_pVGuiLocalize->Find( disabled ? "#HL2SB_NativeAddons_Disabled" : "#HL2SB_NativeAddons_Enabled" );
 		row->SetWString( "state", status ? status : disabled ? L"Disabled" : L"Enabled" );
 	}
 
 	void AddAddon( const char *id, const char *name, bool workshop, const HL2SBLocalGMAMetadata &metadata,
-		std::set<std::string> &seen )
+		std::set<std::string> &seen, const std::string &location = std::string() )
 	{
 		char key[MAX_PATH];
 		V_strncpy( key, id, sizeof( key ) );
@@ -3046,7 +3842,14 @@ private:
 		if ( !seen.insert( key ).second )
 			return;
 		KeyValues::AutoDelete row( id );
+		row->SetString( "addonid", id );
 		row->SetBool( "workshop", workshop );
+		row->SetBool( "broken", false );
+		row->SetString( "location", location.c_str() );
+		row->SetWString( "location_w", ToUnicode( location.c_str() ).c_str() );
+		const std::string target = ( !location.empty() && IsReparseOrSymlink( location ) ) ?
+			HL2SB_GetSymlinkTarget( location.c_str() ) : std::string();
+		row->SetWString( "target_w", ToUnicode( target.c_str() ).c_str() );
 		row->SetWString( "addon", ToUnicode( metadata.title.empty() ? name : metadata.title.c_str() ).c_str() );
 		row->SetWString( "id", workshop ? ToUnicode( id ).c_str() : L"" );
 		row->SetWString( "type", ToUnicode( metadata.type.c_str() ).c_str() );
@@ -3055,6 +3858,33 @@ private:
 		row->SetWString( "description", ToUnicode( metadata.description.c_str() ).c_str() );
 		const std::wstring search = ToUnicode( ( std::string( id ) + "\n" + name + "\n" + metadata.title + "\n" +
 			metadata.type + "\n" + metadata.tags + "\n" + metadata.author + "\n" + metadata.description ).c_str() );
+		CUtlVector<wchar_t> filter;
+		filter.CopyArray( search.c_str(), search.size() + 1 );
+		row->SetWString( "search", V_wcslower( filter.Base() ) );
+		SetRowStatus( row );
+		m_pAddons->AddItem( row, 0, false, false );
+	}
+
+	void AddBrokenLinkRow( const HL2SBBrokenAddonLink &link, std::set<std::string> &seen )
+	{
+		char keyBuf[MAX_PATH];
+		V_strncpy( keyBuf, link.name.c_str(), sizeof( keyBuf ) );
+		V_strlower( keyBuf );
+		std::string rowName = link.name;
+		if ( !seen.insert( keyBuf ).second )
+			rowName = "broken:" + link.path;
+		KeyValues::AutoDelete row( rowName.c_str() );
+		row->SetString( "addonid", link.name.c_str() );
+		row->SetBool( "workshop", link.isWorkshop );
+		row->SetBool( "broken", true );
+		row->SetBool( "disabled", false );
+		row->SetString( "location", link.path.c_str() );
+		row->SetWString( "location_w", ToUnicode( link.path.c_str() ).c_str() );
+		row->SetWString( "target_w", ToUnicode( link.target.c_str() ).c_str() );
+		const std::string display = link.title.empty() ? link.name : link.title;
+		row->SetWString( "addon", ToUnicode( display.c_str() ).c_str() );
+		row->SetWString( "id", link.isWorkshop ? ToUnicode( link.name.c_str() ).c_str() : L"" );
+		const std::wstring search = ToUnicode( ( link.name + "\n" + display + "\n" + link.target + "\nbroken" ).c_str() );
 		CUtlVector<wchar_t> filter;
 		filter.CopyArray( search.c_str(), search.size() + 1 );
 		row->SetWString( "search", V_wcslower( filter.Base() ) );
@@ -3074,8 +3904,11 @@ private:
 	vgui::Label *m_pStatus;
 	vgui::Button *m_pEnable;
 	vgui::Button *m_pDisable;
+	vgui::Button *m_pRemove;
+	vgui::Button *m_pCleanBroken;
 	vgui::Button *m_pClose;
 	vgui::DHANDLE<CHL2SBWorkshopImportDialog> m_hWorkshopImport;
+	std::vector<HL2SBBrokenAddonLink> m_BrokenLinks;
 	std::string m_PendingLocalDir;
 	std::vector<std::string> m_PendingLocalGmas;
 	bool m_bUpdateSelection = false;
@@ -3160,6 +3993,20 @@ void MountAddons()
 		{
 			if ( g_pFullFileSystem->FindIsDirectory( fh ) )
 			{
+				char absAddonPath[MAX_PATH];
+				HL2SB_AddonsPath( LUA_PATH_ADDONS, absAddonPath, sizeof( absAddonPath ) );
+				if ( absAddonPath[0] )
+				{
+					char fullEntry[MAX_PATH];
+					V_ComposeFileName( absAddonPath, addonName, fullEntry, sizeof( fullEntry ) );
+					if ( HL2SB_IsBrokenSymlink( fullEntry ) )
+					{
+						if ( hl2sb_dev_msgs.GetBool() )
+							Warning( "[HL2SB] addons: '%s' is a broken symlink/junction (target missing) - skipping mount\n", addonName );
+						fn = g_pFullFileSystem->FindNext( fh );
+						continue;
+					}
+				}
 				// HL2SB: the main-menu Addons dialog can switch an addon off;
 				// a disabled one is not mounted (see HL2SB_IsAddonDisabled).
 				if ( HL2SB_IsAddonDisabled( addonName ) || HL2SB_IsWorkshopAddonDirectory( addonName ) )

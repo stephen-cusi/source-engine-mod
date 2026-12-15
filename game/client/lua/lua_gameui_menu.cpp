@@ -1749,7 +1749,7 @@ CON_COMMAND( crosshair_setup, "Open the crosshair editor (menu realm)" )
 	s_OpeningCrosshairSetup = false;
 }
 
-CON_COMMAND( hl2sb_native_addons, "Open the native Addons dialog" )
+static void HL2SB_OpenAddonsManagerCommand()
 {
 	if ( !LGameUI || engine->IsDrawingLoadingImage() )
 		return;
@@ -1763,6 +1763,21 @@ CON_COMMAND( hl2sb_native_addons, "Open the native Addons dialog" )
 
 	extern void HL2SB_ShowNativeAddonsDialog();
 	HL2SB_ShowNativeAddonsDialog();
+}
+
+CON_COMMAND( lua_addons_manager, "Open the Addons manager" )
+{
+	HL2SB_OpenAddonsManagerCommand();
+}
+
+CON_COMMAND( luaaddonsmanager, "Open the Addons manager" )
+{
+	HL2SB_OpenAddonsManagerCommand();
+}
+
+CON_COMMAND_F( hl2sb_native_addons, "Legacy alias for lua_addons_manager", FCVAR_HIDDEN )
+{
+	HL2SB_OpenAddonsManagerCommand();
 }
 
 CON_COMMAND( hl2sb_lua_errors, "Open the native Problems panel" )

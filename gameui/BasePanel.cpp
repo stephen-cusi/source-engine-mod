@@ -1642,7 +1642,7 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 			 !Q_stricmp( cmd, "engine OpenAddonsDialog" ) ) )
 		{
 			if ( !bAddedNativeAddons )
-				menu->AddMenuItem( "Addons", "#HL2SB_MainMenu_Addons", "engine hl2sb_native_addons", this, dat );
+				menu->AddMenuItem( "Addons", "#HL2SB_MainMenu_Addons", "engine lua_addons_manager", this, dat );
 			bAddedNativeAddons = true;
 			continue;
 		}
@@ -1651,7 +1651,7 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 		{
 			if ( bGarrysMod && !bAddedNativeAddons )
 			{
-				menu->AddMenuItem( "Addons", "#HL2SB_MainMenu_Addons", "engine hl2sb_native_addons", this );
+				menu->AddMenuItem( "Addons", "#HL2SB_MainMenu_Addons", "engine lua_addons_manager", this );
 				bAddedNativeAddons = true;
 			}
 			if ( !bAddedLuaErrors )
@@ -1672,7 +1672,7 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 	}
 
 	if ( bGarrysMod && !bAddedNativeAddons )
-		menu->AddMenuItem( "Addons", "#HL2SB_MainMenu_Addons", "engine hl2sb_native_addons", this );
+		menu->AddMenuItem( "Addons", "#HL2SB_MainMenu_Addons", "engine lua_addons_manager", this );
 	if ( bHasLuaErrors && !bAddedLuaErrors )
 		menu->AddMenuItem( "LuaErrors", "#HL2SB_MainMenu_LuaErrors", "engine hl2sb_lua_errors", this );
 

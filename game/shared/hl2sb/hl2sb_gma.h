@@ -49,6 +49,11 @@ struct HL2SBLocalGMAMetadata
 
 // Reads the metadata from a plain archive on disk without mounting it.
 bool HL2SB_ReadLocalGMAMetadata( const char *absolutePath, HL2SBLocalGMAMetadata &metadata );
+bool HL2SB_IsValidGMAArchive( const char *absolutePath );
+bool HL2SB_IsValidLegacyBinArchive( const char *absolutePath );
+bool HL2SB_IsPathSymlink( const char *path );
+bool HL2SB_IsBrokenSymlink( const char *path );
+std::string HL2SB_GetSymlinkTarget( const char *path );
 bool HL2SB_WorkshopScriptSource( const char *path, char *title, size_t titleSize, char *id, size_t idSize );
 void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex );
 void HL2SB_PushLocalWorkshopContent( lua_State *L, const char *gameDirectory, bool includeMetadata = false );

@@ -745,6 +745,186 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 			L"Certaines extensions n\u2019ont pas pu \u00eatre import\u00e9es.",
 			L"Einige Add-ons konnten nicht importiert werden."
 		} },
+		{ "HL2SB_NativeAddons_BrokenLink", {
+			L"Broken Link",
+			L"\u5931\u6548\u8f6f\u94fe\u63a5",
+			L"\u5931\u6548\u8edf\u9023\u7d50",
+			L"\u30ea\u30f3\u30af\u5207\u308c",
+			L"\u0411\u0438\u0442\u0430\u044f \u0441\u0441\u044b\u043b\u043a\u0430",
+			L"Enlace roto",
+			L"Lien cass\u00e9",
+			L"Defekter Link"
+		} },
+		{ "HL2SB_NativeAddons_UpdateAvailable", {
+			L"Update Available",
+			L"\u53ef\u66f4\u65b0\uff08\u5de5\u574a\u6709\u65b0\u7248\uff09",
+			L"\u53ef\u66f4\u65b0\uff08\u5de5\u4f5c\u574a\u6709\u65b0\u7248\uff09",
+			L"\u66f4\u65b0\u53ef\u80fd",
+			L"\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435",
+			L"Actualizaci\u00f3n disponible",
+			L"Mise \u00e0 jour disponible",
+			L"Update verf\u00fcgbar"
+		} },
+		{ "HL2SB_NativeAddons_Remove", {
+			L"Remove",
+			L"\u79fb\u9664",
+			L"\u79fb\u9664",
+			L"\u524a\u9664",
+			L"\u0423\u0434\u0430\u043b\u0438\u0442\u044c",
+			L"Eliminar",
+			L"Supprimer",
+			L"Entfernen"
+		} },
+		{ "HL2SB_NativeAddons_CleanBroken", {
+			L"Clean Broken",
+			L"\u6e05\u7406\u5931\u6548",
+			L"\u6e05\u7406\u5931\u6548",
+			L"\u5931\u52b9\u3092\u6574\u7406",
+			L"\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c \u0431\u0438\u0442\u044b\u0435",
+			L"Limpiar rotos",
+			L"Nettoyer cass\u00e9s",
+			L"Defekte bereinigen"
+		} },
+		{ "HL2SB_NativeAddons_ConfirmRemoveTitle", {
+			L"Remove Selected Addons?",
+			L"\u786e\u8ba4\u79fb\u9664\u9009\u4e2d\u7684\u63d2\u4ef6\uff1f",
+			L"\u78ba\u8a8d\u79fb\u9664\u9078\u4e2d\u7684\u63d2\u4ef6\uff1f",
+			L"\u9078\u629e\u3057\u305f\u30a2\u30c9\u30aa\u30f3\u3092\u524a\u9664\u3057\u307e\u3059\u304b\uff1f",
+			L"\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u044b\u0435 \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u044f?",
+			L"\u00bfEliminar complementos seleccionados?",
+			L"Supprimer les extensions s\u00e9lectionn\u00e9es ?",
+			L"Ausgew\u00e4hlte Add-ons entfernen?"
+		} },
+		{ "HL2SB_NativeAddons_RemoveBtn", {
+			L"Remove",
+			L"\u79fb\u9664",
+			L"\u79fb\u9664",
+			L"\u524a\u9664",
+			L"\u0423\u0434\u0430\u043b\u0438\u0442\u044c",
+			L"Eliminar",
+			L"Supprimer",
+			L"Entfernen"
+		} },
+		{ "HL2SB_NativeAddons_PromptRemove", {
+			L"Remove %d selected addon(s)?\nSymlinks only remove the link itself and never delete Steam files.\nCopied or local addons will be deleted from the game folder.",
+			L"\u786e\u5b9a\u8981\u79fb\u9664\u9009\u4e2d\u7684 %d \u4e2a\u63d2\u4ef6\u5417\uff1f\n\u8f6f\u94fe\u63a5\u4ec5\u5220\u9664\u94fe\u63a5\u672c\u8eab\uff0c\u4e0d\u4f1a\u5220\u9664 Steam \u521b\u610f\u5de5\u574a\u6e90\u6587\u4ef6\uff1b\n\u590d\u5236\u6216\u672c\u5730\u5bfc\u5165\u7684\u63d2\u4ef6\u5c06\u4ece\u6e38\u620f\u76ee\u5f55\u5220\u9664\u3002",
+			L"\u78ba\u5b9a\u8981\u79fb\u9664\u9078\u4e2d\u7684 %d \u500b\u63d2\u4ef6\u55ce\uff1f\n\u8edf\u9023\u7d50\u50c5\u522a\u9664\u9023\u7d50\u672c\u8eab\uff0c\u4e0d\u6703\u522a\u9664 Steam \u5de5\u4f5c\u574a\u6e90\u6a94\u6848\uff1b\n\u8907\u88fd\u6216\u672c\u6a5f\u532f\u5165\u7684\u63d2\u4ef6\u5c07\u5f9e\u904a\u6232\u76ee\u9304\u522a\u9664\u3002",
+			L"%d \u500b\u306e\u30a2\u30c9\u30aa\u30f3\u3092\u524a\u9664\u3057\u307e\u3059\u304b\uff1f\n\u30b7\u30f3\u30dc\u30ea\u30c3\u30af\u30ea\u30f3\u30af\u306e\u5834\u5408\u306f\u30ea\u30f3\u30af\u306e\u307f\u524a\u9664\u3055\u308c\u307e\u3059\u3002",
+			L"\u0423\u0434\u0430\u043b\u0438\u0442\u044c %d \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u044b\u0445 \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u0439?\n\u0421\u0441\u044b\u043b\u043a\u0438 \u0443\u0434\u0430\u043b\u044f\u044e\u0442\u0441\u044f \u0431\u0435\u0437 \u0443\u0434\u0430\u043b\u0435\u043d\u0438\u044f \u0444\u0430\u0439\u043b\u043e\u0432 Steam.",
+			L"\u00bfEliminar %d complemento(s) seleccionado(s)?\nLos enlaces simb\u00f3licos no borran archivos de Steam.",
+			L"Supprimer %d extension(s) s\u00e9lectionn\u00e9e(s) ?\nLes liens symboliques ne suppriment pas les fichiers Steam.",
+			L"%d ausgew\u00e4hlte(s) Add-on(s) entfernen?\nSymlinks entfernen nur die Verkn\u00fcpfung."
+		} },
+		{ "HL2SB_NativeAddons_ConfirmCleanTitle", {
+			L"Clean Broken Symlinks?",
+			L"\u6e05\u7406\u5931\u6548\u7684\u8f6f\u94fe\u63a5\uff1f",
+			L"\u6e05\u7406\u5931\u6548\u7684\u8edf\u9023\u7d50\uff1f",
+			L"\u5931\u52b9\u30ea\u30f3\u30af\u3092\u6574\u7406\u3057\u307e\u3059\u304b\uff1f",
+			L"\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c \u0431\u0438\u0442\u044b\u0435 \u0441\u0441\u044b\u043b\u043a\u0438?",
+			L"\u00bfLimpiar enlaces rotos?",
+			L"Nettoyer les liens cass\u00e9s ?",
+			L"Defekte Symlinks bereinigen?"
+		} },
+		{ "HL2SB_NativeAddons_CleanBtn", {
+			L"Clean",
+			L"\u6e05\u7406",
+			L"\u6e05\u7406",
+			L"\u6574\u7406",
+			L"\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c",
+			L"Limpiar",
+			L"Nettoyer",
+			L"Bereinigen"
+		} },
+		{ "HL2SB_NativeAddons_PromptCleanBroken", {
+			L"Clean %d broken symlink(s) whose Steam target folder is missing?\nOnly the broken links and stale cache files will be removed.",
+			L"\u68c0\u6d4b\u5230 %d \u4e2a\u76ee\u6807\u5df2\u4e22\u5931\u7684\u5931\u6548\u8f6f\u94fe\u63a5\uff08\u53ef\u80fd\u5df2\u5728 Steam \u53d6\u6d88\u8ba2\u9605\uff09\u3002\n\u662f\u5426\u6e05\u7406\u8fd9\u4e9b\u5931\u6548\u94fe\u63a5\u53ca\u5176\u6b8b\u7559\u7f13\u5b58\uff1f",
+			L"\u5075\u6e2c\u5230 %d \u500b\u76ee\u6a19\u5df2\u907a\u5931\u7684\u5931\u6548\u8edf\u9023\u7d50\uff08\u53ef\u80fd\u5df2\u5728 Steam \u53d6\u6d88\u8a02\u95b1\uff09\u3002\n\u662f\u5426\u6e05\u7406\u9019\u4e9b\u5931\u6548\u9023\u7d50\u53ca\u5176\u6b98\u7559\u5feb\u53d6\uff1f",
+			L"\u30ea\u30f3\u30af\u5148\u304c\u898b\u3064\u304b\u3089\u306a\u3044 %d \u500b\u306e\u30b7\u30f3\u30dc\u30ea\u30c3\u30af\u30ea\u30f3\u30af\u3068\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u6574\u7406\u3057\u307e\u3059\u304b\uff1f",
+			L"\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c %d \u0431\u0438\u0442\u044b\u0445 \u0441\u0441\u044b\u043b\u043e\u043a \u0438 \u0443\u0441\u0442\u0430\u0440\u0435\u0432\u0448\u0438\u0439 \u043a\u044d\u0448?",
+			L"\u00bfLimpiar %d enlace(s) roto(s) y su cach\u00e9 obsoleta?",
+			L"Nettoyer %d lien(s) cass\u00e9(s) et leur cache obsol\u00e8te ?",
+			L"%d defekte(n) Symlink(s) und veralteten Cache bereinigen?"
+		} },
+		{ "HL2SB_NativeAddons_RemoveSummary", {
+			L"Removed %d addon(s).",
+			L"\u5df2\u79fb\u9664 %d \u4e2a\u63d2\u4ef6\u3002",
+			L"\u5df2\u79fb\u9664 %d \u500b\u63d2\u4ef6\u3002",
+			L"%d \u500b\u306e\u30a2\u30c9\u30aa\u30f3\u3092\u524a\u9664\u3057\u307e\u3057\u305f\u3002",
+			L"\u0423\u0434\u0430\u043b\u0435\u043d\u043e \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u0439: %d.",
+			L"Se eliminaron %d complemento(s).",
+			L"%d extension(s) supprim\u00e9e(s).",
+			L"%d Add-on(s) entfernt."
+		} },
+		{ "HL2SB_NativeAddons_CleanSummary", {
+			L"Cleaned %d broken link(s).",
+			L"\u5df2\u6e05\u7406 %d \u4e2a\u5931\u6548\u8f6f\u94fe\u63a5\u3002",
+			L"\u5df2\u6e05\u7406 %d \u500b\u5931\u6548\u8edf\u9023\u7d50\u3002",
+			L"%d \u500b\u306e\u5931\u52b9\u30ea\u30f3\u30af\u3092\u6574\u7406\u3057\u307e\u3057\u305f\u3002",
+			L"\u041e\u0447\u0438\u0449\u0435\u043d\u043e \u0431\u0438\u0442\u044b\u0445 \u0441\u0441\u044b\u043b\u043e\u043a: %d.",
+			L"Se limpiaron %d enlace(s) roto(s).",
+			L"%d lien(s) cass\u00e9(s) nettoy\u00e9(s).",
+			L"%d defekte(r) Link(s) bereinigt."
+		} },
+		{ "HL2SB_NativeAddons_BrokenDetected", {
+			L"Found %d broken Workshop symlink(s) (target missing).",
+			L"\u68c0\u6d4b\u5230 %d \u4e2a\u5931\u6548\u8f6f\u94fe\u63a5\uff08\u76ee\u6807\u5df2\u4e22\u5931\uff0c\u53ef\u70b9\u51fb\u201c\u6e05\u7406\u5931\u6548\u201d\uff09\u3002",
+			L"\u5075\u6e2c\u5230 %d \u500b\u5931\u6548\u8edf\u9023\u7d50\uff08\u76ee\u6a19\u5df2\u907a\u5931\uff0c\u53ef\u9ede\u64ca\u300c\u6e05\u7406\u5931\u6548\u300d\uff09\u3002",
+			L"%d \u500b\u306e\u30ea\u30f3\u30af\u5207\u308c\u30a2\u30c9\u30aa\u30f3\u304c\u898b\u3064\u304b\u308a\u307e\u3057\u305f\u3002",
+			L"\u041d\u0430\u0439\u0434\u0435\u043d\u043e %d \u0431\u0438\u0442\u044b\u0445 \u0441\u0441\u044b\u043b\u043e\u043a.",
+			L"Se encontraron %d enlace(s) roto(s).",
+			L"%d lien(s) cass\u00e9(s) d\u00e9tect\u00e9(s).",
+			L"%d defekte(r) Symlink(s) gefunden."
+		} },
+		{ "HL2SB_NativeAddons_CannotModifyInMap", {
+			L"Cannot overwrite or remove mounted addons while in a map. Disconnect first.",
+			L"\u5f53\u524d\u6b63\u5728\u5730\u56fe\u4e2d\uff0c\u65e0\u6cd5\u8986\u76d6\u6216\u79fb\u9664\u5df2\u6302\u8f7d\u7684\u63d2\u4ef6\u3002\u8bf7\u5148\u9000\u56de\u4e3b\u83dc\u5355\u3002",
+			L"\u76ee\u524d\u6b63\u5728\u5730\u5716\u4e2d\uff0c\u7121\u6cd5\u8986\u84cb\u6216\u79fb\u9664\u5df2\u639b\u8f09\u7684\u63d2\u4ef6\u3002\u8acb\u5148\u9000\u56de\u4e3b\u9078\u55ae\u3002",
+			L"\u30de\u30c3\u30d7\u5185\u3067\u306f\u30de\u30a6\u30f3\u30c8\u6e08\u307f\u30a2\u30c9\u30aa\u30f3\u3092\u4e0a\u66f8\u304d\u30fb\u524a\u9664\u3067\u304d\u307e\u305b\u3093\u3002",
+			L"\u041d\u0435\u043b\u044c\u0437\u044f \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c \u0438\u043b\u0438 \u0443\u0434\u0430\u043b\u0438\u0442\u044c \u0434\u043e\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u044f \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b.",
+			L"No se pueden modificar complementos montados en una partida.",
+			L"Impossible de modifier les extensions mont\u00e9es en cours de partie.",
+			L"Gemountete Add-ons k\u00f6nnen im Spiel nicht ge\u00e4ndert werden."
+		} },
+		{ "HL2SB_NativeAddons_SymlinkUnsupported", {
+			L"Cannot create symlink/junction here (unsupported drive or permission denied). Use Copy instead.",
+			L"\u65e0\u6cd5\u521b\u5efa\u8f6f\u94fe\u63a5\uff1a\u5f53\u524d\u78c1\u76d8\u4e0d\u652f\u6301\u6216\u6743\u9650\u4e0d\u8db3\uff0c\u8bf7\u6539\u7528\u201c\u590d\u5236\u5230 content/garrysmod\u201d\u3002",
+			L"\u7121\u6cd5\u5efa\u7acb\u8edf\u9023\u7d50\uff1a\u76ee\u524d\u78c1\u789f\u4e0d\u652f\u63f4\u6216\u6b0a\u9650\u4e0d\u8db3\uff0c\u8acb\u6539\u7528\u300c\u8907\u88fd\u5230 content/garrysmod\u300d\u3002",
+			L"\u30b7\u30f3\u30dc\u30ea\u30c3\u30af\u30ea\u30f3\u30af\u3092\u4f5c\u6210\u3067\u304d\u307e\u305b\u3093\u3002\u30b3\u30d4\u30fc\u3092\u4f7f\u7528\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+			L"\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0437\u0434\u0430\u0442\u044c \u0441\u0441\u044b\u043b\u043a\u0443. \u0418\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0439\u0442\u0435 \u043a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u0435.",
+			L"No se pudo crear el enlace simb\u00f3lico. Use Copiar.",
+			L"Impossible de cr\u00e9er le lien symbolique. Utilisez Copier.",
+			L"Symlink konnte nicht erstellt werden. Bitte kopieren."
+		} },
+		{ "HL2SB_NativeAddons_BrokenDetailsMissing", {
+			L"Target missing (unsubscribed in Steam or library drive disconnected).",
+			L"\u76ee\u6807\u76ee\u5f55\u5df2\u4e22\u5931\uff08\u53ef\u80fd\u5df2\u5728 Steam \u53d6\u6d88\u8ba2\u9605\uff0c\u6216\u5e93\u6240\u5728\u78c1\u76d8\u672a\u8fde\u63a5\uff09\u3002",
+			L"\u76ee\u6a19\u76ee\u9304\u5df2\u907a\u5931\uff08\u53ef\u80fd\u5df2\u5728 Steam \u53d6\u6d88\u8a02\u95b1\uff0c\u6216\u5eab\u6240\u5728\u78c1\u789f\u672a\u9023\u63a5\uff09\u3002",
+			L"\u30ea\u30f3\u30af\u5148\u304c\u898b\u3064\u304b\u308a\u307e\u305b\u3093\u3002",
+			L"\u0426\u0435\u043b\u0435\u0432\u0430\u044f \u043f\u0430\u043f\u043a\u0430 \u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442.",
+			L"Falta la carpeta de destino.",
+			L"Dossier cible manquant.",
+			L"Zielordner fehlt."
+		} },
+		{ "HL2SB_NativeAddons_LinkTarget", {
+			L"Link Target",
+			L"\u94fe\u63a5\u76ee\u6807",
+			L"\u9023\u7d50\u76ee\u6a19",
+			L"\u30ea\u30f3\u30af\u5148",
+			L"\u0426\u0435\u043b\u044c \u0441\u0441\u044b\u043b\u043a\u0438",
+			L"Destino del enlace",
+			L"Cible du lien",
+			L"Link-Ziel"
+		} },
+		{ "HL2SB_NativeAddons_SourcePath", {
+			L"Location",
+			L"\u672c\u5730\u8def\u5f84",
+			L"\u672c\u6a5f\u8def\u5f91",
+			L"\u4fdd\u5b58\u5148",
+			L"\u041f\u0443\u0442\u044c",
+			L"Ubicaci\u00f3n",
+			L"Emplacement",
+			L"Speicherort"
+		} },
 	};
 	for ( auto &label : addonLabels )
 	{
