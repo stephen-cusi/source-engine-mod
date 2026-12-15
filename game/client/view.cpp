@@ -1086,6 +1086,9 @@ void CViewRender::SetUpOverView()
 //-----------------------------------------------------------------------------
 void CViewRender::Render( vrect_t *rect )
 {
+	extern void HL2SB_ResetDrawLocalPlayerCache();
+	HL2SB_ResetDrawLocalPlayerCache();
+
 	Assert(s_DbgSetupOrigin == m_View.origin);
 	Assert(s_DbgSetupAngles == m_View.angles);
 

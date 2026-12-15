@@ -751,19 +751,40 @@ bool ClientModeShared::ShouldDrawCrosshair( void )
 	return true;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Don't draw the current view entity if we are using the fake viewmodel instead
-//-----------------------------------------------------------------------------
-bool ClientModeShared::ShouldDrawLocalPlayer( C_BasePlayer *pPlayer )
+static bool s_bDrawLocalPlayerCached;
+static bool s_bDrawLocalPlayer;
+
+void HL2SB_ResetDrawLocalPlayerCache()
+{
+	s_bDrawLocalPlayerCached = false;
+}
+
+bool HL2SB_LuaShouldDrawLocalPlayer( C_BasePlayer *pPlayer )
 {
 #ifdef LUA_SDK
-	BEGIN_LUA_CALL_HOOK( "ShouldDrawLocalPlayer" );
+	if ( !ThreadInMainThread() || !L )
+		return false;
+	if ( s_bDrawLocalPlayerCached )
+		return s_bDrawLocalPlayer;
+
+	// The hook can query Player:ShouldDrawLocalPlayer itself. Publish the
+	// default before calling Lua so recursive queries see the same view.
+	s_bDrawLocalPlayerCached = true;
+	s_bDrawLocalPlayer = false;
+	extern bool HL2SB_PushNativeGamemodeHook( lua_State *, const char * );
+	if ( HL2SB_PushNativeGamemodeHook( L, "ShouldDrawLocalPlayer" ) )
+	{
 		lua_pushplayer( L, pPlayer );
-	END_LUA_CALL_HOOK( 1, 1 );
-
-	RETURN_LUA_BOOLEAN();
+		luasrc_pcall_named( L, 3, 1, 0, "GM", "ShouldDrawLocalPlayer" );
+		s_bDrawLocalPlayer = lua_toboolean( L, -1 ) != 0;
+		lua_pop( L, 1 );
+	}
 #endif
+	return s_bDrawLocalPlayer;
+}
 
+bool ClientModeShared::ShouldDrawLocalPlayer( C_BasePlayer *pPlayer )
+{
 	if ( ( pPlayer->index == render->GetViewEntity() ) && !C_BasePlayer::ShouldDrawLocalPlayer() )
 		return false;
 

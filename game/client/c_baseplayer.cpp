@@ -1935,6 +1935,7 @@ void C_BasePlayer::ThirdPersonSwitch( bool bThirdperson )
 // is the frame's view.drawviewer latch -- the same signal GMod's CalcView
 // readback produces -- not a convar.
 extern bool HL2SB_GetLuaViewDrawViewer( void );
+extern bool HL2SB_LuaShouldDrawLocalPlayer( C_BasePlayer *pPlayer );
 
 //-----------------------------------------------------------------------------
 // Purpose: single place to decide whether the camera is in the first-person position
@@ -1968,18 +1969,6 @@ extern bool HL2SB_GetLuaViewDrawViewer( void );
 		// CAM_IsThirdPerson() == 1 and kept the local body in the render list while the
 		// rendered camera sat at the seated eye attachment - i.e. inside the model's
 		// head. GMod hides the body there too (view.drawviewer = false in first person).
-		if ( pLocalPlayer->GetVehicle() != NULL )
-		{
-			// HL2SB: the vehicle camera (and anything else that set view.drawviewer
-			// this frame, e.g. First Person Body's own requests) means "the view is
-			// NOT inside the head" -- the same signal GMod feeds into this decision.
-			extern bool HL2SB_CustomThirdPersonActive( void );
-			const bool bLuaDrawViewer = HL2SB_GetLuaViewDrawViewer();
-			const bool bActThirdPerson = HL2SB_CustomThirdPersonActive();
-
-			return !( bLuaDrawViewer || bActThirdPerson );
-		}
-
 		// HL2SB (2026-09-27): the Lua taunt (act) camera orbits the body WITHOUT
 		// the engine's third-person flag, so on foot CAM_IsThirdPerson() stays
 		// false and the test below classified the act view as "first person" -
@@ -1993,7 +1982,15 @@ extern bool HL2SB_GetLuaViewDrawViewer( void );
 		if ( HL2SB_CustomThirdPersonActive() )
 			return false;
 
-		return !input->CAM_IsThirdPerson() && ( !ToolsEnabled() || !ToolFramework_IsThirdPersonCamera() );
+		if ( !pLocalPlayer->GetVehicle() && ( input->CAM_IsThirdPerson() ||
+			 ( ToolsEnabled() && ToolFramework_IsThirdPersonCamera() ) ) )
+			return false;
+
+		if ( ObserverMode == OBS_MODE_IN_EYE )
+			return true;
+
+		return render->GetViewEntity() == pLocalPlayer->index &&
+			!HL2SB_LuaShouldDrawLocalPlayer( pLocalPlayer );
 	}
 
 	// Not looking at the local player, e.g. in a replay in third person mode or freelook.
