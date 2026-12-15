@@ -2825,18 +2825,18 @@ IMaterial* CMaterialSystem::FindMaterialEx( char const* pMaterialName, const cha
 	
 	Assert( nLen >= Q_strlen( pTemp ) + 1 );
 
-	// HL2SB (2026-10-13): GMod marks procedural lookups by the leading '!' of
-	// the name (Material("x.png") products are named "!<digits><path>").  The
-	// flag selects manually-created materials in the dictionary instead of
-	// file-created ones, so a '!' query finds the runtime material that owns
-	// that name.  The old hard 'false' could never find them here.
-	bool bProceduralName = ( pTemp[0] == '!' );
-	IMaterialInternal *pExistingMaterial = m_MaterialDict.FindMaterial( pTemp, bProceduralName );	// 'false' causes the search to find only file-created materials
+	// GMod uses '!' to select the procedural dictionary. CreateMaterial
+	// registers the name without that lookup prefix.
+	const bool bProceduralName = ( pTemp[0] == '!' );
+	IMaterialInternal *pExistingMaterial = m_MaterialDict.FindMaterial( bProceduralName ? pTemp + 1 : pTemp, bProceduralName );
+	// The local image loader registers its generated !<digits><path> keys verbatim.
+	if ( !pExistingMaterial && bProceduralName )
+		pExistingMaterial = m_MaterialDict.FindMaterial( pTemp, true );
 
 	if ( pExistingMaterial )
 		return pExistingMaterial->GetQueueFriendlyVersion();
 
-	// HL2SB (2026-10-13): GMod parity -- an unregistered '!' name returns the
+	// An unregistered '!' name returns the
 	// error material right here: no .vmt probe, no image synthesis and no
 	// registration under this name (GMod's FindMaterialEx goes straight to the
 	// error material for '!' names, silently).  Synthesizing used to register a
