@@ -1930,7 +1930,13 @@ static int CBaseEntity_GetModelName (lua_State *L) {
 // and they were unreachable before only because ents.FindInSphere() came back
 // empty (its flag mask, fixed separately): an empty loop hides a nil method.
 static int CBaseEntity_GetClass (lua_State *L) {
-  const char *pszClass = luaL_checkentity(L, 1)->GetClassname();
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+  const char *pszClass = entity->GetClassname();
+#ifdef CLIENT_DLL
+  // Lua sees the Win64 RTTI name for local ragdolls, not their save/restore key.
+  if ( pszClass && Q_strcmp( pszClass, "client_ragdoll" ) == 0 && dynamic_cast<C_ClientRagdoll *>( entity ) )
+    pszClass = "class C_ClientRagdoll";
+#endif
   if ( pszClass == NULL )
     pszClass = "";
   if ( Q_strcmp( pszClass, "prop_vehicle_jeep_old" ) == 0 )
@@ -1990,6 +1996,16 @@ static int CBaseEntity_GetModel (lua_State *L) {
   lua_pushstring(L, normalizedModelName);
   return 1;
 }
+
+#ifdef CLIENT_DLL
+static int OPGM_SnatchModelInstance( lua_State *L )
+{
+  CBaseEntity *pTarget = luaL_checkentity( L, 1 );
+  CBaseEntity *pSource = luaL_checkentity( L, 2 );
+  lua_pushboolean( L, pSource->SnatchModelInstance( pTarget ) );
+  return 1;
+}
+#endif
 
 static int CBaseEntity_GetMoveParent (lua_State *L) {
   lua_pushentity(L, luaL_checkentity(L, 1)->GetMoveParent());
@@ -2804,7 +2820,7 @@ static int CBaseEntity_SetTrigger (lua_State *L) {
 }
 
 // Keep the networked spawn and creation state outside the entity layout.
-struct HL2SBSpawnEffectState { bool enabled; float created; int creationID; };
+struct HL2SBSpawnEffectState { bool enabled; float created; int creationID; bool serverRagdoll; bool hasRagdollOverride; };
 static CUtlDict<HL2SBSpawnEffectState, unsigned short> s_SpawnEffects;
 #ifndef CLIENT_DLL
 static int s_nHL2SBCreationID = 0;
@@ -2824,7 +2840,7 @@ static HL2SBSpawnEffectState *HL2SB_SpawnEffectState(CBaseEntity *entity, bool c
       s_nHL2SBCreationID = 1;
     creationID = s_nHL2SBCreationID;
 #endif
-    HL2SBSpawnEffectState initial = {false, static_cast<float>(gpGlobals->curtime), creationID};
+    HL2SBSpawnEffectState initial = {false, static_cast<float>(gpGlobals->curtime), creationID, false, false};
     index = s_SpawnEffects.Insert(key, initial);
   }
   return &s_SpawnEffects[index];
@@ -2832,6 +2848,38 @@ static HL2SBSpawnEffectState *HL2SB_SpawnEffectState(CBaseEntity *entity, bool c
 
 void HL2SB_RecordEntityCreation(CBaseEntity *entity) {
   HL2SB_SpawnEffectState(entity, true);
+}
+
+bool OPGM_GetShouldServerRagdoll( CBaseEntity *entity ) {
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, false );
+#ifndef CLIENT_DLL
+  if ( !state || !state->hasRagdollOverride ) {
+    extern bool HL2SB_NPCShouldKeepCorpse( const CBaseEntity *entity );
+    return HL2SB_NPCShouldKeepCorpse( entity );
+  }
+#endif
+  return state && state->serverRagdoll;
+}
+
+void OPGM_SetShouldServerRagdoll( CBaseEntity *entity, bool enabled ) {
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, true );
+  if ( state && ( !state->hasRagdollOverride || state->serverRagdoll != enabled ) ) {
+    state->hasRagdollOverride = true;
+    state->serverRagdoll = enabled;
+#ifndef CLIENT_DLL
+    entity->NetworkStateChanged();
+#endif
+  }
+}
+
+static int OPGM_EntitySetShouldServerRagdoll( lua_State *L ) {
+  OPGM_SetShouldServerRagdoll( luaL_checkentity( L, 1 ), lua_toboolean( L, 2 ) != 0 );
+  return 0;
+}
+
+static int OPGM_EntityGetShouldServerRagdoll( lua_State *L ) {
+  lua_pushboolean( L, OPGM_GetShouldServerRagdoll( luaL_checkentity( L, 1 ) ) );
+  return 1;
 }
 
 bool HL2SB_GetSpawnEffect(CBaseEntity *entity) {
@@ -3903,6 +3951,20 @@ static bool HL2SB_CanSetParent( CBaseEntity *entity, CBaseEntity *parent ) {
       return false;
   }
   return true;
+}
+
+// Change the movement hierarchy without recomputing the local transform.
+static int OPGM_EntitySetMoveParent( lua_State *L ) {
+#ifndef CLIENT_DLL
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  CBaseEntity *parent = luaL_checkentity( L, 2 );
+  if ( !HL2SB_CanSetParent( entity, parent ) )
+    return 0;
+  if ( CBaseEntity *oldParent = entity->GetMoveParent() )
+    UnlinkChild( oldParent, entity );
+  LinkChild( parent, entity );
+#endif
+  return 0;
 }
 
 // HL2SB: GMod's Entity:SetParent( parent = NULL, attachment = 0 ) - a missing or nil
@@ -8110,6 +8172,9 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetModelName", CBaseEntity_GetModelName},
   {"GetModel", CBaseEntity_GetModel},
   {"GetModelRenderBounds", CBaseEntity_GetModelRenderBounds},
+#ifdef CLIENT_DLL
+  {"SnatchModelInstance", OPGM_SnatchModelInstance},
+#endif
   {"GetMoveParent", CBaseEntity_GetMoveParent},
   {"GetMoveCollide", CBaseEntity_GetMoveCollide},
   {"GetMoveType", CBaseEntity_GetMoveType},
@@ -8344,6 +8409,9 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetNextThink", CBaseEntity_SetNextThink},
   {"SetOwnerEntity", CBaseEntity_SetOwnerEntity},
   {"SetOwner", CBaseEntity_SetOwner},
+  {"SetMoveParent", OPGM_EntitySetMoveParent},
+  {"SetShouldServerRagdoll", OPGM_EntitySetShouldServerRagdoll},
+  {"GetShouldServerRagdoll", OPGM_EntityGetShouldServerRagdoll},
   {"SetParent", CBaseEntity_SetParent},
   {"FollowBone", CBaseEntity_FollowBone},
   {"BoneLength", CBaseEntity_BoneLength},

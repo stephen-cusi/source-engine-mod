@@ -15,6 +15,42 @@ extern C_PhysPropClientside *HL2SB_CreateClientPhysicsProp( const char *modelNam
 LUA_REGISTRATION_INIT( Entities );
 
 #ifdef CLIENT_DLL
+LUA_BINDING_BEGIN( Entities, CreateClientside, "library", "Creates an unspawned clientside scripted anim entity.", "client" )
+{
+    const char *name = luaL_checkstring( L, 1 );
+    const int top = lua_gettop( L );
+    lua_getglobal( L, "scripted_ents" );
+    bool isAnim = false;
+    if ( lua_istable( L, -1 ) && luasrc_PushScriptField( L, -1, "GetType" ) )
+    {
+        lua_pushvalue( L, 1 );
+        if ( luasrc_pcall( L, 1, 1, 0 ) == 0 && lua_isstring( L, -1 ) )
+            isAnim = !Q_stricmp( lua_tostring( L, -1 ), "anim" );
+    }
+    lua_settop( L, top );
+
+    CBaseScripted *entity = NULL;
+    if ( isAnim )
+    {
+        entity = new CBaseScripted;
+        entity->SetClassname( name );
+        if ( entity->InitializeAsClientEntity( NULL, RENDER_GROUP_OPAQUE_ENTITY ) )
+        {
+            entity->InitScriptedEntity( false );
+            entity->m_bLuaRenderGroupRead = false;
+            entity->UpdateVisibility();
+        }
+        else
+        {
+            entity->Release();
+            entity = NULL;
+        }
+    }
+    CBaseEntity::PushLuaInstanceSafe( L, entity );
+    return 1;
+}
+LUA_BINDING_END( "Entity", "The clientside entity or NULL." )
+
 LUA_BINDING_BEGIN( Entities, CreateClientProp, "library", "Creates a clientside physics prop.", "client" )
 {
     const char *model = luaL_optstring( L, 1, "models/error.mdl" );

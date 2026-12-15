@@ -13,7 +13,10 @@
 #include "baseentity_shared.h"
 
 #if defined( CLIENT_DLL )
+#include "c_baseanimatingoverlay.h"
 #define CBaseScripted C_BaseScripted
+#else
+#include "BaseAnimatingOverlay.h"
 
 #endif 
 
@@ -25,11 +28,10 @@ struct gamevcollisionevent_t;
 class  CDmgAccumulator;	// HL2SB 2026-09-29: TraceAttack override parameter type
 #endif
 
-class CBaseScripted : /* public CBaseEntity */ public CBaseAnimating
+class CBaseScripted : public CBaseAnimatingOverlay
 {
 public:
-	// DECLARE_CLASS( CBaseScripted, CBaseEntity );
-	DECLARE_CLASS( CBaseScripted, CBaseAnimating );
+	DECLARE_CLASS( CBaseScripted, CBaseAnimatingOverlay );
 	DECLARE_PREDICTABLE();
 	DECLARE_NETWORKCLASS();
 #ifndef CLIENT_DLL

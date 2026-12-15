@@ -419,6 +419,40 @@ LUA_BINDING_BEGIN( CBaseAnimating, SetLayerCycle, "class", "Sets the current ani
 }
 LUA_BINDING_END()
 
+LUA_BINDING_BEGIN( CBaseAnimating, SetLayerBlendIn, "class", "Sets the layer blend-in fraction." )
+{
+    CBaseAnimatingOverlay *overlay = CheckLuaAnimationOverlay( L );
+    const int index = GetLuaAnimationLayerIndex( L );
+    LuaAnimationLayer *layer = GetLuaAnimationLayer( overlay, index );
+    if ( !layer )
+        return 0;
+    const float blend = luaL_checknumber( L, 3 );
+#ifdef CLIENT_DLL
+    layer->m_flBlendIn = blend;
+#else
+    overlay->SetLayerBlendIn( index, blend );
+#endif
+    return 0;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( CBaseAnimating, SetLayerBlendOut, "class", "Sets the layer blend-out fraction." )
+{
+    CBaseAnimatingOverlay *overlay = CheckLuaAnimationOverlay( L );
+    const int index = GetLuaAnimationLayerIndex( L );
+    LuaAnimationLayer *layer = GetLuaAnimationLayer( overlay, index );
+    if ( !layer )
+        return 0;
+    const float blend = luaL_checknumber( L, 3 );
+#ifdef CLIENT_DLL
+    layer->m_flBlendOut = blend;
+#else
+    overlay->SetLayerBlendOut( index, blend );
+#endif
+    return 0;
+}
+LUA_BINDING_END()
+
 LUA_BINDING_BEGIN( CBaseAnimating, SetLayerWeight, "class", "Sets the animation layer weight." )
 {
     CBaseAnimatingOverlay *overlay = GetLuaAnimationOverlay( L );

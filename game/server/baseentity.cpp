@@ -275,6 +275,11 @@ extern void HL2SB_RecordEntityCreation(CBaseEntity *entity);
 extern bool HL2SB_GetSpawnEffect(CBaseEntity *entity);
 extern float HL2SB_GetSpawnEffectTime(CBaseEntity *entity);
 extern void HL2SB_ClearSpawnEffect(CBaseEntity *entity);
+extern bool OPGM_GetShouldServerRagdoll( CBaseEntity *entity );
+static void OPGM_SendServerRagdoll( const SendProp *, const void *entity, const void *, DVariant *out, int, int )
+{
+	out->m_Int = OPGM_GetShouldServerRagdoll( (CBaseEntity *)entity );
+}
 static void SendProxy_SpawnEffect(const SendProp *, const void *entity, const void *, DVariant *out, int, int) {
 	out->m_Int = HL2SB_GetSpawnEffect((CBaseEntity *)entity);
 }
@@ -323,6 +328,7 @@ IMPLEMENT_SERVERCLASS_ST_NOBASE( CBaseEntity, DT_BaseEntity )
 	SendPropInt		(SENDINFO(m_nRenderMode),	8, SPROP_UNSIGNED ),
 	SendPropInt		(SENDINFO(m_fEffects),		16, SPROP_UNSIGNED),
 #ifdef LUA_SDK
+	SendPropInt( "m_bOPGMServerRagdoll", 0, sizeof(int), 1, SPROP_UNSIGNED, OPGM_SendServerRagdoll ),
 	SendPropInt("m_bSpawnEffect", 0, sizeof(int), 1, SPROP_UNSIGNED, SendProxy_SpawnEffect),
 	SendPropFloat("m_flSpawnEffectCreationTime", 0, sizeof(float), 0, SPROP_NOSCALE, 0, HIGH_DEFAULT, SendProxy_SpawnEffectTime),
 #endif

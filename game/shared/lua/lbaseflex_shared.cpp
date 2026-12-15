@@ -1,4 +1,5 @@
 #include "cbase.h"
+#include "gamestringpool.h"
 #include "luamanager.h"
 #include "luasrclib.h"
 #include "lbaseflex_shared.h"
@@ -244,6 +245,58 @@ LUA_BINDING_END( "boolean", "True if the entity has flex manipulator." )
 LUA_REGISTRATION_INIT( Entities )
 
 #ifdef CLIENT_DLL
+static int OPGM_ClientsideRagdoll( lua_State *L )
+{
+    const char *model = luaL_checkstring( L, 1 );
+    if ( !model[0] || !model[1] )
+        return 0;
+
+    int group = RENDER_GROUP_OPAQUE_ENTITY;
+    if ( lua_type( L, 2 ) == LUA_TNUMBER )
+    {
+        const double value = lua_tonumber( L, 2 );
+        group = value >= 1 && value < 2147483648.0 ? MIN( (int)value, 13 ) : 1;
+        if ( group == 6 )
+            group = RENDER_GROUP_OPAQUE_ENTITY;
+    }
+
+    int index = modelinfo->GetModelIndex( model );
+    if ( index == -1 )
+    {
+        if ( !engine->LoadModel( model, true ) )
+            return 0;
+        index = modelinfo->RegisterDynamicModel( model, true );
+    }
+    if ( index == -1 || !modelinfo->GetVCollide( index ) )
+        return 0;
+
+    C_ClientRagdoll *ragdoll = new C_ClientRagdoll( false );
+    if ( !ragdoll->InitializeAsClientEntity( model, (RenderGroup_t)group ) || !ragdoll->GetModelPtr() )
+    {
+        ragdoll->Release();
+        return 0;
+    }
+
+    ragdoll->SetModelName( AllocPooledString( model ) );
+    ragdoll->AddEffects( EF_NODRAW | EF_NOSHADOW );
+    ragdoll->m_nRenderFX = kRenderFxRagdoll;
+    ragdoll->SetNextClientThink( CLIENT_THINK_ALWAYS );
+
+    // A standalone ragdoll starts at rest, without a source entity or a death hook.
+    matrix3x4_t previous[MAXSTUDIOBONES], current[MAXSTUDIOBONES], pose[MAXSTUDIOBONES];
+    {
+        C_BaseAnimating::AutoAllowBoneAccess access( true, false );
+        ragdoll->GetRagdollInitBoneArrays( previous, current, pose, 0.0f );
+    }
+    if ( !ragdoll->InitAsClientRagdoll( previous, current, pose, 0.0f ) )
+    {
+        ragdoll->Release();
+        return 0;
+    }
+    lua_pushentity( L, ragdoll );
+    return 1;
+}
+
 static int HL2SB_ClientsideModel( lua_State *L )
 {
     const char *model = luaL_checkstring( L, 1 );
@@ -404,6 +457,8 @@ LUALIB_API int luaopen_CBaseFlex_shared( lua_State *L )
 #ifdef CLIENT_DLL
     lua_pushcfunction( L, HL2SB_ClientsideModel );
     lua_setglobal( L, "ClientsideModel" );
+    lua_pushcfunction( L, OPGM_ClientsideRagdoll );
+    lua_setglobal( L, "ClientsideRagdoll" );
 #endif
 
     return 1;

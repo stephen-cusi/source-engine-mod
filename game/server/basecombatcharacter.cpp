@@ -1573,7 +1573,12 @@ bool CBaseCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vec
 
 	// Explicitly retained corpses use normal collisions and stay out of the
 	// temporary-ragdoll retirement queue.
+#ifdef LUA_SDK
+	extern bool OPGM_GetShouldServerRagdoll( CBaseEntity *entity );
+	if ( OPGM_GetShouldServerRagdoll( this ) )
+#else
 	if ( HL2SB_NPCShouldKeepCorpse( this ) )
+#endif
 	{
 		if ( !CanBecomeServerRagdoll() )
 			return false;

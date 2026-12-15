@@ -439,6 +439,11 @@ extern void HL2SB_SetCustomCollisionCheck(C_BaseEntity *entity, bool enabled);
 static void RecvProxy_CustomCollisionCheck(const CRecvProxyData *data, void *entity, void *) {
 	HL2SB_SetCustomCollisionCheck((C_BaseEntity *)entity, data->m_Value.m_Int != 0);
 }
+extern void OPGM_SetShouldServerRagdoll( C_BaseEntity *entity, bool enabled );
+static void OPGM_ReceiveServerRagdoll( const CRecvProxyData *data, void *entity, void * )
+{
+	OPGM_SetShouldServerRagdoll( (C_BaseEntity *)entity, data->m_Value.m_Int != 0 );
+}
 static void RecvProxy_SpawnEffect(const CRecvProxyData *data, void *entity, void *) {
 	HL2SB_ReceiveSpawnEffect((C_BaseEntity *)entity, data->m_Value.m_Int != 0);
 }
@@ -563,6 +568,7 @@ BEGIN_RECV_TABLE_NOBASE(C_BaseEntity, DT_BaseEntity)
 #ifdef LUA_SDK
 	RecvPropInt("m_bLuaCustomCollisionCheck", 0, sizeof(int), 0, RecvProxy_CustomCollisionCheck),
 	RecvPropInt("m_iCreationID", 0, sizeof(int), 0, RecvProxy_CreationID),
+	RecvPropInt( "m_bOPGMServerRagdoll", 0, sizeof(int), 0, OPGM_ReceiveServerRagdoll ),
 	RecvPropInt("m_bSpawnEffect", 0, sizeof(int), 0, RecvProxy_SpawnEffect),
 	RecvPropFloat("m_flSpawnEffectCreationTime", 0, sizeof(float), 0, RecvProxy_SpawnEffectTime),
 #endif

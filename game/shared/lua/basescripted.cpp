@@ -555,10 +555,9 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 		lua_pop( L, 1 );
 	}
 #ifndef CLIENT_DLL
-	// Apply type defaults once, before script setup. A later Spawn must retain
-	// explicit state configured between ents.Create and Spawn, including hands
-	// attached to a viewmodel by the original Player:SetupHands.
-	if ( !bRestoring && lua_istable( L, -1 ) && ( !bSeeded || bCallInitialize ) )
+	// CSENT_anim leaves movement and solidity to the caller or PhysicsInit.
+	// A parented EF_BONEMERGE child needs MOVETYPE_NONE to follow its parent.
+	if ( !bRestoring && bCallInitialize && lua_istable( L, -1 ) )
 	{
 		luasrc_PushScriptField( L, -1, "Type" );
 		const bool hasType = lua_type( L, -1 ) == LUA_TSTRING;
@@ -570,15 +569,10 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 			isAnimating = lua_type( L, -1 ) == LUA_TSTRING && !Q_stricmp( lua_tostring( L, -1 ), "base_anim" );
 			lua_pop( L, 1 );
 		}
-		if ( isAnimating && !bSeeded )
-		{
-			if ( GetSolid() == SOLID_NONE ) SetSolid( SOLID_VPHYSICS );
-			if ( GetMoveType() == MOVETYPE_NONE ) SetMoveType( MOVETYPE_VPHYSICS );
-		}
 
 		// CSENT_anim prepares its model at Spawn, before the Lua Initialize
 		// callback. Keep models assigned by the caller, including dynamic ones.
-		if ( isAnimating && bCallInitialize && ( GetModelIndex() == 0 || GetModelIndex() == -1 ) )
+		if ( isAnimating && ( GetModelIndex() == 0 || GetModelIndex() == -1 ) )
 		{
 			const char *pszModel = STRING( GetModelName() );
 			if ( !pszModel || !*pszModel )
@@ -1096,7 +1090,14 @@ void CBaseScripted::Spawn( void )
 {
 	BaseClass::Spawn();
 
-#ifndef CLIENT_DLL
+#ifdef CLIENT_DLL
+	// Locally created entities never receive a network creation update.
+	if ( entindex() < 0 && m_nTableReference >= 0 )
+	{
+		BEGIN_LUA_CALL_ENTITY_METHOD( "Initialize" );
+		END_LUA_CALL_ENTITY_METHOD( 0, 0 );
+	}
+#else
 	// HL2SB GMod compat: a scripted entity reaches the client even with no model.
 	//
 	// CBaseEntity::UpdateTransmitState() drops anything without a model index or
