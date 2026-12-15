@@ -38,6 +38,10 @@ static ConVar cc_predisplay_time( "cc_predisplay_time", "0.25", FCVAR_ARCHIVE, "
 static ConVar cc_captiontrace( "cc_captiontrace", "1", 0, "Show missing closecaptions (0 = no, 1 = devconsole, 2 = show in hud)" );
 static ConVar cc_subtitles( "cc_subtitles", "0", FCVAR_ARCHIVE | FCVAR_ARCHIVE_XBOX, "If set, don't show sound effect captions, just voice overs (i.e., won't help hearing impaired players)." );
 ConVar english( "english", "1", FCVAR_USERINFO, "If set to 1, running the english language set of assets." );
+static ConVar opgm_cc_fontsize( "opgm_cc_fontsize", "0", FCVAR_ARCHIVE,
+	"Caption base font height in pixels (0 = scheme default, custom range 8-127).", true, 0, true, 127 );
+static ConVar opgm_cc_autoscale( "opgm_cc_autoscale", "0", FCVAR_ARCHIVE,
+	"Scale caption fonts relative to a 480-pixel screen height.", true, 0, true, 1 );
 static ConVar cc_smallfontlength( "cc_smallfontlength", "300", 0, "If text stream is this long, force usage of small font size." );
 
 #define	MAX_CAPTION_CHARACTERS		4096
@@ -262,13 +266,15 @@ public:
 
 	~CCloseCaptionItem( void )
 	{
-		while ( m_Work.Count() > 0 )
-		{
-			CCloseCaptionWorkUnit *unit = m_Work[ 0 ];
-			m_Work.Remove( 0 );
-			delete unit;
-		}
+		m_Work.PurgeAndDeleteElements();
+	}
 
+	void OPGM_ResetLayout()
+	{
+		m_Work.PurgeAndDeleteElements();
+		SetWidth( 0 );
+		SetHeight( 0 );
+		SetSizeComputed( false );
 	}
 
 	void SetStream( const wchar_t *stream)
@@ -900,6 +906,23 @@ void CHudCloseCaption::Paint( void )
 {
 	int w, h;
 	GetSize( w, h );
+
+	// Reflow active captions without restarting their timers or pending audio.
+	static int s_nOPGMFontSize = -1, s_nOPGMWidth = -1, s_nOPGMHeight = -1;
+	static bool s_bOPGMAutoScale = false;
+	const int nFontSize = opgm_cc_fontsize.GetInt();
+	const bool bAutoScale = opgm_cc_autoscale.GetBool();
+	if ( nFontSize != s_nOPGMFontSize || bAutoScale != s_bOPGMAutoScale ||
+		 w != s_nOPGMWidth || ScreenHeight() != s_nOPGMHeight )
+	{
+		s_nOPGMFontSize = nFontSize;
+		s_bOPGMAutoScale = bAutoScale;
+		s_nOPGMWidth = w;
+		s_nOPGMHeight = ScreenHeight();
+		CreateFonts();
+		FOR_EACH_VEC( m_Items, i )
+			m_Items[i]->OPGM_ResetLayout();
+	}
 
 	if ( m_bPaintDebugInfo )
 	{
@@ -1577,17 +1600,41 @@ void CHudCloseCaption::CreateFonts( void )
 {
 	vgui::IScheme *pScheme = vgui::scheme()->GetIScheme( GetScheme() );
 
-	m_hFonts[CCFONT_NORMAL] = pScheme->GetFont( "CloseCaption_Normal", true );
+	const bool bAutoScale = opgm_cc_autoscale.GetBool();
+	const int nBaseSize = opgm_cc_fontsize.GetInt();
+	const int nTall = clamp( bAutoScale ? vgui::scheme()->GetProportionalScaledValueEx( GetScheme(), nBaseSize ) : nBaseSize, 8, 127 );
+	static const char *const s_pOPGMNames[CCFONT_MAX] = {
+		"CloseCaption_Normal", "CloseCaption_Italic", "CloseCaption_Bold", "CloseCaption_BoldItalic", "CloseCaption_Small"
+	};
 
-	if ( IsPC() )
+	// Keep scheme fonts untouched. VGUI caches glyphs by handle, so reuse a
+	// distinct handle for each requested height and style across map changes.
+	static vgui::HFont s_hOPGMFonts[128][CCFONT_MAX] = {};
+	for ( int i = 0; i < CCFONT_MAX; ++i )
 	{
-		m_hFonts[CCFONT_BOLD] = pScheme->GetFont( "CloseCaption_Bold", true );
-		m_hFonts[CCFONT_ITALIC] = pScheme->GetFont( "CloseCaption_Italic", true );
-		m_hFonts[CCFONT_ITALICBOLD] = pScheme->GetFont( "CloseCaption_BoldItalic", true );
-	}
-	else
-	{
-		m_hFonts[CCFONT_SMALL] = pScheme->GetFont( "CloseCaption_Small", true );
+		if ( IsPC() ? i == CCFONT_SMALL : ( i != CCFONT_NORMAL && i != CCFONT_SMALL ) )
+			continue;
+
+		m_hFonts[i] = pScheme->GetFont( s_pOPGMNames[i], bAutoScale );
+		if ( !nBaseSize )
+			continue;
+
+		const int nHeight = i == CCFONT_SMALL ? MAX( 8, nTall * 16 / 26 ) : nTall;
+		vgui::HFont &font = s_hOPGMFonts[nHeight][i];
+		if ( !font )
+		{
+			const char *pName = vgui::surface()->GetFontName( m_hFonts[i] );
+			if ( !pName || !*pName )
+				continue;
+			const bool bItalic = i == CCFONT_ITALIC || i == CCFONT_ITALICBOLD;
+			const int nWeight = ( i == CCFONT_NORMAL || i == CCFONT_ITALIC ) ? 500 : 900;
+			const int nFlags = vgui::ISurface::FONTFLAG_ANTIALIAS | ( bItalic ? vgui::ISurface::FONTFLAG_ITALIC : 0 );
+			font = vgui::surface()->CreateFont();
+			if ( !vgui::surface()->SetFontGlyphSet( font, pName, nHeight, nWeight, 0, 0, nFlags ) )
+				font = 0;
+		}
+		if ( font )
+			m_hFonts[i] = font;
 	}
 
 	m_nLineHeight = MAX( 6, vgui::surface()->GetFontTall( m_hFonts[ CCFONT_NORMAL ] ) );
