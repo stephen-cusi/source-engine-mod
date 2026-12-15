@@ -17,11 +17,29 @@
 #include "mathlib/lvector.h"
 #include "items.h"
 #include "physics_bone_follower.h"
+#include "physics_prop_ragdoll.h"
 #include "vcollide.h"
 #include "tier1/KeyValues.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
+
+static int OPGM_RemoveInternalConstraint(lua_State *L) {
+  ragdoll_t *ragdoll = Ragdoll_GetRagdoll(luaL_checkentity(L, 1));
+  if (!ragdoll)
+    return 0;
+
+  const int bone = luaL_optint(L, 2, -1);
+  for (int i = 0; i < ragdoll->listCount; ++i) {
+    IPhysicsConstraint *&constraint = ragdoll->list[i].pConstraint;
+    if (constraint && (bone < 0 || bone == i)) {
+      physenv->DestroyConstraint(constraint);
+      constraint = NULL;
+      ragdoll->allowStretch = true;
+    }
+  }
+  return 0;
+}
 
 static int CBaseEntity_RecalcHasPlayerChildBit (lua_State *L) {
   luaL_checkentity(L, 1)->RecalcHasPlayerChildBit();
@@ -1156,6 +1174,7 @@ void HL2SB_LuaSetupPlayerVisibility( CBasePlayer *pPlayer, CBaseEntity *pViewEnt
 
 
 static const luaL_Reg CBaseEntitymeta[] = {
+  {"RemoveInternalConstraint", OPGM_RemoveInternalConstraint},
   {"RecalcHasPlayerChildBit", CBaseEntity_RecalcHasPlayerChildBit},
   {"DoesHavePlayerChild", CBaseEntity_DoesHavePlayerChild},
   {"SetNavIgnore", CBaseEntity_SetNavIgnore},

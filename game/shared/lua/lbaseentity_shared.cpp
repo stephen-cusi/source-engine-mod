@@ -7494,19 +7494,23 @@ static int CBaseEntity_LookupPoseParameter (lua_State *L) {
   return 1;
 }
 
-static int CBaseEntity_GetFlexIDByName (lua_State *L) {
-#ifdef CLIENT_DLL
-  C_BaseFlex *pFlex = dynamic_cast<C_BaseFlex *>( luaL_checkentity(L, 1)->GetBaseAnimating() );
-#else
-  CBaseFlex *pFlex = dynamic_cast<CBaseFlex *>( luaL_checkentity(L, 1)->GetBaseAnimating() );
-#endif
-  if ( pFlex == NULL )
-  {
-    lua_pushinteger( L, -1 );
-    return 1;
+int OPGM_GetFlexIDByName (lua_State *L) {
+  CBaseAnimating *anim = luaL_checkentity(L, 1)->GetBaseAnimating();
+  CStudioHdr *hdr = anim && !anim->IsMarkedForDeletion() ? anim->GetModelPtr() : NULL;
+  if (!hdr)
+    return 0;
+
+  // GMod compares the requested prefix case-sensitively. Index zero is valid.
+  const char *name = luaL_checkstring(L, 2);
+  const int length = Q_strlen(name);
+  for (int i = 0; i < hdr->numflexcontrollers(); ++i) {
+    const char *controller = anim->GetFlexControllerName((LocalFlexController_t)i);
+    if (controller && Q_strncmp(controller, name, length) == 0) {
+      lua_pushinteger(L, i);
+      return 1;
+    }
   }
-  lua_pushinteger( L, (int)pFlex->FindFlexController( luaL_checkstring(L, 2) ) );
-  return 1;
+  return 0;
 }
 
 static int CBaseEntity_SetFlexWeight (lua_State *L) {
@@ -8126,7 +8130,7 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetPoseParameter", CBaseEntity_GetPoseParameter},
   {"SetPoseParameter", CBaseEntity_SetPoseParameter},
   {"LookupPoseParameter", CBaseEntity_LookupPoseParameter},
-  {"GetFlexIDByName", CBaseEntity_GetFlexIDByName},
+  {"GetFlexIDByName", OPGM_GetFlexIDByName},
   {"SetFlexWeight", CBaseEntity_SetFlexWeight},
   {"GetFlexWeight", CBaseEntity_GetFlexWeight},
   {"GetBaseAnimating", CBaseEntity_GetBaseAnimating},
