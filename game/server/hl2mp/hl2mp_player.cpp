@@ -585,6 +585,11 @@ void CHL2MP_Player::PickDefaultSpawnTeam( void )
 //-----------------------------------------------------------------------------
 void CHL2MP_Player::Spawn(void)
 {
+#ifdef LUA_SDK
+	// Detach the previous life's flame before spawn hooks can ignite the player again.
+	Extinguish();
+#endif
+
 	// A new life no longer owns the previous death ragdoll.
 	if ( m_hRagdoll )
 	{
@@ -1808,18 +1813,6 @@ void CHL2MP_Player::Weapon_Drop( CBaseCombatWeapon *pWeapon, const Vector *pvecT
 			}
 		}
 	}
-
-	// HL2SB GMod compat (2026-09-23): SWEP:OnDrop( owner ) -- "called when
-	// weapon is dropped by Player:DropWeapon"; handed the dropping owner,
-	// fired BEFORE the engine drop so the script still sees itself carried.
-#if defined( LUA_SDK )
-	if ( pWeapon != NULL && pWeapon->IsScripted() && L != NULL )
-	{
-		BEGIN_LUA_CALL_WEAPON_HOOK( "OnDrop", pWeapon );
-			lua_pushentity( L, this );
-		END_LUA_CALL_WEAPON_HOOK( 1, 0 );
-	}
-#endif
 
 	BaseClass::Weapon_Drop( pWeapon, pvecTarget, pVelocity );
 }

@@ -914,13 +914,28 @@ static bool HL2SB_EnsureInitialWeaponDeploy( CHL2MPScriptedWeapon *pWeapon )
 	lua_pushliteral( L, "__hl2sb_client_deploy_attempted" );
 	lua_rawget( L, -2 );
 	const bool bAttempted = lua_toboolean( L, -1 ) != 0;
-	lua_pop( L, 2 );
-	if ( !bAttempted )
+	lua_pop( L, 1 );
+	if ( bAttempted )
 	{
-		if ( !HL2SB_IsWeaponViewModelReady( pWeapon, pOwner ) )
-			return false;
-		pWeapon->Deploy();
+		lua_pop( L, 1 );
+		return true;
 	}
+	if ( !HL2SB_IsWeaponViewModelReady( pWeapon, pOwner ) )
+	{
+		lua_pop( L, 1 );
+		return false;
+	}
+	// In single player the server already selected the sequence and attack time.
+	// Track activation for Holster without replaying the native draw locally.
+	if ( gpGlobals->maxClients <= 1 )
+	{
+		lua_pushliteral( L, "__hl2sb_client_deploy_attempted" );
+		lua_pushboolean( L, true );
+		lua_rawset( L, -3 );
+	}
+	lua_pop( L, 1 );
+	if ( gpGlobals->maxClients > 1 )
+		pWeapon->Deploy();
 #endif
 	return true;
 }
@@ -933,7 +948,8 @@ void CHL2MPScriptedWeapon::Simulate()
 		return;
 	UpdateHoldType();
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
-	if ( !pOwner || !pOwner->IsAlive() || pOwner->GetActiveWeapon() != this )
+	if ( gpGlobals->maxClients > 1 || !pOwner || pOwner != C_BasePlayer::GetLocalPlayer() ||
+		pOwner->GetNextAttack() > gpGlobals->curtime || !pOwner->IsAlive() || pOwner->GetActiveWeapon() != this )
 		return;
 	if ( !HL2SB_EnsureInitialWeaponDeploy( this ) || guard.Get() != this )
 		return;
@@ -2070,20 +2086,22 @@ void CHL2MPScriptedWeapon::UpdateOnRemove( void )
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: HL2SB GMod compat (2026-10-03): WEAPON:OnDrop() -- GMod dispatches
-//          it when the weapon is dropped.  Server only: the base Drop body is
-//          server-only too, so a client-side drop has nothing to hook.
+// Purpose: Notify Lua after the base drop has detached the previous owner.
 //-----------------------------------------------------------------------------
 void CHL2MPScriptedWeapon::Drop( const Vector &vecVelocity )
 {
-#ifndef CLIENT_DLL
-#if defined ( LUA_SDK )
-	BEGIN_LUA_CALL_WEAPON_METHOD( "OnDrop" );
-	END_LUA_CALL_WEAPON_METHOD( 0, 0 );
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	EHANDLE oldOwner = GetOwner();
 #endif
-#endif
-
 	BaseClass::Drop( vecVelocity );
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	if ( L && m_nTableReference >= 0 )
+	{
+		BEGIN_LUA_CALL_WEAPON_METHOD( "OnDrop" );
+			if ( oldOwner.Get() ) lua_pushentity( L, oldOwner.Get() ); else lua_pushnil( L );
+		END_LUA_CALL_WEAPON_METHOD( 1, 0 );
+	}
+#endif
 }
 
 Activity CHL2MPScriptedWeapon::GetDrawActivity( void )
@@ -2314,22 +2332,17 @@ void CHL2MPScriptedWeapon::ItemPostFrame( void )
 	HL2SB_EnsureInitialWeaponDeploy( this );
 #endif
 #if defined ( LUA_SDK )
-	// GMod calls SWEP:Think() every frame while the weapon is active.
-#ifndef CLIENT_DLL
-	BEGIN_LUA_CALL_WEAPON_METHOD( "Think" );
-	END_LUA_CALL_WEAPON_METHOD( 0, 0 );
-#endif
-
-	// ...and SWEP:Tick() every frame as well.  GMod weapons put their per-frame
-	// prediction-safe work there, and weapon_fists lands its melee from it:
-	//     function SWEP:Tick()
-	//         local meleetime = self:GetNextMeleeAttack()
-	//         if ( meleetime > 0 && CurTime() > meleetime ) then
-	//             self:DealDamage()
-	// Without this dispatch DealDamage() is never reached, so the fists played
-	// their swing animation but never applied any damage.
+	if ( !GetOwner() )
+		return;
+	CHandle<CHL2MPScriptedWeapon> guard = this;
 	BEGIN_LUA_CALL_WEAPON_METHOD( "Tick" );
 	END_LUA_CALL_WEAPON_METHOD( 0, 0 );
+	if ( guard.Get() != this )
+		return;
+	BEGIN_LUA_CALL_WEAPON_METHOD( "Think" );
+	END_LUA_CALL_WEAPON_METHOD( 0, 0 );
+	if ( guard.Get() != this || !GetOwner() )
+		return;
 
 #ifndef CLIENT_DLL
 	// Attachments can change ammo after Initialize. Only the server publishes
