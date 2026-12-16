@@ -268,6 +268,7 @@ public:
 
 	// implements these so ragdolls can handle frustum culling & leaf visibility
 	virtual void					GetRenderBounds( Vector& theMins, Vector& theMaxs );
+	C_BaseEntity					*GetLightingOrigin() const { return m_hLightingOrigin.Get(); }
 	virtual const Vector&			GetRenderOrigin( void );
 	virtual const QAngle&			GetRenderAngles( void );
 
@@ -674,6 +675,8 @@ class C_ClientRagdoll : public C_BaseAnimating, public IPVSNotify
 	
 public:
 	C_ClientRagdoll( bool bRestoring = true );
+	void OPGM_SetRagdollSource( C_BaseEntity *pSource ) { m_hOPGMRagdollSource = pSource; }
+	C_BaseEntity *OPGM_GetRagdollSource() const { return m_hOPGMRagdollSource.Get(); }
 	DECLARE_CLASS( C_ClientRagdoll, C_BaseAnimating );
 	DECLARE_DATADESC();
 
@@ -716,6 +719,7 @@ private:
 	float m_flScaleEnd[NUM_HITBOX_FIRES];
 	float m_flScaleTimeStart[NUM_HITBOX_FIRES];
 	float m_flScaleTimeEnd[NUM_HITBOX_FIRES];
+	EHANDLE m_hOPGMRagdollSource;
 };
 
 //-----------------------------------------------------------------------------

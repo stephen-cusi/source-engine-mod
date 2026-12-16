@@ -222,6 +222,7 @@ public:
 	virtual void OnDataChanged( DataUpdateType_t type );
 
 	int GetPlayerEntIndex() const;
+	C_BaseEntity *OPGM_GetRagdollSource() const { return m_hPlayer.Get(); }
 	IRagdoll* GetIRagdoll() const;
 
 	void ImpactTrace( trace_t *pTrace, int iDamageType, const char *pCustomImpactName );

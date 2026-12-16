@@ -1158,6 +1158,8 @@ void C_BaseFlex::SetupWeights( const matrix3x4_t *pBoneToWorld, int nFlexWeightC
 	}
 #ifdef LUA_SDK
 	HL2SB_ApplyFlexManipulation(this, nFlexWeightCount, pFlexWeights, pFlexDelayedWeights);
+	extern void OPGM_RunClientFlexCallbacks( C_BaseFlex *entity, int count, float *weights );
+	OPGM_RunClientFlexCallbacks( this, nFlexWeightCount, pFlexWeights );
 #endif
 }
 

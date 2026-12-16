@@ -290,8 +290,197 @@ void CRagdollProp::CalcRagdollSize( void )
 	CollisionProp()->RemoveSolidFlags( FSOLID_FORCE_WORLD_ALIGNED );
 }
 
+#ifdef LUA_SDK
+extern bool OPGM_InvokeRagdollPoseBuilder( CRagdollProp *pRagdoll );
+#endif
+
+struct OPGM_RagdollPoseControl
+{
+	struct Bone
+	{
+		Vector vecPosition;
+		QAngle angRotation;
+		IPhysicsShadowController *pOwnedController;
+		bool bPosition;
+		bool bAngles;
+	};
+	Bone bones[RAGDOLL_MAX_ELEMENTS];
+	bool bEnabled;
+	bool bBuilding;
+	bool bApply;
+	bool bStopPending;
+};
+
+static const char *const s_pOPGMPoseContext = "OPGM_RagdollPose";
+
+void CRagdollProp::OPGM_EnablePoseBuilder( bool bEnable )
+{
+	if ( !bEnable )
+	{
+		if ( m_pOPGMPoseControl )
+			m_pOPGMPoseControl->bEnabled = false;
+		OPGM_StopPoseControl();
+		if ( !m_pOPGMPoseControl || !m_pOPGMPoseControl->bStopPending )
+			SetContextThink( NULL, TICK_NEVER_THINK, s_pOPGMPoseContext );
+		return;
+	}
+	if ( !m_pOPGMPoseControl )
+		m_pOPGMPoseControl = new OPGM_RagdollPoseControl();
+	m_pOPGMPoseControl->bEnabled = true;
+	SetContextThink( &CRagdollProp::OPGM_PoseThink, gpGlobals->curtime + TICK_INTERVAL, s_pOPGMPoseContext );
+}
+
+void CRagdollProp::OPGM_StopPoseControl()
+{
+	if ( !m_pOPGMPoseControl )
+		return;
+	m_pOPGMPoseControl->bApply = false;
+	if ( PhysIsInCallback() )
+	{
+		m_pOPGMPoseControl->bStopPending = true;
+		SetContextThink( &CRagdollProp::OPGM_PoseThink, gpGlobals->curtime + TICK_INTERVAL, s_pOPGMPoseContext );
+		return;
+	}
+	m_pOPGMPoseControl->bStopPending = false;
+	const int nBones = clamp( m_ragdoll.listCount, 0, RAGDOLL_MAX_ELEMENTS );
+	for ( int i = 0; i < nBones; ++i )
+	{
+		OPGM_RagdollPoseControl::Bone &bone = m_pOPGMPoseControl->bones[i];
+		IPhysicsObject *pObject = m_ragdoll.list[i].pObject;
+		if ( pObject && bone.pOwnedController &&
+			 pObject->GetShadowController() == bone.pOwnedController )
+			pObject->RemoveShadowController();
+		bone.pOwnedController = NULL;
+		bone.bPosition = false;
+		bone.bAngles = false;
+	}
+}
+
+void CRagdollProp::OPGM_SetPosePosition( int iBone, const Vector &position )
+{
+	if ( !m_pOPGMPoseControl || !m_pOPGMPoseControl->bBuilding || iBone < 0 ||
+		 iBone >= m_ragdoll.listCount || iBone >= RAGDOLL_MAX_ELEMENTS || !position.IsValid() )
+		return;
+	OPGM_RagdollPoseControl::Bone &bone = m_pOPGMPoseControl->bones[iBone];
+	bone.vecPosition = position;
+	bone.bPosition = true;
+}
+
+void CRagdollProp::OPGM_SetPoseAngles( int iBone, const QAngle &angles )
+{
+	if ( !m_pOPGMPoseControl || !m_pOPGMPoseControl->bBuilding || iBone < 0 ||
+		 iBone >= m_ragdoll.listCount || iBone >= RAGDOLL_MAX_ELEMENTS || !angles.IsValid() )
+		return;
+	OPGM_RagdollPoseControl::Bone &bone = m_pOPGMPoseControl->bones[iBone];
+	bone.angRotation = angles;
+	bone.bAngles = true;
+}
+
+void CRagdollProp::OPGM_SolvePose()
+{
+	if ( !m_pOPGMPoseControl || !m_pOPGMPoseControl->bBuilding )
+		return;
+	const int nBones = clamp( m_ragdoll.listCount, 0, RAGDOLL_MAX_ELEMENTS );
+	for ( int i = 1; i < nBones; ++i )
+	{
+		const int iParent = m_ragdoll.list[i].parentIndex;
+		OPGM_RagdollPoseControl::Bone &bone = m_pOPGMPoseControl->bones[i];
+		if ( iParent < 0 || iParent >= i || bone.bPosition ||
+			 !m_ragdoll.list[i].pObject || !m_ragdoll.list[iParent].pObject )
+			continue;
+		const OPGM_RagdollPoseControl::Bone &parent = m_pOPGMPoseControl->bones[iParent];
+		if ( !bone.bAngles && !parent.bPosition && !parent.bAngles )
+			continue;
+		Vector center;
+		QAngle angles;
+		m_ragdoll.list[iParent].pObject->GetPosition( &center, &angles );
+		if ( parent.bPosition )
+			center = parent.vecPosition;
+		if ( parent.bAngles )
+			angles = parent.angRotation;
+		matrix3x4_t transform;
+		AngleMatrix( angles, center, transform );
+		VectorTransform( m_ragdoll.list[i].originParentSpace, transform, bone.vecPosition );
+		bone.bPosition = bone.vecPosition.IsValid();
+	}
+}
+
+void CRagdollProp::OPGM_RequestPoseUpdate()
+{
+	if ( m_pOPGMPoseControl && m_pOPGMPoseControl->bBuilding )
+		m_pOPGMPoseControl->bApply = true;
+}
+
+void CRagdollProp::OPGM_ApplyPose()
+{
+	const int nBones = clamp( m_ragdoll.listCount, 0, RAGDOLL_MAX_ELEMENTS );
+	for ( int i = 0; i < nBones; ++i )
+	{
+		OPGM_RagdollPoseControl::Bone &bone = m_pOPGMPoseControl->bones[i];
+		IPhysicsObject *pObject = m_ragdoll.list[i].pObject;
+		if ( !pObject || !pObject->IsMoveable() || ( !bone.bPosition && !bone.bAngles ) )
+		{
+			if ( pObject && bone.pOwnedController && pObject->GetShadowController() == bone.pOwnedController )
+				pObject->RemoveShadowController();
+			bone.pOwnedController = NULL;
+			continue;
+		}
+		IPhysicsShadowController *pCurrent = pObject->GetShadowController();
+		if ( pCurrent && pCurrent != bone.pOwnedController )
+			continue;
+		if ( !pCurrent )
+		{
+			pObject->SetShadow( 1e4f, 1e4f, true, true );
+			bone.pOwnedController = pObject->GetShadowController();
+		}
+		if ( !bone.pOwnedController )
+			continue;
+		Vector position;
+		QAngle angles;
+		pObject->GetPosition( &position, &angles );
+		if ( bone.bPosition )
+			position = bone.vecPosition;
+		if ( bone.bAngles )
+			angles = bone.angRotation;
+		pObject->UpdateShadow( position, angles, true, TICK_INTERVAL );
+		pObject->Wake();
+	}
+}
+
+void CRagdollProp::OPGM_PoseThink()
+{
+#ifdef LUA_SDK
+	if ( m_pOPGMPoseControl && m_pOPGMPoseControl->bStopPending )
+		OPGM_StopPoseControl();
+	if ( !m_pOPGMPoseControl || !m_pOPGMPoseControl->bEnabled )
+	{
+		OPGM_StopPoseControl();
+		return;
+	}
+	for ( int i = 0; i < RAGDOLL_MAX_ELEMENTS; ++i )
+	{
+		m_pOPGMPoseControl->bones[i].bPosition = false;
+		m_pOPGMPoseControl->bones[i].bAngles = false;
+	}
+	m_pOPGMPoseControl->bApply = false;
+	m_pOPGMPoseControl->bBuilding = true;
+	EHANDLE self = this;
+	const bool bCompleted = OPGM_InvokeRagdollPoseBuilder( this );
+	if ( !self.Get() || IsMarkedForDeletion() )
+		return;
+	m_pOPGMPoseControl->bBuilding = false;
+	if ( bCompleted && m_pOPGMPoseControl->bEnabled && m_pOPGMPoseControl->bApply )
+		OPGM_ApplyPose();
+	else
+		OPGM_StopPoseControl();
+	if ( m_pOPGMPoseControl->bEnabled )
+		SetContextThink( &CRagdollProp::OPGM_PoseThink, gpGlobals->curtime + TICK_INTERVAL, s_pOPGMPoseContext );
+#endif
+}
+
 void CRagdollProp::UpdateOnRemove( void )
 {
+	OPGM_StopPoseControl();
 	for ( int i = 0; i < m_ragdoll.listCount; i++ )
 	{
 		if ( m_ragdoll.list[i].pObject )
@@ -312,6 +501,7 @@ void CRagdollProp::UpdateOnRemove( void )
 
 CRagdollProp::CRagdollProp( void )
 {
+	m_pOPGMPoseControl = NULL;
 	m_strSourceClassName = NULL_STRING;
 	m_anglesOverrideString = NULL_STRING;
 	m_ragdoll.listCount = 0;
@@ -323,6 +513,7 @@ CRagdollProp::CRagdollProp( void )
 
 CRagdollProp::~CRagdollProp( void )
 {
+	delete m_pOPGMPoseControl;
 }
 
 void CRagdollProp::Precache( void )

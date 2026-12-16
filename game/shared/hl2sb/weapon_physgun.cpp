@@ -1673,6 +1673,12 @@ bool HL2SB_PhysgunServerIsHolding( CBasePlayer *pPlayer )
 #endif
 
 #ifndef CLIENT_DLL
+bool OPGM_PhysgunIsHoldingEntity( CBaseCombatWeapon *pWeapon, CBaseEntity *pEntity )
+{
+	CWeaponGravityGun *pGun = dynamic_cast<CWeaponGravityGun *>( pWeapon );
+	return pGun && pGun->GetHeldEntity() == pEntity;
+}
+
 void HL2SB_PhysgunForceDrop( CBaseCombatWeapon *pWeapon, CBaseEntity *pOnlyIfHoldingThis )
 {
 	CWeaponGravityGun *pGun = dynamic_cast<CWeaponGravityGun *>( pWeapon );

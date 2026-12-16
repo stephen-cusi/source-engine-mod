@@ -13,6 +13,7 @@
 #include "ragdoll_shared.h"
 #include "player_pickup.h"
 
+struct OPGM_RagdollPoseControl;
 
 //-----------------------------------------------------------------------------
 // Purpose: entity class for simple ragdoll physics
@@ -68,6 +69,12 @@ public:
 	void SetDebrisThink();
 	void ClearFlagsThink( void );
 	inline ragdoll_t *GetRagdoll( void ) { return &m_ragdoll; }
+	void OPGM_EnablePoseBuilder( bool bEnable );
+	void OPGM_StopPoseControl();
+	void OPGM_SetPosePosition( int iBone, const Vector &position );
+	void OPGM_SetPoseAngles( int iBone, const QAngle &angles );
+	void OPGM_SolvePose();
+	void OPGM_RequestPoseUpdate();
 
 	virtual bool	IsRagdoll() { return true; }
 
@@ -112,6 +119,10 @@ protected:
 	ragdoll_t			m_ragdoll;
 
 private:
+	void OPGM_PoseThink();
+	void OPGM_ApplyPose();
+	OPGM_RagdollPoseControl *m_pOPGMPoseControl;
+
 	void UpdateNetworkDataFromVPhysics( IPhysicsObject *pPhysics, int index );
 	void FadeOutThink();
 

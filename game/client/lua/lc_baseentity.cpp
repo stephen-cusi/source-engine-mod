@@ -13,8 +13,10 @@
 #include "lbaseentity_shared.h"
 #include "mathlib/lvector.h"
 #include "model_types.h"	// HL2SB: STUDIO_RENDER, the default of Entity:DrawModel()
+#include "vcollide.h"
 #include "c_baseanimating.h"
 #include "clientleafsystem.h"
+#include "iclientshadowmgr.h"
 #include "c_fire_smoke.h"	// HL2SB: Entity:IsOnFire (C_EntityFlame = the networked flame)
 #include "view.h"			// HL2SB: MainViewOrigin/MainViewAngles (GUIMousePressed ray)
 #include "view_scene.h"		// HL2SB: CViewSetup (the picking ray uses the live FOV)
@@ -28,6 +30,9 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern int OPGM_EntityAddClientCallback( lua_State *L );
+extern int OPGM_EntityGetClientCallbacks( lua_State *L );
+extern int OPGM_EntityRemoveClientCallback( lua_State *L );
 
 static int CBaseEntity_SpawnClientEntity (lua_State *L) {
   luaL_checkentity(L, 1)->SpawnClientEntity();
@@ -46,6 +51,51 @@ static int CBaseEntity_CreateShadow (lua_State *L) {
 
 static int CBaseEntity_DestroyShadow (lua_State *L) {
   luaL_checkentity(L, 1)->DestroyShadow();
+  return 0;
+}
+
+static int OPGM_EntityMarkShadowAsDirty( lua_State *L )
+{
+  C_BaseEntity *entity = luaL_checkentity( L, 1 );
+  const ClientShadowHandle_t handle = entity->GetShadowHandle();
+  if ( g_pClientShadowMgr && handle != CLIENTSHADOW_INVALID_HANDLE )
+  {
+    g_pClientShadowMgr->AddToDirtyShadowList( entity, lua_toboolean( L, 2 ) != 0 );
+    g_pClientShadowMgr->MarkRenderToTextureShadowDirty( handle );
+  }
+  return 0;
+}
+
+static int OPGM_EntityUpdateShadow( lua_State *L )
+{
+  const ClientShadowHandle_t handle = luaL_checkentity( L, 1 )->GetShadowHandle();
+  if ( g_pClientShadowMgr && handle != CLIENTSHADOW_INVALID_HANDLE )
+  {
+    g_pClientShadowMgr->MarkRenderToTextureShadowDirty( handle );
+    g_pClientShadowMgr->AddToDirtyShadowList( handle, true );
+  }
+  return 0;
+}
+
+static int OPGM_EntityStopAndDestroyParticles( lua_State *L )
+{
+  luaL_checkentity( L, 1 )->ParticleProp()->StopEmissionAndDestroyImmediately();
+  return 0;
+}
+
+static int OPGM_EntityStopParticleEmission( lua_State *L )
+{
+  luaL_checkentity( L, 1 )->ParticleProp()->StopEmission();
+  return 0;
+}
+
+static int OPGM_EntityStopParticlesWithNameAndAttachment( lua_State *L )
+{
+  C_BaseEntity *entity = luaL_checkentity( L, 1 );
+  const char *name = luaL_checkstring( L, 2 );
+  const double attachment = luaL_checknumber( L, 3 );
+  if ( attachment > -2147483649.0 && attachment < 2147483648.0 )
+    entity->ParticleProp()->StopParticlesWithNameAndAttachment( name, (int)attachment );
   return 0;
 }
 
@@ -146,7 +196,65 @@ extern void HL2SB_SetClientParentPhysicsNumber( C_BaseEntity *entity, int number
 
 static int CBaseEntity_SetParentPhysNum (lua_State *L) {
   C_BaseEntity *entity = luaL_checkentity(L, 1);
-  HL2SB_SetClientParentPhysicsNumber(entity, (int)luaL_checknumber(L, 2));
+  const double index = luaL_checknumber( L, 2 );
+  if ( index > -2147483649.0 && index < 2147483648.0 && !entity->IsWorld() )
+    HL2SB_SetClientParentPhysicsNumber( entity, (int)index );
+  return 0;
+}
+
+static int OPGM_EntityGetNetworkAngles( lua_State *L )
+{
+  lua_pushangle( L, luaL_checkentity( L, 1 )->GetNetworkAngles() );
+  return 1;
+}
+
+static int OPGM_GetModelPhysBoneCount( lua_State *L ) {
+  C_BaseAnimating *pAnimating = luaL_checkentity( L, 1 )->GetBaseAnimating();
+  if ( !pAnimating )
+    return 0;
+  const int nModel = pAnimating->GetModelIndex();
+  const vcollide_t *pCollide = nModel != 0 && nModel != -1 ? modelinfo->GetVCollide( nModel ) : NULL;
+  lua_pushinteger( L, pCollide ? pCollide->solidCount : 0 );
+  return 1;
+}
+
+static int OPGM_EntityGetParentPhysNum( lua_State *L )
+{
+  luaL_checkentity( L, 1 );
+  return 0;
+}
+
+static int OPGM_EntitySetNetworkAngles( lua_State *L )
+{
+  C_BaseEntity *entity = luaL_checkentity( L, 1 );
+  const QAngle angles = luaL_checkangle( L, 2 );
+  if ( angles.IsValid() )
+    entity->SetNetworkAngles( angles );
+  return 0;
+}
+
+static int OPGM_EntityGetPredictable( lua_State *L )
+{
+  C_BaseEntity *entity = lua_toentity( L, 1 );
+  if ( !entity )
+    return 0;
+  lua_pushboolean( L, entity->GetPredictable() );
+  return 1;
+}
+
+static int OPGM_EntityInitializeAsClientEntity( lua_State *L )
+{
+  return luaL_error( L, "InitializeAsClientEntity is deprecated and should no longer be used." );
+}
+
+static int OPGM_EntitySetLegacyTransform( lua_State *L )
+{
+  C_BaseEntity *entity = luaL_checkentity( L, 1 );
+  if ( entity->GetBaseAnimating() )
+  {
+    extern void OPGM_SetLegacyTransform( C_BaseEntity *entity, bool enabled );
+    OPGM_SetLegacyTransform( entity, lua_toboolean( L, 2 ) != 0 );
+  }
   return 0;
 }
 
@@ -396,8 +504,23 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"DrawModel", HL2SB_LuaDrawEntityModel},
   {"CreateShadow", CBaseEntity_CreateShadow},
   {"DestroyShadow", CBaseEntity_DestroyShadow},
+  {"MarkShadowAsDirty", OPGM_EntityMarkShadowAsDirty},
+  {"UpdateShadow", OPGM_EntityUpdateShadow},
+  {"StopAndDestroyParticles", OPGM_EntityStopAndDestroyParticles},
+  {"StopParticleEmission", OPGM_EntityStopParticleEmission},
+  {"StopParticlesWithNameAndAttachment", OPGM_EntityStopParticlesWithNameAndAttachment},
   {"SetRenderBounds", CBaseEntity_SetRenderBounds},
   {"SetParentPhysNum", CBaseEntity_SetParentPhysNum},
+  {"GetParentPhysNum", OPGM_EntityGetParentPhysNum},
+  {"GetNetworkAngles", OPGM_EntityGetNetworkAngles},
+  {"GetModelPhysBoneCount", OPGM_GetModelPhysBoneCount},
+  {"SetNetworkAngles", OPGM_EntitySetNetworkAngles},
+  {"GetPredictable", OPGM_EntityGetPredictable},
+  {"InitializeAsClientEntity", OPGM_EntityInitializeAsClientEntity},
+  {"SetLegacyTransform", OPGM_EntitySetLegacyTransform},
+  {"AddCallback", OPGM_EntityAddClientCallback},
+  {"GetCallbacks", OPGM_EntityGetClientCallbacks},
+  {"RemoveCallback", OPGM_EntityRemoveClientCallback},
   {"SetRenderBoundsWS", CBaseEntity_SetRenderBoundsWS},
   // HL2SB GMod compat: the render matrix pair (client only, like the reference).
   {"EnableMatrix", CBaseEntity_EnableMatrix},

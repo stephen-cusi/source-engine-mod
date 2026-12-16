@@ -24,3 +24,18 @@
 | `TraceHullAttack` | 默认只测无目标分支。实际命中和伤害在专用测试 NPC 上验证。 |
 | `IsWorldClicking`、`DisableWorldClicking` | 打开启用了 `Panel:SetWorldClicker(true)` 的面板，保持视角不动并让光标对准不同道具。让服务器在输入处理时读取玩家的 `IsWorldClicking()`、`GetAimVector()`、`GetEyeTrace().Entity`，确认瞄准方向和命中随光标变化。禁用 world clicking 后重复操作，确认状态为假、瞄准回到视角。 |
 | `SetFlashlightColor` | 自动测试会检查 RGBA 读回和白色重置。实际光照可对墙打开手电筒并设置颜色，观察照明变化。 |
+
+# Entity 绑定测试
+
+把 `opgm_entity_bindings_test.lua` 放在游戏的 `garrysmod/lua/` 目录，进测试地图后执行：
+
+```text
+lua_openscript opgm_entity_bindings_test.lua
+lua_openscript_cl opgm_entity_bindings_test.lua
+```
+
+控制台会按 Lua 环境输出 `[OPGM Entity/...]` 结果。脚本使用临时不可见道具执行安全检查，并在结束时移除它。真实行为可在单独的测试地图验证：
+
+- 使用有碰撞模型的临时道具验证静态或凸体物理。给已有效的道具传错误的凸体数据，确认旧物理物件仍有效。
+- 在实体滞后补偿测试中使用专用双客户端服，让第二个客户端观察一个移动道具。只在受控代码内开启和关闭玩家滞后补偿，对比道具查询位置是否先回溯再恢复。单人模式仅适合检查注册状态。
+- 在空旷区域，用临时布娃娃设置一个 Lua builder，在回调中略微调整一个有效物理骨骼的世界角度并提交 `RagdollUpdatePhysics`。随后将 builder 清空，确认骨骼恢复物理驱动。该测试不要求 Kinect。

@@ -46,6 +46,7 @@ extern ConVar hl2sb_dev_msgs;
 #include "physconstraint.h"
 #include "physconstraint_lua.h"
 #include "luanpc.h"
+#include "Sprite.h"
 #include "world.h"
 #include "hl2sb_motioncontroller.h"
 #include "rope.h"
@@ -60,6 +61,8 @@ extern ConVar hl2sb_dev_msgs;
 #include "ai_basenpc.h"				// HL2SB: NPC:AddEntityRelationship (CAI_BaseNPC::AddEntityRelationship)
 #include "ai_speechfilter.h"
 #include "filters.h"
+#include "locksounds.h"
+#include "buttons.h"
 #include "eventqueue.h"				// HL2SB: Entity:Fire's delay argument (g_EventQueue.AddEvent)
 #include "particle_parse.h"			// HL2SB: Entity:StopParticles (StopParticleEffects)
 #endif
@@ -77,6 +80,11 @@ extern ConVar hl2sb_dev_msgs;
 #include "lvphysics_interface.h"
 #include "vcollide_parse.h"
 #include "physics_shared.h"
+#include "props_shared.h"
+#ifndef CLIENT_DLL
+#include "enginecallback.h"
+#include "hl2mp/weapon_physcannon.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "lua/hl2sb_flexmanipulator.h"
@@ -2131,10 +2139,22 @@ static int CBaseEntity_SetTable(lua_State *L)
 // table does not discard them. The entity destructor removes its entry.
 #ifndef CLIENT_DLL
 static char s_AngleCallbackRegistryKey;
+static char s_OPGMPhysicsCallbackRegistryKey;
 
-static bool PushAngleCallbackRegistry( lua_State *L, bool create )
+static void *OPGM_ServerCallbackRegistryKey( const char *event )
 {
-  lua_pushlightuserdata( L, &s_AngleCallbackRegistryKey );
+  if ( !Q_strcmp( event, "OnAngleChange" ) )
+    return &s_AngleCallbackRegistryKey;
+  if ( !Q_strcmp( event, "PhysicsCollide" ) )
+    return &s_OPGMPhysicsCallbackRegistryKey;
+  return NULL;
+}
+
+static bool OPGM_PushCallbackRegistry( lua_State *L, void *key, bool create )
+{
+  if ( !key )
+    return false;
+  lua_pushlightuserdata( L, key );
   lua_rawget( L, LUA_REGISTRYINDEX );
   if ( lua_istable( L, -1 ) )
     return true;
@@ -2143,15 +2163,15 @@ static bool PushAngleCallbackRegistry( lua_State *L, bool create )
     return false;
 
   lua_newtable( L );
-  lua_pushlightuserdata( L, &s_AngleCallbackRegistryKey );
+  lua_pushlightuserdata( L, key );
   lua_pushvalue( L, -2 );
   lua_rawset( L, LUA_REGISTRYINDEX );
   return true;
 }
 
-static bool PushAngleCallbacks( lua_State *L, CBaseEntity *entity, bool create )
+static bool OPGM_PushServerCallbacks( lua_State *L, CBaseEntity *entity, void *key, bool create )
 {
-  if ( !PushAngleCallbackRegistry( L, create ) )
+  if ( !OPGM_PushCallbackRegistry( L, key, create ) )
     return false;
   lua_pushlightuserdata( L, entity );
   lua_rawget( L, -2 );
@@ -2174,11 +2194,9 @@ static int CBaseEntity_AddCallback( lua_State *L )
 {
   CBaseEntity *entity = luaL_checkentity( L, 1 );
   const char *event = luaL_checkstring( L, 2 );
-  luaL_checktype( L, 3, LUA_TFUNCTION );
-  if ( Q_strcmp( event, "OnAngleChange" ) != 0 )
+  if ( !lua_isfunction( L, 3 ) || !OPGM_PushServerCallbacks( L, entity, OPGM_ServerCallbackRegistryKey( event ), true ) )
     return 0;
 
-  PushAngleCallbacks( L, entity, true );
   lua_rawgeti( L, -1, -1 );  // Next ID. Callback IDs start at zero.
   const int id = lua_tointeger( L, -1 );
   lua_pop( L, 1 );
@@ -2190,19 +2208,72 @@ static int CBaseEntity_AddCallback( lua_State *L )
   return 1;
 }
 
-void HL2SB_EntityClearAngleCallbacks( CBaseEntity *entity )
+static int OPGM_EntityGetCallbacks( lua_State *L )
 {
-  if ( !L || !PushAngleCallbackRegistry( L, false ) )
-    return;
-  lua_pushlightuserdata( L, entity );
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  const char *event = luaL_checkstring( L, 2 );
+  lua_newtable( L );
+  const int result = lua_gettop( L );
+  if ( !OPGM_PushServerCallbacks( L, entity, OPGM_ServerCallbackRegistryKey( event ), false ) )
+    return 1;
+
   lua_pushnil( L );
-  lua_rawset( L, -3 );
+  while ( lua_next( L, -2 ) )
+  {
+    if ( lua_isfunction( L, -1 ) )
+    {
+      lua_pushvalue( L, -2 );
+      lua_pushvalue( L, -2 );
+      lua_rawset( L, result );
+    }
+    lua_pop( L, 1 );
+  }
   lua_pop( L, 1 );
+  return 1;
 }
 
-void HL2SB_EntityOnAngleChange( CBaseEntity *entity )
+static int OPGM_EntityRemoveCallback( lua_State *L )
 {
-  if ( !L || !ThreadInMainThread() || !lua_checkstack( L, 8 ) || !PushAngleCallbacks( L, entity, false ) )
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  const char *event = luaL_checkstring( L, 2 );
+  const double id = luaL_checknumber( L, 3 );
+  if ( !( id >= 0.0 && id < 2147483648.0 ) ||
+       !OPGM_PushServerCallbacks( L, entity, OPGM_ServerCallbackRegistryKey( event ), false ) )
+    return 0;
+
+  lua_pushnil( L );
+  lua_rawseti( L, -2, (int)id );
+  return 0;
+}
+
+void HL2SB_EntityClearAngleCallbacks( CBaseEntity *entity )
+{
+  if ( !L )
+    return;
+  void *const keys[] = { &s_AngleCallbackRegistryKey, &s_OPGMPhysicsCallbackRegistryKey };
+  for ( int i = 0; i < ARRAYSIZE( keys ); ++i )
+  {
+    if ( !OPGM_PushCallbackRegistry( L, keys[i], false ) )
+      continue;
+    lua_pushlightuserdata( L, entity );
+    lua_pushnil( L );
+    lua_rawset( L, -3 );
+    lua_pop( L, 1 );
+  }
+}
+
+bool OPGM_HasPhysicsCollisionCallbacks( CBaseEntity *entity )
+{
+  if ( !OPGM_PushServerCallbacks( L, entity, &s_OPGMPhysicsCallbackRegistryKey, false ) )
+    return false;
+  lua_pop( L, 1 );
+  return true;
+}
+
+static void OPGM_RunServerCallbacks( CBaseEntity *entity, void *key, const char *event, int dataIndex )
+{
+  if ( !L || !ThreadInMainThread() || !lua_checkstack( L, 8 ) ||
+       !OPGM_PushServerCallbacks( L, entity, key, false ) )
     return;
 
   const int callbacks = lua_gettop( L );
@@ -2210,15 +2281,37 @@ void HL2SB_EntityOnAngleChange( CBaseEntity *entity )
   // Source visits the live list, including callbacks appended during dispatch.
   for ( int id = 0; handle.Get() == entity; ++id )
   {
+    lua_rawgeti( L, callbacks, -1 );
+    const int nextID = lua_tointeger( L, -1 );
+    lua_pop( L, 1 );
+    if ( id >= nextID )
+      break;
+
     lua_rawgeti( L, callbacks, id );
     if ( !lua_isfunction( L, -1 ) )
-      break;
+    {
+      lua_pop( L, 1 );
+      continue;
+    }
     CBaseEntity::PushLuaInstanceSafe( L, entity );
-    lua_pushangle( L, entity->GetLocalAngles() );
-    luasrc_pcall_named( L, 2, 0, 0, "Entity callback", "OnAngleChange" );
+    if ( dataIndex )
+      lua_pushvalue( L, dataIndex );
+    else
+      lua_pushangle( L, entity->GetLocalAngles() );
+    luasrc_pcall_named( L, 2, 0, 0, "Entity callback", event );
     lua_settop( L, callbacks );
   }
   lua_settop( L, callbacks - 1 );
+}
+
+void HL2SB_EntityOnAngleChange( CBaseEntity *entity )
+{
+  OPGM_RunServerCallbacks( entity, &s_AngleCallbackRegistryKey, "OnAngleChange", 0 );
+}
+
+void OPGM_RunPhysicsCollisionCallbacks( CBaseEntity *entity, int dataIndex )
+{
+  OPGM_RunServerCallbacks( entity, &s_OPGMPhysicsCallbackRegistryKey, "PhysicsCollide", dataIndex );
 }
 #endif
 
@@ -3022,6 +3115,51 @@ static int CBaseEntity_IsDormant (lua_State *L) {
   return 1;
 }
 
+static int OPGM_EntityEmitStepSound( lua_State *L )
+{
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  const bool left = lua_toboolean( L, 2 ) != 0;
+  const float volume = (float)luaL_optnumber( L, 3, 1.0 );
+  if ( !IsFinite( volume ) || entity->IsMarkedForDeletion() || !physprops )
+    return 0;
+
+  Vector foot = entity->GetAbsOrigin();
+  CBaseAnimating *animating = entity->GetBaseAnimating();
+  if ( animating && animating->GetModelPtr() )
+  {
+    const int attachment = animating->LookupAttachment( left ? "LeftFoot" : "RightFoot" );
+    QAngle angles;
+    if ( attachment <= 0 || !animating->GetAttachment( attachment, foot, angles ) )
+    {
+      const int bone = animating->LookupBone( left ? "ValveBiped.Bip01_L_Foot" : "ValveBiped.Bip01_R_Foot" );
+      if ( bone >= 0 )
+        animating->GetBonePosition( bone, foot, angles );
+      else
+        foot = entity->GetAbsOrigin();
+    }
+  }
+
+  trace_t trace;
+  UTIL_TraceLine( foot, foot - Vector( 0.0f, 0.0f, 48.0f ), MASK_SHOT_HULL, entity, COLLISION_GROUP_NONE, &trace );
+  if ( !trace.DidHit() || !trace.m_pEnt || trace.surface.surfaceProps < 0 )
+    return 0;
+  const surfacedata_t *surface = physprops->GetSurfaceData( trace.surface.surfaceProps );
+  if ( !surface )
+    return 0;
+  const char *sound = physprops->GetString( left ? surface->sounds.stepleft : surface->sounds.stepright );
+  if ( !sound || !sound[0] )
+    return 0;
+
+  CPASAttenuationFilter filter( foot, sound );
+  EmitSound_t emit;
+  emit.m_pSoundName = sound;
+  emit.m_nChannel = CHAN_BODY;
+  emit.m_flVolume = clamp( volume, 0.0f, 1.0f );
+  emit.m_pOrigin = &foot;
+  CBaseEntity::EmitSound( filter, entity->entindex(), emit );
+  return 0;
+}
+
 static int CBaseEntity_IsEffectActive (lua_State *L) {
   lua_pushboolean(L, luaL_checkentity(L, 1)->IsEffectActive(luaL_checkint(L, 2)));
   return 1;
@@ -3798,6 +3936,18 @@ static int CBaseEntity_SetFriction (lua_State *L) {
   return 0;
 }
 
+#ifdef CLIENT_DLL
+static int OPGM_EntityGetFriction( lua_State *L ) {
+  lua_pushnumber( L, luaL_checkentity( L, 1 )->GetFriction() );
+  return 1;
+}
+
+static int OPGM_EntitySetElasticity( lua_State * ) {
+  // Only the server changes the networked elasticity.
+  return 0;
+}
+#endif
+
 static int CBaseEntity_SetGravity (lua_State *L) {
   luaL_checkentity(L, 1)->SetGravity(luaL_checknumber(L, 2));
   return 0;
@@ -3965,6 +4115,45 @@ static bool HL2SB_CanSetParent( CBaseEntity *entity, CBaseEntity *parent ) {
       return false;
   }
   return true;
+}
+
+static int OPGM_EntitySetAttachment( lua_State *L )
+{
+#ifndef CLIENT_DLL
+  CSprite *sprite = dynamic_cast< CSprite * >( luaL_checkentity( L, 1 ) );
+  if ( !sprite )
+    return 0;
+
+  if ( !lua_isnoneornil( L, 2 ) && !HL2SB_IsEntityUserdata( L, 2 ) )
+    return luaL_typerror( L, 2, "Entity" );
+  CBaseEntity *parent = lua_toentity( L, 2 );
+  if ( !parent || !HL2SB_CanSetParent( sprite, parent ) )
+    return 0;
+
+  const double index = lua_type( L, 3 ) == LUA_TNUMBER ? lua_tonumber( L, 3 ) : 0.0;
+  if ( !( index > -2.0 && index < 256.0 ) )
+    return luaL_argerror( L, 3, "attachment index out of range" );
+
+  sprite->SetAttachment( parent, (int)index );
+#endif
+  return 0;
+}
+
+static int OPGM_EntityIsScripted( lua_State *L )
+{
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  CBaseCombatWeapon *weapon = entity->MyCombatWeaponPointer();
+  const CBaseScripted *scripted = dynamic_cast< const CBaseScripted * >( entity );
+  bool isScripted = scripted != NULL || ( weapon && weapon->IsScripted() );
+#ifdef CLIENT_DLL
+  extern bool LuaNPCDispatchesRenderOverride( C_BaseAnimating *entity );
+  if ( !isScripted && entity->IsNPC() )
+    isScripted = LuaNPCDispatchesRenderOverride( entity->GetBaseAnimating() );
+#else
+  isScripted = isScripted || IsLuaEntityFactory( entity->GetClassname() );
+#endif
+  lua_pushboolean( L, isScripted );
+  return 1;
 }
 
 // Change the movement hierarchy without recomputing the local transform.
@@ -4149,6 +4338,36 @@ static IHL2SBBrushSurfaceInfo *s_pBrushSurfaceInfo = NULL;
 
 void HL2SB_BrushSurfaceConnect( CreateInterfaceFn factory ) {
   s_pBrushSurfaceInfo = factory ? static_cast<IHL2SBBrushSurfaceInfo *>( factory( HL2SB_BRUSH_SURFACE_INFO_VERSION, NULL ) ) : NULL;
+}
+
+static int OPGM_EntityGetBrushPlaneCount( lua_State *L )
+{
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  const model_t *model = entity->GetModel();
+  lua_pushnumber( L, modelinfo && model ? modelinfo->GetBrushModelPlaneCount( model ) : 0 );
+  return 1;
+}
+
+static int OPGM_EntityGetBrushPlane( lua_State *L )
+{
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  const double index = luaL_checknumber( L, 2 );
+  const model_t *model = entity->GetModel();
+  if ( !modelinfo || !model || modelinfo->GetModelType( model ) != mod_brush ||
+       !( index > -1.0 && index < 2147483648.0 ) )
+    return 0;
+
+  const int planeIndex = (int)index;
+  if ( planeIndex >= modelinfo->GetBrushModelPlaneCount( model ) )
+    return 0;
+
+  Vector origin;
+  cplane_t plane;
+  modelinfo->GetBrushModelPlane( model, planeIndex, plane, &origin );
+  lua_pushvector( L, origin );
+  lua_pushvector( L, plane.normal );
+  lua_pushnumber( L, plane.dist );
+  return 3;
 }
 
 static int HL2SB_SurfaceIndex( lua_State *L ) {
@@ -5020,11 +5239,153 @@ static bool HL2SB_NWGetterFallback( lua_State *L, int iFamily,
 #endif
 }
 
+static const char *const OPGM_NWProxyField = "__opgm_nw1_proxies";
+
+static bool OPGM_PushNW1Proxy( lua_State *L, CBaseEntity *pEntity, const char *name )
+{
+  if ( !pEntity || !lua_isrefvalid( L, pEntity->m_nTableReference ) )
+    return false;
+  const int top = lua_gettop( L );
+  lua_getref( L, pEntity->m_nTableReference );
+  if ( lua_istable( L, -1 ) )
+  {
+    lua_pushstring( L, OPGM_NWProxyField );
+    lua_rawget( L, -2 );
+    if ( lua_istable( L, -1 ) )
+    {
+      lua_pushstring( L, name );
+      lua_rawget( L, -2 );
+      if ( lua_isfunction( L, -1 ) )
+      {
+        lua_remove( L, top + 1 );
+        lua_remove( L, top + 1 );
+        return true;
+      }
+    }
+  }
+  lua_settop( L, top );
+  return false;
+}
+
+static int OPGM_EntitySetNWVarProxy( lua_State *L )
+{
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const char *name = luaL_checkstring( L, 2 );
+  if ( !lua_isnil( L, 3 ) )
+    luaL_checktype( L, 3, LUA_TFUNCTION );
+  HL2SB_PushEntityInstanceTable( L, pEntity );
+  lua_pushstring( L, OPGM_NWProxyField );
+  lua_rawget( L, -2 );
+  if ( !lua_istable( L, -1 ) )
+  {
+    lua_pop( L, 1 );
+    if ( lua_isnil( L, 3 ) )
+      return 0;
+    lua_newtable( L );
+    lua_pushstring( L, OPGM_NWProxyField );
+    lua_pushvalue( L, -2 );
+    lua_rawset( L, -4 );
+  }
+  lua_pushstring( L, name );
+  lua_pushvalue( L, 3 );
+  lua_rawset( L, -3 );
+  return 0;
+}
+
+static bool OPGM_PushNWStoredValue( lua_State *L, const HL2SB_NWValue *pValue )
+{
+  if ( !pValue )
+    return false;
+  switch ( pValue->tag )
+  {
+    case HL2SB_NWTAG_FLOAT: lua_pushnumber( L, pValue->f ); return true;
+    case HL2SB_NWTAG_INT: lua_pushinteger( L, pValue->i ); return true;
+    case HL2SB_NWTAG_BOOL: lua_pushboolean( L, pValue->b ); return true;
+    case HL2SB_NWTAG_STRING: lua_pushstring( L, pValue->s.Get() ); return true;
+    case HL2SB_NWTAG_ENTITY: lua_pushentity( L, pValue->hEnt.Get() ); return true;
+    case HL2SB_NWTAG_VECTOR: lua_pushvector( L, pValue->v ); return true;
+    case HL2SB_NWTAG_ANGLE: lua_pushangle( L, pValue->a ); return true;
+    default: return false;
+  }
+}
+
+int OPGM_BeginNW1Proxy( lua_State *L, CBaseEntity *pEntity, const char *name )
+{
+  if ( !OPGM_PushNW1Proxy( L, pEntity, name ) )
+    return 0;
+  lua_pop( L, 1 );
+  const HL2SB_NWValue *pValue = NWVarGetOrCreate( pEntity, name, false );
+  if ( !OPGM_PushNWStoredValue( L, pValue ) &&
+       ( pValue || !HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW, pEntity, name ) ) )
+    lua_pushnil( L );
+  return lua_gettop( L );
+}
+
+struct OPGM_NWProxyFrame
+{
+  EHANDLE entity;
+  const char *key;
+  const OPGM_NWProxyFrame *parent;
+};
+
+static const OPGM_NWProxyFrame *s_pOPGMNWProxyFrame;
+
+void OPGM_EndNW1Proxy( lua_State *L, CBaseEntity *pEntity, const char *name, int oldSlot )
+{
+  if ( !oldSlot )
+    return;
+  int depth = 0;
+  for ( const OPGM_NWProxyFrame *pFrame = s_pOPGMNWProxyFrame; pFrame; pFrame = pFrame->parent )
+  {
+    if ( ++depth >= 32 || ( pFrame->entity.Get() == pEntity && Q_strcmp( pFrame->key, name ) == 0 ) )
+    {
+      lua_settop( L, oldSlot - 1 );
+      return;
+    }
+  }
+  if ( OPGM_PushNW1Proxy( L, pEntity, name ) )
+  {
+    const HL2SB_NWValue *pValue = NWVarGetOrCreate( pEntity, name, false );
+    if ( !OPGM_PushNWStoredValue( L, pValue ) &&
+         ( pValue || !HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW, pEntity, name ) ) )
+      lua_pushnil( L );
+    const int newSlot = lua_gettop( L );
+    bool changed = !lua_rawequal( L, oldSlot, newSlot );
+    if ( changed && lua_type( L, oldSlot ) == LUA_TUSERDATA && lua_type( L, newSlot ) == LUA_TUSERDATA )
+    {
+      const Vector *pOldVector = static_cast<const Vector *>( luaL_testudata( L, oldSlot, "Vector" ) );
+      const Vector *pNewVector = static_cast<const Vector *>( luaL_testudata( L, newSlot, "Vector" ) );
+      const QAngle *pOldAngle = static_cast<const QAngle *>( luaL_testudata( L, oldSlot, "Angle" ) );
+      const QAngle *pNewAngle = static_cast<const QAngle *>( luaL_testudata( L, newSlot, "Angle" ) );
+      if ( pOldVector && pNewVector )
+        changed = *pOldVector != *pNewVector;
+      else if ( pOldAngle && pNewAngle )
+        changed = *pOldAngle != *pNewAngle;
+      else if ( HL2SB_IsEntityUserdata( L, oldSlot ) && HL2SB_IsEntityUserdata( L, newSlot ) )
+        changed = lua_toentity( L, oldSlot ) != lua_toentity( L, newSlot );
+    }
+    if ( changed )
+    {
+      CBaseEntity::PushLuaInstanceSafe( L, pEntity );
+      lua_pushstring( L, name );
+      lua_pushvalue( L, oldSlot );
+      lua_pushvalue( L, newSlot );
+      lua_remove( L, newSlot );
+      OPGM_NWProxyFrame frame = { pEntity, name, s_pOPGMNWProxyFrame };
+      s_pOPGMNWProxyFrame = &frame;
+      luasrc_pcall_named( L, 4, 0, 0, "Entity callback", "SetNWVarProxy" );
+      s_pOPGMNWProxyFrame = frame.parent;
+    }
+  }
+  lua_settop( L, oldSlot - 1 );
+}
+
 
 static int CBaseEntity_SetNWString (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   const char *pszValue = luaL_optstring(L, 3, "");
+  const int oldSlot = OPGM_BeginNW1Proxy( L, pEntity, pszName );
   HL2SB_NWValue *p = NWVarGetOrCreate( pEntity, pszName, true );
   if (p) {
     const bool bChanged = ( p->tag != HL2SB_NWTAG_STRING ) ||
@@ -5033,6 +5394,7 @@ static int CBaseEntity_SetNWString (lua_State *L) {
     p->tag = HL2SB_NWTAG_STRING;
     HL2SB_NWSetterReplicate( HL2SB_NWFAMILY_NW, pEntity, pszName, HL2SB_NWTAG_STRING, L, bChanged );
   }
+  OPGM_EndNW1Proxy( L, pEntity, pszName, oldSlot );
   return 0;
 }
 
@@ -5055,6 +5417,7 @@ static int CBaseEntity_SetNWInt (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   int iValue = (int)luaL_checknumber(L, 3);
+  const int oldSlot = OPGM_BeginNW1Proxy( L, pEntity, pszName );
   HL2SB_NWValue *p = NWVarGetOrCreate( pEntity, pszName, true );
   if (p) {
     const bool bChanged = ( p->tag != HL2SB_NWTAG_INT ) || ( p->i != iValue );
@@ -5062,6 +5425,7 @@ static int CBaseEntity_SetNWInt (lua_State *L) {
     p->tag = HL2SB_NWTAG_INT;
     HL2SB_NWSetterReplicate( HL2SB_NWFAMILY_NW, pEntity, pszName, HL2SB_NWTAG_INT, L, bChanged );
   }
+  OPGM_EndNW1Proxy( L, pEntity, pszName, oldSlot );
   return 0;
 }
 
@@ -5084,6 +5448,7 @@ static int CBaseEntity_SetNWFloat (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   float flValue = (float)luaL_checknumber(L, 3);
+  const int oldSlot = OPGM_BeginNW1Proxy( L, pEntity, pszName );
   HL2SB_NWValue *p = NWVarGetOrCreate( pEntity, pszName, true );
   if (p) {
     const bool bChanged = ( p->tag != HL2SB_NWTAG_FLOAT ) || ( p->f != flValue );
@@ -5091,6 +5456,7 @@ static int CBaseEntity_SetNWFloat (lua_State *L) {
     p->tag = HL2SB_NWTAG_FLOAT;
     HL2SB_NWSetterReplicate( HL2SB_NWFAMILY_NW, pEntity, pszName, HL2SB_NWTAG_FLOAT, L, bChanged );
   }
+  OPGM_EndNW1Proxy( L, pEntity, pszName, oldSlot );
   return 0;
 }
 
@@ -5113,6 +5479,7 @@ static int CBaseEntity_SetNWBool (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   bool bValue = lua_toboolean(L, 3) != 0;
+  const int oldSlot = OPGM_BeginNW1Proxy( L, pEntity, pszName );
   HL2SB_NWValue *p = NWVarGetOrCreate( pEntity, pszName, true );
   if (p) {
     const bool bChanged = ( p->tag != HL2SB_NWTAG_BOOL ) || ( p->b != bValue );
@@ -5120,6 +5487,7 @@ static int CBaseEntity_SetNWBool (lua_State *L) {
     p->tag = HL2SB_NWTAG_BOOL;
     HL2SB_NWSetterReplicate( HL2SB_NWFAMILY_NW, pEntity, pszName, HL2SB_NWTAG_BOOL, L, bChanged );
   }
+  OPGM_EndNW1Proxy( L, pEntity, pszName, oldSlot );
   return 0;
 }
 
@@ -5142,6 +5510,7 @@ static int CBaseEntity_SetNWEntity (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   CBaseEntity *pValue = lua_toentity(L, 3);
+  const int oldSlot = OPGM_BeginNW1Proxy( L, pEntity, pszName );
   HL2SB_NWValue *p = NWVarGetOrCreate( pEntity, pszName, true );
   if (p) {
     const bool bChanged = ( p->tag != HL2SB_NWTAG_ENTITY ) ||
@@ -5150,6 +5519,7 @@ static int CBaseEntity_SetNWEntity (lua_State *L) {
     p->tag = HL2SB_NWTAG_ENTITY;
     HL2SB_NWSetterReplicate( HL2SB_NWFAMILY_NW, pEntity, pszName, HL2SB_NWTAG_ENTITY, L, bChanged );
   }
+  OPGM_EndNW1Proxy( L, pEntity, pszName, oldSlot );
   return 0;
 }
 
@@ -5182,6 +5552,7 @@ static int CBaseEntity_SetNWVector (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   Vector vecValue = luaL_checkvector(L, 3);
+  const int oldSlot = OPGM_BeginNW1Proxy( L, pEntity, pszName );
   HL2SB_NWValue *p = NWVarGetOrCreate( pEntity, pszName, true );
   if (p) {
     const bool bChanged = ( p->tag != HL2SB_NWTAG_VECTOR ) || ( p->v != vecValue );
@@ -5189,6 +5560,7 @@ static int CBaseEntity_SetNWVector (lua_State *L) {
     p->tag = HL2SB_NWTAG_VECTOR;
     HL2SB_NWSetterReplicate( HL2SB_NWFAMILY_NW, pEntity, pszName, HL2SB_NWTAG_VECTOR, L, bChanged );
   }
+  OPGM_EndNW1Proxy( L, pEntity, pszName, oldSlot );
   return 0;
 }
 
@@ -5213,6 +5585,7 @@ static int CBaseEntity_SetNWAngle (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   QAngle angValue = luaL_checkangle(L, 3);
+  const int oldSlot = OPGM_BeginNW1Proxy( L, pEntity, pszName );
   HL2SB_NWValue *p = NWVarGetOrCreate( pEntity, pszName, true );
   if (p) {
     const bool bChanged = ( p->tag != HL2SB_NWTAG_ANGLE ) || ( p->a != angValue );
@@ -5220,6 +5593,7 @@ static int CBaseEntity_SetNWAngle (lua_State *L) {
     p->tag = HL2SB_NWTAG_ANGLE;
     HL2SB_NWSetterReplicate( HL2SB_NWFAMILY_NW, pEntity, pszName, HL2SB_NWTAG_ANGLE, L, bChanged );
   }
+  OPGM_EndNW1Proxy( L, pEntity, pszName, oldSlot );
   return 0;
 }
 
@@ -5245,12 +5619,14 @@ static int CBaseEntity_SetNWValue (lua_State *L) {
   const char *name = luaL_checkstring(L, 2);
   switch (lua_type(L, 3)) {
     case LUA_TNIL: {
+      const int oldSlot = OPGM_BeginNW1Proxy(L, entity, name);
       HL2SB_NWValue *value = NWVarGetOrCreate(entity, name, true);
       if (value) {
         bool changed = value->tag != 'N';
         value->tag = 'N';
         HL2SB_NWSetterReplicate(HL2SB_NWFAMILY_NW, entity, name, 'N', L, changed);
       }
+      OPGM_EndNW1Proxy(L, entity, name, oldSlot);
       return 0;
     }
     case LUA_TNUMBER: return CBaseEntity_SetNWFloat(L);
@@ -5275,10 +5651,11 @@ static int CBaseEntity_SetNetworkedNumber (lua_State *L) {
   return CBaseEntity_SetNWFloat(L);
 }
 
-static int CBaseEntity_GetNWValue (lua_State *L, char defaultTag) {
+static int CBaseEntity_GetNWValue (lua_State *L, char defaultTag, int family = HL2SB_NWFAMILY_NW) {
   CBaseEntity *entity = luaL_checkentity(L, 1);
   const char *name = luaL_checkstring(L, 2);
-  HL2SB_NWValue *value = NWVarGetOrCreate(entity, name, false);
+  HL2SB_NWValue *value = family == HL2SB_NWFAMILY_NW2 ?
+      NW2VarGetOrCreate(entity, name, false) : NWVarGetOrCreate(entity, name, false);
   if (value && value->tag != 'N') {
     switch (value->tag) {
       case HL2SB_NWTAG_FLOAT: lua_pushnumber(L, value->f); return 1;
@@ -5290,7 +5667,7 @@ static int CBaseEntity_GetNWValue (lua_State *L, char defaultTag) {
       case HL2SB_NWTAG_ANGLE: lua_pushangle(L, value->a); return 1;
     }
   }
-  if (!value && HL2SB_NWGetterFallback(L, HL2SB_NWFAMILY_NW, entity, name)) return 1;
+  if (!value && HL2SB_NWGetterFallback(L, family, entity, name)) return 1;
   if (!lua_isnoneornil(L, 3)) { lua_pushvalue(L, 3); return 1; }
   switch (defaultTag) {
     case HL2SB_NWTAG_BOOL: lua_pushboolean(L, false); break;
@@ -5311,32 +5688,43 @@ static int CBaseEntity_GetNWEntityValue(lua_State *L) { return CBaseEntity_GetNW
 static int CBaseEntity_GetNWVectorValue(lua_State *L) { return CBaseEntity_GetNWValue(L, HL2SB_NWTAG_VECTOR); }
 static int CBaseEntity_GetNWAngleValue(lua_State *L) { return CBaseEntity_GetNWValue(L, HL2SB_NWTAG_ANGLE); }
 static int CBaseEntity_GetNetworkedVar(lua_State *L) { return CBaseEntity_GetNWValue(L, 'N'); }
+static int OPGM_EntityGetNW2Var(lua_State *L) { return CBaseEntity_GetNWValue(L, 'N', HL2SB_NWFAMILY_NW2); }
 
 #ifdef CLIENT_DLL
-extern void HL2SB_NWPushReplicatedTable(lua_State *L, int entindex, int tableIndex);
+extern void HL2SB_NWPushReplicatedTable(lua_State *L, int family, int entindex, int tableIndex);
 #endif
 
-static int CBaseEntity_GetNWVarTable(lua_State *L) {
+static int OPGM_EntityGetNWTable(lua_State *L, int family, lua_CFunction getter) {
   CBaseEntity *entity = luaL_checkentity(L, 1);
   lua_newtable(L);
   const int table = lua_gettop(L);
 #ifdef CLIENT_DLL
-  HL2SB_NWPushReplicatedTable(L, entity->entindex(), table);
+  HL2SB_NWPushReplicatedTable(L, family, entity->entindex(), table);
 #endif
+  CUtlDict<HL2SB_NWValue, unsigned short> &dict =
+      family == HL2SB_NWFAMILY_NW2 ? g_HL2SB_NW2Vars : g_HL2SB_NWVars;
   char prefix[32];
   Q_snprintf(prefix, sizeof(prefix), "%d_", entity->entindex());
   const size_t length = Q_strlen(prefix);
-  for (unsigned short i = g_HL2SB_NWVars.First(); g_HL2SB_NWVars.IsValidIndex(i); i = g_HL2SB_NWVars.Next(i)) {
-    const char *key = g_HL2SB_NWVars.GetElementName(i);
+  for (unsigned short i = dict.First(); dict.IsValidIndex(i); i = dict.Next(i)) {
+    const char *key = dict.GetElementName(i);
     if (Q_strncmp(key, prefix, length) != 0) continue;
     const char *name = key + length;
-    lua_pushcfunction(L, CBaseEntity_GetNetworkedVar);
+    lua_pushcfunction(L, getter);
     lua_pushvalue(L, 1);
     lua_pushstring(L, name);
     lua_call(L, 2, 1);
     lua_setfield(L, table, name);
   }
   return 1;
+}
+
+static int CBaseEntity_GetNWVarTable(lua_State *L) {
+  return OPGM_EntityGetNWTable(L, HL2SB_NWFAMILY_NW, CBaseEntity_GetNetworkedVar);
+}
+
+static int OPGM_EntityGetNW2VarTable(lua_State *L) {
+  return OPGM_EntityGetNWTable(L, HL2SB_NWFAMILY_NW2, OPGM_EntityGetNW2Var);
 }
 
 //-----------------------------------------------------------------------------
@@ -5372,13 +5760,13 @@ static int CBaseEntity_GetNW2String (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 2);
   const char *pszDefault = luaL_optstring(L, 3, "");
   HL2SB_NWValue *p = NW2VarGetOrCreate( pEntity, pszName, false );
-  if ( p ) {
+  if ( p && p->tag != 'N' ) {
     // GMod answers a SET key with the stored value as-is: an explicitly
     // written empty string is "", not the default.
     lua_pushstring( L, p->s.Get() );
     return 1;
   }
-  if ( HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
+  if ( !p && HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
     return 1;
   lua_pushstring( L, pszDefault );
   return 1;
@@ -5403,11 +5791,11 @@ static int CBaseEntity_GetNW2Int (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 2);
   int iDefault = (int)luaL_optnumber(L, 3, 0);
   HL2SB_NWValue *p = NW2VarGetOrCreate( pEntity, pszName, false );
-  if ( p ) {
+  if ( p && p->tag != 'N' ) {
     lua_pushinteger( L, p->i );
     return 1;
   }
-  if ( HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
+  if ( !p && HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
     return 1;
   lua_pushinteger( L, iDefault );
   return 1;
@@ -5432,11 +5820,11 @@ static int CBaseEntity_GetNW2Float (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 2);
   float flDefault = (float)luaL_optnumber(L, 3, 0.0f);
   HL2SB_NWValue *p = NW2VarGetOrCreate( pEntity, pszName, false );
-  if ( p ) {
+  if ( p && p->tag != 'N' ) {
     lua_pushnumber( L, p->f );
     return 1;
   }
-  if ( HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
+  if ( !p && HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
     return 1;
   lua_pushnumber( L, flDefault );
   return 1;
@@ -5461,11 +5849,11 @@ static int CBaseEntity_GetNW2Bool (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 2);
   bool bDefault = lua_toboolean(L, 3) != 0;
   HL2SB_NWValue *p = NW2VarGetOrCreate( pEntity, pszName, false );
-  if ( p ) {
+  if ( p && p->tag != 'N' ) {
     lua_pushboolean( L, p->b );
     return 1;
   }
-  if ( HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
+  if ( !p && HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
     return 1;
   lua_pushboolean( L, bDefault );
   return 1;
@@ -5490,13 +5878,13 @@ static int CBaseEntity_GetNW2Entity (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   HL2SB_NWValue *p = NW2VarGetOrCreate( pEntity, pszName, false );
-  if ( p ) {
+  if ( p && p->tag != 'N' ) {
     // Key exists: an invalid handle answers the NULL sentinel and never the
     // default (GMod's GetNW2Entity does not fall back for a dead entity).
     lua_pushentity( L, p->hEnt.Get() );
     return 1;
   }
-  if ( HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
+  if ( !p && HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
     return 1;
   // Key missing: a non-nil third argument is the default, else the NULL
   // sentinel (same shape as GetNWEntity).
@@ -5528,11 +5916,11 @@ static int CBaseEntity_GetNW2Vector (lua_State *L) {
   if ( lua_gettop(L) >= 3 && luaL_testudata(L, 3, "Vector") )
     vecDefault = *(Vector *)luaL_testudata(L, 3, "Vector");
   HL2SB_NWValue *p = NW2VarGetOrCreate( pEntity, pszName, false );
-  if ( p ) {
+  if ( p && p->tag != 'N' ) {
     lua_pushvector( L, p->v );
     return 1;
   }
-  if ( HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
+  if ( !p && HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
     return 1;
   lua_pushvector( L, vecDefault );
   return 1;
@@ -5559,14 +5947,45 @@ static int CBaseEntity_GetNW2Angle (lua_State *L) {
   if ( lua_gettop(L) >= 3 && luaL_testudata(L, 3, "Angle") )
     angDefault = *(QAngle *)luaL_testudata(L, 3, "Angle");
   HL2SB_NWValue *p = NW2VarGetOrCreate( pEntity, pszName, false );
-  if ( p ) {
+  if ( p && p->tag != 'N' ) {
     lua_pushangle( L, p->a );
     return 1;
   }
-  if ( HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
+  if ( !p && HL2SB_NWGetterFallback( L, HL2SB_NWFAMILY_NW2, pEntity, pszName ) )
     return 1;
   lua_pushangle( L, angDefault );
   return 1;
+}
+
+static int OPGM_EntitySetNW2Var(lua_State *L) {
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+  const char *name = luaL_checkstring(L, 2);
+  switch (lua_type(L, 3)) {
+    case LUA_TNIL: {
+      HL2SB_NWValue *value = NW2VarGetOrCreate(entity, name, true);
+      if (value) {
+        const bool changed = value->tag != 'N';
+        value->tag = 'N';
+        HL2SB_NWSetterReplicate(HL2SB_NWFAMILY_NW2, entity, name, 'N', L, changed);
+      }
+      return 0;
+    }
+    case LUA_TNUMBER: {
+      const double number = lua_tonumber(L, 3);
+      if (!(number >= -FLT_MAX && number <= FLT_MAX))
+        return luaL_argerror(L, 3, "networked number out of range");
+      return CBaseEntity_SetNW2Float(L);
+    }
+    case LUA_TBOOLEAN: return CBaseEntity_SetNW2Bool(L);
+    case LUA_TSTRING: return CBaseEntity_SetNW2String(L);
+    case LUA_TUSERDATA:
+      if (luaL_testudata(L, 3, "Vector")) return CBaseEntity_SetNW2Vector(L);
+      if (luaL_testudata(L, 3, "Angle")) return CBaseEntity_SetNW2Angle(L);
+      if (HL2SB_IsEntityUserdata(L, 3)) return CBaseEntity_SetNW2Entity(L);
+      break;
+    default: break;
+  }
+  return luaL_error(L, "SetNW2Var: Non-networkable type '%s' encountered!", luaL_typename(L, 3));
 }
 
 //-----------------------------------------------------------------------------
@@ -5994,6 +6413,28 @@ static int CBaseEntity___tostring (lua_State *L) {
     lua_pushstring(L, "NULL");
   else
     lua_pushfstring(L, "CBaseEntity: %d %s", pEntity->entindex(), pEntity->GetClassname());
+  return 1;
+}
+
+static int OPGM_EntityConcat( lua_State *L )
+{
+  for ( int i = 1; i <= 2; ++i )
+  {
+    if ( lua_isstring( L, i ) )
+    {
+      lua_pushvalue( L, i );
+      continue;
+    }
+
+    if ( !lua_isnil( L, i ) && !HL2SB_IsEntityUserdata( L, i ) )
+      return luaL_typerror( L, i, "Entity or string" );
+    CBaseEntity *entity = lua_toentity( L, i );
+    if ( entity )
+      lua_pushfstring( L, "[Entity [%d][%s]]", entity->entindex(), entity->GetClassname() );
+    else
+      lua_pushliteral( L, "[[NULL ENTITY]]" );
+  }
+  lua_concat( L, 2 );
   return 1;
 }
 
@@ -7325,6 +7766,269 @@ static int CBaseEntity_PhysicsFromMesh( lua_State *L )
   return 1;
 }
 
+static bool OPGM_CanReplaceEntityPhysics( CBaseEntity *pEntity ) {
+  if ( !physenv || pEntity->IsWorld() || pEntity->IsPlayer() )
+    return false;
+  CBaseAnimating *pAnimating = pEntity->GetBaseAnimating();
+  if ( pAnimating && pAnimating->IsRagdoll() )
+    return false;
+  if ( pEntity->VPhysicsGetObject() && PhysIsInCallback() ) {
+    Warning( "Cannot destroy physics in a physics callback!\n" );
+    return false;
+  }
+  return true;
+}
+
+static int OPGM_PhysicsInitStatic( lua_State *L ) {
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const double solidType = luaL_checknumber( L, 2 );
+  if ( !OPGM_CanReplaceEntityPhysics( pEntity ) || !IsFinite( (float)solidType ) ) {
+    lua_pushboolean( L, false );
+    return 1;
+  }
+  const SolidType_t nSolid = (SolidType_t)(int)clamp( solidType, (double)SOLID_NONE, (double)SOLID_VPHYSICS );
+  pEntity->VPhysicsDestroyObject();
+  pEntity->SetSolid( nSolid );
+  IPhysicsObject *pObject = pEntity->VPhysicsInitStatic();
+  lua_pushboolean( L, pObject != NULL || nSolid == SOLID_NONE );
+  return 1;
+}
+
+static CPhysConvex *OPGM_ConvexFromLuaPoints( lua_State *L, int iTable ) {
+  if ( !lua_istable( L, iTable ) )
+    return NULL;
+  const size_t count = lua_rawlen( L, iTable );
+  if ( count < 4 || count > INT_MAX / sizeof( Vector ) )
+    return NULL;
+  CUtlVector<Vector> points;
+  CUtlVector<Vector *> addresses;
+  points.SetCount( (int)count );
+  addresses.SetCount( (int)count );
+  for ( int i = 0; i < (int)count; ++i ) {
+    lua_rawgeti( L, iTable, i + 1 );
+    const Vector *pPoint = static_cast<const Vector *>( luaL_testudata( L, -1, "Vector" ) );
+    const bool bValid = pPoint && pPoint->IsValid();
+    if ( bValid )
+      points[i] = *pPoint;
+    lua_pop( L, 1 );
+    if ( !bValid )
+      return NULL;
+    addresses[i] = &points[i];
+  }
+  return physcollision->ConvexFromVerts( addresses.Base(), addresses.Count() );
+}
+
+static bool OPGM_InitEntityConvexes( lua_State *L, CBaseEntity *pEntity, bool bMulti ) {
+  luaL_checktype( L, 2, LUA_TTABLE );
+  const char *pszSurface = luaL_optstring( L, 3, "default" );
+  Vector massCenter;
+  const bool bMassCenter = !lua_isnoneornil( L, 4 );
+  if ( bMassCenter ) {
+    massCenter = luaL_checkvector( L, 4 );
+    if ( !massCenter.IsValid() )
+      return false;
+  }
+  if ( !physcollision || !physprops || !OPGM_CanReplaceEntityPhysics( pEntity ) ||
+       !lua_checkstack( L, 2 ) )
+    return false;
+
+  factorylist_t factories;
+  FactoryList_Retrieve( factories );
+  if ( !factories.physicsFactory ||
+       factories.physicsFactory( VPHYSICS_COLLISION_POLYSOUP_REFS_VERSION, NULL ) != physcollision )
+    return false;
+
+  const size_t count = bMulti ? lua_rawlen( L, 2 ) : 1;
+  if ( !count || count > INT_MAX / sizeof( CPhysConvex * ) )
+    return false;
+  CUtlVector<CPhysConvex *> convexes;
+  for ( int i = 0; i < (int)count; ++i ) {
+    if ( bMulti )
+      lua_rawgeti( L, 2, i + 1 );
+    CPhysConvex *pConvex = OPGM_ConvexFromLuaPoints( L, bMulti ? lua_gettop( L ) : 2 );
+    if ( bMulti )
+      lua_pop( L, 1 );
+    if ( !pConvex ) {
+      FOR_EACH_VEC( convexes, j )
+        physcollision->ConvexFree( convexes[j] );
+      return false;
+    }
+    convexes.AddToTail( pConvex );
+  }
+
+  CPhysCollide *pCollide = physcollision->ConvertConvexToCollide( convexes.Base(), convexes.Count() );
+  if ( !pCollide )
+    return false;
+  solid_t solid;
+  solid.params = g_PhysDefaultObjectParams;
+  Q_strncpy( solid.surfaceprop, pszSurface, sizeof( solid.surfaceprop ) );
+  if ( bMassCenter )
+    solid.params.massCenterOverride = &massCenter;
+
+  Vector mins, maxs;
+  physcollision->CollideGetAABB( &mins, &maxs, pCollide, vec3_origin, vec3_angle );
+  IPhysicsObject *pObject = PhysModelCreateCustom( pEntity, pCollide, pEntity->GetAbsOrigin(),
+    pEntity->GetAbsAngles(), STRING( pEntity->GetModelName() ), false, &solid );
+  physcollision->DestroyCollide( pCollide );
+  if ( !pObject )
+    return false;
+
+  pEntity->VPhysicsDestroyObject();
+  pEntity->VPhysicsSetObject( pObject );
+  pEntity->SetCollisionBounds( mins, maxs );
+  return true;
+}
+
+#ifndef CLIENT_DLL
+extern bool OPGM_PhysgunIsHoldingEntity( CBaseCombatWeapon *pWeapon, CBaseEntity *pEntity );
+#endif
+
+static int OPGM_EntityForcePlayerDrop( lua_State *L ) {
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+#ifndef CLIENT_DLL
+  if ( !pEntity->IsWorld() ) {
+    EHANDLE target = pEntity;
+    // Each player's native drop routine filters against the actual held entity.
+    for ( int i = 1; i <= gpGlobals->maxClients && target.Get(); ++i ) {
+      CBasePlayer *pPlayer = UTIL_PlayerByIndex( i );
+      if ( pPlayer &&
+           ( PlayerPickupControllerIsHoldingEntity( pPlayer->GetUseEntity(), target.Get() ) ||
+             PhysCannonGetHeldEntity( pPlayer->GetActiveWeapon() ) == target.Get() ||
+             OPGM_PhysgunIsHoldingEntity( pPlayer->GetActiveWeapon(), target.Get() ) ) )
+        pPlayer->ForceDropOfCarriedPhysObjects( target.Get() );
+    }
+  }
+#else
+  (void)pEntity; // Holds on network entities are released authoritatively.
+#endif
+  return 0;
+}
+
+static void OPGM_SpawnEntityGibs( int nModel, int nSkin, const Vector &origin,
+  const QAngle &angles, const Vector &force, CBaseEntity *pOwner, const Color *pColor ) {
+  if ( nModel == 0 || nModel == -1 || !modelinfo->GetModel( nModel ) ||
+       !origin.IsValid() || !angles.IsValid() || !force.IsValid() )
+    return;
+  CUtlVector<breakmodel_t> list;
+  BuildGibList( list, nModel, 0.0f, COLLISION_GROUP_DEBRIS );
+  if ( !list.Count() )
+    return;
+
+  breakablepropparams_t params( origin, angles, force, vec3_origin );
+  params.nDefaultSkin = nSkin;
+  params.defCollisionGroup = COLLISION_GROUP_DEBRIS;
+  CUtlVector<EHANDLE> gibs;
+  CreateGibsFromList( list, nModel, NULL, params, pOwner, list.Count(), false, true,
+    pColor ? &gibs : NULL );
+  if ( pColor ) {
+    FOR_EACH_VEC( gibs, i ) {
+      if ( CBaseEntity *pGib = gibs[i].Get() )
+        pGib->SetRenderColor( pColor->r(), pColor->g(), pColor->b(), pColor->a() );
+    }
+  }
+}
+
+#ifdef CLIENT_DLL
+void OPGM_ReceiveEntityGibs( bf_read &message ) {
+  char szModel[MAX_PATH];
+  if ( !message.ReadString( szModel, sizeof( szModel ) ) )
+    return;
+  const int nModel = modelinfo->GetModelIndex( szModel );
+  const int nSkin = message.ReadShort();
+  Vector origin, force;
+  QAngle angles;
+  for ( int i = 0; i < 3; ++i )
+    origin[i] = message.ReadFloat();
+  for ( int i = 0; i < 3; ++i )
+    angles[i] = message.ReadFloat();
+  for ( int i = 0; i < 3; ++i )
+    force[i] = message.ReadFloat();
+  const int r = message.ReadByte();
+  const int g = message.ReadByte();
+  const int b = message.ReadByte();
+  const int a = message.ReadByte();
+  if ( message.IsOverflowed() )
+    return;
+  const Color color( r, g, b, a );
+  OPGM_SpawnEntityGibs( nModel, nSkin, origin, angles, force, NULL, &color );
+}
+#endif
+
+static int OPGM_EntityGibBreakClient( lua_State *L ) {
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const Vector &force = luaL_checkvector( L, 2 );
+  if ( pEntity->IsWorld() || !force.IsValid() )
+    return 0;
+  const color32 rgba = pEntity->GetRenderColor();
+  const Color color = luaL_optcolor( L, 3, Color( rgba.r, rgba.g, rgba.b, rgba.a ) );
+  CBaseAnimating *pAnimating = pEntity->GetBaseAnimating();
+  const int nSkin = pAnimating ? (int)pAnimating->m_nSkin : 0;
+  const Vector &origin = pEntity->GetAbsOrigin();
+  const QAngle &angles = pEntity->GetAbsAngles();
+#ifdef CLIENT_DLL
+  OPGM_SpawnEntityGibs( pEntity->GetModelIndex(), nSkin, origin, angles, force, pEntity, &color );
+#else
+  const string_t model = pEntity->GetModelName();
+  // Two skin bytes, nine 32-bit floats and four color bytes follow the model string.
+  const int nFixedBytes = 2 + 9 * 4 + 4;
+  if ( model == NULL_STRING || Q_strlen( STRING( model ) ) + 1 + nFixedBytes > MAX_USER_MSG_DATA )
+    return 0;
+  CRecipientFilter filter;
+  filter.AddAllPlayers();
+  UserMessageBegin( filter, "OPGMEntityGibs" );
+  WRITE_STRING( STRING( model ) );
+  WRITE_SHORT( nSkin );
+  for ( int i = 0; i < 3; ++i )
+    WRITE_FLOAT( origin[i] );
+  for ( int i = 0; i < 3; ++i )
+    WRITE_FLOAT( angles[i] );
+  for ( int i = 0; i < 3; ++i )
+    WRITE_FLOAT( force[i] );
+  WRITE_BYTE( color.r() );
+  WRITE_BYTE( color.g() );
+  WRITE_BYTE( color.b() );
+  WRITE_BYTE( color.a() );
+  MessageEnd();
+#endif
+  return 0;
+}
+
+static int OPGM_EntityGibBreakServer( lua_State *L ) {
+#ifndef CLIENT_DLL
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const Vector &force = luaL_checkvector( L, 2 );
+  if ( !pEntity->IsWorld() && !PhysIsInCallback() ) {
+    CBaseAnimating *pAnimating = pEntity->GetBaseAnimating();
+    OPGM_SpawnEntityGibs( pEntity->GetModelIndex(), pAnimating ? (int)pAnimating->m_nSkin : 0,
+      pEntity->GetAbsOrigin(), pEntity->GetAbsAngles(), force, pEntity, NULL );
+  }
+#else
+  (void)L; // Synchronized gib creation is server-side.
+#endif
+  return 0;
+}
+
+#ifndef CLIENT_DLL
+extern int PropBreakablePrecacheAll( string_t modelName );
+
+static int OPGM_EntityPrecacheGibs( lua_State *L ) {
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const string_t model = pEntity->GetModelName();
+  lua_pushinteger( L, model != NULL_STRING ? PropBreakablePrecacheAll( model ) : 0 );
+  return 1;
+}
+#endif
+
+static int OPGM_PhysicsInitConvex( lua_State *L ) {
+  lua_pushboolean( L, OPGM_InitEntityConvexes( L, luaL_checkentity( L, 1 ), false ) );
+  return 1;
+}
+
+static int OPGM_PhysicsInitMultiConvex( lua_State *L ) {
+  lua_pushboolean( L, OPGM_InitEntityConvexes( L, luaL_checkentity( L, 1 ), true ) );
+  return 1;
+}
+
 //-----------------------------------------------------------------------------
 // HL2SB GMod compat: Entity:IsPointInside( point ).
 //
@@ -7558,12 +8262,166 @@ static int CBaseEntity_GetTransmitWithParent (lua_State *L) {
 
 #ifndef CLIENT_DLL
 
-// HL2SB (2026-10-02): GMod Entity:DeleteOnRemove( ent ) - server-only binding
-// (GMod's client.dll carries no such method name).  GMod implements it as a
-// virtual appending the argument's handle to a per-entity list drained when the
-// owner dies; this fork keeps the list in a side table so CBaseEntity's layout
-// stays put, and the drain runs in CNotifyList::OnEntityDeleted (entitylist.cpp)
-// right before the EntityRemoved hook.
+static CUtlMap<CBaseEntity *, int> s_OPGMParentPhysNums( DefLessFunc(CBaseEntity *) );
+
+void OPGM_ClearServerParentPhysNum( CBaseEntity *entity )
+{
+  s_OPGMParentPhysNums.Remove( entity );
+}
+
+static int OPGM_EntitySetParentPhysNum( lua_State *L )
+{
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  if ( entity->IsWorld() || entity->IsMarkedForDeletion() )
+    return 0;
+
+  const double index = luaL_checknumber( L, 2 );
+  if ( index > -2147483649.0 && index < 2147483648.0 )
+    s_OPGMParentPhysNums.InsertOrReplace( entity, (int)index );
+  return 0;
+}
+
+static int OPGM_EntityGetParentPhysNum( lua_State *L )
+{
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  const unsigned short index = s_OPGMParentPhysNums.Find( entity );
+  lua_pushnumber( L, index == s_OPGMParentPhysNums.InvalidIndex() ? -1 : s_OPGMParentPhysNums[index] );
+  return 1;
+}
+
+struct OPGM_TransmitExclusions
+{
+  CUtlVector<EHANDLE> entities;
+};
+
+static CUtlMap<CBaseEntity *, OPGM_TransmitExclusions *> s_OPGMTransmitExclusions( DefLessFunc(CBaseEntity *) );
+
+void OPGM_ClearTransmitExclusions( CBaseEntity *recipient )
+{
+  const unsigned short index = s_OPGMTransmitExclusions.Find( recipient );
+  if ( index != s_OPGMTransmitExclusions.InvalidIndex() )
+  {
+    delete s_OPGMTransmitExclusions[index];
+    s_OPGMTransmitExclusions.RemoveAt( index );
+  }
+}
+
+static void OPGM_SetTransmitExcluded( CBaseEntity *entity, CBaseEntity *recipient, bool excluded )
+{
+  if ( !recipient || !recipient->IsPlayer() || recipient == entity )
+    return;
+
+  unsigned short index = s_OPGMTransmitExclusions.Find( recipient );
+  if ( index == s_OPGMTransmitExclusions.InvalidIndex() )
+  {
+    if ( !excluded )
+      return;
+    index = s_OPGMTransmitExclusions.Insert( recipient, new OPGM_TransmitExclusions );
+  }
+
+  CUtlVector<EHANDLE> &entities = s_OPGMTransmitExclusions[index]->entities;
+  const EHANDLE handle( entity );
+  for ( int i = entities.Count(); --i >= 0; )
+  {
+    if ( entities[i] == handle )
+    {
+      if ( !excluded )
+      {
+        entities.FastRemove( i );
+        if ( entities.Count() == 0 )
+          OPGM_ClearTransmitExclusions( recipient );
+      }
+      return;
+    }
+  }
+  if ( excluded )
+    entities.AddToTail( handle );
+}
+
+void OPGM_FilterExcludedTransmits( CCheckTransmitInfo *info, CBaseEntity *recipient )
+{
+  if ( s_OPGMTransmitExclusions.Count() == 0 )
+    return;
+  const unsigned short index = s_OPGMTransmitExclusions.Find( recipient );
+  if ( index == s_OPGMTransmitExclusions.InvalidIndex() )
+    return;
+
+  CUtlVector<EHANDLE> &entities = s_OPGMTransmitExclusions[index]->entities;
+  for ( int i = entities.Count(); --i >= 0; )
+  {
+    CBaseEntity *entity = entities[i].Get();
+    edict_t *edict = entity ? entity->edict() : NULL;
+    if ( !edict || edict->IsFree() )
+    {
+      entities.FastRemove( i );
+      continue;
+    }
+    const int entityIndex = entity->entindex();
+    info->m_pTransmitEdict->Clear( entityIndex );
+    if ( info->m_pTransmitAlways )
+      info->m_pTransmitAlways->Clear( entityIndex );
+  }
+  if ( entities.Count() == 0 )
+    OPGM_ClearTransmitExclusions( recipient );
+}
+
+static int OPGM_EntitySetPreventTransmit( lua_State *L )
+{
+  CBaseEntity *entity = luaL_checkentity( L, 1 );
+  const bool excluded = luaL_checkboolean( L, 3 );
+  if ( entity->IsWorld() || entity->IsMarkedForDeletion() )
+    return 0;
+
+  if ( lua_istable( L, 2 ) )
+  {
+    const size_t count = lua_objlen( L, 2 );
+    for ( size_t i = 1; i <= count && i <= 2147483647u; ++i )
+    {
+      lua_rawgeti( L, 2, (int)i );
+      OPGM_SetTransmitExcluded( entity, lua_toentity( L, -1 ), excluded );
+      lua_pop( L, 1 );
+    }
+  }
+  else if ( HL2SB_IsEntityUserdata( L, 2 ) )
+  {
+    OPGM_SetTransmitExcluded( entity, luaL_checkplayer( L, 2 ), excluded );
+  }
+  else
+  {
+    CRecipientFilter **filter = static_cast<CRecipientFilter **>( luaL_checkudata( L, 2, "CRecipientFilter" ) );
+    if ( filter && *filter )
+      for ( int i = 0; i < (*filter)->GetRecipientCount(); ++i )
+        OPGM_SetTransmitExcluded( entity, UTIL_PlayerByIndex( (*filter)->GetRecipientIndex( i ) ), excluded );
+  }
+  return 0;
+}
+
+static int OPGM_EntityPassesFilter( lua_State *L )
+{
+  CBaseFilter *filter = dynamic_cast<CBaseFilter *>( luaL_checkentity( L, 1 ) );
+  if ( !filter )
+    return 0;
+  CBaseEntity *caller = luaL_checkentity( L, 2 );
+  CBaseEntity *target = luaL_checkentity( L, 3 );
+  lua_pushboolean( L, filter->PassesFilter( caller, target ) );
+  return 1;
+}
+
+static int OPGM_EntityGetMomentaryRotButtonPos( lua_State *L )
+{
+  CMomentaryRotButton *button = dynamic_cast<CMomentaryRotButton *>( luaL_checkentity( L, 1 ) );
+  if ( !button )
+    return 0;
+  const QAngle angles = luaL_checkangle( L, 2 );
+  if ( !angles.IsValid() )
+    return 0;
+  lua_pushnumber( L, button->GetPos( angles ) );
+  return 1;
+}
+
+// DeleteOnRemove and DontDeleteOnRemove manage server-side owner/victim
+// handles. CNotifyList::OnEntityDeleted drains the owner's entries before
+// EntityRemoved, and DontDeleteOnRemove removes just the requested pair.
 struct HL2SB_DeleteOnRemoveEntry_t
 {
   EHANDLE m_hOwner;
@@ -7583,6 +8441,19 @@ static int CBaseEntity_DeleteOnRemove (lua_State *L) {
   int i = s_HL2SBDeleteOnRemove.AddToTail();
   s_HL2SBDeleteOnRemove[i].m_hOwner = pEnt;
   s_HL2SBDeleteOnRemove[i].m_hVictim = pVictim;
+  return 0;
+}
+
+static int OPGM_EntityDontDeleteOnRemove( lua_State *L )
+{
+  EHANDLE owner( luaL_checkentity( L, 1 ) );
+  EHANDLE victim( luaL_checkentity( L, 2 ) );
+  for ( int i = s_HL2SBDeleteOnRemove.Count(); --i >= 0; )
+  {
+    const HL2SB_DeleteOnRemoveEntry_t &entry = s_HL2SBDeleteOnRemove[i];
+    if ( entry.m_hOwner == owner && entry.m_hVictim == victim )
+      s_HL2SBDeleteOnRemove.FastRemove( i );
+  }
   return 0;
 }
 
@@ -7867,15 +8738,38 @@ static int CBaseEntity_NearestPoint( lua_State *L ) {
   return 1;
 }
 
-static int CBaseEntity_DropToFloor( lua_State *L ) {
-  CBaseEntity *entity = luaL_checkentity( L, 1 );
 #ifdef GAME_DLL
-  lua_pushinteger( L, UTIL_DropToFloor( entity, luaL_optinteger( L, 2, MASK_SOLID ), luaL_optentity( L, 3, NULL ) ) );
-#else
-  lua_pushinteger( L, 0 );
-#endif
-  return 1;
+static int CBaseEntity_DropToFloor( lua_State *L ) {
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const unsigned int mask = luaL_optinteger( L, 2, MASK_SOLID );
+  CBaseEntity *pIgnore = luaL_optentity( L, 3, NULL );
+  const float flMaxDist = (float)luaL_optnumber( L, 4, 256.0 );
+  if ( pEntity->IsWorld() || !IsFinite( flMaxDist ) )
+    return 0;
+
+  pEntity->SetGroundEntity( NULL );
+  const Vector start = pEntity->GetAbsOrigin();
+  const Vector end = start - Vector( 0, 0, flMaxDist );
+  if ( !end.IsValid() )
+    return 0;
+
+  const int nCollisionGroup = pEntity->GetCollisionGroup();
+  trace_t trace;
+  UTIL_TraceEntity( pEntity, start, start, mask, pIgnore, nCollisionGroup, &trace );
+  if ( trace.fraction == 0.0f )
+    return 0;
+
+  UTIL_TraceEntity( pEntity, start, end, mask, pIgnore, nCollisionGroup, &trace );
+  if ( trace.allsolid || trace.fraction == 1.0f || !trace.endpos.IsValid() )
+    return 0;
+
+  pEntity->SetAbsOrigin( trace.endpos );
+  pEntity->SetGroundEntity( trace.m_pEnt );
+  if ( IPhysicsObject *pPhysics = pEntity->VPhysicsGetObject() )
+    pPhysics->SetPosition( trace.endpos, pEntity->GetAbsAngles(), true );
+  return 0;
 }
+#endif
 
 static int CBaseEntity_BoneMethod( lua_State *L, const char *name, bool isName ) {
   CBaseEntity *entity = luaL_checkentity( L, 1 );
@@ -7951,7 +8845,77 @@ extern int HL2SB_EntitySetLayerLooping( lua_State *L );
 #endif
 extern int HL2SB_EntityGetLayerDuration( lua_State *L );
 extern int HL2SB_EntitySetLayerDuration( lua_State *L );
+
+static int OPGM_EntityGetLightingOriginEntity( lua_State *L )
+{
+  CBaseAnimating *entity = luaL_checkentity( L, 1 )->GetBaseAnimating();
+  lua_pushentity( L, entity ? entity->GetLightingOrigin() : NULL );
+  return 1;
+}
+
+static int OPGM_EntityAlignAngles( lua_State *L )
+{
+  lua_CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const QAngle from = luaL_checkangle( L, 2 );
+  const QAngle to = luaL_checkangle( L, 3 );
+  if ( !from.IsValid() || !to.IsValid() )
+    return luaL_error( L, "AlignAngles requires finite angles" );
+
+  matrix3x4_t inverseFrom, target, current, delta, aligned;
+  AngleIMatrix( from, inverseFrom );
+  AngleMatrix( to, target );
+  AngleMatrix( pEntity->GetAbsAngles(), current );
+  ConcatTransforms( target, inverseFrom, delta );
+  ConcatTransforms( delta, current, aligned );
+  QAngle result;
+  MatrixAngles( aligned, result );
+  lua_pushangle( L, result );
+  return 1;
+}
+
+static int OPGM_EntityGetRotatedAABB( lua_State *L )
+{
+  lua_CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const Vector mins = luaL_checkvector( L, 2 );
+  const Vector maxs = luaL_checkvector( L, 3 );
+  if ( !mins.IsValid() || !maxs.IsValid() )
+    return luaL_error( L, "GetRotatedAABB requires finite bounds" );
+
+  matrix3x4_t rotation;
+  AngleMatrix( pEntity->GetAbsAngles(), rotation );
+  Vector rotatedMins, rotatedMaxs;
+  RotateAABB( rotation, mins, maxs, rotatedMins, rotatedMaxs );
+  lua_pushvector( L, rotatedMins );
+  lua_pushvector( L, rotatedMaxs );
+  return 2;
+}
+
+static int OPGM_EntityIsPointInBounds( lua_State *L )
+{
+  lua_CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const Vector point = luaL_checkvector( L, 2 );
+  lua_pushboolean( L, point.IsValid() && pEntity->CollisionProp()->IsPointInBounds( point ) );
+  return 1;
+}
+
+#ifndef CLIENT_DLL
+static int OPGM_EntityPointAtEntity( lua_State *L )
+{
+  lua_CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  lua_CBaseEntity *pTarget = luaL_checkentity( L, 2 );
+  if ( !pEntity->IsMarkedForDeletion() && !pTarget->IsMarkedForDeletion() )
+    UTIL_PointAtEntity( pEntity, pTarget );
+  return 0;
+}
+#endif
+
 static const luaL_Reg CBaseEntitymeta[] = {
+  {"AlignAngles", OPGM_EntityAlignAngles},
+  {"GetRotatedAABB", OPGM_EntityGetRotatedAABB},
+  {"IsPointInBounds", OPGM_EntityIsPointInBounds},
+#ifndef CLIENT_DLL
+  {"PointAtEntity", OPGM_EntityPointAtEntity},
+#endif
 #ifndef CLIENT_DLL
   {"PlayScene", CBaseEntity_PlayScene},
   {"SetLightingOriginEntity", HL2SB_EntitySetLightingOriginEntity},
@@ -8033,6 +8997,8 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"Activate", CBaseEntity_Activate},
 #ifndef CLIENT_DLL
   {"AddCallback", CBaseEntity_AddCallback},
+  {"GetCallbacks", OPGM_EntityGetCallbacks},
+  {"RemoveCallback", OPGM_EntityRemoveCallback},
 #endif
   {"Alive", CBaseEntity_Alive},
   {"AddDataObjectType", CBaseEntity_AddDataObjectType},
@@ -8164,6 +9130,7 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetLocalAngles", CBaseEntity_GetLocalAngles},
   {"GetLocalAngularVelocity", CBaseEntity_GetLocalAngularVelocity},
   {"GetLocalOrigin", CBaseEntity_GetLocalOrigin},
+  {"GetLocalPos", CBaseEntity_GetLocalOrigin},
   {"GetLocalVelocity", CBaseEntity_GetLocalVelocity},
   {"GetMaxHealth", CBaseEntity_GetMaxHealth},
 #ifndef CLIENT_DLL
@@ -8173,6 +9140,10 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetModelName", CBaseEntity_GetModelName},
   {"GetModel", CBaseEntity_GetModel},
   {"GetModelRenderBounds", CBaseEntity_GetModelRenderBounds},
+  {"GetLightingOriginEntity", OPGM_EntityGetLightingOriginEntity},
+  {"GetBrushPlane", OPGM_EntityGetBrushPlane},
+  {"GetBrushPlaneCount", OPGM_EntityGetBrushPlaneCount},
+  {"EmitStepSound", OPGM_EntityEmitStepSound},
 #ifdef CLIENT_DLL
   {"SnatchModelInstance", OPGM_SnatchModelInstance},
 #endif
@@ -8380,6 +9351,10 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetEffects", CBaseEntity_SetEffects},
   {"SetEFlags", CBaseEntity_SetEFlags},
   {"SetFriction", CBaseEntity_SetFriction},
+#ifdef CLIENT_DLL
+  {"GetFriction", OPGM_EntityGetFriction},
+  {"SetElasticity", OPGM_EntitySetElasticity},
+#endif
   {"SetGravity", CBaseEntity_SetGravity},
 #ifndef CLIENT_DLL
   {"SetUseType", CBaseEntity_SetUseType},
@@ -8387,6 +9362,15 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetDSP", CBaseEntity_SetDSP},
   {"PhysicsInitBox", CBaseEntity_PhysicsInitBox},
   {"PhysicsFromMesh", CBaseEntity_PhysicsFromMesh},
+  {"PhysicsInitConvex", OPGM_PhysicsInitConvex},
+  {"PhysicsInitMultiConvex", OPGM_PhysicsInitMultiConvex},
+  {"PhysicsInitStatic", OPGM_PhysicsInitStatic},
+  {"ForcePlayerDrop", OPGM_EntityForcePlayerDrop},
+  {"GibBreakClient", OPGM_EntityGibBreakClient},
+  {"GibBreakServer", OPGM_EntityGibBreakServer},
+#ifndef CLIENT_DLL
+  {"PrecacheGibs", OPGM_EntityPrecacheGibs},
+#endif
   {"IsPointInside", CBaseEntity_IsPointInside},
   {"SetGroundChangeTime", CBaseEntity_SetGroundChangeTime},
   {"SetGroundEntity", CBaseEntity_SetGroundEntity},
@@ -8410,6 +9394,8 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetShouldServerRagdoll", OPGM_EntitySetShouldServerRagdoll},
   {"GetShouldServerRagdoll", OPGM_EntityGetShouldServerRagdoll},
   {"SetParent", CBaseEntity_SetParent},
+  {"SetAttachment", OPGM_EntitySetAttachment},
+  {"IsScripted", OPGM_EntityIsScripted},
   {"FollowBone", CBaseEntity_FollowBone},
   {"BoneLength", CBaseEntity_BoneLength},
   {"EnableCustomCollisions", CBaseEntity_EnableCustomCollisions},
@@ -8420,7 +9406,9 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetColor", CBaseEntity_SetColor},
   {"SetPersistent", CBaseEntity_SetPersistent},
   {"NearestPoint", CBaseEntity_NearestPoint},
+#ifdef GAME_DLL
   {"DropToFloor", CBaseEntity_DropToFloor},
+#endif
   {"SetBodyGroups", CBaseEntity_SetBodyGroups},
   {"SetColor4Part", CBaseEntity_SetColor4Part},
   {"SetMaterial", CBaseEntity_SetMaterial},
@@ -8528,6 +9516,29 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetNW2Vector", CBaseEntity_GetNW2Vector},
   {"SetNW2Angle", CBaseEntity_SetNW2Angle},
   {"GetNW2Angle", CBaseEntity_GetNW2Angle},
+  {"GetNetworked2Angle", CBaseEntity_GetNW2Angle},
+  {"SetNetworked2Angle", CBaseEntity_SetNW2Angle},
+  {"GetNetworked2Bool", CBaseEntity_GetNW2Bool},
+  {"SetNetworked2Bool", CBaseEntity_SetNW2Bool},
+  {"GetNetworked2Entity", CBaseEntity_GetNW2Entity},
+  {"SetNetworked2Entity", CBaseEntity_SetNW2Entity},
+  {"GetNetworked2Float", CBaseEntity_GetNW2Float},
+  {"SetNetworked2Float", CBaseEntity_SetNW2Float},
+  {"GetNetworked2Int", CBaseEntity_GetNW2Int},
+  {"SetNetworked2Int", CBaseEntity_SetNW2Int},
+  {"GetNetworked2String", CBaseEntity_GetNW2String},
+  {"SetNetworked2String", CBaseEntity_SetNW2String},
+  {"GetNetworked2Vector", CBaseEntity_GetNW2Vector},
+  {"SetNetworked2Vector", CBaseEntity_SetNW2Vector},
+  {"GetNW2Var", OPGM_EntityGetNW2Var},
+  {"SetNW2Var", OPGM_EntitySetNW2Var},
+  {"GetNetworked2Var", OPGM_EntityGetNW2Var},
+  {"SetNetworked2Var", OPGM_EntitySetNW2Var},
+  {"GetNW2VarTable", OPGM_EntityGetNW2VarTable},
+  {"GetNetworked2VarTable", OPGM_EntityGetNW2VarTable},
+  {"SetNetworkedNumber", CBaseEntity_SetNetworkedNumber},
+  {"SetNWVarProxy", OPGM_EntitySetNWVarProxy},
+  {"SetNetworkedVarProxy", OPGM_EntitySetNWVarProxy},
   /* HL2SB: GMod's Entity:SetEyeTarget( pos ), accepted but inert - see the long note
   ** above CBaseEntity_SetEyeTarget().  It used to live in CBaseEntity_funcs (i.e. it was
   ** published as a GLOBAL, which is not what GMod has), so the method every GMod script
@@ -8550,11 +9561,18 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetTransmitWithParent", CBaseEntity_GetTransmitWithParent},
 #ifndef CLIENT_DLL
   {"DeleteOnRemove", CBaseEntity_DeleteOnRemove},
+  {"DontDeleteOnRemove", OPGM_EntityDontDeleteOnRemove},
+  {"GetParentPhysNum", OPGM_EntityGetParentPhysNum},
+  {"SetParentPhysNum", OPGM_EntitySetParentPhysNum},
+  {"SetPreventTransmit", OPGM_EntitySetPreventTransmit},
+  {"PassesFilter", OPGM_EntityPassesFilter},
+  {"GetMomentaryRotButtonPos", OPGM_EntityGetMomentaryRotButtonPos},
 #endif
   {"__index", CBaseEntity___index},
   {"__newindex", CBaseEntity___newindex},
   {"__eq", CBaseEntity___eq},
   {"__tostring", CBaseEntity___tostring},
+  {"__concat", OPGM_EntityConcat},
   {NULL, NULL}
 };
 

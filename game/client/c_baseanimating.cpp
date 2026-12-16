@@ -271,6 +271,7 @@ END_PREDICTION_DATA()
 LINK_ENTITY_TO_CLASS( client_ragdoll, C_ClientRagdoll );
 
 BEGIN_DATADESC( C_ClientRagdoll )
+	DEFINE_FIELD( m_hOPGMRagdollSource, FIELD_EHANDLE ),
 	DEFINE_FIELD( m_bFadeOut, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_bImportant, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_iCurrentFriction, FIELD_INTEGER ),
@@ -3686,33 +3687,30 @@ int C_BaseAnimating::InternalDrawModel( int flags )
 	matrix3x4_t *pBoneToWorld = NULL;
 	bool bMarkAsDrawn = modelrender->DrawModelSetup( *pInfo, &state, NULL, &pBoneToWorld );
 	
-	// Scale the base transform if we don't have a bone hierarchy
-	if ( IsModelScaled() )
-	{
-		CStudioHdr *pHdr = GetModelPtr();
-		if ( pHdr && pBoneToWorld && pHdr->numbones() == 1 )
-		{
-			// Scale the bone to world at this point
-			const float flScale = GetModelScale();
-			VectorScale( (*pBoneToWorld)[0], flScale, (*pBoneToWorld)[0] );
-			VectorScale( (*pBoneToWorld)[1], flScale, (*pBoneToWorld)[1] );
-			VectorScale( (*pBoneToWorld)[2], flScale, (*pBoneToWorld)[2] );
-		}
-	}
-
-	// HL2SB GMod compat: Entity:EnableMatrix - when a render matrix is stored
-	// on this entity, draw a PRIVATE copy of the bone array multiplied by it
-	// (out = bone * matrix, i.e. the matrix applies in the model's own space
-	// about the entity origin).  A copy is used instead of writing the shared
-	// bone cache in place: the cache survives across frames, so an in-place
-	// multiply would compound every frame it stays valid.
+	// Apply draw-time transforms to a private copy so repeated draws cannot
+	// compound scale or change the bones seen by other consumers.
 	matrix3x4_t *pBonesToDraw = pBoneToWorld;
+	CUtlVector<matrix3x4_t> scaledBones;
 	CUtlVector<matrix3x4_t> renderMatrixBones;
 	if ( pBoneToWorld )
 	{
+		extern bool OPGM_GetLegacyTransform( C_BaseEntity *entity );
+		const bool bLegacyTransform = OPGM_GetLegacyTransform( this );
 		CStudioHdr *pHdr = GetModelPtr();
-		int nBones = pHdr ? pHdr->numbones() : 0;
-		if ( nBones > 0 && HL2SB_RenderMatrix_Build( this, pBoneToWorld, nBones, renderMatrixBones ) )
+		const int nBones = pHdr ? pHdr->numbones() : 0;
+		if ( nBones > 0 && IsModelScaled() && ( bLegacyTransform || nBones == 1 ) )
+		{
+			scaledBones.SetCount( nBones );
+			Q_memcpy( scaledBones.Base(), pBoneToWorld, nBones * sizeof( matrix3x4_t ) );
+			pBonesToDraw = scaledBones.Base();
+			const float flScale = GetModelScale();
+			for ( int row = 0; row < 3; ++row )
+				VectorScale( (*pBonesToDraw)[row], flScale, (*pBonesToDraw)[row] );
+		}
+
+		// The old RenderMultiply path only handled models with one bone.
+		if ( nBones > 0 && ( !bLegacyTransform || nBones == 1 ) &&
+			 HL2SB_RenderMatrix_Build( this, pBonesToDraw, nBones, renderMatrixBones ) )
 			pBonesToDraw = renderMatrixBones.Base();
 	}
 
@@ -5212,6 +5210,8 @@ C_BaseAnimating *C_BaseAnimating::CreateRagdollCopy()
 		pRagdoll->Release();
 		return NULL;
 	}
+
+	pRagdoll->OPGM_SetRagdollSource( this );
 
 	// move my current model instance to the ragdoll's so decals are preserved.
 	SnatchModelInstance( pRagdoll );

@@ -3111,6 +3111,11 @@ void CServerGameEnts::CheckTransmit( CCheckTransmitInfo *pInfo, const unsigned s
 		}
 	}
 
+#ifdef LUA_SDK
+	// Apply per-recipient exclusions after other entities have marked their dependencies.
+	extern void OPGM_FilterExcludedTransmits( CCheckTransmitInfo *info, CBaseEntity *recipient );
+	OPGM_FilterExcludedTransmits( pInfo, pRecipientPlayer );
+#endif
 //	Msg("A:%i, N:%i, F: %i, P: %i\n", always, dontSend, fullCheck, PVS );
 }
 
@@ -3248,6 +3253,10 @@ void CServerGameClients::ClientDisconnect( edict_t *pEdict )
 	CBasePlayer *player = ( CBasePlayer * )CBaseEntity::Instance( pEdict );
 	if ( player )
 	{
+#ifdef LUA_SDK
+		extern void OPGM_ClearTransmitExclusions( CBaseEntity *recipient );
+		OPGM_ClearTransmitExclusions( player );
+#endif
 		if ( !g_fGameOver )
 		{
 			player->SetMaxSpeed( 0.0f );

@@ -4514,6 +4514,10 @@ void C_BaseEntity::SetLocalAngles( const QAngle& angles )
 		// This will cause the velocities of all children to need recomputation
 		InvalidatePhysicsRecursive( ANGLES_CHANGED );
 		m_angRotation = angles;
+#ifdef LUA_SDK
+		extern void OPGM_RunClientAngleCallbacks( C_BaseEntity *entity );
+		OPGM_RunClientAngleCallbacks( this );
+#endif
 	}
 }
 
@@ -4525,6 +4529,10 @@ void C_BaseEntity::SetLocalAnglesDim( int iDim, vec_t flValue )
 		// This will cause the velocities of all children to need recomputation
 		InvalidatePhysicsRecursive( ANGLES_CHANGED );
 		m_angRotation[iDim] = flValue;
+#ifdef LUA_SDK
+		extern void OPGM_RunClientAngleCallbacks( C_BaseEntity *entity );
+		OPGM_RunClientAngleCallbacks( this );
+#endif
 	}
 }
 
@@ -5450,6 +5458,25 @@ struct HL2SB_RenderMatrixState
 };
 
 static CUtlVector<HL2SB_RenderMatrixState> g_HL2SB_RenderMatrices;
+static CUtlVector<EHANDLE> s_OPGMLegacyTransforms;
+
+bool OPGM_GetLegacyTransform( C_BaseEntity *entity )
+{
+	return s_OPGMLegacyTransforms.Find( EHANDLE( entity ) ) != -1;
+}
+
+void OPGM_SetLegacyTransform( C_BaseEntity *entity, bool enabled )
+{
+	const EHANDLE handle( entity );
+	const int i = s_OPGMLegacyTransforms.Find( handle );
+	if ( enabled )
+	{
+		if ( i == -1 && !entity->IsMarkedForDeletion() )
+			s_OPGMLegacyTransforms.AddToTail( handle );
+	}
+	else if ( i != -1 )
+		s_OPGMLegacyTransforms.FastRemove( i );
+}
 
 // pMatrix == NULL clears the matrix stored for this entity.
 void HL2SB_RenderMatrix_Set( C_BaseEntity *pEntity, const VMatrix *pMatrix )
@@ -5539,6 +5566,7 @@ void C_BaseEntity::UpdateOnRemove( void )
 	// HL2SB GMod compat: never leave an EnableMatrix entry behind - the entity
 	// memory (and its entity index) may be handed to the next entity.
 	HL2SB_RenderMatrix_Clear( this );
+	OPGM_SetLegacyTransform( this, false );
 }
 
 //-----------------------------------------------------------------------------

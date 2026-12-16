@@ -1689,6 +1689,11 @@ static void luasrc_install_type_names (lua_State *L) {
           lua_pushliteral(L, "__eq");
           lua_rawget(L, -2);
           lua_setfield(L, -3, "__eq");
+
+          // LuaJIT looks up operators directly on the userdata metatable.
+          lua_pushliteral(L, "__concat");
+          lua_rawget(L, -2);
+          lua_setfield(L, -3, "__concat");
         }
         lua_setfield(L, -2, "MetaBaseClass");
       } else
@@ -3008,17 +3013,17 @@ bool HL2SB_NWReplicatedPushFamily( lua_State *L, int iFamily, int entindex,
 	}
 }
 
-void HL2SB_NWPushReplicatedTable(lua_State *L, int entindex, int tableIndex)
+void HL2SB_NWPushReplicatedTable(lua_State *L, int family, int entindex, int tableIndex)
 {
   tableIndex = lua_absindex(L, tableIndex);
   char prefix[48];
-  Q_snprintf(prefix, sizeof(prefix), "%d|%d|", HL2SB_NWFAMILY_NW, entindex);
+  Q_snprintf(prefix, sizeof(prefix), "%d|%d|", family, entindex);
   const size_t length = Q_strlen(prefix);
   for (unsigned short i = s_NWReplicated.First(); s_NWReplicated.IsValidIndex(i); i = s_NWReplicated.Next(i)) {
     const char *key = s_NWReplicated.GetElementName(i);
     if (Q_strncmp(key, prefix, length) != 0) continue;
     const char *name = key + length;
-    if (HL2SB_NWReplicatedPushFamily(L, HL2SB_NWFAMILY_NW, entindex, name))
+    if (HL2SB_NWReplicatedPushFamily(L, family, entindex, name))
       lua_setfield(L, tableIndex, name);
   }
 }
@@ -3067,6 +3072,16 @@ static void __MsgFunc_HL2SB_NW( bf_read &read )
 	// The hook is answered with the entity, the name, the old value and the
 	// new one.  The old value is read before the update is stored and the new
 	// one after, and the reference skips the hook when the two are equal.
+	extern int OPGM_BeginNW1Proxy( lua_State *L, CBaseEntity *pEntity, const char *name );
+	extern void OPGM_EndNW1Proxy( lua_State *L, CBaseEntity *pEntity, const char *name, int oldSlot );
+	EHANDLE hProxyEntity;
+	int proxyOldSlot = 0;
+	if ( L && iFamily == HL2SB_NWFAMILY_NW )
+	{
+		IClientEntity *pIClient = cl_entitylist->GetClientEntity( entindex );
+		hProxyEntity = pIClient ? pIClient->GetBaseEntity() : NULL;
+		proxyOldSlot = OPGM_BeginNW1Proxy( L, hProxyEntity.Get(), szName );
+	}
 	int iBase = 0;
 	int iOldSlot = 0;
 	if ( L != NULL )
@@ -3143,6 +3158,13 @@ static void __MsgFunc_HL2SB_NW( bf_read &read )
 	// locally written SetNW* default kept shadowing the server value.
 	if ( iFamily == HL2SB_NWFAMILY_NW || iFamily == HL2SB_NWFAMILY_NW2 )
 		HL2SB_NWDropLocalVar( iFamily, entindex, szName );
+	if ( proxyOldSlot )
+	{
+		if ( hProxyEntity.Get() )
+			OPGM_EndNW1Proxy( L, hProxyEntity.Get(), szName, proxyOldSlot );
+		else
+			lua_settop( L, proxyOldSlot - 1 );
+	}
 }
 
 // HL2SB (2026-09-25): "HL2SB_AMMO" user message -- STRING ammoName,
@@ -4981,6 +5003,13 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
   if ( usermessages->LookupUserMessage( "HL2SB_AMMO" ) == -1 )
     usermessages->Register( "HL2SB_AMMO", -1 );
   usermessages->HookMessage( "HL2SB_AMMO", __MsgFunc_HL2SB_AMMO );
+#endif
+
+  if ( usermessages->LookupUserMessage( "OPGMEntityGibs" ) == -1 )
+    usermessages->Register( "OPGMEntityGibs", -1 );
+#ifdef CLIENT_DLL
+  extern void OPGM_ReceiveEntityGibs( bf_read &message );
+  usermessages->HookMessage( "OPGMEntityGibs", OPGM_ReceiveEntityGibs );
 #endif
 
   /* HL2SB: four GMod globals this engine never had.  All four are LOAD-TIME

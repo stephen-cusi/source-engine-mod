@@ -1060,6 +1060,7 @@ public:
 
 	// Sets physics parameters
 	void				SetFriction( float flFriction );
+	float				GetFriction() const { return m_flFriction; }
 
 	void				SetGravity( float flGravity );
 	float				GetGravity( void ) const;

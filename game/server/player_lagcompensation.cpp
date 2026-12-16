@@ -167,6 +167,40 @@ static void RestorePlayerTo( CBasePlayer *pPlayer, const Vector &vWantedPos )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
+struct OPGM_EntityLagRecord
+{
+	float flTime;
+	EHANDLE hParent;
+	Vector vecOrigin;
+	QAngle angRotation;
+	Vector vecMins;
+	Vector vecMaxs;
+
+	void Capture( CBaseEntity *pEntity )
+	{
+		flTime = gpGlobals->curtime;
+		hParent = pEntity->GetMoveParent();
+		vecOrigin = pEntity->GetLocalOrigin();
+		angRotation = pEntity->GetLocalAngles();
+		vecMins = pEntity->CollisionProp()->OBBMinsPreScaled();
+		vecMaxs = pEntity->CollisionProp()->OBBMaxsPreScaled();
+	}
+};
+
+struct OPGM_EntityLagTrack
+{
+	EHANDLE hEntity;
+	bool bEnabled;
+	CUtlVector<OPGM_EntityLagRecord> history;
+};
+
+struct OPGM_EntityLagRestore
+{
+	EHANDLE hEntity;
+	OPGM_EntityLagRecord original;
+	OPGM_EntityLagRecord rewound;
+};
+
 class CLagCompensationManager : public CAutoGameSystemPerFrame, public ILagCompensationManager
 {
 public:
@@ -178,11 +212,13 @@ public:
 	virtual void Shutdown()
 	{
 		ClearHistory();
+		m_OPGMEntityTrack.PurgeAndDeleteElements();
+		m_OPGMEntityRestore.Purge();
 	}
 
 	virtual void LevelShutdownPostEntity()
 	{
-		ClearHistory();
+		Shutdown();
 	}
 
 	// called after entities think
@@ -193,6 +229,8 @@ public:
 	// Called during player movement to set up/restore after lag compensation
 	bool			StartLagCompensation( CBasePlayer *player, CUserCmd *cmd );
 	void			FinishLagCompensation( CBasePlayer *player );
+	void			OPGMSetEntityEnabled( CBaseEntity *pEntity, bool bEnabled );
+	bool			OPGMIsEntityEnabled( CBaseEntity *pEntity ) const;
 
 private:
 	void			BacktrackPlayer( CBasePlayer *player, float flTargetTime );
@@ -201,7 +239,15 @@ private:
 	{
 		for ( int i=0; i<MAX_PLAYERS; i++ )
 			m_PlayerTrack[i].Purge();
+		FOR_EACH_VEC( m_OPGMEntityTrack, i )
+			m_OPGMEntityTrack[i]->history.Purge();
 	}
+
+	void OPGMRecordEntities();
+	void OPGMBacktrackEntities( float flTargetTime, const CBitVec<MAX_EDICTS> *pTransmitBits );
+	void OPGMRestoreEntities();
+	CUtlVector<OPGM_EntityLagTrack *> m_OPGMEntityTrack;
+	CUtlVector<OPGM_EntityLagRestore> m_OPGMEntityRestore;
 
 	// keep a list of lag records for each player
 	CUtlFixedLinkedList< LagRecord >	m_PlayerTrack[ MAX_PLAYERS ];
@@ -221,12 +267,170 @@ private:
 static CLagCompensationManager g_LagCompensationManager( "CLagCompensationManager" );
 ILagCompensationManager *lagcompensation = &g_LagCompensationManager;
 
+void CLagCompensationManager::OPGMSetEntityEnabled( CBaseEntity *pEntity, bool bEnabled )
+{
+	FOR_EACH_VEC( m_OPGMEntityTrack, i )
+	{
+		OPGM_EntityLagTrack *pTrack = m_OPGMEntityTrack[i];
+		if ( pTrack->hEntity.Get() == pEntity )
+		{
+			pTrack->bEnabled = bEnabled;
+			if ( !bEnabled )
+				pTrack->history.RemoveAll();
+			return;
+		}
+	}
+	if ( bEnabled )
+	{
+		OPGM_EntityLagTrack *pTrack = new OPGM_EntityLagTrack;
+		pTrack->hEntity = pEntity;
+		pTrack->bEnabled = true;
+		m_OPGMEntityTrack.AddToTail( pTrack );
+	}
+}
+
+bool CLagCompensationManager::OPGMIsEntityEnabled( CBaseEntity *pEntity ) const
+{
+	FOR_EACH_VEC( m_OPGMEntityTrack, i )
+	{
+		const OPGM_EntityLagTrack *pTrack = m_OPGMEntityTrack[i];
+		if ( pTrack->hEntity.Get() == pEntity )
+			return pTrack->bEnabled;
+	}
+	return false;
+}
+
+void OPGM_SetEntityLagCompensated( CBaseEntity *pEntity, bool bEnabled )
+{
+	if ( pEntity && pEntity->edict() && !pEntity->IsPlayer() && !pEntity->IsWorld() )
+		g_LagCompensationManager.OPGMSetEntityEnabled( pEntity, bEnabled );
+}
+
+bool OPGM_IsEntityLagCompensated( CBaseEntity *pEntity )
+{
+	return pEntity && pEntity->edict() &&
+		( pEntity->IsPlayer() || g_LagCompensationManager.OPGMIsEntityEnabled( pEntity ) );
+}
+
+void CLagCompensationManager::OPGMRecordEntities()
+{
+	const bool bRecord = gpGlobals->maxClients > 1 && sv_unlag.GetBool();
+	const float flOldest = gpGlobals->curtime - sv_maxunlag.GetFloat();
+	for ( int i = m_OPGMEntityTrack.Count() - 1; i >= 0; --i )
+	{
+		OPGM_EntityLagTrack *pTrack = m_OPGMEntityTrack[i];
+		CBaseEntity *pEntity = pTrack->hEntity.Get();
+		if ( !pTrack->bEnabled || !pEntity || !pEntity->edict() )
+		{
+			delete pTrack;
+			m_OPGMEntityTrack.FastRemove( i );
+			continue;
+		}
+		if ( !bRecord )
+			continue;
+		CUtlVector<OPGM_EntityLagRecord> &history = pTrack->history;
+		int nExpired = 0;
+		while ( nExpired < history.Count() && history[nExpired].flTime < flOldest )
+			++nExpired;
+		if ( nExpired > 0 )
+			history.RemoveMultiple( 0, nExpired );
+		if ( history.Count() && history.Tail().flTime >= gpGlobals->curtime )
+			continue;
+		history[history.AddToTail()].Capture( pEntity );
+	}
+}
+
+void CLagCompensationManager::OPGMBacktrackEntities( float flTargetTime, const CBitVec<MAX_EDICTS> *pTransmitBits )
+{
+	// Setters may indirectly let game code enroll additional entities.
+	const int nInitialCount = m_OPGMEntityTrack.Count();
+	for ( int i = 0; i < nInitialCount; ++i )
+	{
+		const OPGM_EntityLagTrack *pTrack = m_OPGMEntityTrack[i];
+		CBaseEntity *pEntity = pTrack->hEntity.Get();
+		if ( !pTrack->bEnabled || !pEntity || !pEntity->edict() )
+			continue;
+		const int nEntityIndex = pEntity->entindex();
+		if ( nEntityIndex < 1 || nEntityIndex >= MAX_EDICTS ||
+			 ( pTransmitBits && !pTransmitBits->Get( nEntityIndex ) ) )
+			continue;
+		// Parent-relative children follow their parent automatically.
+		if ( pEntity->GetMoveParent() )
+			continue;
+
+		const CUtlVector<OPGM_EntityLagRecord> &history = pTrack->history;
+		int j = history.Count() - 1;
+		Vector vecLast = pEntity->GetLocalOrigin();
+		for ( ; j >= 0; --j )
+		{
+			const OPGM_EntityLagRecord &record = history[j];
+			if ( record.hParent.Get() || ( record.vecOrigin - vecLast ).LengthSqr() > m_flTeleportDistanceSqr )
+			{
+				j = -1;
+				break;
+			}
+			vecLast = record.vecOrigin;
+			if ( record.flTime <= flTargetTime )
+				break;
+		}
+		if ( j < 0 || history[j].flTime > flTargetTime )
+			continue;
+
+		OPGM_EntityLagRecord rewound = history[j];
+		if ( j + 1 < history.Count() && history[j+1].flTime > rewound.flTime )
+		{
+			const OPGM_EntityLagRecord &newer = history[j+1];
+			const float flFrac = ( flTargetTime - rewound.flTime ) / ( newer.flTime - rewound.flTime );
+			rewound.vecOrigin = Lerp( flFrac, rewound.vecOrigin, newer.vecOrigin );
+			rewound.angRotation = Lerp( flFrac, rewound.angRotation, newer.angRotation );
+			rewound.vecMins = Lerp( flFrac, rewound.vecMins, newer.vecMins );
+			rewound.vecMaxs = Lerp( flFrac, rewound.vecMaxs, newer.vecMaxs );
+		}
+
+		OPGM_EntityLagRestore &restore = m_OPGMEntityRestore[m_OPGMEntityRestore.AddToTail()];
+		restore.hEntity = pEntity;
+		restore.original.Capture( pEntity );
+		pEntity->SetLocalOrigin( rewound.vecOrigin );
+		pEntity->SetLocalAngles( rewound.angRotation );
+		pEntity->CollisionProp()->SetCollisionBounds( rewound.vecMins, rewound.vecMaxs );
+		pEntity = restore.hEntity.Get();
+		if ( pEntity )
+		{
+			restore.rewound.Capture( pEntity );
+			if ( CBaseAnimating *pAnimating = pEntity->GetBaseAnimating() )
+				pAnimating->InvalidateBoneCache();
+		}
+	}
+}
+
+void CLagCompensationManager::OPGMRestoreEntities()
+{
+	for ( int i = m_OPGMEntityRestore.Count() - 1; i >= 0; --i )
+	{
+		const OPGM_EntityLagRestore &restore = m_OPGMEntityRestore[i];
+		CBaseEntity *pEntity = restore.hEntity.Get();
+		if ( !pEntity || pEntity->GetMoveParent() != restore.original.hParent.Get() )
+			continue;
+		if ( pEntity->GetLocalOrigin() == restore.rewound.vecOrigin )
+			pEntity->SetLocalOrigin( restore.original.vecOrigin );
+		if ( pEntity->GetLocalAngles() == restore.rewound.angRotation )
+			pEntity->SetLocalAngles( restore.original.angRotation );
+		if ( pEntity->CollisionProp()->OBBMinsPreScaled() == restore.rewound.vecMins &&
+			 pEntity->CollisionProp()->OBBMaxsPreScaled() == restore.rewound.vecMaxs )
+			pEntity->CollisionProp()->SetCollisionBounds( restore.original.vecMins, restore.original.vecMaxs );
+		if ( CBaseAnimating *pAnimating = pEntity->GetBaseAnimating() )
+			pAnimating->InvalidateBoneCache();
+	}
+	m_OPGMEntityRestore.RemoveAll();
+}
+
 
 //-----------------------------------------------------------------------------
 // Purpose: Called once per frame after all entities have had a chance to think
 //-----------------------------------------------------------------------------
 void CLagCompensationManager::FrameUpdatePostEntityThink()
 {
+	OPGMRecordEntities();
 	if ( (gpGlobals->maxClients <= 1) || !sv_unlag.GetBool() )
 	{
 		ClearHistory();
@@ -410,6 +614,7 @@ bool CLagCompensationManager::StartLagCompensation( CBasePlayer *player, CUserCm
 		// Move other player back in time
 		BacktrackPlayer( pPlayer, TICKS_TO_TIME( targettick ) );
 	}
+	OPGMBacktrackEntities( TICKS_TO_TIME( targettick ), pEntityTransmitBits );
 	return true;
 }
 
@@ -736,6 +941,7 @@ void CLagCompensationManager::FinishLagCompensation( CBasePlayer *player )
 	if ( !player || m_pCurrentPlayer != player )
 		return;
 
+	OPGMRestoreEntities();
 	m_pCurrentPlayer = NULL;
 
 	if ( !m_bNeedToRestore )

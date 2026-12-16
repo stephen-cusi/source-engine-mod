@@ -1473,6 +1473,86 @@ void CBaseScripted::UseHandler( CBaseEntity *pActivator, CBaseEntity *pCaller, U
 #endif
 }
 
+static void OPGM_PushCollisionData( lua_State *L, int index, const gamevcollisionevent_t *pEvent,
+	CBaseEntity *pHitEntity, const Vector &vecHitPos, const Vector &vecHitNormal, const Vector &vecHitSpeed )
+{
+	const int nOther = 1 - index;
+	lua_createtable( L, 0, 17 );
+
+	lua_pushstring( L, "HitEntity" );
+	lua_pushentity( L, pHitEntity );
+	lua_settable( L, -3 );
+
+	lua_pushstring( L, "HitPos" );
+	lua_pushvector( L, vecHitPos );
+	lua_settable( L, -3 );
+
+	lua_pushstring( L, "HitNormal" );
+	lua_pushvector( L, vecHitNormal );
+	lua_settable( L, -3 );
+
+	lua_pushstring( L, "Speed" );
+	lua_pushnumber( L, pEvent->collisionSpeed );
+	lua_settable( L, -3 );
+
+	lua_pushstring( L, "DeltaTime" );
+	lua_pushnumber( L, pEvent->deltaCollisionTime );
+	lua_settable( L, -3 );
+
+	lua_pushstring( L, "OurOldVelocity" );
+	lua_pushvector( L, pEvent->preVelocity[ index ] );
+	lua_settable( L, -3 );
+
+	lua_pushstring( L, "TheirOldVelocity" );
+	lua_pushvector( L, pEvent->preVelocity[ nOther ] );
+	lua_settable( L, -3 );
+
+	// Use the event snapshots. The other body's callback can already
+	// have changed either object's live velocity.
+	lua_pushvector( L, pEvent->postVelocity[ index ] ); lua_setfield( L, -2, "OurNewVelocity" );
+	lua_pushvector( L, pEvent->postVelocity[ nOther ] ); lua_setfield( L, -2, "TheirNewVelocity" );
+	lua_pushvector( L, pEvent->preAngularVelocity[ index ] ); lua_setfield( L, -2, "OurOldAngularVelocity" );
+	lua_pushvector( L, pEvent->preAngularVelocity[ nOther ] ); lua_setfield( L, -2, "TheirOldAngularVelocity" );
+	lua_pushinteger( L, pEvent->surfaceProps[ index ] ); lua_setfield( L, -2, "OurSurfaceProps" );
+	lua_pushinteger( L, pEvent->surfaceProps[ nOther ] ); lua_setfield( L, -2, "TheirSurfaceProps" );
+	lua_pushvector( L, vecHitSpeed ); lua_setfield( L, -2, "HitSpeed" );
+
+	lua_pushstring( L, "PhysObject" );
+	lua_pushphysicsobject( L, pEvent->pObjects[ index ] );
+	lua_settable( L, -3 );
+
+	lua_pushphysicsobject( L, pEvent->pObjects[ nOther ] );
+	lua_pushvalue( L, -1 );
+	lua_setfield( L, -3, "HitObject" );
+	lua_setfield( L, -2, "HitPhysicsObject" ); // Existing project alias.
+}
+
+void OPGM_DispatchPhysicsCollisionCallbacks( CBaseEntity *entity, int index, const gamevcollisionevent_t *event )
+{
+	extern bool OPGM_HasPhysicsCollisionCallbacks( CBaseEntity *entity );
+	extern void OPGM_RunPhysicsCollisionCallbacks( CBaseEntity *entity, int dataIndex );
+	if ( !L || !entity || entity->IsMarkedForDeletion() || !event || index < 0 || index > 1 ||
+		 !ThreadInMainThread() || !lua_checkstack( L, 16 ) || !OPGM_HasPhysicsCollisionCallbacks( entity ) )
+		return;
+
+	Vector hitPos = vec3_origin, hitNormal = vec3_origin, hitSpeed = vec3_origin;
+	if ( event->pInternalData )
+	{
+		event->pInternalData->GetContactPoint( hitPos );
+		event->pInternalData->GetSurfaceNormal( hitNormal );
+		event->pInternalData->GetContactSpeed( hitSpeed );
+	}
+	CBaseEntity *hit = event->pEntities[1 - index];
+	const int top = lua_gettop( L );
+	OPGM_PushCollisionData( L, index, event, hit ? hit : GetWorldEntity(), hitPos, hitNormal, hitSpeed );
+
+	const bool wasInPhysicsCollide = s_bInLuaPhysicsCollide;
+	s_bInLuaPhysicsCollide = true;
+	OPGM_RunPhysicsCollisionCallbacks( entity, top + 1 );
+	s_bInLuaPhysicsCollide = wasInPhysicsCollide;
+	lua_settop( L, top );
+}
+
 void CBaseScripted::VPhysicsCollision( int index, gamevcollisionevent_t *pEvent )
 {
 #ifdef LUA_SDK
@@ -1569,56 +1649,7 @@ void CBaseScripted::VPhysicsCollision( int index, gamevcollisionevent_t *pEvent 
 
 	const bool bWasInPhysicsCollide = s_bInLuaPhysicsCollide;
 	BEGIN_LUA_CALL_ENTITY_METHOD( "PhysicsCollide" );
-		{
-			lua_createtable( L, 0, 17 );
-
-			lua_pushstring( L, "HitEntity" );
-			lua_pushentity( L, pHitEntity );
-			lua_settable( L, -3 );
-
-			lua_pushstring( L, "HitPos" );
-			lua_pushvector( L, vecHitPos );
-			lua_settable( L, -3 );
-
-			lua_pushstring( L, "HitNormal" );
-			lua_pushvector( L, vecHitNormal );
-			lua_settable( L, -3 );
-
-			lua_pushstring( L, "Speed" );
-			lua_pushnumber( L, pEvent->collisionSpeed );
-			lua_settable( L, -3 );
-
-			lua_pushstring( L, "DeltaTime" );
-			lua_pushnumber( L, pEvent->deltaCollisionTime );
-			lua_settable( L, -3 );
-
-			lua_pushstring( L, "OurOldVelocity" );
-			lua_pushvector( L, pEvent->preVelocity[ index ] );
-			lua_settable( L, -3 );
-
-			lua_pushstring( L, "TheirOldVelocity" );
-			lua_pushvector( L, pEvent->preVelocity[ nOther ] );
-			lua_settable( L, -3 );
-
-			// Use the event snapshots. The other body's callback can already
-			// have changed either object's live velocity.
-			lua_pushvector( L, pEvent->postVelocity[ index ] ); lua_setfield( L, -2, "OurNewVelocity" );
-			lua_pushvector( L, pEvent->postVelocity[ nOther ] ); lua_setfield( L, -2, "TheirNewVelocity" );
-			lua_pushvector( L, pEvent->preAngularVelocity[ index ] ); lua_setfield( L, -2, "OurOldAngularVelocity" );
-			lua_pushvector( L, pEvent->preAngularVelocity[ nOther ] ); lua_setfield( L, -2, "TheirOldAngularVelocity" );
-			lua_pushinteger( L, pEvent->surfaceProps[ index ] ); lua_setfield( L, -2, "OurSurfaceProps" );
-			lua_pushinteger( L, pEvent->surfaceProps[ nOther ] ); lua_setfield( L, -2, "TheirSurfaceProps" );
-			lua_pushvector( L, vecHitSpeed ); lua_setfield( L, -2, "HitSpeed" );
-
-			lua_pushstring( L, "PhysObject" );
-			lua_pushphysicsobject( L, pEvent->pObjects[ index ] );
-			lua_settable( L, -3 );
-
-			lua_pushphysicsobject( L, pEvent->pObjects[ nOther ] );
-			lua_pushvalue( L, -1 );
-			lua_setfield( L, -3, "HitObject" );
-			lua_setfield( L, -2, "HitPhysicsObject" ); // Existing project alias.
-		}
+		OPGM_PushCollisionData( L, index, pEvent, pHitEntity, vecHitPos, vecHitNormal, vecHitSpeed );
 		lua_pushphysicsobject( L, pEvent->pObjects[ index ] );
 		s_bInLuaPhysicsCollide = true;
 	END_LUA_CALL_ENTITY_METHOD( 2, 0 );

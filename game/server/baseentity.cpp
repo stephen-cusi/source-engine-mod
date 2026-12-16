@@ -521,6 +521,10 @@ CBaseEntity::~CBaseEntity( )
 {
 #ifdef LUA_SDK
 	HL2SB_SetTransmitWithParent( this, false );
+	extern void OPGM_ClearServerParentPhysNum( CBaseEntity *entity );
+	OPGM_ClearServerParentPhysNum( this );
+	extern void OPGM_ClearTransmitExclusions( CBaseEntity *recipient );
+	OPGM_ClearTransmitExclusions( this );
 #endif
 	// FIXME: This can't be called from UpdateOnRemove! There's at least one
 	// case where friction sounds are added between the call to UpdateOnRemove + ~CBaseEntity

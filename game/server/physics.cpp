@@ -48,6 +48,7 @@
 
 #ifdef LUA_SDK
 extern bool HL2SB_CustomCollisionAllows( CBaseEntity *, CBaseEntity * );
+extern void OPGM_DispatchPhysicsCollisionCallbacks( CBaseEntity *, int, const gamevcollisionevent_t * );
 #endif
 
 #ifdef PORTAL
@@ -1910,6 +1911,18 @@ void CCollisionEvent::PreCollision( vcollisionevent_t *pEvent )
 	}
 }
 
+static void OPGM_VPhysicsCollision( CBaseEntity *entity, int index, gamevcollisionevent_t *event )
+{
+#ifdef LUA_SDK
+	EHANDLE handle = entity;
+#endif
+	entity->VPhysicsCollision( index, event );
+#ifdef LUA_SDK
+	if ( handle.Get() == entity && !entity->IsMarkedForDeletion() )
+		OPGM_DispatchPhysicsCollisionCallbacks( entity, index, event );
+#endif
+}
+
 void CCollisionEvent::PostCollision( vcollisionevent_t *pEvent )
 {
 	CallbackContext check(this);
@@ -1948,7 +1961,7 @@ void CCollisionEvent::PostCollision( vcollisionevent_t *pEvent )
 	{
 		if ( pEvent->isCollision && m_gameEvent.pEntities[0] )
 		{
-			m_gameEvent.pEntities[0]->VPhysicsCollision( 0, &m_gameEvent );
+			OPGM_VPhysicsCollision( m_gameEvent.pEntities[0], 0, &m_gameEvent );
 		}
 		return;
 	}
@@ -1962,7 +1975,7 @@ void CCollisionEvent::PostCollision( vcollisionevent_t *pEvent )
 	{
 		if ( pEvent->isCollision )
 		{
-			m_gameEvent.pEntities[i]->VPhysicsCollision( i, &m_gameEvent );
+			OPGM_VPhysicsCollision( m_gameEvent.pEntities[i], i, &m_gameEvent );
 		}
 		if ( pEvent->isShadowCollision && isShadow[i] )
 		{

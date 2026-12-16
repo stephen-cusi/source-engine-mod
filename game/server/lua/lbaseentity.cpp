@@ -16,8 +16,10 @@
 #include "ltakedamageinfo.h"
 #include "mathlib/lvector.h"
 #include "items.h"
+#include "entityoutput.h"
 #include "physics_bone_follower.h"
 #include "physics_prop_ragdoll.h"
+#include "lvphysics_interface.h"
 #include "vcollide.h"
 #include "tier1/KeyValues.h"
 
@@ -36,6 +38,193 @@ static int OPGM_RemoveInternalConstraint(lua_State *L) {
       physenv->DestroyConstraint(constraint);
       constraint = NULL;
       ragdoll->allowStretch = true;
+    }
+  }
+  return 0;
+}
+
+static int OPGM_EnableConstraints( lua_State *L ) {
+  ragdoll_t *pRagdoll = Ragdoll_GetRagdoll( luaL_checkentity( L, 1 ) );
+  if ( !pRagdoll || !physenv )
+    return 0;
+
+  const bool bEnable = lua_toboolean( L, 2 ) != 0;
+  for ( int i = 0; i < pRagdoll->listCount; ++i ) {
+    IPhysicsConstraint *&pConstraint = pRagdoll->list[i].pConstraint;
+    if ( !pConstraint )
+      continue;
+    if ( bEnable ) {
+      pConstraint->Activate();
+    } else {
+      pConstraint->Deactivate();
+      constraint_breakableparams_t params;
+      params.Defaults();
+      if ( pConstraint->GetConstraintParams( &params ) && params.isActive ) {
+        physenv->DestroyConstraint( pConstraint );
+        pConstraint = NULL;
+        pRagdoll->allowStretch = true;
+      }
+    }
+  }
+  return 0;
+}
+
+extern bool GetConstraintAttachments( CBaseEntity *, CBaseEntity *[2], IPhysicsObject *[2] );
+
+static int OPGM_GetConstrainedObjects( lua_State *L, bool bPhysics ) {
+  CBaseEntity *pAttached[2];
+  IPhysicsObject *pPhysics[2];
+  if ( !GetConstraintAttachments( luaL_checkentity( L, 1 ), pAttached, pPhysics ) )
+    return 0;
+
+  for ( int i = 0; i < 2; ++i ) {
+    if ( bPhysics && pPhysics[i] )
+      lua_pushphysicsobject( L, pPhysics[i] );
+    else if ( !bPhysics && pAttached[i] )
+      lua_pushentity( L, pAttached[i] );
+    else
+      lua_pushnil( L );
+  }
+  return 2;
+}
+
+static int OPGM_GetConstrainedEntities( lua_State *L ) {
+  return OPGM_GetConstrainedObjects( L, false );
+}
+
+static int OPGM_GetConstrainedPhysObjects( lua_State *L ) {
+  return OPGM_GetConstrainedObjects( L, true );
+}
+
+extern bool OPGM_IsEntityLagCompensated( CBaseEntity *pEntity );
+extern void OPGM_SetEntityLagCompensated( CBaseEntity *pEntity, bool bEnabled );
+
+static int OPGM_EntityIsLagCompensated( lua_State *L ) {
+  lua_pushboolean( L, OPGM_IsEntityLagCompensated( luaL_checkentity( L, 1 ) ) );
+  return 1;
+}
+
+static int OPGM_EntitySetLagCompensated( lua_State *L ) {
+  OPGM_SetEntityLagCompensated( luaL_checkentity( L, 1 ), lua_toboolean( L, 2 ) != 0 );
+  return 0;
+}
+
+extern void HL2SB_PushEntityInstanceTable( lua_State *L, CBaseEntity *pEntity );
+static char s_OPGMRagdollPoseBuilder;
+
+bool OPGM_InvokeRagdollPoseBuilder( CRagdollProp *pRagdoll ) {
+  if ( !L )
+    return false;
+  const int nStack = lua_gettop( L );
+  HL2SB_PushEntityInstanceTable( L, pRagdoll );
+  lua_pushlightuserdata( L, &s_OPGMRagdollPoseBuilder );
+  lua_rawget( L, -2 );
+  bool bCompleted = false;
+  if ( lua_isfunction( L, -1 ) ) {
+    lua_pushentity( L, pRagdoll );
+    bCompleted = luasrc_pcall_named( L, 1, 0, 0, "Entity", "SetRagdollBuildFunction" ) == 0;
+  }
+  lua_settop( L, nStack );
+  return bCompleted;
+}
+
+static int OPGM_SetRagdollBuildFunction( lua_State *L ) {
+  CRagdollProp *pRagdoll = dynamic_cast<CRagdollProp *>( luaL_checkentity( L, 1 ) );
+  if ( !pRagdoll )
+    return 0;
+  if ( !lua_isnoneornil( L, 2 ) )
+    luaL_checktype( L, 2, LUA_TFUNCTION );
+  const bool bEnable = lua_isfunction( L, 2 );
+  HL2SB_PushEntityInstanceTable( L, pRagdoll );
+  lua_pushlightuserdata( L, &s_OPGMRagdollPoseBuilder );
+  if ( bEnable )
+    lua_pushvalue( L, 2 );
+  else
+    lua_pushnil( L );
+  lua_rawset( L, -3 );
+  pRagdoll->OPGM_EnablePoseBuilder( bEnable );
+  return 0;
+}
+
+static int OPGM_RagdollPoseBoneIndex( lua_State *L ) {
+  const double index = luaL_checknumber( L, 2 );
+  if ( index < 0 || index >= RAGDOLL_MAX_ELEMENTS || !IsFinite( (float)index ) )
+    return -1;
+  return (int)index;
+}
+
+static int OPGM_SetRagdollPos( lua_State *L ) {
+  CRagdollProp *pRagdoll = dynamic_cast<CRagdollProp *>( luaL_checkentity( L, 1 ) );
+  if ( pRagdoll ) {
+    const int iBone = OPGM_RagdollPoseBoneIndex( L );
+    pRagdoll->OPGM_SetPosePosition( iBone, luaL_checkvector( L, 3 ) );
+  }
+  return 0;
+}
+
+static int OPGM_SetRagdollAng( lua_State *L ) {
+  CRagdollProp *pRagdoll = dynamic_cast<CRagdollProp *>( luaL_checkentity( L, 1 ) );
+  if ( pRagdoll ) {
+    const int iBone = OPGM_RagdollPoseBoneIndex( L );
+    pRagdoll->OPGM_SetPoseAngles( iBone, luaL_checkangle( L, 3 ) );
+  }
+  return 0;
+}
+
+static int OPGM_RagdollSolve( lua_State *L ) {
+  if ( CRagdollProp *pRagdoll = dynamic_cast<CRagdollProp *>( luaL_checkentity( L, 1 ) ) )
+    pRagdoll->OPGM_SolvePose();
+  return 0;
+}
+
+static int OPGM_RagdollUpdatePhysics( lua_State *L ) {
+  if ( CRagdollProp *pRagdoll = dynamic_cast<CRagdollProp *>( luaL_checkentity( L, 1 ) ) )
+    pRagdoll->OPGM_RequestPoseUpdate();
+  return 0;
+}
+
+static int OPGM_RagdollStopControlling( lua_State *L ) {
+  if ( CRagdollProp *pRagdoll = dynamic_cast<CRagdollProp *>( luaL_checkentity( L, 1 ) ) )
+    pRagdoll->OPGM_StopPoseControl();
+  return 0;
+}
+
+static bool OPGM_MatchEntityOutput( const char *pPattern, const char *pName ) {
+  const char *pWildcard = NULL;
+  const char *pWildcardMatch = NULL;
+  while ( *pName ) {
+    if ( *pPattern == '*' ) {
+      pWildcard = ++pPattern;
+      pWildcardMatch = pName;
+    } else if ( *pPattern == '?' || ( *pPattern && !Q_strnicmp( pPattern, pName, 1 ) ) ) {
+      ++pPattern;
+      ++pName;
+    } else if ( pWildcard ) {
+      pPattern = pWildcard;
+      pName = ++pWildcardMatch;
+    } else {
+      return false;
+    }
+  }
+  while ( *pPattern == '*' )
+    ++pPattern;
+  return *pPattern == '\0';
+}
+
+static int OPGM_ClearAllOutputs( lua_State *L ) {
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const char *pPattern = luaL_optstring( L, 2, "" );
+  for ( datamap_t *pMap = pEntity->GetDataDescMap(); pMap; pMap = pMap->baseMap ) {
+    for ( int i = 0; i < pMap->dataNumFields; ++i ) {
+      const typedescription_t &field = pMap->dataDesc[i];
+      if ( field.fieldType != FIELD_CUSTOM || !( field.flags & FTYPEDESC_OUTPUT ) )
+        continue;
+      const char *pName = field.externalName ? field.externalName : field.fieldName;
+      if ( *pPattern && ( !pName || !OPGM_MatchEntityOutput( pPattern, pName ) ) )
+        continue;
+      CBaseEntityOutput *pOutput = reinterpret_cast<CBaseEntityOutput *>(
+        reinterpret_cast<char *>( pEntity ) + field.fieldOffset[TD_OFFSET_NORMAL] );
+      pOutput->DeleteAllElements();
     }
   }
   return 0;
@@ -870,7 +1059,10 @@ static int CBaseEntity_ClearSolidFlags (lua_State *L) {
 }
 
 static int CBaseEntity_SetElasticity (lua_State *L) {
-  luaL_checkentity(L, 1)->SetElasticity(luaL_checknumber(L, 2));
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  const float flElasticity = (float)luaL_checknumber( L, 2 );
+  if ( IsFinite( flElasticity ) )
+    pEntity->SetElasticity( flElasticity );
   return 0;
 }
 
@@ -1170,6 +1362,18 @@ void HL2SB_LuaSetupPlayerVisibility( CBasePlayer *pPlayer, CBaseEntity *pViewEnt
 
 static const luaL_Reg CBaseEntitymeta[] = {
   {"RemoveInternalConstraint", OPGM_RemoveInternalConstraint},
+  {"EnableConstraints", OPGM_EnableConstraints},
+  {"ClearAllOutputs", OPGM_ClearAllOutputs},
+  {"GetConstrainedEntities", OPGM_GetConstrainedEntities},
+  {"GetConstrainedPhysObjects", OPGM_GetConstrainedPhysObjects},
+  {"IsLagCompensated", OPGM_EntityIsLagCompensated},
+  {"SetLagCompensated", OPGM_EntitySetLagCompensated},
+  {"SetRagdollBuildFunction", OPGM_SetRagdollBuildFunction},
+  {"SetRagdollPos", OPGM_SetRagdollPos},
+  {"SetRagdollAng", OPGM_SetRagdollAng},
+  {"RagdollSolve", OPGM_RagdollSolve},
+  {"RagdollUpdatePhysics", OPGM_RagdollUpdatePhysics},
+  {"RagdollStopControlling", OPGM_RagdollStopControlling},
   {"RecalcHasPlayerChildBit", CBaseEntity_RecalcHasPlayerChildBit},
   {"DoesHavePlayerChild", CBaseEntity_DoesHavePlayerChild},
   {"SetNavIgnore", CBaseEntity_SetNavIgnore},

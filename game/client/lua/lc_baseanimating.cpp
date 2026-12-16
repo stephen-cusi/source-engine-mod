@@ -32,18 +32,9 @@ extern ConVar hl2sb_dev_msgs;
 
 #include "tier0/memdbgon.h"
 
-// ===== HL2SB GMod compat (2026-09-24): Entity callbacks =====================
-// GMod lets addons attach per-entity callbacks via Entity:AddCallback(name,
-// fn) / RemoveCallback(name, id) / GetCallbacks(name).  The First Person Body
-// addon drives its whole bone mirroring through
-// Entity:AddCallback( "BuildBonePositions", fn ).
-//
-// This fork dispatches exactly one callback name: "BuildBonePositions",
-// fired from C_BaseAnimating::SetupBones (c_baseanimating.cpp) right after
-// BuildTransformations filled the live bone accessor - so callbacks read the
-// bones with GetBoneMatrix and rewrite them with SetBoneMatrix, which is the
-// GMod contract.  Unknown names return nothing from AddCallback, mirroring
-// GMod's behaviour for a non-existent callback.
+// Entity callback references are owned by the client Lua state. Bone and flex
+// callbacks run during model setup, while angle changes are dispatched by
+// C_BaseEntity after its local rotation is updated.
 struct HL2SB_EntityCallback_t
 {
 	int nID;
@@ -60,7 +51,7 @@ struct HL2SB_EntityCallbackList_t
 static CUtlVector< HL2SB_EntityCallbackList_t * > s_EntityCallbacks;
 static int s_nNextEntityCallbackID = 1;
 
-static HL2SB_EntityCallbackList_t *HL2SB_FindCallbackList( C_BaseAnimating *pEntity, bool bCreate )
+static HL2SB_EntityCallbackList_t *HL2SB_FindCallbackList( C_BaseEntity *pEntity, bool bCreate )
 {
 	if ( pEntity == NULL )
 		return NULL;
@@ -78,10 +69,23 @@ static HL2SB_EntityCallbackList_t *HL2SB_FindCallbackList( C_BaseAnimating *pEnt
 	return pList;
 }
 
+static bool OPGM_HasClientCallback( C_BaseEntity *entity, const char *name )
+{
+	const HL2SB_EntityCallbackList_t *list = HL2SB_FindCallbackList( entity, false );
+	if ( list )
+	{
+		for ( int i = 0; i < list->items.Count(); ++i )
+		{
+			if ( !Q_strcmp( list->items[i].szName, name ) )
+				return true;
+		}
+	}
+	return false;
+}
+
 bool HL2SB_HasBoneSetupCallbacks( C_BaseAnimating *pEntity )
 {
-	const HL2SB_EntityCallbackList_t *pList = HL2SB_FindCallbackList( pEntity, false );
-	return pList && pList->items.Count() != 0;
+	return OPGM_HasClientCallback( pEntity, "BuildBonePositions" );
 }
 
 // Stale lists (entity destroyed since) are dropped the next time an addon
@@ -124,50 +128,112 @@ static studiohdr_t *HL2SB_GetStudioHdrSafe( const C_BaseAnimating *pEntity )
 // (AGENTS.md: avoid touching headers - waf does not propagate them).
 static bool s_bInEntityCallbacks = false;
 
-void HL2SB_RunEntityCallbacks( C_BaseAnimating *pEntity, const char *pszName )
+enum OPGMClientCallbackArgs
 {
-	// HL2SB (2026-09-24 crash): the dispatch MUST be re-entrancy guarded.  The
-	// First Person Body callback calls Entity:SetupBones / GetBoneMatrix on
-	// the body INSIDE the callback, i.e. inside a SetupBones rebuild that is
-	// still in flight - readable-bone flags are only set when the rebuild
-	// FINISHES, so the re-entrant call started ANOTHER full rebuild, fired the
-	// callback again, and the cycle recursed until the corrupted walk died in
-	// engine.dll!CModelInfo::GetStudiomodel (engine.log: the same 7 client.dll
-	// frames repeating 4x).  One level only, same rule as GMod's own dispatch.
-	// HL2SB (2026-10-03): hoisted to file scope - the bone-manipulation
-	// immediate write consults it to recognise callback context.
-	if ( !ThreadInMainThread() || s_bInEntityCallbacks || L == NULL || pEntity == NULL || s_EntityCallbacks.Count() == 0 )
+	OPGM_CALLBACK_BONES,
+	OPGM_CALLBACK_FLEX,
+	OPGM_CALLBACK_ANGLE
+};
+
+static void OPGM_RunClientCallbacks( C_BaseEntity *entity, const char *name, OPGMClientCallbackArgs args, int count, float *weights )
+{
+	// Some Lua callbacks request the bone cache while it is being rebuilt.
+	// Keep the bone recursion guard separate from other callback events.
+	static bool inFlexCallback = false;
+	static bool inAngleCallback = false;
+	bool &active = args == OPGM_CALLBACK_BONES ? s_bInEntityCallbacks :
+		( args == OPGM_CALLBACK_FLEX ? inFlexCallback : inAngleCallback );
+	if ( !ThreadInMainThread() || active || !L || !lua_checkstack( L, 8 ) )
 		return;
 
-	HL2SB_EntityCallbackList_t *pList = HL2SB_FindCallbackList( pEntity, false );
-	if ( pList == NULL || pList->items.Count() == 0 )
+	HL2SB_EntityCallbackList_t *list = HL2SB_FindCallbackList( entity, false );
+	if ( !list || list->items.Count() == 0 )
 		return;
 
-	const model_t *pModel = pEntity->GetModel();
-	if ( !pModel || modelinfo->GetModelType( pModel ) != mod_studio )
-		return;
-	studiohdr_t *pHdr = modelinfo->GetStudiomodel( pModel );
-	const int nBones = pHdr ? pHdr->numbones : 0;
-
-	s_bInEntityCallbacks = true;
-
-	for ( int i = 0; i < pList->items.Count(); ++i )
+	active = true;
+	const EHANDLE handle( entity );
+	CUtlVector<int> callbackIDs;
+	for ( int i = 0; i < list->items.Count(); ++i )
 	{
-		HL2SB_EntityCallback_t &cb = pList->items[i];
-		if ( Q_stricmp( cb.szName, pszName ) )
-			continue;
-		lua_getref( L, cb.nRef );
-		if ( !lua_isfunction( L, -1 ) )
-		{
-			lua_pop( L, 1 );
-			continue;
-		}
-		lua_pushanimating( L, pEntity );
-		lua_pushinteger( L, nBones );
-		luasrc_pcall( L, 2, 0, 0 );
+		if ( !Q_strcmp( list->items[i].szName, name ) )
+			callbackIDs.AddToTail( list->items[i].nID );
 	}
+	for ( int i = 0; i < callbackIDs.Count() && handle.Get() == entity; ++i )
+	{
+		list = HL2SB_FindCallbackList( entity, false );
+		if ( !list )
+			break;
 
-	s_bInEntityCallbacks = false;
+		int ref = LUA_NOREF;
+		for ( int j = 0; j < list->items.Count(); ++j )
+		{
+			if ( list->items[j].nID == callbackIDs[i] )
+			{
+				ref = list->items[j].nRef;
+				break;
+			}
+		}
+		if ( ref == LUA_NOREF )
+			continue;
+
+		const int top = lua_gettop( L );
+		lua_getref( L, ref );
+		lua_pushentity( L, entity );
+		if ( args == OPGM_CALLBACK_ANGLE )
+			lua_pushangle( L, entity->GetLocalAngles() );
+		else
+			lua_pushinteger( L, count );
+
+		if ( args == OPGM_CALLBACK_FLEX )
+		{
+			lua_createtable( L, count, 1 );
+			for ( int j = 0; j < count; ++j )
+			{
+				lua_pushnumber( L, weights[j] );
+				lua_rawseti( L, -2, j );
+			}
+			luasrc_pcall_named( L, 3, 1, 0, "Entity callback", name );
+			if ( lua_gettop( L ) > top && lua_istable( L, -1 ) )
+			{
+				for ( int j = 0; j < count; ++j )
+				{
+					lua_rawgeti( L, -1, j );
+					if ( lua_type( L, -1 ) == LUA_TNUMBER )
+					{
+						const float value = lua_tonumber( L, -1 );
+						if ( IsFinite( value ) )
+							weights[j] = value;
+					}
+					lua_pop( L, 1 );
+				}
+			}
+		}
+		else
+		{
+			luasrc_pcall_named( L, 2, 0, 0, "Entity callback", name );
+		}
+		lua_settop( L, top );
+	}
+	active = false;
+}
+
+void HL2SB_RunEntityCallbacks( C_BaseAnimating *entity, const char *name )
+{
+	if ( !ThreadInMainThread() || !OPGM_HasClientCallback( entity, name ) )
+		return;
+	studiohdr_t *model = HL2SB_GetStudioHdrSafe( entity );
+	OPGM_RunClientCallbacks( entity, name, OPGM_CALLBACK_BONES, model ? model->numbones : 0, NULL );
+}
+
+void OPGM_RunClientAngleCallbacks( C_BaseEntity *entity )
+{
+	OPGM_RunClientCallbacks( entity, "OnAngleChange", OPGM_CALLBACK_ANGLE, 0, NULL );
+}
+
+void OPGM_RunClientFlexCallbacks( C_BaseFlex *entity, int count, float *weights )
+{
+	if ( count > 0 && weights )
+		OPGM_RunClientCallbacks( entity, "BuildFlexWeights", OPGM_CALLBACK_FLEX, count, weights );
 }
 
 //-----------------------------------------------------------------------------
@@ -579,15 +645,14 @@ static int CBaseAnimating_GetChildBones (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat (2026-09-24): Entity:AddCallback( name, fn ) - returns the
-// callback id, or nothing for an unsupported callback name (GMod returns
-// nothing for a non-existent one).  Only "BuildBonePositions" dispatches.
-static int CBaseAnimating_AddCallback (lua_State *L) {
-  C_BaseAnimating *pEntity = luaL_checkanimating(L, 1);
+// Return the callback ID for a supported client event.
+int OPGM_EntityAddClientCallback (lua_State *L) {
+  C_BaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
-  luaL_checktype(L, 3, LUA_TFUNCTION);
-
-  if ( Q_stricmp( pszName, "BuildBonePositions" ) )
+  if ( !lua_isfunction( L, 3 ) ||
+       ( Q_strcmp( pszName, "OnAngleChange" ) &&
+         Q_strcmp( pszName, "BuildBonePositions" ) &&
+         Q_strcmp( pszName, "BuildFlexWeights" ) ) )
     return 0;
 
   if ( s_EntityCallbacks.Count() > 32 )
@@ -612,9 +677,9 @@ static int CBaseAnimating_AddCallback (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat (2026-09-24): Entity:RemoveCallback( name, id ).
-static int CBaseAnimating_RemoveCallback (lua_State *L) {
-  C_BaseAnimating *pEntity = luaL_checkanimating(L, 1);
+// Remove a callback from the selected event.
+int OPGM_EntityRemoveClientCallback (lua_State *L) {
+  C_BaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   int nID = luaL_checkint(L, 3);
   HL2SB_EntityCallbackList_t *pList = HL2SB_FindCallbackList( pEntity, false );
@@ -623,10 +688,10 @@ static int CBaseAnimating_RemoveCallback (lua_State *L) {
     for ( int i = pList->items.Count() - 1; i >= 0; --i )
     {
       HL2SB_EntityCallback_t &cb = pList->items[i];
-      if ( cb.nID == nID && !Q_stricmp( cb.szName, pszName ) )
+      if ( cb.nID == nID && !Q_strcmp( cb.szName, pszName ) )
       {
         luaL_unref( L, LUA_REGISTRYINDEX, cb.nRef );
-        pList->items.FastRemove( i );
+        pList->items.Remove( i );
         break;
       }
     }
@@ -634,10 +699,9 @@ static int CBaseAnimating_RemoveCallback (lua_State *L) {
   return 0;
 }
 
-// HL2SB GMod compat (2026-09-24): Entity:GetCallbacks( name ) - id-keyed
-// table of live callbacks (the addon probes it before re-adding its own).
-static int CBaseAnimating_GetCallbacks (lua_State *L) {
-  C_BaseAnimating *pEntity = luaL_checkanimating(L, 1);
+// Return an ID-keyed table of live callbacks for the selected event.
+int OPGM_EntityGetClientCallbacks (lua_State *L) {
+  C_BaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszName = luaL_checkstring(L, 2);
   lua_newtable( L );
   HL2SB_EntityCallbackList_t *pList = HL2SB_FindCallbackList( pEntity, false );
@@ -646,7 +710,7 @@ static int CBaseAnimating_GetCallbacks (lua_State *L) {
   for ( int i = 0; i < pList->items.Count(); ++i )
   {
     HL2SB_EntityCallback_t &cb = pList->items[i];
-    if ( Q_stricmp( cb.szName, pszName ) )
+    if ( Q_strcmp( cb.szName, pszName ) )
       continue;
     lua_getref( L, cb.nRef );
     lua_rawseti( L, -2, cb.nID );
@@ -2048,7 +2112,7 @@ static int CBaseAnimating_ManipulateBoneJiggle(lua_State *L) {
 }
 
 static const luaL_Reg CBaseAnimatingmeta[] = {
-  {"AddCallback", CBaseAnimating_AddCallback},
+  {"AddCallback", OPGM_EntityAddClientCallback},
   {"AddEntity", CBaseAnimating_AddEntity},
   {"AddToClientSideAnimationList", CBaseAnimating_AddToClientSideAnimationList},
   {"BecomeRagdollOnClient", CBaseAnimating_BecomeRagdollOnClient},
@@ -2080,7 +2144,7 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"HasBoneManipulations", CBaseAnimating_HasBoneManipulations},
   {"GetManipulateBoneJiggle", CBaseAnimating_GetManipulateBoneJiggle},
   {"ManipulateBoneJiggle", CBaseAnimating_ManipulateBoneJiggle},
-  {"GetCallbacks", CBaseAnimating_GetCallbacks},
+  {"GetCallbacks", OPGM_EntityGetClientCallbacks},
   {"GetChildBones", CBaseAnimating_GetChildBones},
   {"GetFlexNum", CBaseAnimating_GetFlexNum},
   {"GetFlexIDByName", OPGM_GetFlexIDByName},
@@ -2171,7 +2235,7 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"RagdollMoved", CBaseAnimating_RagdollMoved},
   {"Release", CBaseAnimating_Release},
   {"RemoveFromClientSideAnimationList", CBaseAnimating_RemoveFromClientSideAnimationList},
-  {"RemoveCallback", CBaseAnimating_RemoveCallback},
+  {"RemoveCallback", OPGM_EntityRemoveClientCallback},
 //  {"ResetEventsParity", CBaseAnimating_ResetEventsParity},
   {"ResetLatched", CBaseAnimating_ResetLatched},
   {"ResetSequence", CBaseAnimating_ResetSequence},
