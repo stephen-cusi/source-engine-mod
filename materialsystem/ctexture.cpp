@@ -3939,7 +3939,9 @@ void CTexture::GetLowResColorSample( float s, float t, float *color ) const
 {
 	if ( m_LowResImageWidth <= 0 || m_LowResImageHeight <= 0 )
 	{
-//		Warning( "Programming error: GetLowResColorSample \"%s\": %dx%d\n", m_pName, ( int )m_LowResImageWidth, ( int )m_LowResImageHeight );
+		// GMod returns a yellow sentinel when the VTF has no thumbnail.
+		color[0] = color[1] = 255.0f;
+		color[2] = 0.0f;
 		return;
 	}
 
