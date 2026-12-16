@@ -29,11 +29,13 @@
 */
 
 
+bool HL2SB_IsEntityUserdata( lua_State *L, int index );
+
 LUA_API lua_CBaseCombatWeapon *lua_toweapon (lua_State *L, int idx) {
-  CBaseHandle *hWeapon = dynamic_cast<CBaseHandle *>((CBaseHandle *)lua_touserdata(L, idx));
-  if (hWeapon == NULL)
+  if ( !HL2SB_IsEntityUserdata( L, idx ) )
     return NULL;
-  return dynamic_cast<lua_CBaseCombatWeapon *>(hWeapon->Get());
+  const CBaseHandle *hWeapon = static_cast<const CBaseHandle *>( lua_touserdata( L, idx ) );
+  return dynamic_cast<lua_CBaseCombatWeapon *>( hWeapon->Get() );
 }
 
 
@@ -209,15 +211,24 @@ static int CBaseCombatWeapon_Clip2 (lua_State *L) {
   return 1;
 }
 
-// GMod reads a Lua number and truncates it to the clip integer.  In Lua 5.4,
-// luaL_checkint rejects fractional numbers instead of performing that cast.
+// Match the original truncating conversion, including its result for
+// unrepresentable numbers, without an out-of-range C++ cast.
+static int OPGM_WeaponInteger( lua_State *L, int index )
+{
+  const double value = luaL_checknumber( L, index );
+  return value > -2147483649.0 && value < 2147483648.0
+    ? static_cast<int>( value ) : (-2147483647 - 1);
+}
+
 static int CBaseCombatWeapon_SetClip1 (lua_State *L) {
-  luaL_checkweapon(L, 1)->m_iClip1.GetForModify() = (int)luaL_checknumber(L, 2);
+  CBaseCombatWeapon *weapon = luaL_checkweapon(L, 1);
+  weapon->m_iClip1 = OPGM_WeaponInteger(L, 2);
   return 0;
 }
 
 static int CBaseCombatWeapon_SetClip2 (lua_State *L) {
-  luaL_checkweapon(L, 1)->m_iClip2.GetForModify() = (int)luaL_checknumber(L, 2);
+  CBaseCombatWeapon *weapon = luaL_checkweapon(L, 1);
+  weapon->m_iClip2 = OPGM_WeaponInteger(L, 2);
   return 0;
 }
 
@@ -531,15 +542,48 @@ static int CBaseCombatWeapon_GetWeaponIdleTime (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat (2026-10-03): WEAPON:GetDeploySpeed / SetDeploySpeed --
-// scales the deploy stamps in DefaultDeploy.  The member defaults to 1.0.
+extern ConVar sv_defaultdeployspeed;
+
+float OPGM_EffectiveWeaponDeploySpeed( const CBaseCombatWeapon *weapon )
+{
+  float speed = sv_defaultdeployspeed.GetFloat();
+  lua_State *state = ::L;
+  if ( state && weapon->IsScripted() && lua_isrefvalid( state, weapon->m_nTableReference ) )
+  {
+    lua_getref( state, weapon->m_nTableReference );
+    if ( lua_istable( state, -1 ) )
+    {
+      lua_pushliteral( state, "m_WeaponDeploySpeed" );
+      lua_rawget( state, -2 );
+      if ( lua_isnumber( state, -1 ) )
+        speed = (float)lua_tonumber( state, -1 );
+      lua_pop( state, 1 );
+    }
+    lua_pop( state, 1 );
+  }
+
+  return speed > 0.1f ? speed : 0.1f;
+}
+
 static int CBaseCombatWeapon_GetDeploySpeed (lua_State *L) {
-  lua_pushnumber(L, luaL_checkweapon(L, 1)->GetDeploySpeed());
+  lua_pushnumber(L, OPGM_EffectiveWeaponDeploySpeed(luaL_checkweapon(L, 1)));
   return 1;
 }
 
 static int CBaseCombatWeapon_SetDeploySpeed (lua_State *L) {
-  luaL_checkweapon(L, 1)->SetDeploySpeed(luaL_checknumber(L, 2));
+  CBaseCombatWeapon *weapon = luaL_checkweapon(L, 1);
+  const float speed = luaL_checknumber(L, 2);
+  if ( weapon->IsScripted() && lua_isrefvalid( L, weapon->m_nTableReference ) )
+  {
+    lua_getref( L, weapon->m_nTableReference );
+    if ( lua_istable( L, -1 ) )
+    {
+      lua_pushliteral( L, "m_WeaponDeploySpeed" );
+      lua_pushnumber( L, speed );
+      lua_rawset( L, -3 );
+    }
+    lua_pop( L, 1 );
+  }
   return 0;
 }
 
@@ -736,6 +780,12 @@ static int CBaseCombatWeapon_IsViewModelSequenceFinished (lua_State *L) {
   return 1;
 }
 
+// Weapon's class predicate is also callable directly from its metatable.
+static int CBaseCombatWeapon_IsWeapon (lua_State *L) {
+  lua_pushboolean(L, true);
+  return 1;
+}
+
 static int CBaseCombatWeapon_IsWeaponVisible (lua_State *L) {
   lua_pushboolean(L, luaL_checkweapon(L, 1)->IsWeaponVisible());
   return 1;
@@ -829,8 +879,12 @@ static int CBaseCombatWeapon_SendViewModelAnim (lua_State *L) {
 }
 
 static int CBaseCombatWeapon_SendWeaponAnim (lua_State *L) {
-  lua_pushboolean(L, luaL_checkweapon(L, 1)->SendWeaponAnim(luaL_checkint(L, 2)));
-  return 1;
+  CBaseCombatWeapon *weapon = luaL_checkweapon(L, 1);
+  const int activity = OPGM_WeaponInteger(L, 2);
+  if ( activity < 0 )
+    return luaL_argerror( L, 2, "invalid activity" );
+  weapon->SendWeaponAnim( activity );
+  return 0;
 }
 
 static int CBaseCombatWeapon_SetActivity (lua_State *L) {
@@ -1187,7 +1241,9 @@ static int CBaseCombatWeapon_CallOnClient(lua_State *L) {
   const char *method = luaL_checkstring(L,2);
   const char *data = lua_tostring(L,3);
   if (!data) data = "";
-  if (Q_strlen(method) + Q_strlen(data) > 254) {
+  // The local wire format uses a 32-bit handle and two NUL-terminated strings.
+  const size_t overhead = sizeof(uint32) + 2;
+  if ( Q_strlen(method) + Q_strlen(data) > MAX_USER_MSG_DATA - overhead ) {
     DevMsg("CallOnClient arguments exceed the usermessage limit\n");
     return 0;
   }
@@ -1296,6 +1352,7 @@ static const luaL_Reg CBaseCombatWeaponmeta[] = {
   {"IsPredicted", CBaseCombatWeapon_IsPredicted},
   {"IsScripted", CBaseCombatWeapon_IsScripted},
   {"IsViewModelSequenceFinished", CBaseCombatWeapon_IsViewModelSequenceFinished},
+  {"IsWeapon", CBaseCombatWeapon_IsWeapon},
   {"IsWeaponVisible", CBaseCombatWeapon_IsWeaponVisible},
   {"IsWeaponZoomed", CBaseCombatWeapon_IsWeaponZoomed},
   {"ItemBusyFrame", CBaseCombatWeapon_ItemBusyFrame},

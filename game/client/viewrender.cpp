@@ -2058,8 +2058,7 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 			}
 		}
 
-		// HL2SB GMod compat (2026-09-24): GM:RenderScene( origin, angles, fov ) -
-		// fired once per frame right before the world/entities are drawn, with a
+		// GM:RenderScene fires once per frame before drawing the world, with a
 		// live 3D context.  Returning true skips the default scene draw (the GMod
 		// contract its Stereoscopy post-processing effect relies on; the First
 		// Person Body addon only draws, so it never returns true).  Gated like
@@ -2075,6 +2074,13 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 				&& s_nLastRenderSceneFrame != gpGlobals->framecount )
 			{
 				s_nLastRenderSceneFrame = gpGlobals->framecount;
+				C_BasePlayer *pLocalPlayer = C_BasePlayer::GetLocalPlayer();
+				C_BaseCombatWeapon *pWeapon = pLocalPlayer ? pLocalPlayer->GetActiveWeapon() : NULL;
+				if ( pWeapon && pWeapon->IsScripted() )
+				{
+					BEGIN_LUA_CALL_WEAPON_HOOK( "RenderScreen", pWeapon );
+					END_LUA_CALL_WEAPON_HOOK( 0, 0 );
+				}
 				BEGIN_LUA_CALL_HOOK( "RenderScene" );
 				lua_pushvector( L, view.origin );
 				lua_pushangle( L, view.angles );

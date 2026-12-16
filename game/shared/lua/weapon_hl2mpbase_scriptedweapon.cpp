@@ -65,6 +65,7 @@ END_DATADESC()
 extern ConVar v_viewmodel_fov;
 #endif
 
+float OPGM_EffectiveWeaponDeploySpeed( const CBaseCombatWeapon *weapon );
 ConVar sv_defaultdeployspeed( "sv_defaultdeployspeed", "4",
 	FCVAR_REPLICATED, "Default deploy speed for weapons",
 	true, 0.1f, true, 10.0f );
@@ -631,12 +632,6 @@ void CHL2MPScriptedWeapon::InitScriptedWeapon( void )
 	}
 	lua_pop( L, 1 );
 
-	// Scripted weapons inherit the global deploy speed unless they specify one.
-	lua_pushweaponfield( L, m_nTableReference, "DeploySpeed" );
-	m_flDeploySpeed = MAX( 0.1f, lua_isnumber( L, -1 )
-		? (float)lua_tonumber( L, -1 ) : sv_defaultdeployspeed.GetFloat() );
-	lua_pop( L, 1 );
-
 	lua_pushweaponfield( L, m_nTableReference, "rumble" );
 	if ( lua_isnumber( L, -1 ) )
 	{
@@ -976,6 +971,8 @@ void CHL2MPScriptedWeapon::Simulate()
 	END_LUA_CALL_WEAPON_METHOD( 0, 0 );
 }
 
+void OPGM_NotifyScriptedWeaponOwnerChanged( CBaseCombatWeapon *pWeapon );
+
 void CHL2MPScriptedWeapon::OnDataChanged( DataUpdateType_t updateType )
 {
 	BaseClass::OnDataChanged( updateType );
@@ -1005,6 +1002,12 @@ void CHL2MPScriptedWeapon::OnDataChanged( DataUpdateType_t updateType )
 				entindex(), (int)m_nTableReference, (int)m_iViewModelIndex );
 		}
 	}
+
+	// A networked owner update does not call the native SetOwner setter.
+	CHandle<CHL2MPScriptedWeapon> hWeapon = this;
+	OPGM_NotifyScriptedWeaponOwnerChanged( this );
+	if ( hWeapon.Get() == NULL || IsMarkedForDeletion() )
+		return;
 
 	// A server-confirmed switch also reaches clients that did not predict it.
 	// Notify Lua without holstering the replacement weapon's shared viewmodel.
@@ -2011,7 +2014,7 @@ bool CHL2MPScriptedWeapon::Deploy( void )
 	{
 		CBaseViewModel *pViewModel = pOwner->GetViewModel( m_nViewModelIndex, false );
 		if ( pViewModel != NULL )
-			pViewModel->SetPlaybackRate( MAX( 0.1f, GetDeploySpeed() ) );
+			pViewModel->SetPlaybackRate( OPGM_EffectiveWeaponDeploySpeed( this ) );
 	}
 
 	BEGIN_LUA_CALL_WEAPON_METHOD( "Deploy" );
@@ -2505,6 +2508,46 @@ void CHL2MPScriptedWeapon::ItemBusyFrame( void )
 }
 
 #ifndef CLIENT_DLL
+bool CHL2MPScriptedWeapon::KeyValue( const char *szKeyName, const char *szValue )
+{
+#ifdef LUA_SDK
+	// Map keyvalues arrive before Spawn and its normal Precache path.
+	if ( L && szKeyName && m_pLuaWeaponInfo )
+	{
+		EHANDLE hWeapon = this;
+		if ( !m_pLuaWeaponInfo->bParsedScript && GetClassname()[0] )
+			InitScriptedWeapon();
+		if ( !hWeapon.Get() || IsMarkedForDeletion() )
+			return false;
+
+		// The Lua callback observes the key. Native parsing still decides whether it was consumed.
+		BEGIN_LUA_CALL_WEAPON_METHOD( "KeyValue" );
+			lua_pushstring( L, szKeyName );
+			lua_pushstring( L, szValue != NULL ? szValue : "" );
+		END_LUA_CALL_WEAPON_METHOD( 2, 0 );
+		if ( !hWeapon.Get() || IsMarkedForDeletion() )
+			return false;
+	}
+#endif
+	return BaseClass::KeyValue( szKeyName, szValue );
+}
+
+bool CHL2MPScriptedWeapon::CanBePickedUpByNPCs()
+{
+#ifdef LUA_SDK
+	if ( !L )
+		return false;
+
+	BEGIN_LUA_CALL_WEAPON_METHOD( "CanBePickedUpByNPCs" );
+	END_LUA_CALL_WEAPON_METHOD( 0, 1 );
+	const bool bCanPickUp = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 ) != 0;
+	lua_pop( L, 1 );
+	return bCanPickUp;
+#else
+	return BaseClass::CanBePickedUpByNPCs();
+#endif
+}
+
 //-----------------------------------------------------------------------------
 // HL2SB GMod compat (wiki): WEAPON:AcceptInput( inputName, activator, caller,
 // data ) -> boolean "Should we suppress the default action for this input?".

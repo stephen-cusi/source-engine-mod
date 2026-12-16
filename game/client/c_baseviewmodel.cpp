@@ -408,13 +408,6 @@ int C_BaseViewModel::DrawModel( int flags )
 		pWeapon = GetOwningWeapon();
 		if ( pWeapon )
 		{
-#if defined( LUA_SDK )
-			if ( L != NULL && pWeapon->IsScripted() )
-			{
-				BEGIN_LUA_CALL_WEAPON_HOOK( "RenderScreen", pWeapon );
-				END_LUA_CALL_WEAPON_HOOK( 0, 0 );
-			}
-#endif
 			pWeapon->ViewModelDrawn( this );
 		}
 

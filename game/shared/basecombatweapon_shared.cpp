@@ -12,7 +12,7 @@
 #include "physics_saverestore.h"
 #include "datacache/imdlcache.h"
 #include "activitylist.h"
-#include "luamanager.h"	// HL2SB GMod compat: SWEP:OwnerChanged dispatch in SetOwner
+#include "luamanager.h"
 #include "lbasecombatweapon_shared.h"	// HL2SB: lua_pushweapon
 
 // NVNT start extra includes
@@ -53,7 +53,7 @@
 
 extern bool UTIL_ItemCanBeTouchedByPlayer( CBaseEntity *pItem, CBasePlayer *pPlayer );
 #if defined( LUA_SDK )
-extern ConVar sv_defaultdeployspeed;
+float OPGM_EffectiveWeaponDeploySpeed( const CBaseCombatWeapon *weapon );
 #endif
 
 #if defined ( TF_CLIENT_DLL ) || defined ( TF_DLL )
@@ -565,6 +565,60 @@ CBaseCombatCharacter	*CBaseCombatWeapon::GetOwner() const
 	return ToBaseCombatCharacter( m_hOwner.Get() );
 }	
 
+#if defined( LUA_SDK )
+void OPGM_NotifyScriptedWeaponOwnerChanged( CBaseCombatWeapon *pWeapon )
+{
+	if ( L == NULL || !pWeapon->IsScripted() ||
+		!lua_isrefvalid( L, pWeapon->m_nTableReference ) || !lua_checkstack( L, 32 ) )
+		return;
+
+	lua_getref( L, pWeapon->m_nTableReference );
+	if ( !lua_istable( L, -1 ) )
+	{
+		lua_pop( L, 1 );
+		return;
+	}
+
+	// The instance table owns this state, so removal, rebinding and map changes
+	// cannot leave another weapon with the cached owner of this instance.
+	static char s_OwnerKey;
+	CBaseCombatCharacter *pOwner = pWeapon->GetOwner();
+	const lua_Number nOwner = pOwner ? pOwner->GetRefEHandle().ToInt() : 0;
+	lua_pushlightuserdata( L, &s_OwnerKey );
+	lua_rawget( L, -2 );
+	const bool bChanged = pOwner
+		? ( lua_isnil( L, -1 ) || lua_tonumber( L, -1 ) != nOwner )
+		: !lua_isnil( L, -1 );
+	lua_pop( L, 1 );
+
+	if ( !bChanged )
+	{
+		lua_pop( L, 1 );
+		return;
+	}
+
+	// Publish the new owner before entering Lua, which may set it again.
+	lua_pushlightuserdata( L, &s_OwnerKey );
+	if ( pOwner )
+		lua_pushnumber( L, nOwner );
+	else
+		lua_pushnil( L );
+	lua_rawset( L, -3 );
+
+	luasrc_PushScriptField( L, -1, "OwnerChanged" );
+	lua_remove( L, -2 );
+	if ( lua_isfunction( L, -1 ) )
+	{
+		lua_pushweapon( L, pWeapon );
+		luasrc_pcall_named( L, 1, 0, 0, "Weapon", "OwnerChanged" );
+	}
+	else
+	{
+		lua_pop( L, 1 );
+	}
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 // Input  : BaseCombatCharacter - 
@@ -593,16 +647,8 @@ void CBaseCombatWeapon::SetOwner( CBaseCombatCharacter *owner )
 	UpdateVisibility();
 #endif
 
-	// HL2SB GMod compat (2026-09-23): SWEP:OwnerChanged() -- "called when
-	// weapon is dropped or picked up by a new player"; SetOwner is exactly
-	// that transition (owner set OR cleared), on both realms, matching the
-	// wiki note that it "can be called clientside for all players".
 #if defined( LUA_SDK )
-	if ( IsScripted() && L != NULL )
-	{
-		BEGIN_LUA_CALL_WEAPON_HOOK( "OwnerChanged", this );
-		END_LUA_CALL_WEAPON_HOOK( 0, 0 );
-	}
+	OPGM_NotifyScriptedWeaponOwnerChanged( this );
 #endif
 }
 
@@ -1465,12 +1511,10 @@ bool CBaseCombatWeapon::DefaultDeploy( char *szViewModel, char *szWeaponModel, i
 #endif
 	}
 
-	float flDeploySpeed = MAX( 0.1f, m_flDeploySpeed );
 #if defined( LUA_SDK )
-	if ( !IsScripted() )
-	{
-		flDeploySpeed = MAX( 0.1f, sv_defaultdeployspeed.GetFloat() );
-	}
+	const float flDeploySpeed = OPGM_EffectiveWeaponDeploySpeed( this );
+#else
+	const float flDeploySpeed = MAX( 0.1f, m_flDeploySpeed );
 #endif
 	if ( pOwner )
 	{

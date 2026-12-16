@@ -3214,9 +3214,9 @@ static void __MsgFunc_HL2SB_AMMO( bf_read &read )
 // Owner-only weapon method message, retaining the entity serial number.
 static void __MsgFunc_SWEPCmd(bf_read &read) {
   const unsigned int encoded = (unsigned int)read.ReadLong();
-  char method[32], data[256];
-  read.ReadString(method,sizeof(method));
-  read.ReadString(data,sizeof(data));
+  char method[MAX_USER_MSG_DATA], data[MAX_USER_MSG_DATA];
+  if ( !read.ReadString( method, sizeof(method) ) || !read.ReadString( data, sizeof(data) ) )
+    return;
   if (read.IsOverflowed() || !L || !g_bLuaInitialized || !method[0] ||
       encoded == INVALID_NETWORKED_EHANDLE_VALUE) return;
   const int index = encoded & ((1 << MAX_EDICT_BITS) - 1);

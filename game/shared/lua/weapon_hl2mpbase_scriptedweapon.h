@@ -84,6 +84,8 @@ public:
 	// entity I/O never reaches the client.
 #ifndef CLIENT_DLL
 	virtual bool			AcceptInput( const char *szInputName, CBaseEntity *pActivator, CBaseEntity *pCaller, variant_t Value, int outputID );
+	bool                    KeyValue( const char *szKeyName, const char *szValue ) OVERRIDE;
+	bool                    CanBePickedUpByNPCs( void ) OVERRIDE;
 #endif
 
 	// HL2SB: GMod's SWEP:Equip( newOwner ) -- override of the EXISTING
