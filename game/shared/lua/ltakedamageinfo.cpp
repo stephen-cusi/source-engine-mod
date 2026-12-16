@@ -117,6 +117,11 @@ static int CTakeDamageInfo_GetDamage (lua_State *L) {
   return 1;
 }
 
+static int CTakeDamageInfo_GetDamageBonus (lua_State *L) {
+  lua_pushnumber(L, luaL_checkdamageinfo(L, 1).GetDamageBonus());
+  return 1;
+}
+
 static int CTakeDamageInfo_GetDamageCustom (lua_State *L) {
   lua_pushinteger(L, luaL_checkdamageinfo(L, 1).GetDamageCustom());
   return 1;
@@ -202,6 +207,11 @@ static int CTakeDamageInfo_SetAttacker (lua_State *L) {
 
 static int CTakeDamageInfo_SetDamage (lua_State *L) {
   luaL_checkdamageinfo(L, 1).SetDamage(luaL_checknumber(L, 2));
+  return 0;
+}
+
+static int CTakeDamageInfo_SetDamageBonus (lua_State *L) {
+  luaL_checkdamageinfo(L, 1).SetDamageBonus((float)luaL_checknumber(L, 2));
   return 0;
 }
 
@@ -317,6 +327,7 @@ static const luaL_Reg CTakeDamageInfometa[] = {
   {"GetAttacker", CTakeDamageInfo_GetAttacker},
   {"GetBaseDamage", CTakeDamageInfo_GetBaseDamage},
   {"GetDamage", CTakeDamageInfo_GetDamage},
+  {"GetDamageBonus", CTakeDamageInfo_GetDamageBonus},
   {"GetDamageCustom", CTakeDamageInfo_GetDamageCustom},
   {"GetDamageForce", CTakeDamageInfo_GetDamageForce},
   {"GetDamagePosition", CTakeDamageInfo_GetDamagePosition},
@@ -335,6 +346,7 @@ static const luaL_Reg CTakeDamageInfometa[] = {
   {"SetAmmoType", CTakeDamageInfo_SetAmmoType},
   {"SetAttacker", CTakeDamageInfo_SetAttacker},
   {"SetDamage", CTakeDamageInfo_SetDamage},
+  {"SetDamageBonus", CTakeDamageInfo_SetDamageBonus},
   {"SetDamageCustom", CTakeDamageInfo_SetDamageCustom},
   {"SetDamageForce", CTakeDamageInfo_SetDamageForce},
   {"SetDamagePosition", CTakeDamageInfo_SetDamagePosition},

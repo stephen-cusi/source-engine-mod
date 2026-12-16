@@ -211,6 +211,7 @@ public:
 	{
 		Precache();
 		BaseClass::Spawn();
+		SetBloodColor( DONT_BLEED );
 		if ( !m_bBound )
 			m_bBound = LuaNPCBindTable( this, GetClassname() );
 		Call( "CreateSchedulesInternal" );
