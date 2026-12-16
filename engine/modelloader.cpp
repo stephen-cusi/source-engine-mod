@@ -1674,9 +1674,12 @@ static void CalcSurfaceExtents ( CMapLoadHelper& lh, SurfaceHandle_t surfID )
 		MSurf_TextureMins( surfID, pBrushData )[i] = bmins[i];
 		MSurf_TextureExtents( surfID, pBrushData )[i] = ( bmaxs[i] - bmins[i] );
 
-		if ( !(tex->flags & SURF_NOLIGHT) && MSurf_LightmapExtents( surfID, pBrushData )[i] > MSurf_MaxLightmapSizeWithBorder( surfID ) )
+		// Brush and displacement faces share the same runtime lightmap capacity.
+		const int extent = MSurf_LightmapExtents( surfID, pBrushData )[i];
+		if ( !(tex->flags & SURF_NOLIGHT) && extent > MAX_LIGHTMAP_DIM_INCLUDING_BORDER )
 		{
-			Sys_Error ("Bad surface extents on texture %s", tex->material->GetName() );
+			Sys_Error( "Bad lightmap extent on texture %s (%d, limit %d)",
+				tex->material->GetName(), extent, MAX_LIGHTMAP_DIM_INCLUDING_BORDER );
 		}
 	}
 	CheckSurfaceLighting( surfID, pBrushData );

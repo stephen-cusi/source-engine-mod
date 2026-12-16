@@ -33,6 +33,13 @@ IPhysicsSurfaceProps *physprop = NULL;
 IPhysicsCollision	 *physcollision = NULL;
 
 // local forward declarations
+// Runtime BSP limits are independent of the legacy map compiler budgets.
+static const int OPGM_MAX_MAP_TEXDATA = 8192;
+static const int OPGM_MAX_MAP_TEXINFO = 16384;
+static const int OPGM_MAX_MAP_BRUSHES = 65535;
+static const int OPGM_MAX_MAP_BRUSHSIDES = 655350;
+static const int OPGM_MAX_MAP_MODELS = 4096;
+
 void CollisionBSPData_LoadTextures( CCollisionBSPData *pBSPData );
 void CollisionBSPData_LoadTexinfo( CCollisionBSPData *pBSPData, CUtlVector<unsigned short> &map_texinfo );
 void CollisionBSPData_LoadLeafs_Version_0( CCollisionBSPData *pBSPData );
@@ -324,7 +331,7 @@ void CollisionBSPData_LoadTextures( CCollisionBSPData *pBSPData )
 	{
 		Sys_Error( "Map with no textures");
 	}
-	if (count > MAX_MAP_TEXDATA)
+	if (count > OPGM_MAX_MAP_TEXDATA)
 	{
 		Sys_Error( "Map has too many textures");
 	}
@@ -388,7 +395,7 @@ void CollisionBSPData_LoadTexinfo( CCollisionBSPData *pBSPData,
 	count = lh.LumpSize() / sizeof(*in);
 	if (count < 1)
 		Sys_Error( "Map with no texinfo");
-	if (count > MAX_MAP_TEXINFO)
+	if (count > OPGM_MAX_MAP_TEXINFO)
 		Sys_Error( "Map has too many surfaces");
 
 	MEM_ALLOC_CREDIT();
@@ -430,10 +437,9 @@ void CollisionBSPData_LoadLeafs_Version_0( CCollisionBSPData *pBSPData, CMapLoad
 		Sys_Error( "Map with no leafs");
 	}
 
-	// need to save space for box planes
-	if (count > MAX_MAP_PLANES)
+	if (count > MAX_MAP_LEAFS)
 	{
-		Sys_Error( "Map has too many planes");
+		Sys_Error( "Map has too many leaves (%d, limit %d)", count, MAX_MAP_LEAFS );
 	}
 
 	// Need an extra one for the emptyleaf below
@@ -493,10 +499,9 @@ void CollisionBSPData_LoadLeafs_Version_1( CCollisionBSPData *pBSPData, CMapLoad
 		Sys_Error( "Map with no leafs");
 	}
 
-	// need to save space for box planes
-	if (count > MAX_MAP_PLANES)
+	if (count > MAX_MAP_LEAFS)
 	{
-		Sys_Error( "Map has too many planes");
+		Sys_Error( "Map has too many leaves (%d, limit %d)", count, MAX_MAP_LEAFS );
 	}
 
 	// Need an extra one for the emptyleaf below
@@ -616,10 +621,9 @@ void CollisionBSPData_LoadPlanes( CCollisionBSPData *pBSPData )
 		Sys_Error( "Map with no planes");
 	}
 
-	// need to save space for box planes
 	if (count > MAX_MAP_PLANES)
 	{
-		Sys_Error( "Map has too many planes");
+		Sys_Error( "Map has too many planes (%d, limit %d)", count, MAX_MAP_PLANES );
 	}
 
 	int nSize = count * sizeof(cplane_t);
@@ -663,7 +667,7 @@ void CollisionBSPData_LoadBrushes( CCollisionBSPData *pBSPData )
 	}
 
 	count = lh.LumpSize() / sizeof(*in);
-	if (count > MAX_MAP_BRUSHES)
+	if (count > OPGM_MAX_MAP_BRUSHES)
 	{
 		Sys_Error( "Map has too many brushes");
 	}
@@ -746,10 +750,9 @@ void CollisionBSPData_LoadBrushSides( CCollisionBSPData *pBSPData, CUtlVector<un
 
 	int inputSideCount = lh.LumpSize() / sizeof(*in);
 
-	// need to save space for box planes
-	if (inputSideCount > MAX_MAP_BRUSHSIDES)
+	if (inputSideCount > OPGM_MAX_MAP_BRUSHSIDES)
 	{
-		Sys_Error( "Map has too many planes");
+		Sys_Error( "Map has too many brush sides (%d, limit %d)", inputSideCount, OPGM_MAX_MAP_BRUSHSIDES );
 	}
 
 
@@ -768,6 +771,11 @@ void CollisionBSPData_LoadBrushSides( CCollisionBSPData *pBSPData, CUtlVector<un
 	int brushSideCount = 0;
 	for ( i = 0; i < pBSPData->numbrushes; i++ )
 	{
+		const cbrush_t &brush = pBSPData->map_brushes[i];
+		if ( brush.firstbrushside < 0 || brush.numsides < 0 || brush.numsides > 10000 ||
+			brush.firstbrushside > inputSideCount - brush.numsides )
+			Sys_Error( "CMod_LoadBrushSides: invalid brush %d (first %d, count %d)", i, brush.firstbrushside, brush.numsides );
+
 		if ( IsBoxBrush(pBSPData->map_brushes[i], in, pBSPData->map_planes.Base()) )
 		{
 			// mark as axial
@@ -776,7 +784,9 @@ void CollisionBSPData_LoadBrushSides( CCollisionBSPData *pBSPData, CUtlVector<un
 		}
 		else
 		{
-			brushSideCount += pBSPData->map_brushes[i].numsides;
+			if ( brushSideCount > OPGM_MAX_MAP_BRUSHSIDES - brush.numsides )
+				Sys_Error( "CMod_LoadBrushSides: too many referenced brush sides" );
+			brushSideCount += brush.numsides;
 		}
 	}
 
@@ -844,7 +854,7 @@ void CollisionBSPData_LoadSubmodels( CCollisionBSPData *pBSPData )
 
 	if (count < 1)
 		Sys_Error( "Map with no models" );
-	if (count > MAX_MAP_MODELS)
+	if (count > OPGM_MAX_MAP_MODELS)
 		Sys_Error( "Map has too many models" );
 
 	int nSize = count * sizeof(cmodel_t);

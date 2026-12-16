@@ -135,15 +135,15 @@ void Memory_Init( void )
 	MEM_ALLOC_CREDIT();
 
 #ifdef PLATFORM_64BITS
-    // Seems to need to be larger to not get exhausted on
-    // 64-bit. Perhaps because of larger pointer sizes.
-    int nMaxBytes = 128*1024*1024;
+	int nMaxBytes = 256*1024*1024;
+	const int nMinCommitBytes = 0x10000;
+	const int nInitialCommit = 0x2800000;
 #else
 	int nMaxBytes = 48*1024*1024;
-#endif
 	const int nMinCommitBytes = 0x8000;
-#ifndef HUNK_USE_16MB_PAGE
 	const int nInitialCommit = 0x280000;
+#endif
+#ifndef HUNK_USE_16MB_PAGE
 	while ( !g_HunkMemoryStack.Init( nMaxBytes, nMinCommitBytes, nInitialCommit ) )	 
 	{
 		Warning( "Unable to allocate %d MB of memory, trying %d MB instead\n", nMaxBytes, nMaxBytes/2 );

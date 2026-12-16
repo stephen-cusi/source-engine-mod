@@ -1352,11 +1352,18 @@ void CStaticPropMgr::UnserializeModels( CUtlBuffer& buf )
 	if ( s_MapVersion == 21 && ( nLumpVersion == 7 || nLumpVersion == 10 ) )
 		format = StaticPropLumpFormat<StaticPropLumpV10_21_t>();
 
-	const int count = buf.GetInt();
+	int count = buf.GetInt();
 	if ( !buf.IsValid() || count < 0 || count > buf.GetBytesRemaining() / format.size )
 	{
 		Warning( "Invalid static prop record count. Static props were not loaded.\n" );
 		return;
+	}
+
+	// Static prop handles store the prop index in the entity entry bits.
+	if ( count > NUM_ENT_ENTRIES )
+	{
+		Warning( "Map has too many static props (%i), clamping to %i to prevent crashes...\n", count, NUM_ENT_ENTRIES );
+		count = NUM_ENT_ENTRIES;
 	}
 
 	// Gotta preallocate the static props here so no rellocations take place

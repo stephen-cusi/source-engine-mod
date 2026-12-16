@@ -523,11 +523,14 @@ static int ComputeLightmapSize( SurfaceHandle_t surfID )
 	int tmax = ( MSurf_LightmapExtents( surfID )[1] ) + 1;
 	int size = smax * tmax;
 
-	int nMaxSize = MSurf_MaxLightmapSizeWithBorder( surfID );
-	if (size > nMaxSize * nMaxSize)
+	// Brush faces and displacements share the same per-channel sample buffer.
+	if ( smax <= 0 || tmax <= 0 || size > (int)ARRAYSIZE( blocklights[0] ) )
 	{
-		ConMsg("Bad lightmap extents on material \"%s\"\n", 
-			materialSortInfoArray[MSurf_MaterialSortID( surfID )].material->GetName());
+		const int sortID = MSurf_MaterialSortID( surfID );
+		if ( sortID >= 0 && sortID < materials->GetNumSortIDs() )
+			ConMsg( "Bad lightmap extents on material \"%s\"\n", materialSortInfoArray[sortID].material->GetName() );
+		else
+			ConMsg( "Bad lightmap extents for material sort ID %d\n", sortID );
 		return 0;
 	}
 	
