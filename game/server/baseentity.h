@@ -1326,6 +1326,9 @@ public:
 
 	int						GetWaterLevel() const;
 	void					SetWaterLevel( int nLevel );
+#ifdef LUA_SDK
+	bool					IsDispatchingWaterLevelChange() const;
+#endif
 	int						GetWaterType() const;
 	void					SetWaterType( int nType );
 
@@ -2373,11 +2376,6 @@ inline CBaseEntity* CBaseEntity::Instance( int iEnt )
 inline int CBaseEntity::GetWaterLevel() const
 {
 	return m_nWaterLevel;
-}
-
-inline void CBaseEntity::SetWaterLevel( int nLevel )
-{
-	m_nWaterLevel = nLevel;
 }
 
 inline const color32 CBaseEntity::GetRenderColor() const

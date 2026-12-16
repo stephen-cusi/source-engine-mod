@@ -2402,6 +2402,22 @@ static int CBaseEntity_GetWaterLevel (lua_State *L) {
   return 1;
 }
 
+static int CBaseEntity_WaterLevel (lua_State *L) {
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+  // Player movement owns its water level. Physics touch events only track contact.
+  bool refresh = !entity->IsPlayer();
+#ifndef CLIENT_DLL
+  // UpdateWaterState calls SetWaterLevel at each sample. A nested query must
+  // read the current sample rather than restart sampling from dry.
+  if (refresh && entity->IsDispatchingWaterLevelChange())
+    refresh = false;
+#endif
+  if (refresh)
+    entity->UpdateWaterState();
+  lua_pushinteger(L, entity->GetWaterLevel());
+  return 1;
+}
+
 static int CBaseEntity_GetWaterType (lua_State *L) {
   lua_pushinteger(L, luaL_checkentity(L, 1)->GetWaterType());
   return 1;
@@ -8215,11 +8231,7 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetViewEntity", CBaseEntity_GetViewEntity},
   {"GetViewOffset", CBaseEntity_GetViewOffset},
   {"GetWaterLevel", CBaseEntity_GetWaterLevel},
-  // HL2SB GMod compat (2026-09-25): GMod spells it Entity:WaterLevel() (0 dry,
-  // 1 feet, 2 waist, 3 submerged).  The alias used to live only in the
-  // never-loaded sh_init.lua, and combustible_lemon's ENT:Detonate died on it
-  // every single throw ("attempt to call a nil value (method 'WaterLevel')").
-  {"WaterLevel", CBaseEntity_GetWaterLevel},
+  {"WaterLevel", CBaseEntity_WaterLevel},
 #ifndef CLIENT_DLL
   // HL2SB GMod compat (2026-09-25): Entity:Ignite( duration ) on the SHARED
   // entity level.  CBaseAnimating binds Ignite for animating-class userdata,

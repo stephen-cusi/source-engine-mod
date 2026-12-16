@@ -81,6 +81,7 @@
 #include "basescripted.h"	// HL2SB: ENTITY:CalcAbsolutePosition dispatch (widgets)
 #endif
 
+#include "tier1/smartptr.h"
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -4092,6 +4093,46 @@ void CBaseEntity::DrawOutputOverlay(CEventAction *ev)
 	}
 }
 
+
+#ifdef LUA_SDK
+// A Lua callback can query the same entity directly or through another entity's hook.
+struct OpGM_WaterLevelCall
+{
+	const CBaseEntity *entity;
+	const OpGM_WaterLevelCall *previous;
+};
+static const OpGM_WaterLevelCall *s_pWaterLevelCall;
+
+bool CBaseEntity::IsDispatchingWaterLevelChange() const
+{
+	for ( const OpGM_WaterLevelCall *call = s_pWaterLevelCall; call; call = call->previous )
+	{
+		if ( call->entity == this )
+			return true;
+	}
+	return false;
+}
+#endif
+
+void CBaseEntity::SetWaterLevel( int nLevel )
+{
+#ifdef LUA_SDK
+	const int oldLevel = GetWaterLevel();
+#endif
+	m_nWaterLevel = nLevel;
+#ifdef LUA_SDK
+	if ( oldLevel != nLevel && L )
+	{
+		const OpGM_WaterLevelCall call = { this, s_pWaterLevelCall };
+		CAutoPushPop<const OpGM_WaterLevelCall *> scope( s_pWaterLevelCall, &call );
+		BEGIN_LUA_CALL_HOOK( "OnEntityWaterLevelChanged" );
+			lua_pushentity( L, this );
+			lua_pushinteger( L, oldLevel );
+			lua_pushinteger( L, nLevel );
+		END_LUA_CALL_HOOK( 3, 0 );
+	}
+#endif
+}
 
 //-----------------------------------------------------------------------------
 // Entity events... these are events targetted to a particular entity

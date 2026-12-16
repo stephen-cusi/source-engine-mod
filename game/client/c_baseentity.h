@@ -1476,6 +1476,9 @@ public:
 	// a render handle, and is put into the spatial partition.
 	bool InitializeAsClientEntityByIndex( int iIndex, RenderGroup_t renderGroup );
 
+	// Computes the water level + type
+	void UpdateWaterState();
+
 private:
 	friend void OnRenderStart();
 
@@ -1527,9 +1530,6 @@ private:
 	void LinkChild( C_BaseEntity *pParent, C_BaseEntity *pChild );
 	void HierarchySetParent( C_BaseEntity *pNewParent );
 	void UnlinkFromHierarchy();
-
-	// Computes the water level + type
-	void UpdateWaterState();
 
 	// Checks a sweep without actually performing the move
 	void PhysicsCheckSweep( const Vector& vecAbsStart, const Vector &vecAbsDelta, trace_t *pTrace );
