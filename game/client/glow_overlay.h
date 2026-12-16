@@ -57,7 +57,7 @@ public:
 
 	// If this is set, then the overlay is only visible if the ray to it hits the sky.
 	bool		m_bInSky;
-	float		m_skyObstructionScale;
+	float		m_skyObstructionScale[2]; // Main sky and reflected sky
 #ifdef PORTAL
 	float		m_skyObstructionScaleBackups[MAX_PORTAL_RECURSIVE_VIEWS]; //used in portal mod during stencil rendering to maintain obstructions while rendering recursive views
 #endif
@@ -77,8 +77,8 @@ public:
 	void			Deactivate();
 	
 	// Render all the active overlays.
-	static void		DrawOverlays( bool bCacheFullSceneState );
-	static void		UpdateSkyOverlays( float zFar, bool bCacheFullSceneState );
+	static void		DrawOverlays( bool bCacheFullSceneState, bool bReflection = false );
+	static void		UpdateSkyOverlays( float zFar, bool bCacheFullSceneState, bool bReflection = false );
 
 #ifdef PORTAL
 	static void		BackupSkyOverlayData( int iBackupToSlot );
@@ -87,8 +87,8 @@ public:
 
 protected:
 
-	void			UpdateGlowObstruction( const Vector &vToGlow, bool bCacheFullSceneState );
-	void			UpdateSkyGlowObstruction( float zFar, bool bCacheFullSceneState );
+	void			UpdateGlowObstruction( const Vector &vToGlow, bool bCacheFullSceneState, bool bReflection = false );
+	void			UpdateSkyGlowObstruction( float zFar, bool bCacheFullSceneState, bool bReflection = false );
 
 	virtual void	CalcSpriteColorAndSize( 
 		float flDot,
@@ -105,7 +105,7 @@ protected:
 		Vector &vUp,
 		Vector &vRight );
 
-	virtual void	Draw( bool bCacheFullSceneState );
+	virtual void	Draw( bool bCacheFullSceneState, bool bReflection = false );
 	float			CalcGlowAspect();
 	
 	float			m_flGlowObstructionScale;	
@@ -123,7 +123,7 @@ class CWarpOverlay : public CGlowOverlay
 {
 protected:
 	
-	virtual void Draw( bool bCacheFullSceneState );
+	virtual void Draw( bool bCacheFullSceneState, bool bReflection = false );
 };
 
 #endif // GLOW_OVERLAY_H

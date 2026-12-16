@@ -2117,9 +2117,37 @@ bool CShaderManager::LoadAndCreateShaders_Dynamic( ShaderLookup_t &lookup, bool 
 //-----------------------------------------------------------------------------
 FileHandle_t CShaderManager::OpenFileAndLoadHeader( const char *pFileName, ShaderHeader_t *pHeader )
 {
-	FileHandle_t fp = g_pFullFileSystem->Open( pFileName, "rb", "ENGINE_SHADER_VCS" );
-	if ( fp == FILESYSTEM_INVALID_HANDLE )
-		fp = g_pFullFileSystem->Open( pFileName, "rb", "GAME" );
+	// Keep distinct cache keys for the retail and SDK layouts, including on reopen.
+	static const struct { const char *alias; const char *path; } opgmWaterShaders[] = {
+		{ "shaders\\fxc\\opgm_water_vs20" SHADER_FNAME_EXTENSION, "shaders\\fxc\\water_vs20" SHADER_FNAME_EXTENSION },
+		{ "shaders\\fxc\\opgm_water_ps20b" SHADER_FNAME_EXTENSION, "shaders\\fxc\\water_ps20b" SHADER_FNAME_EXTENSION },
+		{ "shaders\\fxc\\opgm_watercheap_vs20" SHADER_FNAME_EXTENSION, "shaders\\fxc\\watercheap_vs20" SHADER_FNAME_EXTENSION },
+		{ "shaders\\fxc\\opgm_watercheap_ps20b" SHADER_FNAME_EXTENSION, "shaders\\fxc\\watercheap_ps20b" SHADER_FNAME_EXTENSION },
+	};
+	const char *retailPath = NULL;
+	for ( int i = 0; i < ARRAYSIZE( opgmWaterShaders ); ++i )
+	{
+		if ( !V_stricmp( pFileName, opgmWaterShaders[i].alias ) )
+		{
+			retailPath = opgmWaterShaders[i].path;
+			break;
+		}
+	}
+	FileHandle_t fp;
+	if ( retailPath )
+	{
+		fp = g_pFullFileSystem->Open( retailPath, "rb", "MOD" );
+		if ( fp == FILESYSTEM_INVALID_HANDLE )
+			fp = g_pFullFileSystem->Open( retailPath, "rb", "BSP" );
+		if ( fp == FILESYSTEM_INVALID_HANDLE )
+			fp = g_pFullFileSystem->Open( retailPath, "rb", "THIRDPARTY" );
+	}
+	else
+	{
+		fp = g_pFullFileSystem->Open( pFileName, "rb", "ENGINE_SHADER_VCS" );
+		if ( fp == FILESYSTEM_INVALID_HANDLE )
+			fp = g_pFullFileSystem->Open( pFileName, "rb", "GAME" );
+	}
 	if ( fp == FILESYSTEM_INVALID_HANDLE )
 	{
 		return FILESYSTEM_INVALID_HANDLE;

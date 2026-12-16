@@ -20,7 +20,7 @@ CLIENTEFFECT_REGISTER_END()
 //-----------------------------------------------------------------------------
 // Purpose: Special draw for the warped overlay
 //-----------------------------------------------------------------------------
-void CWarpOverlay::Draw( bool bCacheFullSceneState )
+void CWarpOverlay::Draw( bool bCacheFullSceneState, bool bReflection )
 {
 	// Get the vector to the sun.
 	Vector vToGlow;
@@ -37,7 +37,7 @@ void CWarpOverlay::Draw( bool bCacheFullSceneState )
 	if( flDot <= g_flOverlayRange )
 		return;
 
-	UpdateGlowObstruction( vToGlow, bCacheFullSceneState );
+	UpdateGlowObstruction( vToGlow, bCacheFullSceneState, bReflection );
 	if( m_flGlowObstructionScale == 0 )
 		return;
 	

@@ -233,6 +233,14 @@ int	FindMiptex (const char *name)
 
 		bool bKeepLighting = ( ( propVal = GetMaterialVar( matID, "%compileKeepLight" ) ) &&
 			StringIsTrue( propVal ) );
+		const char *pShaderName = GetMaterialShaderName( matID );
+		const bool bWaterShader = !Q_strncasecmp( pShaderName, "water", 5 );
+		if ( bWaterShader && ( propVal = GetMaterialVar( matID, "$lightmapwaterfog" ) ) && StringIsTrue( propVal ) )
+		{
+			const char *pFlowMap = GetMaterialVar( matID, "$flowmap" );
+			if ( pFlowMap && *pFlowMap )
+				bKeepLighting = true;
+		}
 
 		// handle materials that want to be treated as water.
 		if ( ( propVal = GetMaterialVar( matID, "%compileWater" ) ) &&
@@ -250,8 +258,7 @@ int	FindMiptex (const char *name)
 			// Set this so that we can check at the end of the process the presence of a a WaterLODControl entity.
 			g_bHasWater = true;
 		}
-		const char *pShaderName = GetMaterialShaderName(matID);
-		if ( !bKeepLighting && !Q_strncasecmp( pShaderName, "water", 5 ) || !Q_strncasecmp( pShaderName, "UnlitGeneric", 12 ) )
+		if ( ( !bKeepLighting && bWaterShader ) || !Q_strncasecmp( pShaderName, "UnlitGeneric", 12 ) )
 		{
 			//if ( !(textureref[i].flags & SURF_NOLIGHT) )
 			//	Warning("Forcing lit materal %s to nolight\n", name );

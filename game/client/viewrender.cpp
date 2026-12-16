@@ -2789,6 +2789,11 @@ void CViewRender::DrawWorldAndEntities( bool bDrawSkybox, const CViewSetup &view
 		}
 
 		CRefPtr<CSimpleWorldView> pNoWaterView = new CSimpleWorldView( this );
+		// Without VVIS or outside the map there may be no visible fog volume.
+		// Submit water in the main cheap pass, keeping glass subviews unchanged.
+#ifdef HL2SB
+		info.m_bDrawWaterSurface = true;
+#endif
 		pNoWaterView->Setup( viewIn, nClearFlags, bDrawSkybox, fogVolumeInfo, info, pCustomVisibility );
 		AddViewToScene( pNoWaterView );
 		return;
@@ -5133,7 +5138,7 @@ void CSkyboxView::DrawInternal( view_id_t iSkyBoxViewID, bool bInvokePreAndPostR
 
 	m_pMainView->DisableFog();
 
-	CGlowOverlay::UpdateSkyOverlays( zFar, m_bCacheFullSceneState );
+	CGlowOverlay::UpdateSkyOverlays( zFar, m_bCacheFullSceneState, iSkyBoxViewID == VIEW_REFLECTION );
 
 	PixelVisibility_EndCurrentView();
 
@@ -5813,6 +5818,10 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 	// issue the pixel visibility tests for sub-views
 	if ( !IsMainView( CurrentViewID() ) && CurrentViewID() != VIEW_INTRO_CAMERA )
 	{
+#ifdef HL2SB
+		if ( CurrentViewID() == VIEW_REFLECTION )
+			CGlowOverlay::DrawOverlays( m_bCacheFullSceneState, true );
+#endif
 		PixelVisibility_EndCurrentView();
 	}
 
