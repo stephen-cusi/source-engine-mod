@@ -734,6 +734,7 @@ public:
 	void SetProjectedTextureOptions( ClientShadowHandle_t handle, bool ortho, float left, float top,
 		float right, float bottom, bool noCull, bool skipShadowUpdates );
 	void SetProjectedTextureSuppressed( ClientShadowHandle_t handle, bool suppressed );
+	friend void OPGM_RenderFlashlights( void (*draw)( void * ), void *context );
 
 	// Update a shadow
 	virtual void UpdateProjectedTexture( ClientShadowHandle_t handle, bool force );
@@ -2006,6 +2007,34 @@ void CClientShadowMgr::SetProjectedTextureSuppressed( ClientShadowHandle_t handl
 void HL2SB_SetProjectedTextureSuppressed( ClientShadowHandle_t handle, bool suppressed )
 {
 	s_ClientShadowMgr.SetProjectedTextureSuppressed( handle, suppressed );
+}
+
+void OPGM_RenderFlashlights( void (*draw)( void * ), void *context )
+{
+	static ConVarRef renderFlashlights( "r_flashlightrender" );
+	if ( !renderFlashlights.GetBool() )
+		return;
+
+	// A Lua draw callback can remove a projected texture or create a new one.
+	// Snapshot the handles so no linked-list cursor survives a callback.
+	const auto &shadows = s_ClientShadowMgr.m_Shadows;
+	CUtlVectorFixedGrowable<ClientShadowHandle_t, 8> lights;
+	for ( ClientShadowHandle_t i = shadows.Head(); i != shadows.InvalidIndex(); i = shadows.Next( i ) )
+	{
+		if ( ( shadows[i].m_Flags & SHADOW_FLAGS_FLASHLIGHT ) && !shadows[i].m_bProjectedSuppressed )
+			lights.AddToTail( i );
+	}
+	for ( int i = 0; i < lights.Count(); ++i )
+	{
+		const ClientShadowHandle_t handle = lights[i];
+		if ( !shadows.IsValidIndex( handle ) )
+			continue;
+		const auto &shadow = shadows[handle];
+		if ( !( shadow.m_Flags & SHADOW_FLAGS_FLASHLIGHT ) || shadow.m_bProjectedSuppressed )
+			continue;
+		shadowmgr->SetFlashlightRenderState( shadow.m_ShadowHandle );
+		draw( context );
+	}
 }
 
 void CClientShadowMgr::DestroyFlashlight( ClientShadowHandle_t shadowHandle )
