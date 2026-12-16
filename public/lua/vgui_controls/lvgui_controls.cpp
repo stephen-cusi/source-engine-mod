@@ -308,6 +308,7 @@ static const luaL_Reg vgui_funcs[] = {
 };
 
 extern int HL2SB_LuaCreateHTML(lua_State *L);
+extern int HL2SB_LuaCreateChromium(lua_State *L);
 extern int HL2SB_LuaCreateEditablePanel(lua_State *L);
 
 /*
@@ -336,6 +337,10 @@ LUALIB_API int luaopen_vgui (lua_State *L) {
     lua_setfield(L, -2, "GetWorldPanel");
     lua_pushcfunction(L, HL2SB_LuaCreateHTML);
     lua_setfield(L, -2, "HTML");
+    lua_pushcfunction(L, HL2SB_LuaCreateChromium);
+    lua_setfield(L, -2, "Chromium");
+    lua_pushcfunction(L, HL2SB_LuaCreateChromium);
+    lua_setfield(L, -2, "Awesomium");
     lua_pushcfunction(L, HL2SB_LuaCreateEditablePanel);
     lua_setfield(L, -2, "EditablePanel");
   }

@@ -3067,6 +3067,8 @@ public:
   bool m_cefDoubleClick[3];
   std::vector<std::pair<std::string, std::string> > m_cefCallbacks;
 #endif
+  bool m_openLinksExternally = false;
+  bool m_creditsMode = false;
   int m_servoTexture;
   uint64_t m_servoSequence;
   std::vector<unsigned char> m_servoPixels;
@@ -3285,6 +3287,51 @@ public:
   }
 
 #if HL2SB_DESKTOP_CEF
+  static const char *CreditsURL() { return "asset://credits/CREDITS.html"; }
+  static const char *CreditsFile() { return "bin/chromium/CREDITS.html"; }
+  static bool IsChromeCreditsURL(const char *url)
+  {
+    return url && (!Q_stricmp(url, "chrome://credits/") || !Q_stricmp(url, "chrome://credits") ||
+                   !Q_stricmp(url, CreditsURL()));
+  }
+  static bool IsWebURL(const char *url)
+  {
+    return url && (!Q_strnicmp(url, "https://", 8) || !Q_strnicmp(url, "http://", 7));
+  }
+  static void ApplyCreditsStyleAndLinks(HtmlView *cef, bool isCredits, bool openLinksExternally)
+  {
+    if (!cef) return;
+    if (isCredits) {
+      s_htmlCefAPI->eval_js(cef,
+        "const style=document.createElement('style');"
+        "style.textContent=`html,body{background:#fff;color:#000;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;margin:16px 20px}"
+        "a{color:#0000ee;text-decoration:underline;cursor:pointer}"
+        ".page-title{font-size:22px;font-weight:bold}"
+        "#print-link{float:right;font-size:12px;margin-left:12px}"
+        "[hidden]{display:none!important}"
+        ".show-all{float:right;color:#0000ee;text-decoration:underline;cursor:pointer}"
+        ".open-sourced{margin:12px 0 16px 0}"
+        ".product{background:#eff3ff;border-radius:4px;padding:6px 10px;margin:5px 0;overflow:auto}"
+        ".product .title{font-weight:bold}"
+        ".product .homepage,.product .show{float:right;color:#0000ee;text-decoration:underline;cursor:pointer;margin-left:10px}"
+        ".product .homepage:before{content:'- ';color:#000;text-decoration:none;display:inline-block;margin-right:4px}"
+        ".show:after{content:'show license'}"
+        ".show-all:after{content:'Show all licenses'}"
+        ".show:has(:checked):after{content:'hide license'}"
+        ".show-all:has(:checked):after{content:'Hide all licenses'}"
+        ".license{display:none;clear:both;padding-top:6px}"
+        ".show:has(:checked)+.license,body:has(.show-all :checked) .license{display:block}"
+        "pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f8f9fa;padding:8px;border:1px solid #d0d7de;margin:4px 0 0 0;font-size:12px}`;"
+        "document.head.appendChild(style);");
+    }
+    if (isCredits || openLinksExternally) {
+      s_htmlCefAPI->eval_js(cef,
+        "if(!window.__opgmExternalLinksWired){window.__opgmExternalLinksWired=true;"
+        "document.addEventListener('click',e=>{const a=e.target.closest('a');"
+        "if(e.isTrusted&&a&&/^https?:$/.test(a.protocol)){e.preventDefault();console.log('hl2sb-ext-link:'+a.href);}});}");
+    }
+  }
+
   virtual bool HandlePrivateCEFEvent(const HtmlEvent &) { return false; }
 
   virtual void UploadCEFFrame(const HtmlFrame &frame)
@@ -3316,6 +3363,15 @@ public:
         if (HandlePrivateCEFEvent(event)) continue;
         const char *value = event.a ? event.a : "";
         if (event.type == HTML_EVENT_ASSET_REQUEST) {
+          if (m_creditsMode && !Q_stricmp(value, CreditsURL())) {
+            CUtlBuffer bytes;
+            const bool found = filesystem->ReadFile(CreditsFile(), "BASE_PATH", bytes);
+            s_htmlCefAPI->asset_reply(m_cef, event.id, found ? 200 : 404,
+              found ? "text/html; charset=utf-8" : "text/plain",
+              found ? static_cast<const uint8_t *>(bytes.Base()) : NULL,
+              found ? bytes.TellPut() : 0);
+            continue;
+          }
           std::string path;
           CUtlBuffer contents;
           const bool found = (HL2SB_AssetPath(value, path) || HL2SB_MapImagePath(value, path)) &&
@@ -3330,6 +3386,11 @@ public:
           const std::string reply = Live() ? ServoBridgeReply(value) : std::string("[]");
           s_htmlCefAPI->reply(m_cef, event.id, reply.c_str());
         } else if (event.type == HTML_EVENT_CONSOLE) {
+          if ((m_creditsMode || m_openLinksExternally) && !Q_strncmp(value, "hl2sb-ext-link:", 15) &&
+              IsWebURL(value + 15)) {
+            vgui::system()->ShellExecute("open", value + 15);
+            continue;
+          }
           // RUNLUA is dispatched without source details so the original DHTML
           // ConsoleMessage handler can apply its SetAllowLua check.
           const bool runLua = !Q_strncmp(value, "RUNLUA:", 7);
@@ -3355,6 +3416,7 @@ public:
           m_cefDocumentReady = true;
           for (size_t i = 0; i < m_cefCallbacks.size(); ++i)
             s_htmlCefAPI->register_js(m_cef, m_cefCallbacks[i].first.c_str(), m_cefCallbacks[i].second.c_str());
+          ApplyCreditsStyleAndLinks(m_cef, m_creditsMode && !Q_stricmp(value, CreditsURL()), m_openLinksExternally);
           BEGIN_LUA_CALL_PANEL_METHOD("OnDocumentReady");
             lua_pushstring(m_lua_State, value);
           END_LUA_CALL_PANEL_METHOD(1, 0);
@@ -3382,6 +3444,13 @@ public:
           for (Panel *active = this; active; active = active->GetParent())
             if (active->IsMarkedForDeletion()) return;
         } else if (event.type == HTML_EVENT_NAV_REQUEST) {
+          if (m_creditsMode) {
+            const bool allowCredits = !Q_stricmp(value, CreditsURL());
+            if (!allowCredits && m_openLinksExternally && IsWebURL(value))
+              vgui::system()->ShellExecute("open", value);
+            s_htmlCefAPI->reply(m_cef, event.id, allowCredits ? "true" : "false");
+            continue;
+          }
           std::string assetPath;
           const bool allowed = !Q_stricmp(value, "about:blank") ||
             !Q_strnicmp(value, "http://", 7) || !Q_strnicmp(value, "https://", 8) ||
@@ -3817,10 +3886,28 @@ public:
     }
   }
 
+  bool HasLiveBackend() const
+  {
+#if HL2SB_DESKTOP_CEF
+    if (m_cef != NULL) return true;
+#endif
+    return m_servo != NULL;
+  }
+
+  void SetOpenLinksExternally(bool state) { m_openLinksExternally = state; }
+
   void LoadURL(const char *url)
   {
 #if HL2SB_DESKTOP_CEF
     if (m_cef) {
+      if (m_lua_State == LGameUI && IsChromeCreditsURL(url)) {
+        m_creditsMode = true;
+        m_loading = true;
+        m_servoURL = CreditsURL();
+        s_htmlCefAPI->navigate(m_cef, CreditsURL());
+        return;
+      }
+      m_creditsMode = false;
       std::string assetPath;
       if (Q_stricmp(url, "about:blank") && Q_strnicmp(url, "http://", 7) &&
           Q_strnicmp(url, "https://", 8) && !HL2SB_AssetPath(url, assetPath) &&
@@ -3885,10 +3972,6 @@ public:
 #if HL2SB_DESKTOP_CEF
 namespace
 {
-// The credits ship as a standalone file. Serve it only to this window,
-// without allowing general chrome: or file: navigation in addon browsers.
-const char kCreditsURL[] = "asset://credits/CREDITS.html";
-const char kCreditsFile[] = "bin/chromium/CREDITS.html";
 const char kProjectURL[] = "https://github.com/stephen-cusi/source-engine-mod";
 
 class CLegalBrowser : public CHL2SBLuaHTML
@@ -3897,63 +3980,49 @@ public:
   CLegalBrowser(Panel *parent, bool project)
     : CHL2SBLuaHTML(parent, "LegalBrowser", LGameUI), m_project(project)
   {
+    m_openLinksExternally = true;
+    if (!project)
+      m_creditsMode = true;
     if (m_cef)
-      s_htmlCefAPI->navigate(m_cef, project ? kProjectURL : kCreditsURL);
+      s_htmlCefAPI->navigate(m_cef, project ? kProjectURL : CreditsURL());
   }
 
   // Neither page participates in the menu's Lua/JavaScript bridge.
   bool HandlePrivateCEFEvent(const HtmlEvent &event) override
   {
+    if (!m_project) {
+      if (event.type == HTML_EVENT_JS_CALL) {
+        s_htmlCefAPI->reply(m_cef, event.id, "[]");
+        return true;
+      }
+      return false;
+    }
     const char *value = event.a ? event.a : "";
     if (event.type == HTML_EVENT_ASSET_REQUEST) {
-      CUtlBuffer bytes;
-      const bool found = !m_project && !Q_strcmp(value, kCreditsURL) &&
-        filesystem->ReadFile(kCreditsFile, "BASE_PATH", bytes);
-      s_htmlCefAPI->asset_reply(m_cef, event.id, found ? 200 : 404,
-        found ? "text/html" : "text/plain", found ? static_cast<const uint8_t *>(bytes.Base()) : NULL,
-        found ? bytes.TellPut() : 0);
+      s_htmlCefAPI->asset_reply(m_cef, event.id, 404, "text/plain", NULL, 0);
     } else if (event.type == HTML_EVENT_JS_CALL) {
       s_htmlCefAPI->reply(m_cef, event.id, "[]");
     } else if (event.type == HTML_EVENT_NAV_REQUEST) {
-      const bool allowed = m_project ? IsWebURL(value) : !Q_strcmp(value, kCreditsURL);
-      s_htmlCefAPI->reply(m_cef, event.id, allowed ? "true" : "false");
-    } else if (!m_project && event.type == HTML_EVENT_DOCUMENT_READY && !Q_strcmp(value, kCreditsURL)) {
-      // The standalone license page does not include Chromium's internal stylesheets.
-      s_htmlCefAPI->eval_js(m_cef,
-        "const style=document.createElement('style');"
-        "style.textContent=`body{font:14px sans-serif;margin:20px}.page-title{font-size:22px}"
-        ".product{padding:12px 0;border-bottom:1px solid #8886}.title{font-weight:bold}"
-        ".show{cursor:pointer;color:LinkText;float:right}.show:after{content:'Show license'}"
-        ".show-all:after{content:'Show all licenses'}.show:has(:checked):after{content:'Hide license'}"
-        ".show-all:has(:checked):after{content:'Hide all licenses'}.open-sourced{margin:12px 0}"
-        ".license{display:none}.show:has(:checked)+.license,body:has(.show-all :checked) .license{display:block}"
-        "pre{white-space:pre-wrap;overflow-wrap:anywhere}`;"
-        "document.head.appendChild(style);"
-        "document.addEventListener('click',e=>{const a=e.target.closest('a');"
-        "if(e.isTrusted&&a&&/^https?:$/.test(a.protocol)){e.preventDefault();console.log('credits-link:'+a.href);}});");
-    } else if (!m_project && event.type == HTML_EVENT_CONSOLE && event.b && !Q_strcmp(event.b, kCreditsURL) &&
-               !Q_strncmp(value, "credits-link:", 13) && IsWebURL(value + 13)) {
-      vgui::system()->ShellExecute("open", value + 13);
+      s_htmlCefAPI->reply(m_cef, event.id, IsWebURL(value) ? "true" : "false");
     }
     return true;
   }
 
 private:
-  static bool IsWebURL(const char *url)
-  {
-    return !Q_strnicmp(url, "https://", 8) || !Q_strnicmp(url, "http://", 7);
-  }
   bool m_project;
 };
 
 class CLegalBrowserFrame : public vgui::Frame
 {
+  DECLARE_CLASS_SIMPLE(CLegalBrowserFrame, vgui::Frame);
+
 public:
   CLegalBrowserFrame(Panel *parent, bool project)
     : Frame(parent, "LegalBrowserFrame", false)
   {
     SetDeleteSelfOnClose(true);
     SetSizeable(true);
+    SetMaximizeButtonVisible(true);
     SetTitle(project ? "Open gmod project" : "Chromium Embedded Framework Credits", false);
     int wide, tall;
     surface()->GetScreenSize(wide, tall);
@@ -3964,6 +4033,21 @@ public:
       SetBounds(16, 16, MIN(720, wide - 32), MIN(400, tall - 32));
     }
     m_browser = new CLegalBrowser(this, project);
+  }
+
+  MESSAGE_FUNC(OnMaximize, "Maximize")
+  {
+    if (!m_fullscreen) {
+      GetBounds(m_restoreX, m_restoreY, m_restoreW, m_restoreH);
+      int sw = 0, sh = 0;
+      surface()->GetScreenSize(sw, sh);
+      SetBounds(0, 0, sw, sh);
+      m_fullscreen = true;
+    } else {
+      SetBounds(m_restoreX, m_restoreY, m_restoreW, m_restoreH);
+      m_fullscreen = false;
+    }
+    InvalidateLayout();
   }
 
   void PerformLayout() override
@@ -3980,6 +4064,8 @@ public:
 
 private:
   DHANDLE<CLegalBrowser> m_browser;
+  bool m_fullscreen = false;
+  int m_restoreX = 0, m_restoreY = 0, m_restoreW = 0, m_restoreH = 0;
 };
 
 CON_COMMAND(hl2sb_legal_browser, "Open the Chromium credits or Open gmod project page")
@@ -3999,7 +4085,7 @@ CON_COMMAND(hl2sb_legal_browser, "Open the Chromium credits or Open gmod project
   char path[MAX_PATH];
   if (project)
     vgui::system()->ShellExecute("open", kProjectURL);
-  else if (filesystem->RelativePathToFullPath(kCreditsFile, "BASE_PATH", path, sizeof(path), FILTER_CULLPACK))
+  else if (filesystem->RelativePathToFullPath("bin/chromium/CREDITS.html", "BASE_PATH", path, sizeof(path), FILTER_CULLPACK))
     vgui::system()->ShellExecute("open", path);
 }
 
@@ -4325,6 +4411,25 @@ int HL2SB_LuaCreateHTML(lua_State *L)
   return 1;
 }
 
+int HL2SB_LuaCreateChromium(lua_State *L)
+{
+  Panel *root = L == LGameUI ? VGui_GetGameUIPanel() : VGui_GetClientLuaRootPanel();
+  CHL2SBLuaHTML *panel = new CHL2SBLuaHTML(luaL_optpanel(L, 1, root), luaL_optstring(L, 2, "Chromium"), L);
+  if (!panel->HasLiveBackend()) {
+    panel->MarkForDeletion();
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_pushpanel(L, panel);
+  return 1;
+}
+
+static int Panel_HTMLSetOpenLinksExternally(lua_State *L) {
+  if (CHL2SBLuaHTML *p = dynamic_cast<CHL2SBLuaHTML *>(luaL_checkpanel(L, 1)))
+    p->SetOpenLinksExternally(lua_toboolean(L, 2) != 0);
+  return 0;
+}
+
 static int Panel_HTMLOpenURL(lua_State *L) {
   if (CHL2SBLuaHTML *p = dynamic_cast<CHL2SBLuaHTML *>(luaL_checkpanel(L, 1))) p->LoadURL(luaL_checkstring(L, 2));
   return 0;
@@ -4407,6 +4512,7 @@ static const luaL_Reg Panelmeta[] = {
   {"SelectAll", Panel_SelectAll},
   {"SetDrawLanguageID", Panel_SetDrawLanguageID},
   {"OpenURL", Panel_HTMLOpenURL},
+  {"SetOpenLinksExternally", Panel_HTMLSetOpenLinksExternally},
   {"RunJavascript", Panel_HTMLJavascript},
   {"IsLoading", Panel_HTMLIsLoading},
   {"NewObject", Panel_HTMLNewObject},

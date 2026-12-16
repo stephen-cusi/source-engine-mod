@@ -1392,6 +1392,10 @@ static void HL2SB_MenuLoadPresentation()
 		if ( !cvar->FindCommand( "derma_icon_browser" ) && filesystem->FileExists( iconBrowserScript, "MOD" ) )
 			luasrc_dofile( LGameUI, iconBrowserScript );
 
+		const char *cefCreditsScript = LUA_ROOT "/menu/cef_credits.lua";
+		if ( !cvar->FindCommand( "cef_credits" ) && filesystem->FileExists( cefCreditsScript, "MOD" ) )
+			luasrc_dofile( LGameUI, cefCreditsScript );
+
 		if ( luasrc_dofile( LGameUI, LUA_ROOT "/menu/crosshair_setup.lua" ) != 0 )
 			luasrc_LuaWarnMsgF( "HL2SB: menu realm: crosshair setup failed to load\n" );
 	}

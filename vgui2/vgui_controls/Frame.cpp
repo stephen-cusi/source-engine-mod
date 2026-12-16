@@ -813,7 +813,9 @@ Frame::Frame(Panel *parent, const char *panelName, bool showTaskbarIcon /*=true*
 	_minimizeButton->SetCommand(new KeyValues("Minimize"));
 	
 	_maximizeButton = new FrameButton(this, "frame_maximize", "1");
-	//!! no maximize handler implemented yet, so leave maximize button disabled
+	_maximizeButton->AddActionSignalTarget(this);
+	_maximizeButton->SetCommand(new KeyValues("Maximize"));
+	//!! no default maximize handler on base Frame, so leave maximize button hidden until enabled
 	SetMaximizeButtonVisible(false);
 
 	char str[] = { 0x6F, 0 };

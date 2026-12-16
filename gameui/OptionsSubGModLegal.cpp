@@ -47,7 +47,9 @@ COptionsSubGModLegal::COptionsSubGModLegal( Panel *parent ) : PropertyPage( pare
 #endif
 	}
 	char path[MAX_PATH];
-	SetControlEnabled( "ChromiumCredits", GetChromiumCreditsFile( path, sizeof( path ) ) );
+	const bool hasCredits = ( g_pCVar && g_pCVar->FindCommand( "cef_credits" ) ) ||
+		GetChromiumCreditsFile( path, sizeof( path ) );
+	SetControlEnabled( "ChromiumCredits", hasCredits );
 }
 
 COptionsSubGModLegal::~COptionsSubGModLegal()
@@ -56,41 +58,63 @@ COptionsSubGModLegal::~COptionsSubGModLegal()
 
 void COptionsSubGModLegal::OnCommand( const char *command )
 {
-	const char *url = nullptr;
-	if ( !Q_stricmp( command, "PrivacyPolicy" ) )
+	struct LegalCommandMap
 	{
-		url = "https://facepunch.com/legal/privacy";
+		const char *buttonCmd;
+		const char *conCmd;
+		const char *fallbackUrl;
+	};
+	static const LegalCommandMap kLegalMap[] = {
+		{ "PrivacyPolicy", "gmod_privacy", "https://facepunch.com/legal/privacy" },
+		{ "TermsOfService", "gmod_tos", "https://facepunch.com/legal/tos" },
+		{ "ServerGuidelines", "gmod_servers", "https://wiki.facepunch.com/gmod/server_operator_rules" },
+		{ "ModdingGuidelines", "gmod_modding", "https://facepunch.com/legal/modding" },
+	};
+
+	for ( size_t i = 0; i < ARRAYSIZE( kLegalMap ); ++i )
+	{
+		if ( !Q_stricmp( command, kLegalMap[i].buttonCmd ) )
+		{
+			if ( g_pCVar && g_pCVar->FindCommand( kLegalMap[i].conCmd ) )
+			{
+				char cmdLine[64];
+				Q_snprintf( cmdLine, sizeof( cmdLine ), "%s\n", kLegalMap[i].conCmd );
+				engine->ClientCmd_Unrestricted( cmdLine );
+				return;
+			}
+			vgui::system()->ShellExecute( "open", kLegalMap[i].fallbackUrl );
+			return;
+		}
 	}
-	else if ( !Q_stricmp( command, "TermsOfService" ) )
+
+	if ( !Q_stricmp( command, "ChromiumCredits" ) )
 	{
-		url = "https://facepunch.com/legal/tos";
-	}
-	else if ( !Q_stricmp( command, "ServerGuidelines" ) )
-	{
-		url = "https://wiki.facepunch.com/gmod/server_operator_rules";
-	}
-	else if ( !Q_stricmp( command, "ModdingGuidelines" ) )
-	{
-		url = "https://facepunch.com/legal/modding";
-	}
-	else if ( !Q_stricmp( command, "ChromiumCredits" ) || !Q_stricmp( command, "OpenGModProject" ) )
-	{
-		const bool project = !Q_stricmp( command, "OpenGModProject" );
+		if ( g_pCVar && g_pCVar->FindCommand( "cef_credits" ) )
+		{
+			engine->ClientCmd_Unrestricted( "cef_credits\n" );
+			return;
+		}
 		if ( g_pCVar && g_pCVar->FindCommand( "hl2sb_legal_browser" ) )
 		{
-			engine->ClientCmd_Unrestricted( project ? "hl2sb_legal_browser project\n" : "hl2sb_legal_browser credits\n" );
+			engine->ClientCmd_Unrestricted( "hl2sb_legal_browser credits\n" );
 			return;
 		}
 		char path[MAX_PATH];
-		if ( project )
-			vgui::system()->ShellExecute( "open", "https://github.com/stephen-cusi/source-engine-mod" );
-		else if ( GetChromiumCreditsFile( path, sizeof( path ) ) )
+		if ( GetChromiumCreditsFile( path, sizeof( path ) ) )
 			vgui::system()->ShellExecute( "open", path );
 		return;
 	}
 
-	if ( url )
-		vgui::system()->ShellExecute( "open", url );
+	if ( !Q_stricmp( command, "OpenGModProject" ) )
+	{
+		if ( g_pCVar && g_pCVar->FindCommand( "hl2sb_legal_browser" ) )
+		{
+			engine->ClientCmd_Unrestricted( "hl2sb_legal_browser project\n" );
+			return;
+		}
+		vgui::system()->ShellExecute( "open", "https://github.com/stephen-cusi/source-engine-mod" );
+		return;
+	}
 
 	BaseClass::OnCommand( command );
 }
