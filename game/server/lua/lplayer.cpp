@@ -7,18 +7,52 @@
 #define lplayer_cpp
 
 #include "cbase.h"
+#include <float.h>
+#include <limits.h>
 #include "luamanager.h"
 #include "lbasecombatweapon_shared.h"
 #include "lbaseentity_shared.h"
 #include "lbaseplayer_shared.h"
+#include "baseviewmodel_shared.h"
 #include "ltakedamageinfo.h"
 #include "mathlib/lvector.h"
 #include "entitylist.h"
 #include "ammodef.h"
 #include "hl2sb_pickupnotice.h"	// Player:SetSuppressPickupNotices
+#include "convar.h"
+#include "hl2mp_player.h"
+#include "hl2mp_gamerules.h"
+#include "inetchannelinfo.h"
+#include "player_pickup.h"
+#include "opgm_iplayerlicense.h"
+#include "engine/opgm_playerconsolecommand.h"
+#include "tier1/KeyValues.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
+
+void Host_Say( edict_t *pEdict, const CCommand &args, bool teamonly );
+extern IOPGMPlayerLicense *g_pOPGMPlayerLicense;
+const char *OPGM_GetActiveLuaBranch();
+bool HL2SB_IsEntityUserdata( lua_State *L, int index );
+
+static int OPGM_CheckPlayerInt( lua_State *L, int iArg )
+{
+  const lua_Number flValue = luaL_checknumber( L, iArg );
+  if ( !( flValue >= INT_MIN && flValue <= INT_MAX ) )
+    luaL_argerror( L, iArg, "number is outside the signed integer range" );
+
+  return (int)flValue;
+}
+
+static float OPGM_CheckPlayerFloat( lua_State *L, int iArg )
+{
+  const lua_Number flValue = luaL_checknumber( L, iArg );
+  if ( !( flValue >= -FLT_MAX && flValue <= FLT_MAX ) )
+    luaL_argerror( L, iArg, "number is outside the finite float range" );
+
+  return (float)flValue;
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: HL2SB - player.GetAll()
@@ -96,7 +130,12 @@ static int CBasePlayer_ChatPrint (lua_State *L) {
 
 static int CBasePlayer_GiveAmmo (lua_State *L) {
   CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
-  const int nAmount = luaL_checkint(L, 2);
+  const int nAmount = OPGM_CheckPlayerInt(L, 2);
+
+  // GMod gives nothing and returns no value when the amount is not positive:
+  // the reference binding bails out before it reads the ammo type or hidePopup.
+  if ( nAmount <= 0 )
+    return 0;
 
   // HL2SB GMod compat (2026-09-25): GMod's GiveAmmo pops the pickup HUD
   // notification unless hidePopup is set (wiki Player:GiveAmmo, 3rd argument);
@@ -109,7 +148,7 @@ static int CBasePlayer_GiveAmmo (lua_State *L) {
 
   switch(lua_type(L, 3)) {
     case LUA_TNUMBER: {
-      const int iAmmoId = luaL_checkint(L, 3);
+      const int iAmmoId = OPGM_CheckPlayerInt(L, 3);
       nGiven = pPlayer->GiveAmmo(nAmount, iAmmoId, bHidePopup);
       // HL2SB (2026-10-02): the popup is keyed on the ammo NAME, so a numeric
       // ammo ID must be resolved back through the ammo def -- the old
@@ -126,7 +165,7 @@ static int CBasePlayer_GiveAmmo (lua_State *L) {
       nGiven = pPlayer->GiveAmmo(nAmount, pszAmmoName, bHidePopup);
       break;
     default:
-      nGiven = pPlayer->GiveAmmo(nAmount, luaL_checkint(L, 3), bHidePopup);
+      nGiven = pPlayer->GiveAmmo(nAmount, OPGM_CheckPlayerInt(L, 3), bHidePopup);
       break;
   }
 
@@ -141,7 +180,8 @@ static int CBasePlayer_GiveAmmo (lua_State *L) {
   }
 #endif
 
-  lua_pushinteger(L, nGiven);
+  // The reference binding returns the amount given as a Lua number.
+  lua_pushnumber(L, (lua_Number)nGiven);
   return 1;
 }
 
@@ -715,6 +755,397 @@ static int CBasePlayer_SetEyeAngles (lua_State *L) {
   return 0;
 }
 
+// The ban command takes full minutes and reserves zero for a permanent ban.
+static int CBasePlayer_Ban (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer( L, 1 );
+  const lua_Number flMinutes = luaL_checknumber( L, 2 );
+  if ( !( flMinutes >= 0 && flMinutes <= INT_MAX ) || ( flMinutes > 0 && flMinutes < 1 ) )
+    return luaL_argerror( L, 2, "expected zero for a permanent ban or at least one minute" );
+
+  const int iMinutes = (int)flMinutes;
+  const bool bKick = lua_toboolean( L, 3 ) != 0;
+
+  char szCommand[1024];
+  Q_snprintf( szCommand, sizeof( szCommand ), "banid %i %d %s\n", iMinutes,
+              pPlayer->GetUserID(), bKick ? "kick" : "" );
+  engine->ServerCommand( szCommand );
+  engine->ServerCommand( "writeid\n" );
+  return 0;
+}
+
+// HL2SB GMod compat: Player:Kick( reason ) -- disconnects the player with a
+// reason.  The reference build strips leading '#' characters from the reason,
+// turns double quotes into apostrophes so the quoted argument stays intact and
+// caps the command at 0x1fb characters before the closing quote.
+static int CBasePlayer_Kick (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer( L, 1 );
+  const char *pszReason = luaL_optstring( L, 2, "No reason given" );
+  if ( !pszReason )
+    pszReason = "";
+
+  while ( *pszReason == '#' )
+    ++pszReason;
+
+  char szCommand[512];
+  const int iPrefix = Q_snprintf( szCommand, sizeof( szCommand ), "kickid %d \"",
+                                   pPlayer->GetUserID() );
+  if ( iPrefix < 0 || iPrefix + 3 > (int)sizeof( szCommand ) )
+    return 0;
+
+  int iReason = 0;
+  while ( pszReason[iReason] != '\0' && iPrefix + iReason < 0x1fb &&
+          iPrefix + iReason + 3 <= (int)sizeof( szCommand ) )
+  {
+    const char cReason = pszReason[iReason];
+    // The command buffer recognizes line breaks even inside quotes.
+    szCommand[iPrefix + iReason] = cReason == '\n' || cReason == '\r' ? ' ' :
+      ( cReason == '"' ? '\'' : cReason );
+    ++iReason;
+  }
+
+  const int iEnd = iPrefix + iReason;
+  szCommand[iEnd] = '"';
+  szCommand[iEnd + 1] = '\n';
+  szCommand[iEnd + 2] = '\0';
+
+  engine->ServerCommand( szCommand );
+  return 0;
+}
+
+//-----------------------------------------------------------------------------
+// OPGM GMod compat: server Player methods that forward to existing engine
+// player implementations.
+//-----------------------------------------------------------------------------
+static int CBasePlayer_AllowImmediateDecalPainting (lua_State *L) {
+  // The reference binding ignores its Lua argument and resets the decal timer.
+  luaL_checkplayer(L, 1)->AllowImmediateDecalPainting();
+  return 0;
+}
+
+static int CBasePlayer_DetonateTripmines (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  CHL2MP_Player *pMPPlayer = dynamic_cast<CHL2MP_Player *>(pPlayer);
+  if ( pMPPlayer != NULL )
+    pMPPlayer->DetonateTripmines();
+  return 0;
+}
+
+static int CBasePlayer_DropNamedWeapon (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  const char *pszClassname = luaL_checkstring(L, 2);
+  CBaseCombatWeapon *pWeapon = pPlayer->Weapon_OwnsThisType(pszClassname);
+  if ( pWeapon == NULL )
+    return 0;
+
+  Vector vecTarget;
+  Vector vecVelocity;
+  const Vector *pvecTarget = NULL;
+  const Vector *pvecVelocity = NULL;
+
+  if ( !lua_isnoneornil(L, 3) ) {
+    vecTarget = luaL_checkvector(L, 3);
+    pvecTarget = &vecTarget;
+  }
+  if ( !lua_isnoneornil(L, 4) ) {
+    vecVelocity = luaL_checkvector(L, 4);
+    pvecVelocity = &vecVelocity;
+  }
+
+  pPlayer->Weapon_Drop(pWeapon, pvecTarget, pvecVelocity);
+  return 0;
+}
+
+static int CBasePlayer_GetPreferredCarryAngles (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  if ( !HL2SB_IsEntityUserdata(L, 2) )
+    return luaL_typerror(L, 2, "Entity");
+  CBaseEntity *pEntity = luaL_checkentity(L, 2);
+  matrix3x4_t localToWorld = pPlayer->EntityToWorldTransform();
+  QAngle vecAngles;
+
+  if ( Pickup_GetPreferredCarryAngles(pEntity, pPlayer, localToWorld, vecAngles) ) {
+    lua_pushangle(L, vecAngles);
+    return 1;
+  }
+
+  lua_pushnil(L);
+  return 1;
+}
+
+static int CBasePlayer_GetTimeoutSeconds (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  INetChannelInfo *pNetChannel = engine->GetPlayerNetInfo(pPlayer->entindex());
+  lua_pushnumber(L, pNetChannel != NULL ? pNetChannel->GetTimeoutSeconds() : 0.0f);
+  return 1;
+}
+
+static int CBasePlayer_IPAddress (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  INetChannelInfo *pNetChannel = engine->GetPlayerNetInfo(pPlayer->entindex());
+  const char *pszAddress = pNetChannel != NULL ? pNetChannel->GetAddress() : NULL;
+  if ( pszAddress == NULL )
+    pszAddress = "Error!";
+
+  lua_pushstring(L, pszAddress);
+  return 1;
+}
+
+static int CBasePlayer_IsTimingOut (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  INetChannelInfo *pNetChannel = engine->GetPlayerNetInfo(pPlayer->entindex());
+  lua_pushboolean(L, pNetChannel != NULL && pNetChannel->IsTimingOut());
+  return 1;
+}
+
+static int CBasePlayer_Lock (lua_State *L) {
+  luaL_checkplayer(L, 1)->LockPlayerInPlace();
+  return 0;
+}
+
+static int CBasePlayer_UnLock (lua_State *L) {
+  luaL_checkplayer(L, 1)->UnlockPlayer();
+  return 0;
+}
+
+static int CBasePlayer_OwnerSteamID64 (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  const uint64 nSteamID = g_pOPGMPlayerLicense != NULL ?
+    g_pOPGMPlayerLicense->GetOwnerSteamID64(pPlayer->entindex()) : 0;
+
+  char szSteamID[32];
+  Q_snprintf(szSteamID, sizeof(szSteamID), "%llu", (unsigned long long)nSteamID);
+  lua_pushstring(L, szSteamID);
+  return 1;
+}
+
+static bool OPGM_CanForcePickupWeapon( CBasePlayer *pPlayer, CBaseCombatWeapon *pWeapon )
+{
+  if ( g_pGameRules == NULL )
+    return false;
+
+  // The HL2MP override runs the Lua pickup veto for normal touch and Give.
+  // This API keeps the underlying multiplayer rules.
+  CHL2MPRules *pRules = dynamic_cast<CHL2MPRules *>(g_pGameRules);
+  return pRules != NULL ? pRules->CTeamplayRules::CanHavePlayerItem(pPlayer, pWeapon) :
+    g_pGameRules->CanHavePlayerItem(pPlayer, pWeapon);
+}
+
+static int CBasePlayer_PickupWeapon (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  CBaseCombatWeapon *pWeapon = HL2SB_IsEntityUserdata(L, 2) ? lua_toweapon(L, 2) : NULL;
+  const bool bAmmoOnly = lua_toboolean(L, 3) != 0;
+
+  bool bPickedUp = false;
+  if ( pWeapon != NULL && !pWeapon->IsMarkedForDeletion() && pWeapon->GetOwner() == NULL &&
+       pPlayer->IsAllowedToPickupWeapons() && OPGM_CanForcePickupWeapon(pPlayer, pWeapon) &&
+       pPlayer->Weapon_CanUse(pWeapon) ) {
+    const bool bOwnsWeapon = pPlayer->Weapon_OwnsThisType(
+        pWeapon->GetClassname(), pWeapon->GetSubType()) != NULL;
+
+    if ( bAmmoOnly ) {
+      if ( bOwnsWeapon && pPlayer->Weapon_EquipAmmoOnly(pWeapon) ) {
+        pWeapon->CheckRespawn();
+        UTIL_Remove(pWeapon);
+        bPickedUp = true;
+      }
+    }
+    else if ( !bOwnsWeapon ) {
+      pWeapon->CheckRespawn();
+      pPlayer->Weapon_Equip(pWeapon);
+      bPickedUp = true;
+    }
+  }
+
+  lua_pushboolean(L, bPickedUp);
+  return 1;
+}
+
+// The documented dev-branch API takes one command and separately supplied arguments.
+static int CBasePlayer_RunConsoleCommand (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  if ( lua_type(L, 2) != LUA_TSTRING )
+    return luaL_typerror(L, 2, "string");
+
+  size_t nNameLength = 0;
+  const char *pszName = luaL_checklstring(L, 2, &nNameLength);
+  if ( nNameLength < 2 || nNameLength >= (size_t)CCommand::MaxCommandLength() )
+    return luaL_argerror(L, 2, "invalid command name length");
+  for ( size_t i = 0; i < nNameLength; ++i ) {
+    if ( !OPGM_IsPlayerCommandNameByte((unsigned char)pszName[i]) )
+      return luaL_argerror(L, 2, "expected a single command name");
+  }
+
+  const int nLuaArgs = lua_gettop(L);
+  if ( nLuaArgs - 1 > 64 )
+    return luaL_error(L, "RunConsoleCommand: too many arguments");
+
+  char szCommand[512];
+  size_t nLength = nNameLength;
+  Q_memcpy(szCommand, pszName, nNameLength);
+  for ( int i = 3; i <= nLuaArgs; ++i ) {
+    if ( lua_type(L, i) != LUA_TSTRING )
+      return luaL_typerror(L, i, "string");
+
+    size_t nArgLength = 0;
+    const char *pszArg = luaL_checklstring(L, i, &nArgLength);
+    if ( nArgLength >= sizeof(szCommand) ||
+         nLength + nArgLength + 3 >= (size_t)CCommand::MaxCommandLength() )
+      return luaL_error(L, "RunConsoleCommand: command is too long");
+
+    // This tokenizer does not support an escaped quote inside a quoted argument.
+    for ( size_t j = 0; j < nArgLength; ++j ) {
+      if ( !OPGM_IsPlayerCommandArgumentByte((unsigned char)pszArg[j]) )
+        return luaL_argerror(L, i, "command arguments cannot contain quotes or control bytes");
+    }
+
+    szCommand[nLength++] = ' ';
+    szCommand[nLength++] = '"';
+    Q_memcpy(szCommand + nLength, pszArg, nArgLength);
+    nLength += nArgLength;
+    szCommand[nLength++] = '"';
+  }
+  szCommand[nLength] = '\0';
+
+  CCommand args;
+  if ( !OPGM_ParsePlayerConsoleCommand(szCommand, args) || args.ArgC() != nLuaArgs - 1 )
+    return luaL_error(L, "RunConsoleCommand: arguments cannot be represented by the console parser");
+  for ( int i = 3; i <= nLuaArgs; ++i ) {
+    if ( Q_strcmp(args[i - 2], lua_tostring(L, i)) != 0 )
+      return luaL_argerror(L, i, "argument changes when parsed by the console");
+  }
+
+  if ( OPGM_IsPlayerConsoleCommandBlocked(args) )
+    return luaL_error(L, "RunConsoleCommand: Command is blocked! (%s)", pszName);
+
+  if ( pPlayer->IsFakeClient() || pPlayer->IsBot() || !pPlayer->IsConnected() || pPlayer->edict() == NULL )
+    return 0;
+
+  KeyValues *pRequest = new KeyValues(OPGM_PLAYER_CONSOLE_COMMAND_MESSAGE);
+  pRequest->SetString("command", szCommand);
+  engine->ClientCommandKeyValues(pPlayer->edict(), pRequest);
+  return 0;
+}
+
+static int CBasePlayer_Say (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  const char *pszText = luaL_checkstring(L, 2);
+  const bool bTeamOnly = luaL_optboolean(L, 3, false);
+
+  char szCommand[256];
+  Q_snprintf(szCommand, sizeof(szCommand), "%s %s",
+             bTeamOnly ? "say_team" : "say", pszText);
+  CCommand args;
+  if ( pPlayer->edict() != NULL && args.Tokenize(szCommand) )
+    Host_Say(pPlayer->edict(), args, bTeamOnly);
+  return 0;
+}
+
+static int CBasePlayer_SetActiveWeapon (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  if ( !lua_isnoneornil(L, 2) && !HL2SB_IsEntityUserdata(L, 2) )
+    return luaL_typerror(L, 2, "Weapon");
+
+  CBaseCombatWeapon *pWeapon = lua_toweapon(L, 2);
+  if ( pWeapon == NULL && lua_toentity(L, 2) != NULL )
+    return luaL_typerror(L, 2, "Weapon");
+
+  CBaseCombatWeapon *pOldWeapon = pPlayer->GetActiveWeapon();
+  if ( pOldWeapon != NULL && pOldWeapon != pWeapon )
+    pOldWeapon->SetWeaponVisible(false);
+  pPlayer->SetActiveWeapon(pWeapon);
+  if ( pWeapon == NULL ) {
+    CBaseViewModel *pViewModel = pPlayer->GetViewModel(0);
+    if ( pViewModel != NULL )
+      pViewModel->SetWeaponModel(NULL, NULL);
+  }
+  return 0;
+}
+
+static int CBasePlayer_SetDeaths (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  const int nDeaths = OPGM_CheckPlayerInt(L, 2);
+  pPlayer->ResetDeathCount();
+  pPlayer->IncrementDeathCount(nDeaths);
+  return 0;
+}
+
+static int CBasePlayer_SetFrags (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  const int nFrags = OPGM_CheckPlayerInt(L, 2);
+  pPlayer->ResetFragCount();
+  pPlayer->IncrementFragCount(nFrags);
+  return 0;
+}
+
+static int CBasePlayer_SetLastHitGroup (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  pPlayer->SetLastHitGroup(OPGM_CheckPlayerInt(L, 2));
+  return 0;
+}
+
+static int CBasePlayer_SetSuitPower (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  const float flPower = OPGM_CheckPlayerFloat(L, 2);
+  CHL2_Player *pHL2Player = dynamic_cast<CHL2_Player *>(pPlayer);
+  if ( pHL2Player != NULL )
+    pHL2Player->SuitPower_SetCharge(flPower);
+  return 0;
+}
+
+static Vector OPGM_CheckPlayerVector( lua_State *L, int iArg )
+{
+  const Vector vecValue = luaL_checkvector( L, iArg );
+  if ( !vecValue.IsValid() )
+    luaL_argerror( L, iArg, "vector components must be finite" );
+  return vecValue;
+}
+
+static int CBasePlayer_SprayDecal (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  const Vector vecEnd = OPGM_CheckPlayerVector(L, 3);
+  const Vector vecStart = OPGM_CheckPlayerVector(L, 2);
+
+  trace_t tr;
+  UTIL_TraceLine(vecStart, vecEnd, MASK_SOLID_BRUSHONLY, pPlayer, COLLISION_GROUP_NONE, &tr);
+  if ( tr.m_pEnt != NULL )
+    UTIL_PlayerDecalTrace(&tr, pPlayer->entindex());
+  return 0;
+}
+
+static int CBasePlayer_StopZooming (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  CHL2_Player *pHL2Player = dynamic_cast<CHL2_Player *>(pPlayer);
+  if ( pHL2Player != NULL && pHL2Player->IsZooming() )
+    pHL2Player->StopZooming();
+  return 0;
+}
+
+static int CBasePlayer_TimeConnected (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  INetChannelInfo *pNetChannel = engine->GetPlayerNetInfo(pPlayer->entindex());
+  lua_pushnumber(L, pNetChannel != NULL ? pNetChannel->GetTimeConnected() : 0.0f);
+  return 1;
+}
+
+static int CBasePlayer_TraceHullAttack (lua_State *L) {
+  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+  const float flDamageForce = OPGM_CheckPlayerFloat(L, 8);
+  const int iDamageFlags = OPGM_CheckPlayerInt(L, 7);
+  const int iDamage = OPGM_CheckPlayerInt(L, 6);
+  const Vector vecMaxs = OPGM_CheckPlayerVector(L, 5);
+  const Vector vecMins = OPGM_CheckPlayerVector(L, 4);
+  const Vector vecEnd = OPGM_CheckPlayerVector(L, 3);
+  const Vector vecStart = OPGM_CheckPlayerVector(L, 2);
+
+  // The reference binding ignores the trailing Lua argument and always passes
+  // bDamageAnyNPC = true.
+  CBaseEntity *pHitEntity = pPlayer->CheckTraceHullAttack(
+      vecStart, vecEnd, vecMins, vecMaxs, iDamage, iDamageFlags,
+      flDamageForce, true);
+  lua_pushentity(L, pHitEntity);
+  return 1;
+}
+
 // Player:AddFrags / AddDeaths live in the shared player binding
 // (lbaseplayer_shared.cpp) so both realms see the same GMod names.
 
@@ -821,6 +1252,29 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"SetViewEntity", CBasePlayer_SetViewEntity},
   {"SetEyeAngles", CBasePlayer_SetEyeAngles},
   {"GetViewEntity", CBasePlayer_GetViewEntity},
+  {"Ban", CBasePlayer_Ban},
+  {"Kick", CBasePlayer_Kick},
+  {"AllowImmediateDecalPainting", CBasePlayer_AllowImmediateDecalPainting},
+  {"DetonateTripmines", CBasePlayer_DetonateTripmines},
+  {"DropNamedWeapon", CBasePlayer_DropNamedWeapon},
+  {"GetPreferredCarryAngles", CBasePlayer_GetPreferredCarryAngles},
+  {"GetTimeoutSeconds", CBasePlayer_GetTimeoutSeconds},
+  {"IPAddress", CBasePlayer_IPAddress},
+  {"IsTimingOut", CBasePlayer_IsTimingOut},
+  {"Lock", CBasePlayer_Lock},
+  {"OwnerSteamID64", CBasePlayer_OwnerSteamID64},
+  {"PickupWeapon", CBasePlayer_PickupWeapon},
+  {"Say", CBasePlayer_Say},
+  {"SetActiveWeapon", CBasePlayer_SetActiveWeapon},
+  {"SetDeaths", CBasePlayer_SetDeaths},
+  {"SetFrags", CBasePlayer_SetFrags},
+  {"SetLastHitGroup", CBasePlayer_SetLastHitGroup},
+  {"SetSuitPower", CBasePlayer_SetSuitPower},
+  {"SprayDecal", CBasePlayer_SprayDecal},
+  {"StopZooming", CBasePlayer_StopZooming},
+  {"TimeConnected", CBasePlayer_TimeConnected},
+  {"TraceHullAttack", CBasePlayer_TraceHullAttack},
+  {"UnLock", CBasePlayer_UnLock},
   {NULL, NULL}
 };
 
@@ -835,6 +1289,10 @@ LUALIB_API int luaopen_CBasePlayer (lua_State *L) {
     luaL_newmetatable(L, "CBasePlayer");
   }
   luaL_register(L, NULL, CBasePlayermeta);
+  if ( !Q_strcmp(OPGM_GetActiveLuaBranch(), "dev") ) {
+    lua_pushcfunction(L, CBasePlayer_RunConsoleCommand);
+    lua_setfield(L, -2, "RunConsoleCommand");
+  }
 
   // HL2SB: expose a global player.GetAll() so scripts can iterate players.
   lua_getglobal( L, "player" );

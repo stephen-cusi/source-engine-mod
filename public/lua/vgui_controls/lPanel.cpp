@@ -58,6 +58,7 @@
 #include "../../../game/client/lua/servo/servo_ime_menu.h"
 #include "html_backend_abi.h"
 #include "hl2sb_menu_lifecycle.h"
+#include "../../../game/shared/opgm_worldclick.h"
 
 #if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
 #define HL2SB_MAC_CEF 1
@@ -908,14 +909,18 @@ bool HL2SB_GetScreenClickDirection(Vector &direction, int x, int y, const CViewS
   return VectorNormalize(direction) > 0.0f;
 }
 
-// Use the actual input target; a button or captured control blocks world aiming.
-bool HL2SB_GetWorldClickDirection(Vector &direction, const CViewSetup *setup) {
+// Use the actual input target, so a button or captured control blocks world aiming.
+bool OPGM_WantsWorldClicking() {
   if (!::L || !input() || !surface() || !ipanel() || !surface()->IsCursorVisible()) return false;
   if (enginevgui && enginevgui->IsGameUIVisible()) return false;
   VPANEL target = input()->GetMouseCapture();
   if (!target) target = input()->GetMouseOver();
   Panel *panel = target ? ipanel()->GetPanel(target, GetControlsModuleName()) : NULL;
-  if (!panel || !panel->IsVisible() || !Panel_IsWorldClickerValue(::L, panel)) return false;
+  return panel && panel->IsVisible() && Panel_IsWorldClickerValue(::L, panel);
+}
+
+bool HL2SB_GetWorldClickDirection(Vector &direction, const CViewSetup *setup) {
+  if (!OPGM_WantsWorldClicking() || OPGM_IsLocalWorldClickingDisabled()) return false;
   int x, y;
   input()->GetCursorPos(x, y);
   return HL2SB_GetScreenClickDirection(direction, x, y, setup);

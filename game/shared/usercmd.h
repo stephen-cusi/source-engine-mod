@@ -15,6 +15,7 @@
 #include "utlvector.h"
 #include "imovehelper.h"
 #include "checksum_crc.h"
+#include "opgm_worldclick.h"
 
 
 class bf_read;
@@ -54,6 +55,7 @@ public:
 		mousedx = 0;
 		mousedy = 0;
 		m_mouseWheel = 0;
+		m_vecOPGMWorldClickDirection.Init();
 
 		hasbeenpredicted = false;
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
@@ -80,6 +82,7 @@ public:
 		mousedx				= src.mousedx;
 		mousedy				= src.mousedy;
 		m_mouseWheel		= src.m_mouseWheel;
+		m_vecOPGMWorldClickDirection = src.m_vecOPGMWorldClickDirection;
 
 		hasbeenpredicted	= src.hasbeenpredicted;
 
@@ -114,6 +117,8 @@ public:
 		CRC32_ProcessBuffer( &crc, &mousedx, sizeof( mousedx ) );
 		CRC32_ProcessBuffer( &crc, &mousedy, sizeof( mousedy ) );
 		CRC32_ProcessBuffer( &crc, &m_mouseWheel, sizeof( m_mouseWheel ) );
+		if ( buttons & OPGM_WorldClickButton )
+			CRC32_ProcessBuffer( &crc, &m_vecOPGMWorldClickDirection, sizeof( m_vecOPGMWorldClickDirection ) );
 		CRC32_Final( &crc );
 
 		return crc;
@@ -129,6 +134,7 @@ public:
 		buttons = 0;
 		impulse = 0;
 		m_mouseWheel = 0;
+		m_vecOPGMWorldClickDirection.Init();
 	}
 
 	// For matching server and client commands for debugging
@@ -163,6 +169,8 @@ public:
 							// HL2SB_UpdateCameraState).
 	short	mousedx;		// mouse accum in x from create move
 	short	mousedy;		// mouse accum in y from create move
+
+	Vector  m_vecOPGMWorldClickDirection;
 
 	// Client only, tracks whether we've predicted this command at least once
 	bool	hasbeenpredicted;

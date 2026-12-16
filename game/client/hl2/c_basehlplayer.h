@@ -44,6 +44,12 @@ public:
 	LadderMove_t		*GetLadderMove() { return &m_HL2Local.m_LadderMove; }
 	virtual void		ExitLadder();
 	bool				IsSprinting() const { return m_fIsSprinting; }
+	bool OPGMCanWalk() const { return m_bOPGMCanWalk; }
+	void OPGMSetCanWalk( bool bCanWalk ) { m_bOPGMCanWalk = bCanWalk; }
+	bool OPGMIsWorldClicking() const { return m_bOPGMWorldClicking && !m_bOPGMWorldClickingDisabled; }
+	bool OPGMIsWorldClickingDisabled() const { return m_bOPGMWorldClickingDisabled; }
+	Color OPGMGetFlashlightColor() const { return m_OPGMFlashlightColor; }
+	void OPGMSetFlashlightColor( Color color ) { m_OPGMFlashlightColor = color; }
 	
 	// Input handling
 	virtual bool	CreateMove( float flInputSampleTime, CUserCmd *pCmd );
@@ -58,6 +64,10 @@ public:
 	EHANDLE				m_hClosestNPC;
 	float				m_flSpeedModTime;
 	bool				m_fIsSprinting;
+	bool				m_bOPGMCanWalk;
+	bool				m_bOPGMWorldClicking;
+	bool				m_bOPGMWorldClickingDisabled;
+	Color				m_OPGMFlashlightColor;
 
 private:
 	C_BaseHLPlayer( const C_BaseHLPlayer & ); // not defined, not accessible

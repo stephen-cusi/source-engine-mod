@@ -19,6 +19,19 @@
 // TF2 specific, need enough space for OBJ_LAST items from tf_shareddefs.h
 #define WEAPON_SUBTYPE_BITS	6
 
+static bool OPGM_NormalizeWorldClickDirection( Vector &direction )
+{
+	if ( !direction.IsValid() )
+		return false;
+
+	const float flLengthSqr = direction.LengthSqr();
+	if ( flLengthSqr <= 0.000001f || flLengthSqr > 4.0f )
+		return false;
+
+	VectorNormalize( direction );
+	return true;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Write a delta compressed user command.
 // Input  : *buf - 
@@ -117,6 +130,15 @@ void WriteUsercmd( bf_write *buf, const CUserCmd *to, const CUserCmd *from )
 	else
 	{
 		buf->WriteOneBit( 0 );
+	}
+
+	if ( to->buttons & OPGM_WorldClickButton )
+	{
+		Vector direction = to->m_vecOPGMWorldClickDirection;
+		const bool bHasDirection = OPGM_NormalizeWorldClickDirection( direction );
+		buf->WriteOneBit( bHasDirection );
+		if ( bHasDirection )
+			buf->WriteBitVec3Normal( direction );
 	}
 
 	if ( to->impulse != from->impulse )
@@ -279,6 +301,14 @@ void ReadUsercmd( bf_read *buf, CUserCmd *move, CUserCmd *from )
 	if ( buf->ReadOneBit() )
 	{
 		move->buttons = buf->ReadUBitLong( 32 );
+	}
+
+	move->m_vecOPGMWorldClickDirection.Init();
+	if ( ( move->buttons & OPGM_WorldClickButton ) && buf->ReadOneBit() )
+	{
+		buf->ReadBitVec3Normal( move->m_vecOPGMWorldClickDirection );
+		if ( buf->IsOverflowed() || !OPGM_NormalizeWorldClickDirection( move->m_vecOPGMWorldClickDirection ) )
+			move->m_vecOPGMWorldClickDirection.Init();
 	}
 
 	if ( buf->ReadOneBit() )

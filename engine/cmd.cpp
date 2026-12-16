@@ -928,14 +928,15 @@ static bool ShouldPreventClientCommand( const ConCommandBase *pCommand )
 // A complete command line has been parsed, so try to execute it
 // FIXME: lookupnoadd the token to speed search?
 //-----------------------------------------------------------------------------
-const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t src, int nClientSlot )
+static const ConCommandBase *Cmd_ExecuteCommandInternal( const CCommand &command, cmd_source_t src, int nClientSlot,
+														bool bPlayerConsoleCommand )
 {	
 	// execute the command line
 	if ( !command.ArgC() )
 		return NULL;		// no tokens
 			
 	// First, check for execution markers.
-	if ( Q_strcmp( command[0], CMDSTR_ADD_EXECUTION_MARKER ) == 0 )
+	if ( !bPlayerConsoleCommand && Q_strcmp( command[0], CMDSTR_ADD_EXECUTION_MARKER ) == 0 )
 	{
 		if ( command.ArgC() == 3 )
 		{
@@ -949,14 +950,15 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 		return NULL;
 	}
 
-	// check alias
-	cmdalias_t *a;
-	for ( a=cmd_alias; a; a=a->next )
+	if ( !bPlayerConsoleCommand )
 	{
-		if ( !Q_strcasecmp( command[0], a->name ) )
+		for ( cmdalias_t *pAlias = cmd_alias; pAlias; pAlias = pAlias->next )
 		{
-			Cbuf_InsertText( a->value );
-			return NULL;
+			if ( !Q_strcasecmp( command[0], pAlias->name ) )
+			{
+				Cbuf_InsertText( pAlias->value );
+				return NULL;
+			}
 		}
 	}
 	
@@ -965,6 +967,9 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 
 	// check ConCommands
 	const ConCommandBase *pCommand = g_pCVar->FindCommandBase( command[ 0 ] );
+	if ( bPlayerConsoleCommand && ( !pCommand || !pCommand->IsFlagSet( FCVAR_SERVER_CAN_EXECUTE ) ||
+									pCommand->IsFlagSet( FCVAR_GAMEDLL ) ) )
+		return NULL;
 
 	// If we prevent a server command due to FCVAR_SERVER_CAN_EXECUTE not being set, then we get out immediately.
 	if ( ShouldPreventServerCommand( pCommand ) )
@@ -981,7 +986,7 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 									!sv.IsDedicated() );
 
 			// Hook to allow game .dll to figure out who type the message on a listen server
-			if ( serverGameClients )
+			if ( !bPlayerConsoleCommand && serverGameClients )
 			{
 				// We're actually the server, so set it up locally
 				if ( sv.IsActive() )
@@ -1020,7 +1025,8 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 				{
 					// But.. if the server is allowed to run this command and the server DID run this command, then let it through.
 					// (used by soundscape_flush)
-					if ( g_iFilterCommandsByServerCanExecute == 0 || !pCommand->IsFlagSet( FCVAR_SERVER_CAN_EXECUTE ) )
+					if ( bPlayerConsoleCommand || g_iFilterCommandsByServerCanExecute == 0 ||
+						 !pCommand->IsFlagSet( FCVAR_SERVER_CAN_EXECUTE ) )
 					{
 						Msg( "Can't use cheat command %s in multiplayer, unless the server has sv_cheats set to 1.\n", pCommand->GetName() );
 						return NULL;
@@ -1059,6 +1065,9 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 	if ( cv->IsCommand( command ) )
 		return pCommand;
 
+	if ( bPlayerConsoleCommand )
+		return NULL;
+
 	// forward the command line to the server, so the entity DLL can parse it
 	if ( cmd_source == src_command )
 	{
@@ -1071,6 +1080,21 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 	
 	Msg( "Unknown command \"%s\"\n", command[0] );
 	return NULL;
+}
+
+
+const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t src, int nClientSlot )
+{
+	return Cmd_ExecuteCommandInternal( command, src, nClientSlot, false );
+}
+
+void OPGM_ExecutePlayerConsoleCommand( const CCommand &command )
+{
+	const cmd_source_t savedSource = cmd_source;
+	const int iSavedClientSlot = cmd_clientslot;
+	Cmd_ExecuteCommandInternal( command, src_command, -1, true );
+	cmd_source = savedSource;
+	cmd_clientslot = iSavedClientSlot;
 }
 
 

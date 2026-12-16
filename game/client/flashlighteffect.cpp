@@ -30,6 +30,19 @@ extern ConVar r_flashlightdepthres;
 
 extern ConVar r_flashlightdepthtexture;
 
+static Color OPGM_PlayerFlashlightColor( int iEntIndex )
+{
+#ifdef HL2_CLIENT_DLL
+	if ( iEntIndex >= 1 && iEntIndex <= gpGlobals->maxClients )
+	{
+		C_BaseHLPlayer *pPlayer = dynamic_cast<C_BaseHLPlayer *>( UTIL_PlayerByIndex( iEntIndex ) );
+		if ( pPlayer != NULL )
+			return pPlayer->OPGMGetFlashlightColor();
+	}
+#endif
+	return Color( 255, 255, 255, 255 );
+}
+
 void r_newflashlightCallback_f( IConVar *pConVar, const char *pOldString, float flOldValue );
 
 static ConVar r_newflashlight( "r_newflashlight", "1", FCVAR_CHEAT, "", r_newflashlightCallback_f );
@@ -324,9 +337,10 @@ void CFlashlightEffect::UpdateLightNew( const Vector &vecPos, const Vector &vecF
 	}
 
 	state.m_fConstantAtten = r_flashlightconstant.GetFloat();
-	state.m_Color[0] = 1.0f;
-	state.m_Color[1] = 1.0f;
-	state.m_Color[2] = 1.0f;
+	const Color color = OPGM_PlayerFlashlightColor( m_nEntIndex );
+	state.m_Color[0] = color.r() / 255.0f;
+	state.m_Color[1] = color.g() / 255.0f;
+	state.m_Color[2] = color.b() / 255.0f;
 	// HL2SB (2026-09-28, GMod reference): GMod hardcodes the 4th color channel
 	// to 1.0 -- the projected-light shader uses it as the ambient/wash term;
 	// stock fed r_flashlightambient here (default 0.0), so our cone lit
@@ -413,7 +427,10 @@ void CFlashlightEffect::UpdateLightOld(const Vector &vecPos, const Vector &vecDi
 	falloff *= falloff;
 	
 	m_pPointLight->radius = 80;
-	m_pPointLight->color.r = m_pPointLight->color.g = m_pPointLight->color.b = 255 * falloff;
+	const Color color = OPGM_PlayerFlashlightColor( m_nEntIndex );
+	m_pPointLight->color.r = color.r() * falloff;
+	m_pPointLight->color.g = color.g() * falloff;
+	m_pPointLight->color.b = color.b() * falloff;
 	m_pPointLight->color.exponent = 0;
 	
 	// Make it live for a bit

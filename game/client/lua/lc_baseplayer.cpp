@@ -9,12 +9,18 @@
 
 #include "cbase.h"
 #include "c_baseplayer.h"
+#include "c_basehlplayer.h"
 #include "luamanager.h"
+#include "lColor.h"
 #include "luasrclib.h"
 #include "lbaseplayer_shared.h"
 #include "mathlib/lvector.h"	// HL2SB: luaL_checkangle for SetEyeAngles
 #include "hud_chat.h"
 #include "hud_basechat.h"
+#include "voice_status.h"
+#include "steam/steamclientpublic.h"
+#include "steam/isteamfriends.h"
+#include "steam/steam_api.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -118,7 +124,113 @@ static int CBasePlayer_FlashlightIsOn( lua_State *L )
   return 1;
 }
 
+// Player:GetFriendStatus() -- Steam relationship toward this player.
+// Reports the same strings as the client API: Steam context unavailable,
+// missing player info, zero friend id, bot accounts, then the relationship.
+static int CBasePlayer_GetFriendStatus( lua_State *L )
+{
+  CBasePlayer *pPlayer = luaL_checkplayer( L, 1 );
+  if ( pPlayer == NULL )
+  {
+    lua_pushstring( L, "error_noplayer" );
+    return 1;
+  }
+
+  if ( steamapicontext == NULL || steamapicontext->SteamFriends() == NULL || steamapicontext->SteamUtils() == NULL )
+  {
+    lua_pushstring( L, "error_steamworks" );
+    return 1;
+  }
+
+  const int iPlayerIndex = pPlayer->entindex();
+  player_info_t info;
+  if ( iPlayerIndex < 1 || iPlayerIndex > gpGlobals->maxClients || !engine->GetPlayerInfo( iPlayerIndex, &info ) )
+  {
+    lua_pushstring( L, "error_noplayer" );
+    return 1;
+  }
+
+  if ( info.friendsID == 0 )
+  {
+    lua_pushstring( L, "error_nofriendid" );
+    return 1;
+  }
+
+  if ( info.fakeplayer )
+  {
+    lua_pushstring( L, "error_bot" );
+    return 1;
+  }
+
+  const CSteamID steamID( info.friendsID, 1, steamapicontext->SteamUtils()->GetConnectedUniverse(), k_EAccountTypeIndividual );
+  const char *pszStatus = "none";
+  switch ( steamapicontext->SteamFriends()->GetFriendRelationship( steamID ) )
+  {
+    case k_EFriendRelationshipBlocked:
+    case k_EFriendRelationshipIgnored:
+      pszStatus = "blocked";
+      break;
+    case k_EFriendRelationshipRequestRecipient:
+      pszStatus = "requestrecipient";
+      break;
+    case k_EFriendRelationshipFriend:
+      pszStatus = "friend";
+      break;
+    case k_EFriendRelationshipRequestInitiator:
+      pszStatus = "requested";
+      break;
+    default:
+      break;
+  }
+
+  lua_pushstring( L, pszStatus );
+  return 1;
+}
+
+// Player:IsVoiceAudible() -- whether the local client can hear this player,
+// read from the voice manager's server-driven audible-player mask.
+static int CBasePlayer_IsVoiceAudible( lua_State *L )
+{
+  CBasePlayer *pPlayer = luaL_checkplayer( L, 1 );
+  if ( pPlayer == NULL )
+  {
+    lua_pushboolean( L, false );
+    return 1;
+  }
+
+  const int iEntIndex = pPlayer->entindex();
+  CVoiceStatus *pVoiceMgr = GetClientVoiceMgr();
+  if ( pVoiceMgr == NULL || iEntIndex < 1 || iEntIndex > VOICE_MAX_PLAYERS )
+  {
+    lua_pushboolean( L, false );
+    return 1;
+  }
+
+  lua_pushboolean( L, pVoiceMgr->IsPlayerAudible( iEntIndex ) ? 1 : 0 );
+  return 1;
+}
+
+static int CBasePlayer_GetFlashlightColor( lua_State *L )
+{
+  C_BaseHLPlayer *pPlayer = dynamic_cast<C_BaseHLPlayer *>( luaL_checkplayer( L, 1 ) );
+  lua_pushcolor( L, pPlayer != NULL ? pPlayer->OPGMGetFlashlightColor() : Color( 255, 255, 255, 255 ) );
+  return 1;
+}
+
+static int CBasePlayer_SetFlashlightColor( lua_State *L )
+{
+  C_BaseHLPlayer *pPlayer = dynamic_cast<C_BaseHLPlayer *>( luaL_checkplayer( L, 1 ) );
+  const Color color = luaL_optcolor( L, 2, Color( 255, 255, 255, 255 ) );
+  if ( pPlayer != NULL )
+    pPlayer->OPGMSetFlashlightColor( color );
+  return 0;
+}
+
 static const luaL_Reg CBasePlayermeta[] = {
+  {"GetFlashlightColor", CBasePlayer_GetFlashlightColor},
+  {"SetFlashlightColor", CBasePlayer_SetFlashlightColor},
+  {"GetFriendStatus", CBasePlayer_GetFriendStatus},
+  {"IsVoiceAudible", CBasePlayer_IsVoiceAudible},
   {"FlashlightIsOn", CBasePlayer_FlashlightIsOn},
   {"GetLocalPlayer", CBasePlayer_GetLocalPlayer},
   {"UniqueID", CBasePlayer_UniqueID},
@@ -174,7 +286,7 @@ static int CBasePlayer_GetBots (lua_State *L) {
   for ( int index = 1; index <= gpGlobals->maxClients; ++index ) {
     CBasePlayer *player = UTIL_PlayerByIndex( index );
     player_info_t info;
-    if ( !player || player->IsDormant() || !engine->GetPlayerInfo(index, &info) || !info.fakeplayer ) continue;
+    if ( !player || player->IsMarkedForDeletion() || !engine->GetPlayerInfo(index, &info) || !info.fakeplayer ) continue;
     lua_pushinteger( L, ++n );
     lua_pushplayer( L, player );
     lua_rawset( L, -3 );

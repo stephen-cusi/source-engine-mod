@@ -7,6 +7,7 @@
 //===========================================================================//
 
 #include "cbase.h"
+#include "opgm_iplayerlicense.h"
 #ifdef LUA_SDK
 #include "engine/iserverpasswordcheck.h"
 #include "lua/hl2sb_playerbuttons.h"
@@ -183,6 +184,7 @@ CUtlLinkedList<CMapEntityRef, unsigned short> g_MapEntityRefs;
 
 // Engine interfaces.
 IVEngineServer	*engine = NULL;
+IOPGMPlayerLicense *g_pOPGMPlayerLicense = NULL;
 IVoiceServer	*g_pVoiceServer = NULL;
 #if !defined(_STATIC_LINKED)
 IFileSystem		*filesystem = NULL;
@@ -649,6 +651,7 @@ bool CServerGameDLL::DLLInit( CreateInterfaceFn appSystemFactory,
 	// init each (seperated for ease of debugging)
 	if ( (engine = (IVEngineServer*)appSystemFactory(INTERFACEVERSION_VENGINESERVER, NULL)) == NULL )
 		return false;
+	g_pOPGMPlayerLicense = (IOPGMPlayerLicense *)appSystemFactory( OPGM_PLAYER_LICENSE_INTERFACE_VERSION, NULL );
 	if ( (g_pVoiceServer = (IVoiceServer*)appSystemFactory(INTERFACEVERSION_VOICESERVER, NULL)) == NULL )
 		return false;
 	if ( (networkstringtable = (INetworkStringTableContainer *)appSystemFactory(INTERFACENAME_NETWORKSTRINGTABLESERVER,NULL)) == NULL )

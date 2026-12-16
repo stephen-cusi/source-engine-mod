@@ -591,6 +591,8 @@ void CSteam3Server::OnValidateAuthTicketResponse( ValidateAuthTicketResponse_t *
 	}
 	else
 	{
+		client->m_OPGMLicenseOwner = pValidateAuthTicketResponse->m_OwnerSteamID;
+
 		char msg[ 512 ];
 		sprintf( msg, "\"%s<%i><%s><>\" STEAM USERID validated\n", client->GetClientName(), client->GetUserID(), client->GetNetworkIDString() );
 

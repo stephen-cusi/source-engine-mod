@@ -9,6 +9,8 @@
 #include "vstdlib/random.h"
 #include <inetchannel.h>
 #include <netmessages.h>
+#include "engine/opgm_playerconsolecommand.h"
+#include "tier1/KeyValues.h"
 #include <proto_oob.h>
 #include <ctype.h>
 #include "cl_main.h"
@@ -27,6 +29,7 @@
 #include "vgui_askconnectpanel.h"
 #include "demo.h"
 extern bool CL_ProcessLuaFileData( bf_read &message );
+void OPGM_ExecutePlayerConsoleCommand( const CCommand &command );
 
 class SVC_LegacyTimedPause : public SVC_SetPauseTimed
 {
@@ -1873,6 +1876,22 @@ int CBaseClientState::GetDemoProtocolVersion() const
 
 bool CBaseClientState::ProcessCmdKeyValues( SVC_CmdKeyValues *msg )
 {
+#ifndef SWDS
+	if ( m_nSignonState != SIGNONSTATE_FULL )
+		return true;
+
+	KeyValues *pRequest = msg->GetKeyValues();
+	if ( pRequest == NULL || Q_strcmp( pRequest->GetName(), OPGM_PLAYER_CONSOLE_COMMAND_MESSAGE ) != 0 ||
+		 pRequest->GetDataType( "command" ) != KeyValues::TYPE_STRING )
+		return true;
+
+	CCommand args;
+	if ( OPGM_ParsePlayerConsoleCommand( pRequest->GetString( "command" ), args ) &&
+		 !OPGM_IsPlayerConsoleCommandBlocked( args ) )
+	{
+		OPGM_ExecutePlayerConsoleCommand( args );
+	}
+#endif
 	return true;
 }
 

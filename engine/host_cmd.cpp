@@ -1456,6 +1456,11 @@ CON_COMMAND( kickid, "Kick a player by userid or uniqueid, with a message." )
 		else
 		{
 			pszMessage += dataLen;
+			// A quoted reason supplied as one argument should retain its contents only.
+			if ( args.ArgC() == argsStartNum + 2 && *pszMessage == '"' )
+				pszMessage = args[argsStartNum + 1];
+			if ( !*pszMessage )
+				pszMessage = NULL;
 		}
 	}
 
@@ -1503,9 +1508,15 @@ CON_COMMAND( kickid, "Kick a player by userid or uniqueid, with a message." )
 			who = host_client->m_Name;
 		}
 
-		// can't kick yourself!
+		if ( !sv.IsDedicated() && i == 0 )
+		{
+			ConMsg( "Preventing kick of local server host!\n" );
+			return;
+		}
+
 		if ( cmd_source != src_command && host_client == client && !sv.IsDedicated() )
 		{
+			ConMsg( "Preventing kick of yourself!\n" );
 			return;
 		}
 

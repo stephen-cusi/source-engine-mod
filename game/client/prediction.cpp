@@ -909,7 +909,10 @@ void CPrediction::RunCommand( C_BasePlayer *player, CUserCmd *ucmd, IMoveHelper 
 	Q_snprintf( sz, sizeof( sz ), "runcommand%04d", ucmd->command_number );
 	PREDICTION_TRACKVALUECHANGESCOPE( sz );
 #endif
+	const int iWorldClickButton = ucmd->buttons & OPGM_WorldClickButton;
+	ucmd->buttons &= ~OPGM_WorldClickButton;
 	StartCommand( player, ucmd );
+	ucmd->buttons &= ~OPGM_WorldClickButton;
 
 	// Set globals appropriately
 	gpGlobals->curtime		= player->m_nTickBase * TICK_INTERVAL;
@@ -995,6 +998,8 @@ void CPrediction::RunCommand( C_BasePlayer *player, CUserCmd *ucmd, IMoveHelper 
 	g_pGameMovement->FinishTrackPredictionErrors( player );
 
 	FinishCommand( player );
+	// The transport bit must survive prediction for command serialization.
+	ucmd->buttons = ( ucmd->buttons & ~OPGM_WorldClickButton ) | iWorldClickButton;
 
 	if ( gpGlobals->frametime > 0 )
 	{

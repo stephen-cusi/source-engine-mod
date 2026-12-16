@@ -182,6 +182,12 @@ public:
 	void StartWalking( void );
 	void StopWalking( void );
 	bool IsWalking( void ) { return m_fIsWalking; }
+	bool OPGMCanWalk() const { return m_bOPGMCanWalk; }
+	void OPGMSetCanWalk( bool bCanWalk ) { m_bOPGMCanWalk = bCanWalk; }
+	bool OPGMIsWorldClicking() const { return m_bOPGMWorldClicking && !m_bOPGMWorldClickingDisabled; }
+	bool OPGMIsWorldClickingDisabled() const { return m_bOPGMWorldClickingDisabled; }
+	bool OPGMGetWorldClickDirection( Vector &direction ) const;
+	void OPGMDisableWorldClicking( bool bDisable ) { m_bOPGMWorldClickingDisabled = bDisable; }
 
 	// Aiming heuristics accessors
 	virtual float		GetIdleTime( void ) const { return ( m_flIdleTime - m_flMoveTime ); }
@@ -311,7 +317,15 @@ private:
 	float				m_fAutoSprintMinTime;	// Minimum time to maintain autosprint regardless of player speed. 
 
 	CNetworkVar( bool, m_fIsSprinting );
-	CNetworkVarForDerived( bool, m_fIsWalking );
+
+protected:
+	CNetworkVar( bool, m_fIsWalking );
+
+private:
+	CNetworkVar( bool, m_bOPGMCanWalk );
+	CNetworkVar( bool, m_bOPGMWorldClicking );
+	CNetworkVar( bool, m_bOPGMWorldClickingDisabled );
+	Vector m_vecOPGMWorldClickDirection;
 
 protected:	// Jeep: Portal_Player needs access to this variable to overload PlayerUse for picking up objects through portals
 	bool				m_bPlayUseDenySound;		// Signaled by PlayerUse, but can be unset by HL2 ladder code...

@@ -15,6 +15,7 @@
 #include "kbutton.h"
 #include "usercmd.h"
 #include "in_buttons.h"
+#include "opgm_worldclick.h"
 #include "input.h"
 #include "iviewrender.h"
 #include "iclientmode.h"
@@ -1464,6 +1465,16 @@ void CInput::CreateMove ( int sequence_number, float input_sample_frametime, boo
 
 
 #ifdef LUA_SDK
+	const bool bWorldClicking = active && OPGM_WantsWorldClicking();
+	cmd->buttons &= ~OPGM_WorldClickButton;
+	cmd->m_vecOPGMWorldClickDirection.Init();
+	if ( bWorldClicking )
+	{
+		if ( OPGM_IsLocalWorldClickingDisabled() )
+			cmd->buttons &= ~( IN_ATTACK | IN_ATTACK2 );
+		else
+			HL2SB_GetWorldClickDirection( cmd->m_vecOPGMWorldClickDirection, NULL );
+	}
 	HL2SB_CapturePlayerButtons(cmd, active);
 	// Single-player commands are normally acknowledged without running local
 	// prediction. Keep the local player's Lua button state current in that case.
@@ -1473,6 +1484,8 @@ void CInput::CreateMove ( int sequence_number, float input_sample_frametime, boo
 		if ( pPlayer != NULL )
 			pPlayer->UpdateButtonState( cmd->buttons );
 	}
+	if ( bWorldClicking )
+		cmd->buttons |= OPGM_WorldClickButton;
 #endif
 	pVerified->m_cmd = *cmd;
 	pVerified->m_crc = cmd->GetChecksum();

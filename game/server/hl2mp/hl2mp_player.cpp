@@ -135,6 +135,7 @@ LINK_ENTITY_TO_CLASS( info_player_allies, CPointEntity );
 LINK_ENTITY_TO_CLASS( info_player_axis, CPointEntity );
 #endif
 IMPLEMENT_SERVERCLASS_ST(CHL2MP_Player, DT_HL2MP_Player)
+	SendPropBool( SENDINFO( m_fIsWalking ) ),
 	SendPropAngle( SENDINFO_VECTORELEM(m_angEyeAngles, 0), 11, SPROP_CHANGES_OFTEN ),
 	SendPropAngle( SENDINFO_VECTORELEM(m_angEyeAngles, 1), 11, SPROP_CHANGES_OFTEN ),
 	SendPropEHandle( SENDINFO( m_hRagdoll ) ),
@@ -1324,15 +1325,14 @@ void CHL2MP_Player::HL2SB_AnimSetGestureSequence( int iSlot, int iSequence )
 }
 
 // GMod movement: players run at SetRunSpeed (400) and drop to SetWalkSpeed
-// (150) only while the walk key is held.  This supersedes the CHL2 PreThink
-// walk/sprint MaxSpeed writes (hl2_walkspeed / hl2_normspeed /
-// hl2_sprintspeed), matching GMod's player-class-driven speeds.
+// (150) when the walk state is active. Use the class-configured speeds
+// for both the native walk input and the Lua walking entry points.
 float CHL2MP_Player::GetPlayerMaxSpeed( void )
 {
 	if ( IsObserver() || !IsAlive() )
 		return BaseClass::GetPlayerMaxSpeed();
 
-	if ( m_nButtons & IN_WALK )
+	if ( OPGMCanWalk() && IsWalking() )
 		return m_flHL2SBWalkSpeed;
 
 	return m_flHL2SBRunSpeed;
@@ -1825,7 +1825,7 @@ void CHL2MP_Player::DetonateTripmines( void )
 	while ((pEntity = gEntList.FindEntityByClassname( pEntity, "npc_satchel" )) != NULL)
 	{
 		CSatchelCharge *pSatchel = dynamic_cast<CSatchelCharge *>(pEntity);
-		if (pSatchel->m_bIsLive && pSatchel->GetThrower() == this )
+		if ( pSatchel != NULL && pSatchel->m_bIsLive && pSatchel->GetThrower() == this )
 		{
 			g_EventQueue.AddEvent( pSatchel, "Explode", 0.20, this, this );
 		}

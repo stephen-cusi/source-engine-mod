@@ -7,6 +7,12 @@
 //=============================================================================//
 #include "cbase.h"
 #include "player_pickup.h"
+#ifdef LUA_SDK
+#include "luamanager.h"
+#include "lbaseentity_shared.h"
+#include "lbaseplayer_shared.h"
+#include "mathlib/lvector.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -87,6 +93,38 @@ CBaseEntity	*Pickup_OnFailedPhysGunPickup( CBaseEntity *pPickedUpObject, Vector 
 
 bool Pickup_GetPreferredCarryAngles( CBaseEntity *pObject, CBasePlayer *pPlayer, matrix3x4_t &localToWorld, QAngle &outputAnglesWorldSpace )
 {
+	if ( pObject == NULL || pPlayer == NULL )
+		return false;
+
+#ifdef LUA_SDK
+	if ( L != NULL )
+	{
+		const matrix3x4_t carryToWorld = localToWorld;
+		CHandle<CBaseEntity> hObject( pObject );
+		CHandle<CBasePlayer> hPlayer( pPlayer );
+		const int iStackTop = lua_gettop( L );
+		BEGIN_LUA_CALL_HOOK( "GetPreferredCarryAngles" );
+			lua_pushentity( L, pObject );
+			lua_pushplayer( L, pPlayer );
+		END_LUA_CALL_HOOK( 2, 1 );
+		if ( lua_gettop( L ) > iStackTop && luaL_testudata( L, -1, "Angle" ) != NULL )
+		{
+			const QAngle angCarry = luaL_checkangle( L, -1 );
+			lua_settop( L, iStackTop );
+			if ( angCarry.IsValid() )
+			{
+				outputAnglesWorldSpace = TransformAnglesToWorldSpace( angCarry, carryToWorld );
+				return true;
+			}
+		}
+		lua_settop( L, iStackTop );
+		pObject = hObject.Get();
+		pPlayer = hPlayer.Get();
+		if ( pObject == NULL || pPlayer == NULL || pObject->IsMarkedForDeletion() || pPlayer->IsMarkedForDeletion() )
+			return false;
+	}
+#endif
+
 	IPlayerPickupVPhysics *pPickup = dynamic_cast<IPlayerPickupVPhysics *>(pObject);
 	if ( pPickup )
 	{

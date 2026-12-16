@@ -31,6 +31,9 @@ ConVar cl_npc_speedmod_outtime( "cl_npc_speedmod_outtime", "1.5", FCVAR_CLIENTDL
 IMPLEMENT_CLIENTCLASS_DT(C_BaseHLPlayer, DT_HL2_Player, CHL2_Player)
 	RecvPropDataTable( RECVINFO_DT(m_HL2Local),0, &REFERENCE_RECV_TABLE(DT_HL2Local) ),
 	RecvPropBool( RECVINFO( m_fIsSprinting ) ),
+	RecvPropBool( RECVINFO( m_bOPGMCanWalk ) ),
+	RecvPropBool( RECVINFO( m_bOPGMWorldClicking ) ),
+	RecvPropBool( RECVINFO( m_bOPGMWorldClickingDisabled ) ),
 	RecvPropFloat( RECVINFO( m_flStartCharge ) ),
 	RecvPropFloat( RECVINFO( m_flAmmoStartCharge ) ),
 	RecvPropFloat( RECVINFO( m_flPlayAftershock ) ),
@@ -64,6 +67,11 @@ C_BaseHLPlayer::C_BaseHLPlayer()
 {
 	AddVar( &m_Local.m_vecPunchAngle, &m_Local.m_iv_vecPunchAngle, LATCH_SIMULATION_VAR );
 	AddVar( &m_Local.m_vecPunchAngleVel, &m_Local.m_iv_vecPunchAngleVel, LATCH_SIMULATION_VAR );
+
+	m_bOPGMCanWalk = true;
+	m_bOPGMWorldClicking = false;
+	m_bOPGMWorldClickingDisabled = false;
+	m_OPGMFlashlightColor.SetColor( 255, 255, 255, 255 );
 
 	m_flZoomStart		= 0.0f;
 	m_flZoomEnd			= 0.0f;

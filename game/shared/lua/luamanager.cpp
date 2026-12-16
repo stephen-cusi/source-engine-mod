@@ -724,6 +724,12 @@ static bool HL2SB_ReadModuleBuildDate( int &nYearOut, int &nMonthOut, int &nDayO
   return HL2SB_ParseCompileDate( nYearOut, nMonthOut, nDayOut );
 }
 
+const char *OPGM_GetActiveLuaBranch()
+{
+  const char *pszBranch = ( CommandLine() != NULL ) ? CommandLine()->ParmValue( "-branch", "dev" ) : "dev";
+  return pszBranch != NULL && pszBranch[0] != '\0' ? pszBranch : "dev";
+}
+
 void HL2SB_RegisterVersionGlobals( lua_State *L )
 {
   if ( L == NULL )
@@ -738,15 +744,11 @@ void HL2SB_RegisterVersionGlobals( lua_State *L )
   char szVersionStr[32];
   Q_snprintf( szVersionStr, sizeof( szVersionStr ), "%04d.%02d.%02d", nYear, nMonth, nDay );
 
-  const char *pszBranch = ( CommandLine() != NULL ) ? CommandLine()->ParmValue( "-branch", "dev" ) : "dev";
-  if ( pszBranch == NULL || pszBranch[0] == '\0' )
-    pszBranch = "dev";
-
   lua_pushinteger( L, nVersion );
   lua_setglobal( L, "VERSION" );
   lua_pushstring( L, szVersionStr );
   lua_setglobal( L, "VERSIONSTR" );
-  lua_pushstring( L, pszBranch );
+  lua_pushstring( L, OPGM_GetActiveLuaBranch() );
   lua_setglobal( L, "BRANCH" );
 }
 

@@ -6,6 +6,7 @@
 
 #include "cbase.h"
 #include "hl2_player.h"
+#include "opgm_worldclick.h"
 #include "globalstate.h"
 #include "game.h"
 #include "gamerules.h"
@@ -411,6 +412,10 @@ CHL2_Player::CHL2_Player()
 	m_nNumMissPositions	= 0;
 	m_pPlayerAISquad = 0;
 	m_bSprintEnabled = true;
+	m_bOPGMCanWalk = true;
+	m_bOPGMWorldClicking = false;
+	m_bOPGMWorldClickingDisabled = false;
+	m_vecOPGMWorldClickDirection.Init();
 
 	m_flArmorReductionTime = 0.0f;
 	m_iArmorReductionFrom = 0;
@@ -438,6 +443,9 @@ CSuitPowerDevice SuitDeviceBreather( bits_SUIT_DEVICE_BREATHER, 6.7f );		// 100 
 IMPLEMENT_SERVERCLASS_ST(CHL2_Player, DT_HL2_Player)
 	SendPropDataTable(SENDINFO_DT(m_HL2Local), &REFERENCE_SEND_TABLE(DT_HL2Local), SendProxy_SendLocalDataTable),
 	SendPropBool( SENDINFO(m_fIsSprinting) ),
+	SendPropBool( SENDINFO(m_bOPGMCanWalk) ),
+	SendPropBool( SENDINFO(m_bOPGMWorldClicking) ),
+	SendPropBool( SENDINFO(m_bOPGMWorldClickingDisabled) ),
 END_SEND_TABLE()
 
 
@@ -547,7 +555,10 @@ void CHL2_Player::HandleSpeedChanges( void )
 	bool bIsWalking = IsWalking();
 	// have suit, pressing button, not sprinting or ducking
 	bool bWantWalking;
-	
+
+#ifdef HL2MP
+	bWantWalking = ( m_nButtons & IN_WALK ) && !IsSprinting() && !( m_nButtons & IN_DUCK );
+#else
 	if( IsSuitEquipped() )
 	{
 		bWantWalking = (m_nButtons & IN_WALK) && !IsSprinting() && !(m_nButtons & IN_DUCK);
@@ -556,7 +567,8 @@ void CHL2_Player::HandleSpeedChanges( void )
 	{
 		bWantWalking = true;
 	}
-	
+#endif
+
 	if( bIsWalking != bWantWalking )
 	{
 		if ( bWantWalking )
@@ -1079,8 +1091,28 @@ bool CHL2_Player::HandleInteraction(int interactionType, void *data, CBaseCombat
 }
 
 
+bool CHL2_Player::OPGMGetWorldClickDirection( Vector &direction ) const
+{
+	if ( !OPGMIsWorldClicking() || m_vecOPGMWorldClickDirection.IsZero() )
+		return false;
+
+	direction = m_vecOPGMWorldClickDirection;
+	return true;
+}
+
 void CHL2_Player::PlayerRunCommand(CUserCmd *ucmd, IMoveHelper *moveHelper)
 {
+	m_bOPGMWorldClicking = ( ucmd->buttons & OPGM_WorldClickButton ) != 0;
+	ucmd->buttons &= ~OPGM_WorldClickButton;
+	m_vecOPGMWorldClickDirection.Init();
+	if ( m_bOPGMWorldClicking )
+	{
+		if ( m_bOPGMWorldClickingDisabled )
+			ucmd->buttons &= ~( IN_ATTACK | IN_ATTACK2 );
+		else
+			m_vecOPGMWorldClickDirection = ucmd->m_vecOPGMWorldClickDirection;
+	}
+
 	// Handle FL_FROZEN.
 	if ( m_afPhysicsFlags & PFLAG_ONBARNACLE )
 	{
@@ -1155,8 +1187,10 @@ void CHL2_Player::Spawn(void)
 	//
 	//m_flMaxspeed = 320;
 
+#ifndef HL2MP
 	if ( !IsSuitEquipped() )
 		 StartWalking();
+#endif
 
 	SuitPower_SetCharge( 100 );
 
@@ -1306,6 +1340,8 @@ void CHL2_Player::EnableSprint( bool bEnable )
 //-----------------------------------------------------------------------------
 void CHL2_Player::StartWalking( void )
 {
+	if ( !OPGMCanWalk() )
+		return;
 	SetMaxSpeed( HL2_WALK_SPEED );
 	m_fIsWalking = true;
 }
@@ -1314,6 +1350,8 @@ void CHL2_Player::StartWalking( void )
 //-----------------------------------------------------------------------------
 void CHL2_Player::StopWalking( void )
 {
+	if ( !OPGMCanWalk() )
+		return;
 	SetMaxSpeed( HL2_NORM_SPEED );
 	m_fIsWalking = false;
 }

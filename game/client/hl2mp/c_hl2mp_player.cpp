@@ -227,7 +227,7 @@ float C_HL2MP_Player::GetPlayerMaxSpeed( void )
 	if ( IsObserver() || !IsAlive() )
 		return BaseClass::GetPlayerMaxSpeed();
 
-	if ( m_nButtons & IN_WALK )
+	if ( OPGMCanWalk() && IsWalking() )
 		return m_flHL2SBWalkSpeed;
 
 	return m_flHL2SBRunSpeed;
@@ -820,6 +820,7 @@ void C_HL2MP_Player::AddEntity( void )
 	{
 		if ( IsEffectActive( EF_DIMLIGHT ) )
 		{
+			const Color color = OPGMGetFlashlightColor();
 #ifdef HL2SB
 			Vector vecOrigin, vForward, vRight, vUp;
 			GetFlashlightTransform( vecOrigin, vForward, vRight, vUp );
@@ -858,9 +859,9 @@ void C_HL2MP_Player::AddEntity( void )
 				beamInfo.m_flSpeed = 0.0f;
 				beamInfo.m_nStartFrame = 0.0;
 				beamInfo.m_flFrameRate = 0.0;
-				beamInfo.m_flRed = 255.0;
-				beamInfo.m_flGreen = 255.0;
-				beamInfo.m_flBlue = 255.0;
+				beamInfo.m_flRed = color.r();
+				beamInfo.m_flGreen = color.g();
+				beamInfo.m_flBlue = color.b();
 				beamInfo.m_nSegments = 8;
 				beamInfo.m_bRenderable = true;
 				beamInfo.m_flLife = 0.5;
@@ -874,9 +875,9 @@ void C_HL2MP_Player::AddEntity( void )
 				BeamInfo_t beamInfo;
 				beamInfo.m_vecStart = tr.startpos;
 				beamInfo.m_vecEnd = tr.endpos;
-				beamInfo.m_flRed = 255.0;
-				beamInfo.m_flGreen = 255.0;
-				beamInfo.m_flBlue = 255.0;
+				beamInfo.m_flRed = color.r();
+				beamInfo.m_flGreen = color.g();
+				beamInfo.m_flBlue = color.b();
 
 				beams->UpdateBeamInfo( m_pFlashlightBeam, beamInfo );
 
@@ -885,9 +886,9 @@ void C_HL2MP_Player::AddEntity( void )
 					dlight_t *el = effects->CL_AllocDlight( 0 );
 					el->origin = tr.endpos;
 					el->radius = 50;
-					el->color.r = 200;
-					el->color.g = 200;
-					el->color.b = 200;
+					el->color.r = color.r() * 200 / 255;
+					el->color.g = color.g() * 200 / 255;
+					el->color.b = color.b() * 200 / 255;
 					el->die = gpGlobals->curtime + 0.1;
 				}
 			}
@@ -1160,30 +1161,22 @@ void C_HL2MP_Player::HandleSpeedChanges( void )
 			}
 		}
 	}
-	else if( buttonsChanged & IN_WALK )
+	const bool bWantWalking = ( m_nButtons & IN_WALK ) && !IsSprinting() && !( m_nButtons & IN_DUCK );
+	if ( bWantWalking != IsWalking() )
 	{
-		if ( IsSuitEquipped() )
-		{
-			// The state of the WALK button has changed. 
-			if( IsWalking() && !(m_afButtonPressed & IN_WALK) )
-			{
-				StopWalking();
-			}
-			else if( !IsWalking() && !IsSprinting() && (m_afButtonPressed & IN_WALK) && !(m_nButtons & IN_DUCK) )
-			{
-				StartWalking();
-			}
-		}
+		if ( bWantWalking )
+			StartWalking();
+		else
+			StopWalking();
 	}
-
-	if ( IsSuitEquipped() && m_fIsWalking && !(m_nButtons & IN_WALK)  ) 
-		StopWalking();
 }
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
 void C_HL2MP_Player::StartWalking( void )
 {
+	if ( !OPGMCanWalk() )
+		return;
 	SetMaxSpeed( HL2_WALK_SPEED );
 	m_fIsWalking = true;
 }
@@ -1192,6 +1185,8 @@ void C_HL2MP_Player::StartWalking( void )
 //-----------------------------------------------------------------------------
 void C_HL2MP_Player::StopWalking( void )
 {
+	if ( !OPGMCanWalk() )
+		return;
 	SetMaxSpeed( HL2_NORM_SPEED );
 	m_fIsWalking = false;
 }

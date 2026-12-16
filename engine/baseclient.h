@@ -203,6 +203,7 @@ public:
 	char			m_GUID[SIGNED_GUID_LEN + 1]; // the clients CD key
 
 	CSteamID		m_SteamID;			// This is valid when the client is authenticated
+	CSteamID		m_OPGMLicenseOwner;
 	
 	uint32			m_nFriendsID;		// client's friends' ID
 	char			m_FriendsName[MAX_PLAYER_NAME_LENGTH];

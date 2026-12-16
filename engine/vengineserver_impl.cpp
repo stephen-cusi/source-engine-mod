@@ -10,6 +10,7 @@
 #include <algorithm>
 #include "tier0/valve_minmax_on.h"
 #include "vengineserver_impl.h"
+#include "opgm_iplayerlicense.h"
 #include "vox.h"
 #include "sound.h"
 #include "gl_model_private.h"
@@ -1772,6 +1773,25 @@ class CVEngineServer22 : public CVEngineServer
 //-----------------------------------------------------------------------------
 // Expose CVEngineServer to the game DLL.
 //-----------------------------------------------------------------------------
+class COPGMPlayerLicense : public IOPGMPlayerLicense
+{
+public:
+	uint64 GetOwnerSteamID64( int iPlayerIndex ) OVERRIDE
+	{
+		if ( iPlayerIndex < 1 || iPlayerIndex > sv.GetClientCount() )
+			return 0;
+
+		CGameClient *pClient = sv.Client( iPlayerIndex - 1 );
+		if ( pClient == NULL || !pClient->IsConnected() )
+			return 0;
+
+		const CSteamID &owner = pClient->m_OPGMLicenseOwner;
+		return owner.IsValid() ? owner.ConvertToUint64() : 0;
+	}
+};
+
+EXPOSE_SINGLE_INTERFACE( COPGMPlayerLicense, IOPGMPlayerLicense, OPGM_PLAYER_LICENSE_INTERFACE_VERSION );
+
 static CVEngineServer   g_VEngineServer;
 static CVEngineServer22 g_VEngineServer22;
 // INTERFACEVERSION_VENGINESERVER_VERSION_21 is compatible with 22 latest since we only added virtuals to the end, so expose that as well.

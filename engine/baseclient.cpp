@@ -224,6 +224,7 @@ void CBaseClient::FreeBaselines()
 void CBaseClient::Clear()
 {
 	m_bPendingFullUpdateEvent = false;
+	m_OPGMLicenseOwner = CSteamID();
 	// Throw away any residual garbage in the channel.
 	if ( m_NetChannel )
 	{
@@ -1733,6 +1734,7 @@ const USERID_t CBaseClient::GetNetworkID() const
 void CBaseClient::SetSteamID( const CSteamID &steamID )
 {
 	m_SteamID = steamID;
+	m_OPGMLicenseOwner = CSteamID();
 }
 
 void CBaseClient::SetMaxRoutablePayloadSize( int nMaxRoutablePayloadSize )
