@@ -360,6 +360,17 @@ bool C_BaseCombatWeapon::ShouldDrawUsingViewModel( void )
 	return IsCarriedByLocalPlayer() && !C_BasePlayer::ShouldDrawLocalPlayer();
 }
 
+void C_BaseCombatWeapon::DoAnimationEvents( CStudioHdr *pStudioHdr )
+{
+	// The local viewmodel already dispatches first-person animation events.
+	C_BaseCombatCharacter *pOwner = GetOwner();
+	if ( pOwner && pOwner->IsPlayer() && pOwner == C_BasePlayer::GetLocalPlayer() &&
+		!C_BasePlayer::ShouldDrawLocalPlayer() )
+		return;
+
+	BaseClass::DoAnimationEvents( pStudioHdr );
+}
+
 
 //-----------------------------------------------------------------------------
 // Purpose: Returns true if this weapon is the local client's currently wielded weapon

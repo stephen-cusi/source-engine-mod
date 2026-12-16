@@ -482,6 +482,7 @@ public:
 
 	virtual void			Redraw(void);
 	virtual void			ViewModelDrawn( CBaseViewModel *pViewModel );
+	virtual void			DoAnimationEvents( CStudioHdr *pStudioHdr ) OVERRIDE;
 	// Get the position that bullets are seen coming out. Note: the returned values are different
 	// for first person and third person.
 	bool					GetShootPosition( Vector &vOrigin, QAngle &vAngles );

@@ -3914,8 +3914,9 @@ void C_BaseAnimating::DoAnimationEvents( CStudioHdr *pStudioHdr )
 			FireEvent( GetAbsOrigin(), GetAbsAngles(), pevent[ i ].event, pevent[ i ].pszOptions() );
 		}
 
-		// Necessary to get the next loop working
-		m_flPrevEventCycle = -0.01;
+		// On a large cycle rewind, only dispatch events at the new cursor.
+		// Replaying from frame zero duplicates sounds already heard before correction.
+		m_flPrevEventCycle = flEventCycle - 0.001f;
 	}
 
 	for (int i = 0; i < (int)seqdesc.numevents; i++)
