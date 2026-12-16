@@ -925,6 +925,186 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 			L"Emplacement",
 			L"Speicherort"
 		} },
+		{ "HL2SB_NativeAddons_ColSize", {
+			L"Size",
+			L"\u5927\u5c0f",
+			L"\u5927\u5c0f",
+			L"\u30b5\u30a4\u30ba",
+			L"\u0420\u0430\u0437\u043c\u0435\u0440",
+			L"Tama\u00f1o",
+			L"Taille",
+			L"Gr\u00f6\u00dfe"
+		} },
+		{ "HL2SB_NativeAddons_ColDate", {
+			L"Date",
+			L"\u65e5\u671f",
+			L"\u65e5\u671f",
+			L"\u65e5\u4ed8",
+			L"\u0414\u0430\u0442\u0430",
+			L"Fecha",
+			L"Date",
+			L"Datum"
+		} },
+		{ "HL2SB_NativeAddons_FilterAll", {
+			L"Filter: All",
+			L"\u7b5b\u9009\uff1a\u5168\u90e8",
+			L"\u7be9\u9078\uff1a\u5168\u90e8",
+			L"\u7d5e\u8fbc\uff1a\u3059\u3079\u3066",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: \u0412\u0441\u0435",
+			L"Filtro: Todos",
+			L"Filtre : Tout",
+			L"Filter: Alle"
+		} },
+		{ "HL2SB_NativeAddons_FilterEnabled", {
+			L"Filter: Enabled",
+			L"\u7b5b\u9009\uff1a\u5df2\u542f\u7528",
+			L"\u7be9\u9078\uff1a\u5df2\u555f\u7528",
+			L"\u7d5e\u8fbc\uff1a\u6709\u52b9",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: \u0412\u043a\u043b.",
+			L"Filtro: Activos",
+			L"Filtre : Activ\u00e9s",
+			L"Filter: Aktiv"
+		} },
+		{ "HL2SB_NativeAddons_FilterDisabled", {
+			L"Filter: Disabled",
+			L"\u7b5b\u9009\uff1a\u5df2\u7981\u7528",
+			L"\u7be9\u9078\uff1a\u5df2\u505c\u7528",
+			L"\u7d5e\u8fbc\uff1a\u7121\u52b9",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: \u0412\u044b\u043a\u043b.",
+			L"Filtro: Inactivos",
+			L"Filtre : D\u00e9sactiv\u00e9s",
+			L"Filter: Inaktiv"
+		} },
+		{ "HL2SB_NativeAddons_FilterWorkshop", {
+			L"Filter: Workshop",
+			L"\u7b5b\u9009\uff1a\u521b\u610f\u5de5\u574a",
+			L"\u7be9\u9078\uff1a\u5de5\u4f5c\u574a",
+			L"\u7d5e\u8fbc\uff1a\u30ef\u30fc\u30af\u30b7\u30e7\u30c3\u30d7",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: Workshop",
+			L"Filtro: Workshop",
+			L"Filtre : Workshop",
+			L"Filter: Workshop"
+		} },
+		{ "HL2SB_NativeAddons_FilterLocal", {
+			L"Filter: Local",
+			L"\u7b5b\u9009\uff1a\u672c\u5730\u63d2\u4ef6",
+			L"\u7be9\u9078\uff1a\u672c\u6a5f\u63d2\u4ef6",
+			L"\u7d5e\u8fbc\uff1a\u30ed\u30fc\u30ab\u30eb",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: \u041b\u043e\u043a\u0430\u043b\u044c\u043d\u044b\u0435",
+			L"Filtro: Locales",
+			L"Filtre : Locaux",
+			L"Filter: Lokal"
+		} },
+		{ "HL2SB_NativeAddons_FilterBroken", {
+			L"Filter: Broken",
+			L"\u7b5b\u9009\uff1a\u5931\u6548\u94fe\u63a5",
+			L"\u7be9\u9078\uff1a\u5931\u6548\u9023\u7d50",
+			L"\u7d5e\u8fbc\uff1a\u30ea\u30f3\u30af\u5207\u308c",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: \u0411\u0438\u0442\u044b\u0435",
+			L"Filtro: Rotos",
+			L"Filtre : Cass\u00e9s",
+			L"Filter: Defekt"
+		} },
+		{ "HL2SB_NativeAddons_FilterAvailable", {
+			L"Filter: Available",
+			L"\u7b5b\u9009\uff1a\u53ef\u5bfc\u5165",
+			L"\u7be9\u9078\uff1a\u53ef\u532f\u5165",
+			L"\u7d5e\u8fbc\uff1a\u53d6\u8fbc\u53ef",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e",
+			L"Filtro: Disponibles",
+			L"Filtre : Disponibles",
+			L"Filter: Verf\u00fcgbar"
+		} },
+		{ "HL2SB_NativeAddons_FilterImported", {
+			L"Filter: Imported",
+			L"\u7b5b\u9009\uff1a\u5df2\u5bfc\u5165",
+			L"\u7be9\u9078\uff1a\u5df2\u532f\u5165",
+			L"\u7d5e\u8fbc\uff1a\u53d6\u8fbc\u6e08",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: \u0418\u043c\u043f\u043e\u0440\u0442.",
+			L"Filtro: Importados",
+			L"Filtre : Import\u00e9s",
+			L"Filter: Importiert"
+		} },
+		{ "HL2SB_NativeAddons_FilterOutdated", {
+			L"Filter: Updates",
+			L"\u7b5b\u9009\uff1a\u53ef\u66f4\u65b0",
+			L"\u7be9\u9078\uff1a\u53ef\u66f4\u65b0",
+			L"\u7d5e\u8fbc\uff1a\u66f4\u65b0\u6709",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: \u041e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
+			L"Filtro: Actualiz.",
+			L"Filtre : Mises \u00e0 jour",
+			L"Filter: Updates"
+		} },
+		{ "HL2SB_NativeAddons_FilterIncomplete", {
+			L"Filter: Incomplete",
+			L"\u7b5b\u9009\uff1a\u672a\u4e0b\u8f7d\u5b8c\u6574",
+			L"\u7be9\u9078\uff1a\u672a\u4e0b\u8f09\u5b8c\u6574",
+			L"\u7d5e\u8fbc\uff1a\u672a\u5b8c\u4e86",
+			L"\u0424\u0438\u043b\u044c\u0442\u0440: \u041d\u0435\u043f\u043e\u043b\u043d.",
+			L"Filtro: Incompletos",
+			L"Filtre : Incomplets",
+			L"Filter: Unvollst."
+		} },
+		{ "HL2SB_NativeAddons_SortNameAsc", {
+			L"Sort: Name (A-Z)",
+			L"\u6392\u5e8f\uff1a\u540d\u79f0 (A-Z)",
+			L"\u6392\u5e8f\uff1a\u540d\u7a31 (A-Z)",
+			L"\u4e26\u66ff\uff1a\u540d\u524d (A-Z)",
+			L"\u0421\u043e\u0440\u0442: \u0418\u043c\u044f (A-Z)",
+			L"Orden: Nombre (A-Z)",
+			L"Tri : Nom (A-Z)",
+			L"Sortierung: Name"
+		} },
+		{ "HL2SB_NativeAddons_SortSizeDesc", {
+			L"Sort: Size (Largest)",
+			L"\u6392\u5e8f\uff1a\u5927\u5c0f (\u4ece\u5927\u5230\u5c0f)",
+			L"\u6392\u5e8f\uff1a\u5927\u5c0f (\u5f9e\u5927\u5230\u5c0f)",
+			L"\u4e26\u66ff\uff1a\u30b5\u30a4\u30ba (\u964d\u9806)",
+			L"\u0421\u043e\u0440\u0442: \u0420\u0430\u0437\u043c\u0435\u0440 (\u0443\u0431\u044b\u0432.)",
+			L"Orden: Tama\u00f1o (Mayor)",
+			L"Tri : Taille (D\u00e9croiss.)",
+			L"Sort.: Gr\u00f6\u00dfe (Abst.)"
+		} },
+		{ "HL2SB_NativeAddons_SortSizeAsc", {
+			L"Sort: Size (Smallest)",
+			L"\u6392\u5e8f\uff1a\u5927\u5c0f (\u4ece\u5c0f\u5230\u5927)",
+			L"\u6392\u5e8f\uff1a\u5927\u5c0f (\u5f9e\u5c0f\u5230\u5927)",
+			L"\u4e26\u66ff\uff1a\u30b5\u30a4\u30ba (\u6607\u9806)",
+			L"\u0421\u043e\u0440\u0442: \u0420\u0430\u0437\u043c\u0435\u0440 (\u0432\u043e\u0437\u0440.)",
+			L"Orden: Tama\u00f1o (Menor)",
+			L"Tri : Taille (Croiss.)",
+			L"Sort.: Gr\u00f6\u00dfe (Aufst.)"
+		} },
+		{ "HL2SB_NativeAddons_SortDateDesc", {
+			L"Sort: Date (Newest)",
+			L"\u6392\u5e8f\uff1a\u65e5\u671f (\u6700\u65b0\u4f18\u5148)",
+			L"\u6392\u5e8f\uff1a\u65e5\u671f (\u6700\u65b0\u512a\u5148)",
+			L"\u4e26\u66ff\uff1a\u65e5\u4ed8 (\u65b0\u3057\u3044\u9806)",
+			L"\u0421\u043e\u0440\u0442: \u0414\u0430\u0442\u0430 (\u043d\u043e\u0432\u044b\u0435)",
+			L"Orden: Fecha (Recientes)",
+			L"Tri : Date (R\u00e9cents)",
+			L"Sort.: Datum (Neueste)"
+		} },
+		{ "HL2SB_NativeAddons_SortDateAsc", {
+			L"Sort: Date (Oldest)",
+			L"\u6392\u5e8f\uff1a\u65e5\u671f (\u6700\u65e9\u4f18\u5148)",
+			L"\u6392\u5e8f\uff1a\u65e5\u671f (\u6700\u65e9\u512a\u5148)",
+			L"\u4e26\u66ff\uff1a\u65e5\u4ed8 (\u53e4\u3044\u9806)",
+			L"\u0421\u043e\u0440\u0442: \u0414\u0430\u0442\u0430 (\u0441\u0442\u0430\u0440\u044b\u0435)",
+			L"Orden: Fecha (Antiguos)",
+			L"Tri : Date (Anciens)",
+			L"Sort.: Datum (\u00c4lteste)"
+		} },
+		{ "HL2SB_NativeAddons_SortState", {
+			L"Sort: State",
+			L"\u6392\u5e8f\uff1a\u72b6\u6001",
+			L"\u6392\u5e8f\uff1a\u72c0\u614b",
+			L"\u4e26\u66ff\uff1a\u72b6\u614b",
+			L"\u0421\u043e\u0440\u0442: \u0421\u0442\u0430\u0442\u0443\u0441",
+			L"Orden: Estado",
+			L"Tri : \u00c9tat",
+			L"Sortierung: Status"
+		} },
 	};
 	for ( auto &label : addonLabels )
 	{

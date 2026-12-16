@@ -24,6 +24,7 @@
 #include "vgui/ISystem.h"
 #include "vgui_controls/Button.h"
 #include "vgui_controls/CheckButton.h"
+#include "vgui_controls/ComboBox.h"
 #include "vgui_controls/DirectorySelectDialog.h"
 #include "vgui_controls/FileOpenDialog.h"
 #include "vgui_controls/Frame.h"
@@ -39,6 +40,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <time.h>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
@@ -1351,6 +1353,264 @@ static bool GetWorkshopArchiveStamp( const std::string &dirPath, uint64 &outSize
 	return found;
 }
 
+static bool IsDirectoryNative( const std::string &path );
+
+static void GetDirectoryStatsNative( const std::string &dirPath, uint64 &outSize, time_t &outMtime,
+	int depth = 0, int *inOutBudget = NULL )
+{
+	int defaultBudget = 4096;
+	if ( !inOutBudget )
+	{
+		outSize = 0;
+		outMtime = 0;
+		inOutBudget = &defaultBudget;
+	}
+	if ( depth > 8 || *inOutBudget <= 0 || !IsDirectoryNative( dirPath ) )
+		return;
+#ifdef _WIN32
+	const std::wstring pattern = ToUnicode( ( dirPath + "/*" ).c_str() );
+	WIN32_FIND_DATAW fd;
+	HANDLE hFind = FindFirstFileW( pattern.c_str(), &fd );
+	if ( hFind == INVALID_HANDLE_VALUE )
+		return;
+	do
+	{
+		if ( wcscmp( fd.cFileName, L"." ) == 0 || wcscmp( fd.cFileName, L".." ) == 0 )
+			continue;
+		if ( *inOutBudget <= 0 )
+			break;
+		const std::string name = ToUtf8( fd.cFileName );
+		const std::string child = dirPath + "/" + name;
+		if ( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY )
+		{
+			if ( !( fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ) )
+				GetDirectoryStatsNative( child, outSize, outMtime, depth + 1, inOutBudget );
+		}
+		else
+		{
+			--(*inOutBudget);
+			const uint64 fsize = ( static_cast<uint64>( fd.nFileSizeHigh ) << 32 ) | fd.nFileSizeLow;
+			outSize += fsize;
+			ULARGE_INTEGER ft;
+			ft.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+			ft.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+			const time_t fmtime = ft.QuadPart >= 116444736000000000ULL ?
+				static_cast<time_t>( ( ft.QuadPart - 116444736000000000ULL ) / 10000000ULL ) : 0;
+			if ( fmtime > outMtime )
+				outMtime = fmtime;
+		}
+	} while ( FindNextFileW( hFind, &fd ) );
+	FindClose( hFind );
+#else
+	DIR *dir = opendir( dirPath.c_str() );
+	if ( !dir )
+		return;
+	while ( struct dirent *entry = readdir( dir ) )
+	{
+		if ( strcmp( entry->d_name, "." ) == 0 || strcmp( entry->d_name, ".." ) == 0 )
+			continue;
+		if ( *inOutBudget <= 0 )
+			break;
+		const std::string child = dirPath + "/" + entry->d_name;
+		struct stat st;
+		if ( lstat( child.c_str(), &st ) != 0 || S_ISLNK( st.st_mode ) )
+			continue;
+		if ( S_ISDIR( st.st_mode ) )
+		{
+			GetDirectoryStatsNative( child, outSize, outMtime, depth + 1, inOutBudget );
+		}
+		else
+		{
+			--(*inOutBudget);
+			outSize += static_cast<uint64>( st.st_size );
+			if ( st.st_mtime > outMtime )
+				outMtime = st.st_mtime;
+		}
+	}
+	closedir( dir );
+#endif
+}
+
+static std::wstring FormatByteSizeW( uint64 bytes )
+{
+	if ( bytes == 0 )
+		return L"-";
+	wchar_t buf[64];
+	if ( bytes < 1024ULL )
+		V_swprintf_safe( buf, L"%llu B", static_cast<unsigned long long>( bytes ) );
+	else if ( bytes < 1024ULL * 1024ULL )
+		V_swprintf_safe( buf, L"%.1f KB", static_cast<double>( bytes ) / 1024.0 );
+	else if ( bytes < 1024ULL * 1024ULL * 1024ULL )
+		V_swprintf_safe( buf, L"%.1f MB", static_cast<double>( bytes ) / ( 1024.0 * 1024.0 ) );
+	else
+		V_swprintf_safe( buf, L"%.2f GB", static_cast<double>( bytes ) / ( 1024.0 * 1024.0 * 1024.0 ) );
+	return std::wstring( buf );
+}
+
+static std::wstring FormatTimestampW( time_t mtime )
+{
+	if ( mtime <= 0 )
+		return L"-";
+	struct tm tmVal = {};
+#ifdef _WIN32
+	if ( localtime_s( &tmVal, &mtime ) != 0 )
+		return L"-";
+#else
+	if ( !localtime_r( &mtime, &tmVal ) )
+		return L"-";
+#endif
+	wchar_t buf[64];
+	V_swprintf_safe( buf, L"%04d-%02d-%02d %02d:%02d",
+		tmVal.tm_year + 1900, tmVal.tm_mon + 1, tmVal.tm_mday, tmVal.tm_hour, tmVal.tm_min );
+	return std::wstring( buf );
+}
+
+static int __cdecl SortAddonItemsBySize( vgui::ListPanel *pPanel,
+	const vgui::ListPanelItem &item1, const vgui::ListPanelItem &item2 )
+{
+	(void)pPanel;
+	const uint64 s1 = item1.kv ? item1.kv->GetUint64( "size_bytes", 0 ) : 0;
+	const uint64 s2 = item2.kv ? item2.kv->GetUint64( "size_bytes", 0 ) : 0;
+	if ( s1 < s2 ) return -1;
+	if ( s1 > s2 ) return 1;
+	return 0;
+}
+
+static int __cdecl SortAddonItemsByDate( vgui::ListPanel *pPanel,
+	const vgui::ListPanelItem &item1, const vgui::ListPanelItem &item2 )
+{
+	(void)pPanel;
+	const uint64 t1 = item1.kv ? item1.kv->GetUint64( "mtime", 0 ) : 0;
+	const uint64 t2 = item2.kv ? item2.kv->GetUint64( "mtime", 0 ) : 0;
+	if ( t1 < t2 ) return -1;
+	if ( t1 > t2 ) return 1;
+	return 0;
+}
+
+enum AddonSortMode
+{
+	ADDON_SORT_NAME_ASC = 0,
+	ADDON_SORT_SIZE_DESC,
+	ADDON_SORT_SIZE_ASC,
+	ADDON_SORT_DATE_DESC,
+	ADDON_SORT_DATE_ASC,
+	ADDON_SORT_STATE
+};
+
+static void PopulateSortComboBox( vgui::ComboBox *pSort )
+{
+	pSort->RemoveAll();
+	pSort->AddItem( "#HL2SB_NativeAddons_SortNameAsc", NULL );
+	pSort->AddItem( "#HL2SB_NativeAddons_SortSizeDesc", NULL );
+	pSort->AddItem( "#HL2SB_NativeAddons_SortSizeAsc", NULL );
+	pSort->AddItem( "#HL2SB_NativeAddons_SortDateDesc", NULL );
+	pSort->AddItem( "#HL2SB_NativeAddons_SortDateAsc", NULL );
+	pSort->AddItem( "#HL2SB_NativeAddons_SortState", NULL );
+	pSort->SilentActivateItemByRow( 0 );
+}
+
+static void ApplySortModeToList( vgui::ListPanel *pList, int mode )
+{
+	switch ( mode )
+	{
+	case ADDON_SORT_SIZE_DESC:
+		pList->SetSortColumnEx( 2, 0, false );
+		break;
+	case ADDON_SORT_SIZE_ASC:
+		pList->SetSortColumnEx( 2, 0, true );
+		break;
+	case ADDON_SORT_DATE_DESC:
+		pList->SetSortColumnEx( 3, 0, false );
+		break;
+	case ADDON_SORT_DATE_ASC:
+		pList->SetSortColumnEx( 3, 0, true );
+		break;
+	case ADDON_SORT_STATE:
+		pList->SetSortColumnEx( 4, 0, true );
+		break;
+	case ADDON_SORT_NAME_ASC:
+	default:
+		pList->SetSortColumnEx( 0, -1, true );
+		break;
+	}
+}
+
+static void ConfigureAddonListColumns( vgui::ListPanel *pList, int dialogWide )
+{
+	const int idWidth = MIN( 104, dialogWide / 7 );
+	const int sizeWidth = MIN( 84, dialogWide / 9 );
+	const int dateWidth = MIN( 126, dialogWide / 6 );
+	const int stateWidth = MIN( 132, dialogWide / 6 );
+	const int nameWidth = MAX( 140, dialogWide - 44 - idWidth - sizeWidth - dateWidth - stateWidth );
+	pList->AddColumnHeader( 0, "addon", "#HL2SB_NativeAddons_Name", nameWidth,
+		vgui::ListPanel::COLUMN_RESIZEWITHWINDOW );
+	pList->AddColumnHeader( 1, "id", "#HL2SB_NativeAddons_WorkshopId", idWidth );
+	pList->AddColumnHeader( 2, "size", "#HL2SB_NativeAddons_ColSize", sizeWidth );
+	pList->AddColumnHeader( 3, "date", "#HL2SB_NativeAddons_ColDate", dateWidth );
+	pList->AddColumnHeader( 4, "state", "#HL2SB_NativeAddons_State", stateWidth );
+	pList->SetSortFunc( 2, &SortAddonItemsBySize );
+	pList->SetSortFunc( 3, &SortAddonItemsByDate );
+}
+
+static std::wstring TrimSearchQueryW( vgui::TextEntry *pSearch )
+{
+	wchar_t query[256];
+	pSearch->GetText( query, sizeof( query ) );
+	std::wstring search = V_wcslower( query );
+	const size_t first = search.find_first_not_of( L" \t" );
+	if ( first == std::wstring::npos )
+		return std::wstring();
+	return search.substr( first, search.find_last_not_of( L" \t" ) - first + 1 );
+}
+
+static void ToggleAddonFrameFullscreen( vgui::Frame *pFrame, vgui::Button *pFullscreenBtn,
+	bool &bFullscreen, int &iRestoreX, int &iRestoreY, int &iRestoreW, int &iRestoreH )
+{
+	if ( !bFullscreen )
+	{
+		pFrame->GetBounds( iRestoreX, iRestoreY, iRestoreW, iRestoreH );
+		int sw = 0, sh = 0;
+		vgui::surface()->GetScreenSize( sw, sh );
+		pFrame->SetBounds( 0, 0, sw, sh );
+		bFullscreen = true;
+		pFullscreenBtn->SetText( "#HL2SB_NativeAddons_Restore" );
+	}
+	else
+	{
+		pFrame->SetBounds( iRestoreX, iRestoreY, iRestoreW, iRestoreH );
+		bFullscreen = false;
+		pFullscreenBtn->SetText( "#HL2SB_NativeAddons_Fullscreen" );
+	}
+	pFrame->InvalidateLayout();
+}
+
+static time_t GetPathLinkMtimeNative( const std::string &path )
+{
+	if ( path.empty() )
+		return 0;
+#ifdef _WIN32
+	WIN32_FILE_ATTRIBUTE_DATA fad;
+	if ( !GetFileAttributesExW( ToUnicode( path.c_str() ).c_str(), GetFileExInfoStandard, &fad ) )
+		return 0;
+	ULARGE_INTEGER ft;
+	ft.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+	ft.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+	return ft.QuadPart >= 116444736000000000ULL ?
+		static_cast<time_t>( ( ft.QuadPart - 116444736000000000ULL ) / 10000000ULL ) : 0;
+#else
+	struct stat st;
+	return lstat( path.c_str(), &st ) == 0 ? st.st_mtime : 0;
+#endif
+}
+
+static void PopulateRowSizeAndDate( KeyValues *row, uint64 sizeBytes, time_t mtime )
+{
+	row->SetUint64( "size_bytes", sizeBytes );
+	row->SetUint64( "mtime", mtime > 0 ? static_cast<uint64>( mtime ) : 0 );
+	row->SetWString( "size", FormatByteSizeW( sizeBytes ).c_str() );
+	row->SetWString( "date", FormatTimestampW( mtime ).c_str() );
+}
+
 static std::string ResolveWorkshopImportTargetDir( const std::string &wsid )
 {
 	const std::string contentDir = GetContentModDirectory();
@@ -1926,6 +2186,8 @@ struct SteamWorkshopEntry
 	std::string sourceDir;
 	WorkshopImportStatus status;
 	bool isLegacyBin;
+	uint64 sizeBytes;
+	time_t mtime;
 };
 
 static std::string ReadWorkshopItemTitle( const std::string &itemDir, const std::string &wsid )
@@ -2000,6 +2262,11 @@ static void ScanWorkshopDirectory( const std::string &workshopDir,
 		item.title = ReadWorkshopItemTitle( workshopDir, base );
 		item.status = CheckWorkshopAddonStatus( base, workshopDir );
 		item.isLegacyBin = !FindLegacyBinInDir( workshopDir ).empty();
+		item.sizeBytes = 0;
+		item.mtime = 0;
+		bool dummyLegacy = false;
+		if ( !GetWorkshopArchiveStamp( workshopDir, item.sizeBytes, item.mtime, dummyLegacy ) )
+			GetDirectoryStatsNative( workshopDir, item.sizeBytes, item.mtime );
 		entries.push_back( item );
 		return;
 	}
@@ -2024,6 +2291,11 @@ static void ScanWorkshopDirectory( const std::string &workshopDir,
 		item.title = ReadWorkshopItemTitle( item.sourceDir, name );
 		item.status = CheckWorkshopAddonStatus( name, item.sourceDir );
 		item.isLegacyBin = !FindLegacyBinInDir( item.sourceDir ).empty();
+		item.sizeBytes = 0;
+		item.mtime = 0;
+		bool dummyLegacy = false;
+		if ( !GetWorkshopArchiveStamp( item.sourceDir, item.sizeBytes, item.mtime, dummyLegacy ) )
+			GetDirectoryStatsNative( item.sourceDir, item.sizeBytes, item.mtime );
 		entries.push_back( item );
 	} while ( FindNextFileW( hFind, &fd ) );
 	FindClose( hFind );
@@ -2045,6 +2317,11 @@ static void ScanWorkshopDirectory( const std::string &workshopDir,
 		item.title = ReadWorkshopItemTitle( full, name );
 		item.status = CheckWorkshopAddonStatus( name, full );
 		item.isLegacyBin = !FindLegacyBinInDir( full ).empty();
+		item.sizeBytes = 0;
+		item.mtime = 0;
+		bool dummyLegacy = false;
+		if ( !GetWorkshopArchiveStamp( full, item.sizeBytes, item.mtime, dummyLegacy ) )
+			GetDirectoryStatsNative( full, item.sizeBytes, item.mtime );
 		entries.push_back( item );
 	}
 	closedir( dir );
@@ -2416,14 +2693,22 @@ public:
 		m_pMultiSelect = new vgui::CheckButton( this, "WorkshopMultiSelect", "#HL2SB_NativeAddons_MultiSelect" );
 		m_pSelectAll = new vgui::Button( this, "WorkshopSelectAll", "#HL2SB_NativeAddons_SelectVisible", this, "selectall" );
 		m_pDeselectAll = new vgui::Button( this, "WorkshopDeselectAll", "#HL2SB_NativeAddons_ClearSelection", this, "deselectall" );
+		m_pFilter = new vgui::ComboBox( this, "WorkshopFilter", 6, false );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterAll", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterAvailable", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterImported", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterOutdated", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterBroken", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterIncomplete", NULL );
+		m_pFilter->SilentActivateItemByRow( 0 );
+		m_pFilter->AddActionSignalTarget( this );
+		m_pSort = new vgui::ComboBox( this, "WorkshopSort", 6, false );
+		PopulateSortComboBox( m_pSort );
+		m_pSort->AddActionSignalTarget( this );
 
 		m_pList = new CHL2SBNativeAddonList( this, m_pMultiSelect );
 		m_pList->AddActionSignalTarget( this );
-		const int secondaryWidth = MIN( 140, GetWide() / 4 );
-		m_pList->AddColumnHeader( 0, "addon", "#HL2SB_NativeAddons_Name", GetWide() - 40 - 2 * secondaryWidth,
-			vgui::ListPanel::COLUMN_RESIZEWITHWINDOW );
-		m_pList->AddColumnHeader( 1, "id", "#HL2SB_NativeAddons_WorkshopId", secondaryWidth );
-		m_pList->AddColumnHeader( 2, "state", "#HL2SB_NativeAddons_State", secondaryWidth );
+		ConfigureAddonListColumns( m_pList, GetWide() );
 
 		m_pStatus = new vgui::Label( this, "WorkshopStatus", "" );
 		m_pExtractLegacy = new vgui::CheckButton( this, "ExtractLegacy", "#HL2SB_NativeAddons_ExtractLegacy" );
@@ -2451,8 +2736,11 @@ protected:
 		const int searchLabelWidth = MIN( 72, contentWidth / 6 );
 		const int browseWidth = MIN( 128, contentWidth / 4 );
 		const int fullWidth = MIN( 84, contentWidth / 6 );
-		const int multiWidth = MIN( 110, contentWidth / 4 );
-		const int selBtnWidth = MIN( 130, ( contentWidth - multiWidth - 16 ) / 2 );
+		const int multiWidth = MIN( 84, contentWidth / 7 );
+		const int selBtnWidth = MIN( 96, MAX( 60, ( contentWidth - multiWidth - 32 ) / 6 ) );
+		const int comboAvail = MAX( 160, contentWidth - multiWidth - 2 * selBtnWidth - 32 );
+		const int filterWidth = comboAvail / 2;
+		const int sortWidth = comboAvail - filterWidth;
 		const int actionWidth = MIN( 220, ( contentWidth - 116 ) / 2 );
 		const int closeWidth = MIN( 100, contentWidth / 5 );
 		const int buttonY = GetTall() - buttonHeight - 12;
@@ -2465,6 +2753,8 @@ protected:
 		m_pMultiSelect->SetBounds( 12, 34 + buttonHeight, multiWidth, buttonHeight );
 		m_pSelectAll->SetBounds( 20 + multiWidth, 34 + buttonHeight, selBtnWidth, buttonHeight );
 		m_pDeselectAll->SetBounds( 28 + multiWidth + selBtnWidth, 34 + buttonHeight, selBtnWidth, buttonHeight );
+		m_pFilter->SetBounds( 36 + multiWidth + 2 * selBtnWidth, 34 + buttonHeight, filterWidth, buttonHeight );
+		m_pSort->SetBounds( 44 + multiWidth + 2 * selBtnWidth + filterWidth, 34 + buttonHeight, sortWidth, buttonHeight );
 		const int extractHeight = m_bHasLegacyItems ? 24 : 0;
 		m_pList->SetBounds( 12, listY, contentWidth, MAX( 1, buttonY - 32 - extractHeight - listY ) );
 		m_pStatus->SetBounds( 12, buttonY - 28 - extractHeight, contentWidth, 22 );
@@ -2523,24 +2813,10 @@ protected:
 #endif
 			return;
 		}
-		if ( !V_stricmp( command, "toggle_fullscreen" ) )
+		if ( !V_stricmp( command, "toggle_fullscreen" ) || !V_stricmp( command, "maximize" ) )
 		{
-			if ( !m_bFullscreen )
-			{
-				GetBounds( m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
-				int sw, sh;
-				vgui::surface()->GetScreenSize( sw, sh );
-				SetBounds( 0, 0, sw, sh );
-				m_bFullscreen = true;
-				m_pFullscreen->SetText( "#HL2SB_NativeAddons_Restore" );
-			}
-			else
-			{
-				SetBounds( m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
-				m_bFullscreen = false;
-				m_pFullscreen->SetText( "#HL2SB_NativeAddons_Fullscreen" );
-			}
-			InvalidateLayout();
+			ToggleAddonFrameFullscreen( this, m_pFullscreen, m_bFullscreen,
+				m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
 			return;
 		}
 		if ( !V_stricmp( command, "confirm_import_overwrite" ) )
@@ -2563,8 +2839,20 @@ protected:
 	}
 
 private:
+	MESSAGE_FUNC( OnMaximize, "Maximize" )
+	{
+		ToggleAddonFrameFullscreen( this, m_pFullscreen, m_bFullscreen,
+			m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
+	}
+
 	MESSAGE_FUNC( OnTextChanged, "TextChanged" )
 	{
+		const int activeSort = m_pSort ? m_pSort->GetActiveItem() : ADDON_SORT_NAME_ASC;
+		if ( activeSort >= 0 && activeSort != m_iSortMode )
+		{
+			m_iSortMode = activeSort;
+			ApplySortModeToList( m_pList, m_iSortMode );
+		}
 		ApplySearch();
 	}
 
@@ -2617,6 +2905,7 @@ private:
 				entry.status == WORKSHOP_STATUS_IMPORTED_LINK || entry.status == WORKSHOP_STATUS_OUTDATED );
 			row->SetWString( "addon", ToUnicode( entry.title.c_str() ).c_str() );
 			row->SetWString( "id", ToUnicode( entry.id.c_str() ).c_str() );
+			PopulateRowSizeAndDate( row, entry.sizeBytes, entry.mtime );
 			const wchar_t *stateLabel = entry.isLegacyBin
 				? ( availLegacyText ? availLegacyText : L"Available (Legacy Compressed)" )
 				: ( availText ? availText : L"Available" );
@@ -2638,7 +2927,7 @@ private:
 			m_pList->AddItem( row, 0, false, false );
 		}
 
-		m_pList->SetSortColumn( 0 );
+		ApplySortModeToList( m_pList, m_iSortMode );
 		m_pList->ResetScrollBar();
 		ApplySearch();
 		if ( m_WorkshopDirs.empty() )
@@ -2653,25 +2942,53 @@ private:
 		UpdateButtons();
 	}
 
+	enum WorkshopFilterMode
+	{
+		WORKSHOP_FILTER_ALL = 0,
+		WORKSHOP_FILTER_AVAILABLE,
+		WORKSHOP_FILTER_IMPORTED,
+		WORKSHOP_FILTER_OUTDATED,
+		WORKSHOP_FILTER_BROKEN,
+		WORKSHOP_FILTER_INCOMPLETE
+	};
+
+	bool MatchesWorkshopFilter( KeyValues *row ) const
+	{
+		const int filterMode = m_pFilter ? m_pFilter->GetActiveItem() : WORKSHOP_FILTER_ALL;
+		const int status = row->GetInt( "status", WORKSHOP_STATUS_AVAILABLE );
+		switch ( filterMode )
+		{
+		case WORKSHOP_FILTER_AVAILABLE:
+			return status == WORKSHOP_STATUS_AVAILABLE;
+		case WORKSHOP_FILTER_IMPORTED:
+			return status == WORKSHOP_STATUS_IMPORTED_COPY ||
+				status == WORKSHOP_STATUS_IMPORTED_LINK || status == WORKSHOP_STATUS_OUTDATED;
+		case WORKSHOP_FILTER_OUTDATED:
+			return status == WORKSHOP_STATUS_OUTDATED;
+		case WORKSHOP_FILTER_BROKEN:
+			return status == WORKSHOP_STATUS_BROKEN_LINK;
+		case WORKSHOP_FILTER_INCOMPLETE:
+			return status == WORKSHOP_STATUS_INCOMPLETE;
+		case WORKSHOP_FILTER_ALL:
+		default:
+			return true;
+		}
+	}
+
 	void ApplySearch()
 	{
-		wchar_t query[256];
-		m_pSearch->GetText( query, sizeof( query ) );
-		std::wstring search = V_wcslower( query );
-		const size_t first = search.find_first_not_of( L" \t" );
-		if ( first == std::wstring::npos )
-			search.clear();
-		else
-			search = search.substr( first, search.find_last_not_of( L" \t" ) - first + 1 );
+		const std::wstring search = TrimSearchQueryW( m_pSearch );
+		const bool hasFilter = m_pFilter && m_pFilter->GetActiveItem() > 0;
 		for ( int item = m_pList->FirstItem(); item != m_pList->InvalidItemID(); item = m_pList->NextItem( item ) )
 		{
 			KeyValues *row = m_pList->GetItem( item );
-			m_pList->SetItemVisible( item, search.empty() || wcsstr( row->GetWString( "search" ), search.c_str() ) );
+			const bool textMatch = search.empty() || wcsstr( row->GetWString( "search" ), search.c_str() );
+			m_pList->SetItemVisible( item, textMatch && MatchesWorkshopFilter( row ) );
 		}
 		const char *emptyToken = m_WorkshopDirs.empty() && !CheckAnySteamRootPresent()
 			? "#HL2SB_NativeAddons_SteamNotFound"
 			: "#HL2SB_NativeAddons_WorkshopNotFound";
-		m_pList->SetEmptyListText( search.empty() ? emptyToken : "#HL2SB_NativeAddons_NoMatches" );
+		m_pList->SetEmptyListText( ( search.empty() && !hasFilter ) ? emptyToken : "#HL2SB_NativeAddons_NoMatches" );
 		m_pList->SortList();
 		m_pList->InvalidateLayout();
 		UpdateButtons();
@@ -2931,6 +3248,8 @@ private:
 	vgui::CheckButton *m_pMultiSelect;
 	vgui::Button *m_pSelectAll;
 	vgui::Button *m_pDeselectAll;
+	vgui::ComboBox *m_pFilter;
+	vgui::ComboBox *m_pSort;
 	CHL2SBNativeAddonList *m_pList;
 	vgui::Label *m_pStatus;
 	vgui::CheckButton *m_pExtractLegacy;
@@ -2941,6 +3260,7 @@ private:
 	bool m_bPendingSymlink = true;
 	bool m_bHasLegacyItems = false;
 	bool m_bFullscreen = false;
+	int m_iSortMode = ADDON_SORT_NAME_ASC;
 	int m_iRestoreX = 0;
 	int m_iRestoreY = 0;
 	int m_iRestoreW = 0;
@@ -2981,13 +3301,21 @@ public:
 		m_pMultiSelect = new vgui::CheckButton( this, "MultiSelect", "#HL2SB_NativeAddons_MultiSelect" );
 		m_pSelectVisible = new vgui::Button( this, "SelectVisible", "#HL2SB_NativeAddons_SelectVisible", this, "selectvisible" );
 		m_pClearSelection = new vgui::Button( this, "ClearSelection", "#HL2SB_NativeAddons_ClearSelection", this, "clearselection" );
+		m_pFilter = new vgui::ComboBox( this, "AddonFilter", 6, false );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterAll", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterEnabled", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterDisabled", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterWorkshop", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterLocal", NULL );
+		m_pFilter->AddItem( "#HL2SB_NativeAddons_FilterBroken", NULL );
+		m_pFilter->SilentActivateItemByRow( 0 );
+		m_pFilter->AddActionSignalTarget( this );
+		m_pSort = new vgui::ComboBox( this, "AddonSort", 6, false );
+		PopulateSortComboBox( m_pSort );
+		m_pSort->AddActionSignalTarget( this );
 		m_pAddons = new CHL2SBNativeAddonList( this, m_pMultiSelect );
 		m_pAddons->AddActionSignalTarget( this );
-		const int secondaryWidth = MIN( 140, GetWide() / 4 );
-		m_pAddons->AddColumnHeader( 0, "addon", "#HL2SB_NativeAddons_Name", GetWide() - 40 - 2 * secondaryWidth,
-			vgui::ListPanel::COLUMN_RESIZEWITHWINDOW );
-		m_pAddons->AddColumnHeader( 1, "id", "#HL2SB_NativeAddons_WorkshopId", secondaryWidth );
-		m_pAddons->AddColumnHeader( 2, "state", "#HL2SB_NativeAddons_State", secondaryWidth );
+		ConfigureAddonListColumns( m_pAddons, GetWide() );
 		m_pDetails = new vgui::RichText( this, "AddonDetails" );
 		m_pDetails->SetUnusedScrollbarInvisible( true );
 		m_pStatus = new vgui::Label( this, "AddonStatus", "" );
@@ -3023,7 +3351,11 @@ public:
 				{
 					if ( HL2SB_IsBrokenSymlink( entryPath.c_str() ) )
 						continue;
-					AddAddon( name, name, HL2SB_IsWorkshopAddonDirectory( name ), HL2SBLocalGMAMetadata(), seen, entryPath );
+					uint64 sizeBytes = 0;
+					time_t mtime = 0;
+					GetDirectoryStatsNative( entryPath, sizeBytes, mtime );
+					AddAddon( name, name, HL2SB_IsWorkshopAddonDirectory( name ), HL2SBLocalGMAMetadata(),
+						seen, entryPath, sizeBytes, mtime );
 					continue;
 				}
 				const char *extension = V_GetFileExtension( name );
@@ -3033,7 +3365,10 @@ public:
 				V_StripExtension( name, id, sizeof( id ) );
 				HL2SBLocalGMAMetadata metadata;
 				HL2SB_ReadLocalGMAMetadata( entryPath.c_str(), metadata );
-				AddAddon( id, name, HL2SB_IsWorkshopAddonId( id ), metadata, seen, entryPath );
+				uint64 sizeBytes = 0;
+				time_t mtime = 0;
+				GetFileStatsNative( entryPath, sizeBytes, mtime );
+				AddAddon( id, name, HL2SB_IsWorkshopAddonId( id ), metadata, seen, entryPath, sizeBytes, mtime );
 			}
 			if ( find != FILESYSTEM_INVALID_FIND_HANDLE )
 				filesystem->FindClose( find );
@@ -3042,7 +3377,7 @@ public:
 		for ( size_t i = 0; i < m_BrokenLinks.size(); ++i )
 			AddBrokenLinkRow( m_BrokenLinks[i], seen );
 
-		m_pAddons->SetSortColumn( 0 );
+		ApplySortModeToList( m_pAddons, m_iSortMode );
 		m_pAddons->ResetScrollBar();
 		ApplySearch();
 		if ( updateStatus )
@@ -3062,8 +3397,11 @@ protected:
 		const int searchLabelWidth = MIN( 72, contentWidth / 6 );
 		const int importWidth = MIN( 140, contentWidth / 4 );
 		const int fullWidth = MIN( 84, contentWidth / 6 );
-		const int multiWidth = MIN( 110, contentWidth / 4 );
-		const int selBtnWidth = MIN( 130, ( contentWidth - multiWidth - 16 ) / 2 );
+		const int multiWidth = MIN( 84, contentWidth / 7 );
+		const int selBtnWidth = MIN( 96, MAX( 60, ( contentWidth - multiWidth - 32 ) / 6 ) );
+		const int comboAvail = MAX( 160, contentWidth - multiWidth - 2 * selBtnWidth - 32 );
+		const int filterWidth = comboAvail / 2;
+		const int sortWidth = comboAvail - filterWidth;
 		const int buttonWidth = MIN( 116, ( contentWidth - 32 ) / 5 );
 		const int buttonY = GetTall() - buttonHeight - 12;
 		const int listY = 40 + 2 * buttonHeight;
@@ -3076,6 +3414,8 @@ protected:
 		m_pMultiSelect->SetBounds( 12, 34 + buttonHeight, multiWidth, buttonHeight );
 		m_pSelectVisible->SetBounds( 20 + multiWidth, 34 + buttonHeight, selBtnWidth, buttonHeight );
 		m_pClearSelection->SetBounds( 28 + multiWidth + selBtnWidth, 34 + buttonHeight, selBtnWidth, buttonHeight );
+		m_pFilter->SetBounds( 36 + multiWidth + 2 * selBtnWidth, 34 + buttonHeight, filterWidth, buttonHeight );
+		m_pSort->SetBounds( 44 + multiWidth + 2 * selBtnWidth + filterWidth, 34 + buttonHeight, sortWidth, buttonHeight );
 		m_pAddons->SetBounds( 12, listY, contentWidth, MAX( 1, detailsY - listY - 6 ) );
 		m_pDetails->SetBounds( 12, detailsY, contentWidth, detailsHeight );
 		m_pStatus->SetBounds( 12, buttonY - 26, contentWidth, 22 );
@@ -3100,24 +3440,10 @@ protected:
 			Refresh();
 			return;
 		}
-		if ( !V_stricmp( command, "toggle_fullscreen" ) )
+		if ( !V_stricmp( command, "toggle_fullscreen" ) || !V_stricmp( command, "maximize" ) )
 		{
-			if ( !m_bFullscreen )
-			{
-				GetBounds( m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
-				int sw, sh;
-				vgui::surface()->GetScreenSize( sw, sh );
-				SetBounds( 0, 0, sw, sh );
-				m_bFullscreen = true;
-				m_pFullscreen->SetText( "#HL2SB_NativeAddons_Restore" );
-			}
-			else
-			{
-				SetBounds( m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
-				m_bFullscreen = false;
-				m_pFullscreen->SetText( "#HL2SB_NativeAddons_Fullscreen" );
-			}
-			InvalidateLayout();
+			ToggleAddonFrameFullscreen( this, m_pFullscreen, m_bFullscreen,
+				m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
 			return;
 		}
 		if ( !V_stricmp( command, "confirm_local_dir_unrecognized" ) )
@@ -3230,8 +3556,20 @@ protected:
 	}
 
 private:
+	MESSAGE_FUNC( OnMaximize, "Maximize" )
+	{
+		ToggleAddonFrameFullscreen( this, m_pFullscreen, m_bFullscreen,
+			m_iRestoreX, m_iRestoreY, m_iRestoreW, m_iRestoreH );
+	}
+
 	MESSAGE_FUNC( OnTextChanged, "TextChanged" )
 	{
+		const int activeSort = m_pSort ? m_pSort->GetActiveItem() : ADDON_SORT_NAME_ASC;
+		if ( activeSort >= 0 && activeSort != m_iSortMode )
+		{
+			m_iSortMode = activeSort;
+			ApplySortModeToList( m_pAddons, m_iSortMode );
+		}
 		ApplySearch();
 	}
 
@@ -3505,6 +3843,14 @@ private:
 		return result;
 	}
 
+	static uint64 GetLuaUint64Field( lua_State *lua, const char *key )
+	{
+		lua_getfield( lua, -1, key );
+		const lua_Number val = lua_isnumber( lua, -1 ) ? lua_tonumber( lua, -1 ) : 0;
+		lua_pop( lua, 1 );
+		return val > 0 ? static_cast<uint64>( val ) : 0;
+	}
+
 	void LoadWorkshopAddons( std::set<std::string> &seen )
 	{
 		if ( !LGameUI )
@@ -3528,9 +3874,24 @@ private:
 					metadata.tags = GetLuaStringField( LGameUI, "tags" );
 					metadata.author = GetLuaStringField( LGameUI, "author" );
 					metadata.description = GetLuaStringField( LGameUI, "description" );
+					uint64 sizeBytes = GetLuaUint64Field( LGameUI, "size" );
+					time_t mtime = static_cast<time_t>( GetLuaUint64Field( LGameUI, "updated" ) );
 					bool isSym = false;
 					const std::string loc = ResolveExistingAddonLocation( id, true, isSym );
-					AddAddon( id.c_str(), id.c_str(), true, metadata, seen, loc );
+					if ( ( sizeBytes == 0 || mtime == 0 ) && !loc.empty() )
+					{
+						uint64 diskSize = 0;
+						time_t diskMtime = 0;
+						if ( IsDirectoryNative( loc ) )
+							GetDirectoryStatsNative( loc, diskSize, diskMtime );
+						else
+							GetFileStatsNative( loc, diskSize, diskMtime );
+						if ( sizeBytes == 0 )
+							sizeBytes = diskSize;
+						if ( mtime == 0 )
+							mtime = diskMtime;
+					}
+					AddAddon( id.c_str(), id.c_str(), true, metadata, seen, loc, sizeBytes, mtime );
 				}
 			}
 			lua_pop( LGameUI, 1 );
@@ -3726,22 +4087,51 @@ private:
 		m_pStatus->SetText( summary );
 	}
 
+	enum AddonManagerFilterMode
+	{
+		ADDON_FILTER_ALL = 0,
+		ADDON_FILTER_ENABLED,
+		ADDON_FILTER_DISABLED,
+		ADDON_FILTER_WORKSHOP,
+		ADDON_FILTER_LOCAL,
+		ADDON_FILTER_BROKEN
+	};
+
+	bool MatchesAddonFilter( KeyValues *row ) const
+	{
+		const int filterMode = m_pFilter ? m_pFilter->GetActiveItem() : ADDON_FILTER_ALL;
+		const bool broken = row->GetBool( "broken" );
+		const bool disabled = row->GetBool( "disabled" );
+		const bool workshop = row->GetBool( "workshop" );
+		switch ( filterMode )
+		{
+		case ADDON_FILTER_ENABLED:
+			return !broken && !disabled;
+		case ADDON_FILTER_DISABLED:
+			return !broken && disabled;
+		case ADDON_FILTER_WORKSHOP:
+			return workshop;
+		case ADDON_FILTER_LOCAL:
+			return !workshop;
+		case ADDON_FILTER_BROKEN:
+			return broken;
+		case ADDON_FILTER_ALL:
+		default:
+			return true;
+		}
+	}
+
 	void ApplySearch()
 	{
-		wchar_t query[256];
-		m_pSearch->GetText( query, sizeof( query ) );
-		std::wstring search = V_wcslower( query );
-		const size_t first = search.find_first_not_of( L" \t" );
-		if ( first == std::wstring::npos )
-			search.clear();
-		else
-			search = search.substr( first, search.find_last_not_of( L" \t" ) - first + 1 );
+		const std::wstring search = TrimSearchQueryW( m_pSearch );
+		const bool hasFilter = m_pFilter && m_pFilter->GetActiveItem() > 0;
 		for ( int item = m_pAddons->FirstItem(); item != m_pAddons->InvalidItemID(); item = m_pAddons->NextItem( item ) )
 		{
 			KeyValues *row = m_pAddons->GetItem( item );
-			m_pAddons->SetItemVisible( item, search.empty() || wcsstr( row->GetWString( "search" ), search.c_str() ) );
+			const bool textMatch = search.empty() || wcsstr( row->GetWString( "search" ), search.c_str() );
+			m_pAddons->SetItemVisible( item, textMatch && MatchesAddonFilter( row ) );
 		}
-		m_pAddons->SetEmptyListText( search.empty() ? "#HL2SB_NativeAddons_Empty" : "#HL2SB_NativeAddons_NoMatches" );
+		m_pAddons->SetEmptyListText( ( search.empty() && !hasFilter ) ? "#HL2SB_NativeAddons_Empty" : "#HL2SB_NativeAddons_NoMatches" );
 		m_pAddons->SortList();
 		m_pAddons->InvalidateLayout();
 		UpdateSelection();
@@ -3802,6 +4192,8 @@ private:
 				details += brokenMsg ? brokenMsg : L"Target missing (unsubscribed in Steam or library drive disconnected).";
 			}
 			AppendDetail( details, row->GetWString( "id" ), "#HL2SB_NativeAddons_WorkshopId", L"Workshop ID" );
+			AppendDetail( details, row->GetWString( "size" ), "#HL2SB_NativeAddons_ColSize", L"Size" );
+			AppendDetail( details, row->GetWString( "date" ), "#HL2SB_NativeAddons_ColDate", L"Date" );
 			AppendDetail( details, row->GetWString( "location_w" ), "#HL2SB_NativeAddons_SourcePath", L"Location" );
 			AppendDetail( details, row->GetWString( "target_w" ), "#HL2SB_NativeAddons_LinkTarget", L"Link Target" );
 			AppendDetail( details, row->GetWString( "type" ), "#HL2SB_NativeAddons_Type", L"Type" );
@@ -3834,7 +4226,8 @@ private:
 	}
 
 	void AddAddon( const char *id, const char *name, bool workshop, const HL2SBLocalGMAMetadata &metadata,
-		std::set<std::string> &seen, const std::string &location = std::string() )
+		std::set<std::string> &seen, const std::string &location = std::string(),
+		uint64 sizeBytes = 0, time_t mtime = 0 )
 	{
 		char key[MAX_PATH];
 		V_strncpy( key, id, sizeof( key ) );
@@ -3852,6 +4245,7 @@ private:
 		row->SetWString( "target_w", ToUnicode( target.c_str() ).c_str() );
 		row->SetWString( "addon", ToUnicode( metadata.title.empty() ? name : metadata.title.c_str() ).c_str() );
 		row->SetWString( "id", workshop ? ToUnicode( id ).c_str() : L"" );
+		PopulateRowSizeAndDate( row, sizeBytes, mtime );
 		row->SetWString( "type", ToUnicode( metadata.type.c_str() ).c_str() );
 		row->SetWString( "tags", ToUnicode( metadata.tags.c_str() ).c_str() );
 		row->SetWString( "author", ToUnicode( metadata.author.c_str() ).c_str() );
@@ -3884,6 +4278,7 @@ private:
 		const std::string display = link.title.empty() ? link.name : link.title;
 		row->SetWString( "addon", ToUnicode( display.c_str() ).c_str() );
 		row->SetWString( "id", link.isWorkshop ? ToUnicode( link.name.c_str() ).c_str() : L"" );
+		PopulateRowSizeAndDate( row, 0, GetPathLinkMtimeNative( link.path ) );
 		const std::wstring search = ToUnicode( ( link.name + "\n" + display + "\n" + link.target + "\nbroken" ).c_str() );
 		CUtlVector<wchar_t> filter;
 		filter.CopyArray( search.c_str(), search.size() + 1 );
@@ -3899,6 +4294,8 @@ private:
 	vgui::CheckButton *m_pMultiSelect;
 	vgui::Button *m_pSelectVisible;
 	vgui::Button *m_pClearSelection;
+	vgui::ComboBox *m_pFilter;
+	vgui::ComboBox *m_pSort;
 	CHL2SBNativeAddonList *m_pAddons;
 	vgui::RichText *m_pDetails;
 	vgui::Label *m_pStatus;
@@ -3913,6 +4310,7 @@ private:
 	std::vector<std::string> m_PendingLocalGmas;
 	bool m_bUpdateSelection = false;
 	bool m_bFullscreen = false;
+	int m_iSortMode = ADDON_SORT_NAME_ASC;
 	int m_iDetailItem = -1;
 	int m_iRestoreX = 0;
 	int m_iRestoreY = 0;
