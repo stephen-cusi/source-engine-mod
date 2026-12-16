@@ -15,6 +15,7 @@
 #include "networkstringtable.h"
 #include "framesnapshot.h"
 #include "GameEventManager.h"
+#include "tier0/threadtools.h"
 #include "LocalNetworkBackdoor.h"
 #include "dt_send_eng.h"
 #ifndef SWDS
@@ -61,6 +62,7 @@ CBaseClient::CBaseClient()
 #endif
 	m_bConVarsChanged = false;
 	m_bInitialConVarsSet = false;
+	m_bPendingFullUpdateEvent = false;
 	m_bSendServerInfo = false;
 	m_bFullyAuthenticated = false;
 	m_fTimeLastNameChange = 0.0;
@@ -221,6 +223,7 @@ void CBaseClient::FreeBaselines()
 
 void CBaseClient::Clear()
 {
+	m_bPendingFullUpdateEvent = false;
 	// Throw away any residual garbage in the channel.
 	if ( m_NetChannel )
 	{
@@ -1461,6 +1464,9 @@ void CBaseClient::ClientRequestNameChange( const char *pszNewName )
 
 void CBaseClient::CheckFlushNameChange( bool bShowStatusMessage /*= false*/ )
 {
+	if ( m_bPendingFullUpdateEvent )
+		DispatchFullUpdateEvent();
+
 	if ( !IsConnected() )
 		return;
 	
@@ -1528,6 +1534,28 @@ void CBaseClient::OnRequestFullUpdate()
 	m_pBaseline = framesnapshotmanager->CreateEmptySnapshot( 0, MAX_EDICTS );
 
 	DevMsg("Sending full update to Client %s\n", GetClientName() );
+	DispatchFullUpdateEvent();
+}
+
+void CBaseClient::DispatchFullUpdateEvent()
+{
+	// Snapshot workers defer game and Lua listeners to the server's main-thread flush.
+	if ( !ThreadInMainThread() )
+	{
+		m_bPendingFullUpdateEvent = true;
+		return;
+	}
+
+	m_bPendingFullUpdateEvent = false;
+	IGameEvent *event = g_GameEventManager.CreateEvent( "OnRequestFullUpdate" );
+	if ( event )
+	{
+		event->SetInt( "userid", GetUserID() );
+		event->SetInt( "index", GetPlayerSlot() );
+		event->SetString( "name", GetClientName() );
+		event->SetString( "networkid", GetNetworkIDString() );
+		g_GameEventManager.FireEvent( event );
+	}
 }
 
 //-----------------------------------------------------------------------------

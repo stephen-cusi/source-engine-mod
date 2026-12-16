@@ -351,6 +351,17 @@ static int CBasePlayer_CmdRemoveKey (lua_State *L) {
   return 0;
 }
 
+static int CBasePlayer_CmdSelectWeapon (lua_State *L) {
+  CUserCmd *command = HL2SB_GetScopedUserCmd(L, 1);
+  if (!command) return luaL_argerror(L, 1, "expected an active CUserCmd");
+  CBaseCombatWeapon *weapon = luaL_checkweapon(L, 2);
+  command->weaponselect = weapon->entindex();
+  command->weaponsubtype = weapon->GetSubType();
+  lua_pushinteger(L, command->weaponselect);
+  lua_setfield(L, 1, "weaponselect");
+  return 0;
+}
+
 static int CBasePlayer_CmdSetMouseX (lua_State *L) {
   const short mouseX = (short)luaL_checkint(L, 2);
   lua_pushinteger(L, mouseX);
@@ -382,6 +393,7 @@ static int CBasePlayer_CmdTickCount (lua_State *L) {
 static const luaL_Reg HL2SB_UserCmdMeta[] = {
   {"AddKey",             CBasePlayer_CmdAddKey},
   {"RemoveKey",          CBasePlayer_CmdRemoveKey},
+  {"SelectWeapon",       CBasePlayer_CmdSelectWeapon},
   {"SetMouseX",          CBasePlayer_CmdSetMouseX},
   {"SetMouseY",          CBasePlayer_CmdSetMouseY},
   {"CommandNumber",      CBasePlayer_CmdCommandNumber},
@@ -469,6 +481,7 @@ void HL2SB_PushUserCmdTable (lua_State *L, const CUserCmd *pCmd) {
   lua_pushcfunction(L, CBasePlayer_CmdSetUpMove);      lua_setfield(L, -2, "SetUpMove");
   lua_pushcfunction(L, CBasePlayer_CmdAddKey);         lua_setfield(L, -2, "AddKey");
   lua_pushcfunction(L, CBasePlayer_CmdRemoveKey);      lua_setfield(L, -2, "RemoveKey");
+  lua_pushcfunction(L, CBasePlayer_CmdSelectWeapon);   lua_setfield(L, -2, "SelectWeapon");
   lua_pushcfunction(L, CBasePlayer_CmdSetMouseX);      lua_setfield(L, -2, "SetMouseX");
   lua_pushcfunction(L, CBasePlayer_CmdSetMouseY);      lua_setfield(L, -2, "SetMouseY");
   lua_pushcfunction(L, CBasePlayer_CmdCommandNumber);  lua_setfield(L, -2, "CommandNumber");
@@ -2035,6 +2048,26 @@ static int CBasePlayer___index (lua_State *L) {
     HL2SB_PushNullEntityIndex( L, lua_tostring( L, 2 ) );
     return 1;
   }
+  // Match extensions/player.lua before it replaces this native fallback.
+  // A player field must not mask a method on Player or its shared bases.
+  const char *const bases[] = { "CBaseAnimating", "CBaseEntity" };
+  lua_getmetatable(L, 1);
+  lua_pushvalue(L, 2);
+  lua_rawget(L, -2);
+  if (!lua_isnil(L, -1))
+    return 1;
+  lua_pop(L, 2);
+  for (const char *base : bases) {
+    luaL_getmetatable(L, base);
+    if (lua_istable(L, -1)) {
+      lua_pushvalue(L, 2);
+      lua_rawget(L, -2);
+      if (!lua_isnil(L, -1))
+        return 1;
+      lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+  }
   const char *field = luaL_checkstring(L, 2);
   if (Q_strcmp(field, "m_afButtonLast") == 0)
     lua_pushinteger(L, pPlayer->m_afButtonLast);
@@ -2055,35 +2088,9 @@ static int CBasePlayer___index (lua_State *L) {
   else if (lua_isrefvalid(L, pPlayer->m_nTableReference)) {
     lua_getref(L, pPlayer->m_nTableReference);
     lua_getfield(L, -1, field);
-    if (lua_isnil(L, -1)) {
-      lua_pop(L, 2);
-      lua_getmetatable(L, 1);
-      lua_getfield(L, -1, field);
-      if (lua_isnil(L, -1)) {
-        lua_pop(L, 2);
-        luaL_getmetatable(L, "CBaseAnimating");
-        lua_getfield(L, -1, field);
-        if (lua_isnil(L, -1)) {
-          lua_pop(L, 2);
-          luaL_getmetatable(L, "CBaseEntity");
-          lua_getfield(L, -1, field);
-        }
-      }
-    }
   }
   else {
-    lua_getmetatable(L, 1);
-    lua_getfield(L, -1, field);
-    if (lua_isnil(L, -1)) {
-      lua_pop(L, 2);
-      luaL_getmetatable(L, "CBaseAnimating");
-      lua_getfield(L, -1, field);
-      if (lua_isnil(L, -1)) {
-        lua_pop(L, 2);
-        luaL_getmetatable(L, "CBaseEntity");
-        lua_getfield(L, -1, field);
-      }
-    }
+    lua_pushnil(L);
   }
   return 1;
 }
@@ -2886,13 +2893,6 @@ static int CBasePlayer_KeyDownLast (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat (2026-09-24): Player:StripWeapon( class ) -- wiki
-// Player:StripWeapon (SERVER realm): remove the weapon entity of this class
-// (OnRemove fires, GetOwner is nil afterwards).  The engine's GetWeapon
-// binding takes a SLOT index, not a class, and the sh_init.lua copy of this
-// method sits behind the never-loaded gmod_compatibility/ folder pass -- so
-// the class lookup happens here in C++ instead (Weapon_OwnsThisType) and the
-// weapon is deleted.  C_BaseCombatWeapon has no Delete(), so server-only.
 #ifndef CLIENT_DLL
 static int CBasePlayer_StripWeapon (lua_State *L) {
   CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
@@ -2900,10 +2900,12 @@ static int CBasePlayer_StripWeapon (lua_State *L) {
   CBaseCombatWeapon *pWeapon = pPlayer->Weapon_OwnsThisType( pszClass );
   if ( pWeapon != NULL )
   {
-    pWeapon->Delete();
+    // Drop synchronously so the inventory and active slot change before the
+    // next SWEP Think. Repeated Delete calls keep postponing SUB_Remove.
+    pPlayer->Weapon_Drop( pWeapon, NULL, NULL );
+    UTIL_Remove( pWeapon );
   }
-  lua_pushboolean( L, pWeapon != NULL );
-  return 1;
+  return 0;
 }
 #endif
 
@@ -3794,8 +3796,17 @@ static int luasrc_ToBasePlayer (lua_State *L) {
   return 1;
 }
 
+static int luasrc_Player(lua_State *L) {
+  const lua_Integer userID = luaL_checkinteger(L, 1);
+  CBasePlayer *player = NULL;
+  if (userID >= 0 && userID <= INT_MAX)
+    player = UTIL_PlayerByUserId(static_cast<int>(userID));
+  lua_pushplayer(L, player);
+  return 1;
+}
 
 static const luaL_Reg CBasePlayer_funcs[] = {
+  {"Player", luasrc_Player},
   {"ToBasePlayer", luasrc_ToBasePlayer},
   {NULL, NULL}
 };

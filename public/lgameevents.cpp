@@ -7,10 +7,7 @@
 //          name whenever that game event fires, with the event's data as a table --
 //          which is what GMod's gameevent.Listen does.
 //
-//          Adapted: LUA_CALL_HOOK_FOR_STATE_BEGIN/END call HL2SB's `hook.call` (not
-//          `hook.Call`) and pass _GAMEMODE, matching how every other HL2SB binding
-//          invokes a hook; the library is also published as the global `gameevent`,
-//          GMod's spelling, next to Experiment's `GameEvents`.
+//          Both GameEvents and gameevent refer to the same library.
 //
 //=============================================================================//
 
@@ -38,7 +35,13 @@ class CLuaGameEventListener : public IGameEventListener2
 
     void AddListener( const char *name )
     {
-        gameeventmanager->AddListener( this, name, false );
+#ifdef CLIENT_DLL
+        const bool bServerSide = false;
+#else
+        const bool bServerSide = true;
+#endif
+        if ( gameeventmanager )
+            gameeventmanager->AddListener( this, name, bServerSide );
     }
 
     // IGameEventListener2 Interface:
