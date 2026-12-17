@@ -776,12 +776,37 @@ LUA_BINDING_BEGIN( Renders, SupportsPixelShaders_2_0, "library", "Queries pixel 
 }
 LUA_BINDING_END()
 
+static int HL2SB_CheckRenderInteger( lua_State *L, int index );
+
+static ITexture *OPGM_GetNamedLuaRenderTarget( const char *name, int width, int height,
+    RenderTargetSizeMode_t sizeMode, ImageFormat format, MaterialRenderTargetDepth_t depthMode,
+    unsigned int textureFlags, unsigned int targetFlags )
+{
+    if ( !name[0] )
+        return NULL;
+
+    // The engine allocation entry point can replace a loaded texture in-place.
+    // The Lua factories reuse a previously created render target by name.
+    if ( materials->IsTextureLoaded( name ) )
+    {
+        ITexture *existing = materials->FindTexture( name, TEXTURE_GROUP_RENDER_TARGET, false );
+        return existing && !existing->IsError() && existing->IsRenderTarget() ? existing : NULL;
+    }
+
+    if ( ( sizeMode == RT_SIZE_NO_CHANGE && ( width <= 0 || height <= 0 ) ) ||
+         ( textureFlags & ( TEXTUREFLAGS_PROCEDURAL | TEXTUREFLAGS_ENVMAP ) ) )
+        return NULL;
+
+    return materials->CreateNamedRenderTargetTextureEx( name, width, height, sizeMode,
+        format, depthMode, textureFlags, targetFlags );
+}
+
 static int luasrc_GetRenderTarget( lua_State *L )
 {
     const char *name = luaL_checkstring( L, 1 );
-    const int width = (int)luaL_checknumber( L, 2 );
-    const int height = (int)luaL_checknumber( L, 3 );
-    ITexture *texture = materials->CreateNamedRenderTargetTextureEx(
+    const int width = HL2SB_CheckRenderInteger( L, 2 );
+    const int height = HL2SB_CheckRenderInteger( L, 3 );
+    ITexture *texture = OPGM_GetNamedLuaRenderTarget(
         name, width, height, RT_SIZE_NO_CHANGE, materials->GetBackBufferFormat(),
         MATERIAL_RT_DEPTH_SEPARATE, TEXTUREFLAGS_TRILINEAR | TEXTUREFLAGS_NOMIP, 0 );
     if ( !texture || texture->IsError() ) return 0;
@@ -792,18 +817,17 @@ static int luasrc_GetRenderTarget( lua_State *L )
 static int luasrc_GetRenderTargetEx( lua_State *L )
 {
     const char *name = luaL_checkstring( L, 1 );
-    const int width = (int)luaL_checknumber( L, 2 );
-    const int height = (int)luaL_checknumber( L, 3 );
-    const int sizeMode = clamp( (int)luaL_checknumber( L, 4 ), 0, 9 );
-    const int depthMode = clamp( (int)luaL_checknumber( L, 5 ), 0, 3 );
-    const int textureFlags = (int)luaL_checknumber( L, 6 );
-    const int targetFlags = (int)luaL_checknumber( L, 7 );
-    const int format = (int)luaL_checknumber( L, 8 );
-    if ( format < -1 || format >= NUM_IMAGE_FORMATS ||
-         ( textureFlags & ( TEXTUREFLAGS_PROCEDURAL | TEXTUREFLAGS_ENVMAP ) ) )
+    const int width = HL2SB_CheckRenderInteger( L, 2 );
+    const int height = HL2SB_CheckRenderInteger( L, 3 );
+    const int sizeMode = clamp( HL2SB_CheckRenderInteger( L, 4 ), 0, 9 );
+    const int depthMode = clamp( HL2SB_CheckRenderInteger( L, 5 ), 0, 3 );
+    const int textureFlags = HL2SB_CheckRenderInteger( L, 6 );
+    const int targetFlags = HL2SB_CheckRenderInteger( L, 7 );
+    const int format = HL2SB_CheckRenderInteger( L, 8 );
+    if ( format < -1 || format >= NUM_IMAGE_FORMATS )
         return 0;
 
-    ITexture *texture = materials->CreateNamedRenderTargetTextureEx(
+    ITexture *texture = OPGM_GetNamedLuaRenderTarget(
         name, width, height, (RenderTargetSizeMode_t)sizeMode,
         format == -1 ? materials->GetBackBufferFormat() : (ImageFormat)format,
         (MaterialRenderTargetDepth_t)depthMode, textureFlags, targetFlags );

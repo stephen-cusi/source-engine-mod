@@ -5,7 +5,10 @@
 #include "litexture.h"
 #include "lua/materialsystem/limaterial.h"
 #include "materialsystem/imaterial.h"
+#include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialvar.h"
+#include "texture_group_names.h"
+#include <lColor.h>
 #include "filesystem.h"
 #include "tier1/utlmap.h"
 #include "hl2sb_framestats_cat.h"
@@ -16,12 +19,9 @@
 #include "igamesystem.h"
 #include "vtf/vtf.h"
 #include "bitmap/imageformat.h"
-#include <materialsystem/imaterialsystem.h>
-#include "texture_group_names.h"
 #include <vgui/ISurface.h>
 #include <vgui_controls/Controls.h>
 #include "mathlib/lvector.h"
-#include <lColor.h>
 #include <renderparm.h>
 #include <view.h>
 #define STB_IMAGE_RESIZE_STATIC
@@ -75,8 +75,11 @@ void DestroyCreatedTextureIds()
 */
 LUA_API lua_ITexture *lua_toitexture( lua_State *L, int idx )
 {
-    lua_ITexture **ppTexture = ( lua_ITexture ** )lua_touserdata( L, idx );
-    return *ppTexture;
+    if ( lua_type( L, idx ) != LUA_TUSERDATA || lua_objlen( L, idx ) != sizeof( lua_ITexture * ) )
+        return NULL;
+
+    lua_ITexture **ppTexture = static_cast< lua_ITexture ** >( luaL_testudata( L, idx, LUA_ITEXTUREMETANAME ) );
+    return ppTexture ? *ppTexture : NULL;
 }
 
 /*
@@ -93,23 +96,23 @@ LUA_API void lua_pushitexture( lua_State *L, lua_ITexture *pTexture )
 
 static int HL2SB_ITexture_GC( lua_State *L )
 {
-    lua_ITexture **ppTexture = ( lua_ITexture ** )luaL_checkudata( L, 1, LUA_ITEXTUREMETANAME );
-    if ( *ppTexture )
+    lua_ITexture *pTexture = lua_toitexture( L, 1 );
+    if ( pTexture )
     {
-        (*ppTexture)->Release();
-        *ppTexture = NULL;
+        *static_cast< lua_ITexture ** >( lua_touserdata( L, 1 ) ) = NULL;
+        pTexture->Release();
     }
     return 0;
 }
 
 LUALIB_API lua_ITexture *luaL_checkitexture( lua_State *L, int narg )
 {
-    lua_ITexture **ppData = ( lua_ITexture ** )luaL_checkudata( L, narg, LUA_ITEXTUREMETANAME );
-
-    if ( *ppData == 0 ) /* avoid extra test when d is not 0 */
+    luaL_checkudata( L, narg, LUA_ITEXTUREMETANAME );
+    lua_ITexture *pTexture = lua_toitexture( L, narg );
+    if ( !pTexture )
         luaL_argerror( L, narg, "ITexture expected, got NULL" );
 
-    return *ppData;
+    return pTexture;
 }
 
 /*
@@ -212,10 +215,16 @@ LUA_BINDING_BEGIN( Texture, IsMipmapped, "class", "Checks if the texture is mipm
 }
 LUA_BINDING_END( "boolean", "true if the texture is mipmapped, false otherwise." )
 
+static bool OPGM_IsTextureErrorAsset( ITexture *pTexture )
+{
+    return pTexture && materials && !Q_stricmp( pTexture->GetName(), "error" ) &&
+        pTexture == materials->FindTexture( "error", TEXTURE_GROUP_OTHER, true );
+}
+
 LUA_BINDING_BEGIN( Texture, IsError, "class", "Checks if the texture is in an error state." )
 {
     lua_ITexture *pTexture = LUA_BINDING_ARGUMENT( luaL_checkitexture, 1, "texture" );
-    lua_pushboolean( L, pTexture->IsError() );
+    lua_pushboolean( L, pTexture->IsError() && !OPGM_IsTextureErrorAsset( pTexture ) );
     return 1;
 }
 LUA_BINDING_END( "boolean", "true if the texture is in an error state, false otherwise." )
@@ -223,39 +232,50 @@ LUA_BINDING_END( "boolean", "true if the texture is in an error state, false oth
 LUA_BINDING_BEGIN( Texture, IsErrorTexture, "class", "Checks if the texture is an error texture." )
 {
     lua_ITexture *pTexture = LUA_BINDING_ARGUMENT( luaL_checkitexture, 1, "texture" );
-    lua_pushboolean( L, IsErrorTexture( pTexture ) );
+    lua_pushboolean( L, OPGM_IsTextureErrorAsset( pTexture ) );
     return 1;
 }
 LUA_BINDING_END( "boolean", "true if the texture is an error texture, false otherwise." )
 
 LUA_BINDING_BEGIN( Texture, Release, "class", "Release the texture." )
 {
-    lua_ITexture **ppTexture = ( lua_ITexture ** )luaL_checkudata( L, 1, LUA_ITEXTUREMETANAME );
-    if ( *ppTexture )
-    {
-        (*ppTexture)->Release();
-        *ppTexture = NULL;
-    }
-    return 0;
+    luaL_checkudata( L, 1, LUA_ITEXTUREMETANAME );
+    return HL2SB_ITexture_GC( L );
 }
 LUA_BINDING_END()
 
 LUA_BINDING_BEGIN( Texture, __tostring, "class", "Returns a string representation of the texture." )
 {
     lua_ITexture *pTexture = LUA_BINDING_ARGUMENT( lua_toitexture, 1, "texture" );
-    lua_pushfstring( L, "ITexture: %s", pTexture ? pTexture->GetName() : "NULL" );
+    if ( pTexture )
+    {
+        char szName[256];
+        V_snprintf( szName, sizeof( szName ), "Texture [%s]", pTexture->GetName() );
+        lua_pushstring( L, szName );
+    }
+    else
+        lua_pushliteral( L, "Texture [NULL]" );
     return 1;
 }
 LUA_BINDING_END()
 
-/*
-** HL2SB: GMod's IMaterial surface.
-**
-** These live here instead of in the shared public/lua/materialsystem/limaterial.cpp
-** because this file is the client-only owner of the ITexture userdata that
-** IMaterial:GetTexture has to hand back.  luaopen_IMaterial() runs earlier in
-** luasrc_openLibs(), so the metatable below already exists when we extend it.
-*/
+Color OPGM_GetTextureColor( ITexture *pTexture, int x, int y );
+
+LUA_BINDING_BEGIN( Texture, GetColor, "class", "Gets an image texture pixel." )
+{
+    lua_ITexture *pTexture = LUA_BINDING_ARGUMENT( luaL_checkitexture, 1, "texture" );
+    const double x = luaL_checknumber( L, 2 );
+    const double y = luaL_checknumber( L, 3 );
+    const int nX = x > static_cast<double>( INT_MIN ) - 1 && x < static_cast<double>( INT_MAX ) + 1
+        ? static_cast<int>( x ) : INT_MIN;
+    const int nY = y > static_cast<double>( INT_MIN ) - 1 && y < static_cast<double>( INT_MAX ) + 1
+        ? static_cast<int>( y ) : INT_MIN;
+    lua_pushcolor( L, OPGM_GetTextureColor( pTexture, nX, nY ) );
+    return 1;
+}
+LUA_BINDING_END( "Color", "The image texture pixel." )
+
+#ifdef CLIENT_DLL
 static ITexture *HL2SB_MaterialTexture( IMaterial *pMaterial, const char *pTextureVarName, bool &bFound )
 {
     bFound = false;
@@ -285,21 +305,6 @@ static ITexture *HL2SB_MaterialTexture( IMaterial *pMaterial, const char *pTextu
     return pRenderContext->GetCallQueue() ? pVar->GetTextureValue() : NULL;
 }
 
-static int HL2SB_IMaterial_GetTexture( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    const char *pTextureVarName = luaL_checkstring( L, 2 );
-
-    bool bFound = false;
-    ITexture *pTexture = HL2SB_MaterialTexture( pMaterial, pTextureVarName, bFound );
-
-    if ( IsErrorTexture( pTexture ) )
-        return 0;
-
-    lua_pushitexture( L, pTexture );
-    return 1;
-}
-
 static ITexture *HL2SB_MaterialBaseTexture( IMaterial *pMaterial )
 {
     bool bFound = false;
@@ -307,29 +312,6 @@ static ITexture *HL2SB_MaterialBaseTexture( IMaterial *pMaterial )
     // Like GMod's dimension lookup, a present non-texture slot uses the
     // built-in error texture's dimensions without reporting a type error.
     return !pTexture && bFound ? materials->FindTexture( "error", TEXTURE_GROUP_OTHER, true ) : pTexture;
-}
-
-static int HL2SB_IMaterial_Width( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    ITexture *pTexture = HL2SB_MaterialBaseTexture( pMaterial );
-    lua_pushinteger( L, pTexture ? pTexture->GetActualWidth() : 0 );
-    return 1;
-}
-
-static int HL2SB_IMaterial_Height( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    ITexture *pTexture = HL2SB_MaterialBaseTexture( pMaterial );
-    lua_pushinteger( L, pTexture ? pTexture->GetActualHeight() : 0 );
-    return 1;
-}
-
-static int HL2SB_IMaterial_IsError( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    lua_pushboolean( L, pMaterial ? pMaterial->IsErrorMaterial() : true );
-    return 1;
 }
 
 /*
@@ -756,15 +738,22 @@ static HL2SB_ImageColorCache_t *HL2SB_GetImageColorCache( const char *pTextureNa
         else
             Q_snprintf( szPath, sizeof( szPath ), "materials/%s%s", pTextureName, s_pImageTextureExtensions[i] );
 
-        if ( !g_pFullFileSystem->FileExists( szPath, "GAME" ) )
-            continue;
-
         CUtlBuffer bufFile;
-        if ( !g_pFullFileSystem->ReadFile( szPath, "GAME", bufFile ) || bufFile.TellPut() <= 0 )
+        // The image material loader also accepts paths from GAME root.
+        const char *pPath = g_pFullFileSystem->FileExists( szPath, "GAME" )
+            ? szPath : szPath + sizeof( "materials/" ) - 1;
+        const unsigned int nFileSize = g_pFullFileSystem->Size( pPath, "GAME" );
+        if ( nFileSize == 0 || nFileSize > INT_MAX ||
+             !g_pFullFileSystem->ReadFile( pPath, "GAME", bufFile, nFileSize ) ||
+             static_cast<unsigned int>( bufFile.TellPut() ) != nFileSize )
             continue;
 
         int nWidth = 0, nHeight = 0, nChannels = 0;
-        unsigned char *pRGBA = stbi_load_from_memory( (const stbi_uc *)bufFile.Base(), bufFile.TellPut(), &nWidth, &nHeight, &nChannels, 4 );
+        const stbi_uc *pData = static_cast<const stbi_uc *>( bufFile.Base() );
+        if ( !stbi_info_from_memory( pData, bufFile.TellPut(), &nWidth, &nHeight, &nChannels ) ||
+             nWidth <= 0 || nHeight <= 0 || static_cast<int64>( nWidth ) * nHeight * 4 > INT_MAX )
+            continue;
+        unsigned char *pRGBA = stbi_load_from_memory( pData, bufFile.TellPut(), &nWidth, &nHeight, &nChannels, 4 );
 
         if ( !pRGBA || nWidth <= 0 || nHeight <= 0 )
         {
@@ -782,6 +771,28 @@ static HL2SB_ImageColorCache_t *HL2SB_GetImageColorCache( const char *pTextureNa
     }
 
     return NULL;
+}
+
+Color OPGM_GetTextureColor( ITexture *pTexture, int x, int y )
+{
+    if ( pTexture && !pTexture->IsError() && !pTexture->IsRenderTarget() )
+    {
+        const char *pName = pTexture->GetName();
+        if ( pName && pName[0] == '!' && strspn( pName + 1, "0123456789" ) >= 7 &&
+             !V_IsAbsolutePath( pName + 8 ) && HL2SB_ImagePathValid( pName + 8 ) )
+        {
+            const HL2SB_ImageColorCache_t *pImage = HL2SB_GetImageColorCache( pName );
+            if ( !pImage )
+                return Color( 255, 0, 255, 255 );
+            if ( x >= 0 && y >= 0 && x < pImage->m_nWidth && y < pImage->m_nHeight )
+            {
+                const unsigned char *pPixel = &pImage->m_RGBA[( y * pImage->m_nWidth + x ) * 4];
+                return Color( pPixel[0], pPixel[1], pPixel[2], pPixel[3] );
+            }
+        }
+    }
+
+    return Color( 0, 0, 0, 255 );
 }
 
 /*
@@ -894,17 +905,14 @@ IMaterial *HL2SB_FindImageMaterial( const char *pMaterialName, const char *pDigi
         }
 
         if ( pMaterial && pMaterial->IsErrorMaterial() )
-            pMaterial = NULL;
-
-        if ( pMaterial && iFound == s_ImageMaterials.InvalidIndex() )
         {
-            // The cache holds this material for the process lifetime; without
-            // the reference the material system may cull it (same as
-            // HL2SB_CreateMaterial below).
-            pMaterial->IncrementReferenceCount();
+            if ( iFound == s_ImageMaterials.InvalidIndex() )
+                pMaterial->DecrementReferenceCount();
+            pMaterial = NULL;
         }
     }
 
+    // CreateMaterial already owns the process-lifetime reference for this entry.
     if ( pMaterial && iFound == s_ImageMaterials.InvalidIndex() )
         s_ImageMaterials.Insert( strdup( szKey ), pMaterial );
 
@@ -926,206 +934,6 @@ static int HL2SB_AddonMaterial( lua_State *L )
         return 0;
 
     lua_pushmaterial( L, material );
-    return 1;
-}
-
-// Material variables are looked up without creating missing parameters.
-static int HL2SB_IMaterial_SetInt( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    const char *pszVar = luaL_checkstring( L, 2 );
-    bool bFound = false;
-    IMaterialVar *pVar = pMaterial->FindVar( pszVar, &bFound, false );
-    if ( pVar != NULL && bFound )
-    {
-        const double value = luaL_checknumber( L, 3 );
-        // Match the reference's signed truncation, including its out-of-range result.
-        const int iValue = value > static_cast<double>( INT_MIN ) - 1.0 &&
-            value < static_cast<double>( INT_MAX ) + 1.0 ? static_cast<int>( value ) : INT_MIN;
-        if ( pVar->GetIntValue() != iValue )
-        {
-            pVar->SetIntValue( iValue );
-            pMaterial->RecomputeStateSnapshots();
-        }
-    }
-    return 0;
-}
-
-static int HL2SB_IMaterial_GetInt( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    const char *pszVar = luaL_checkstring( L, 2 );
-
-    bool bFound = false;
-    IMaterialVar *pVar = pMaterial->FindVar( pszVar, &bFound, false );
-    if ( pVar == NULL || !bFound )
-        return 0;
-    lua_pushinteger( L, pVar->GetIntValue() );
-    return 1;
-}
-
-static int HL2SB_IMaterial_SetFloat( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    const char *pszVar = luaL_checkstring( L, 2 );
-    bool bFound = false;
-    IMaterialVar *pVar = pMaterial->FindVar( pszVar, &bFound, false );
-    if ( pVar != NULL && bFound )
-        pVar->SetFloatValue( (float)luaL_checknumber( L, 3 ) );
-    return 0;
-}
-
-// HL2SB GMod compat: IMaterial:SetVector( varName, Vector ) / GetVector --
-// the matproxy result write hl1sweps' proxies use
-// (hl1_matproxy.lua: mat:SetVector( self.ResultTo, col )).  GMod creates the
-// variable when the .vmt does not declare it; the material system's
-// IMaterialVar::Create factory is not reachable from the client link in this
-// engine, so a missing variable is skipped instead.  Every proxy result the
-// hl1sweps vmts actually write ($envmaptint, $color2) is a shader-registered
-// variable and resolves through FindVar.
-static int HL2SB_IMaterial_SetVector( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    const char *pszVar = luaL_checkstring( L, 2 );
-    const Vector &vec = luaL_checkvector( L, 3 );
-
-    bool bFound = false;
-    IMaterialVar *pVar = pMaterial->FindVar( pszVar, &bFound );
-    if ( pVar != NULL && bFound )
-        pVar->SetVecValue( vec.x, vec.y, vec.z );
-    return 0;
-}
-
-static int HL2SB_IMaterial_GetVector( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    const char *pszVar = luaL_checkstring( L, 2 );
-
-    bool bFound = false;
-    IMaterialVar *pVar = pMaterial->FindVar( pszVar, &bFound );
-    if ( pVar != NULL && bFound )
-    {
-        Vector vec( 0, 0, 0 );
-        pVar->GetVecValue( &vec.x, 3 );
-        lua_pushvector( L, vec );
-    }
-    else
-    {
-        lua_pushvector( L, Vector( 0, 0, 0 ) );
-    }
-    return 1;
-}
-
-// HL2SB GMod compat (2026-09-22): IMaterial:SetTexture( varName, ITexture ).
-// modules/halo.lua:106 does mat_Copy:SetTexture( "$basetexture", rt_Store ) --
-// without this the call raised "attempt to call nil (method 'SetTexture')",
-// aborted halo.lua's Render mid-frame (after render.Clear, before the scene
-// restore) and left the SCREEN BLACK for as long as the beam was held.
-//
-// HL2SB (2026-10-08): GMod's IMaterial:SetTexture also accepts a texture NAME
-// string as the second argument (wiki: "string or ITexture texture"; GMod's
-// own matproxy/sky_paint.lua passes GetDTString( 0 ) straight through) --
-// resolve it through materials->FindTexture instead of erroring.
-static int HL2SB_IMaterial_SetTexture( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    const char *pszVar = luaL_checkstring( L, 2 );
-    bool bFound = false;
-    IMaterialVar *pVar = pMaterial->FindVar( pszVar, &bFound, false );
-    if ( pVar == NULL || !bFound )
-        return 0;
-    ITexture *pTexture = NULL;
-    if ( lua_type( L, 3 ) == LUA_TSTRING )
-    {
-        pTexture = materials->FindTexture( lua_tostring( L, 3 ), "" );
-    }
-    else
-    {
-        pTexture = luaL_checkitexture( L, 3 );
-    }
-
-    CMatRenderContextPtr pRenderContext( materials );
-    ITexture *pCurrent = ( pVar->GetType() == MATERIAL_VAR_TYPE_TEXTURE || pRenderContext->GetCallQueue() )
-        ? pVar->GetTextureValue() : materials->FindTexture( "error", TEXTURE_GROUP_OTHER, true );
-    if ( pTexture != NULL && pTexture != pCurrent )
-    {
-        pVar->SetTextureValue( pTexture );
-        pMaterial->RecomputeStateSnapshots();
-    }
-    return 0;
-}
-
-// HL2SB GMod compat: IMaterial:SetString( varName, value ) -- halo.lua:107-108
-// resets pp/copy's $color/$alpha every frame through this.
-static int HL2SB_IMaterial_SetString( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    const char *pszVar = luaL_checkstring( L, 2 );
-    bool bFound = false;
-    IMaterialVar *pVar = pMaterial->FindVar( pszVar, &bFound, false );
-    if ( pVar != NULL && bFound )
-        pVar->SetStringValue( luaL_checkstring( L, 3 ) );
-    return 0;
-}
-
-static int HL2SB_IMaterial_GetFloat( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    const char *pszVar = luaL_checkstring( L, 2 );
-
-    bool bFound = false;
-    IMaterialVar *pVar = pMaterial->FindVar( pszVar, &bFound, false );
-    if ( pVar == NULL || !bFound )
-        return 0;
-    lua_pushnumber( L, pVar->GetFloatValue() );
-    return 1;
-}
-
-static int HL2SB_IMaterial_GetShader( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    lua_pushstring( L, pMaterial ? pMaterial->GetShaderName() : "" );
-    return 1;
-}
-
-static int HL2SB_IMaterial_GetColor( lua_State *L )
-{
-    IMaterial *pMaterial = luaL_checkmaterial( L, 1 );
-    int x = luaL_checkint( L, 2 );
-    int y = luaL_checkint( L, 3 );
-
-    ITexture *pTexture = HL2SB_MaterialBaseTexture( pMaterial );
-
-    if ( pTexture )
-    {
-        HL2SB_ImageColorCache_t *pImage = HL2SB_GetImageColorCache( pTexture->GetName() );
-
-        if ( pImage )
-        {
-            // GMod samples with pixel coordinates and clamps out-of-range reads.
-            x = Clamp( x, 0, pImage->m_nWidth - 1 );
-            y = Clamp( y, 0, pImage->m_nHeight - 1 );
-
-            const unsigned char *pPixel = &pImage->m_RGBA[( y * pImage->m_nWidth + x ) * 4];
-            lua_pushcolor( L, Color( pPixel[0], pPixel[1], pPixel[2], pPixel[3] ) );
-            return 1;
-        }
-
-        // VTF-backed material: the engine's own low-res sampling, normalised by
-        // the texture size because GetLowResColorSample takes UVs.
-        int nWidth = pTexture->GetActualWidth();
-        int nHeight = pTexture->GetActualHeight();
-
-        if ( nWidth > 0 && nHeight > 0 )
-        {
-            float color[3] = { 0.0f, 0.0f, 0.0f };
-            pTexture->GetLowResColorSample( (float)x / (float)nWidth, (float)y / (float)nHeight, color );
-            lua_pushcolor( L, Color( (int)( color[0] * 255.0f ), (int)( color[1] * 255.0f ), (int)( color[2] * 255.0f ), 255 ) );
-            return 1;
-        }
-    }
-
-    lua_pushcolor( L, Color( 255, 255, 255, 255 ) );
     return 1;
 }
 
@@ -1201,30 +1009,60 @@ static int HL2SB_Material( lua_State *L )
     ** on every frame.  The duplicate/procedural-material problem has to be
     ** fixed in the materialsystem (see the queue in cmaterialsystem.cpp).
     */
-    // HL2SB: pin the material so it cannot be evicted between this call
-    // (file-scope load time) and the first render.SetMaterial / DrawQuadEasy.
-    // An evicted material gets re-resolved mid-render, which is the documented
-    // "Binding uncached material ... artificially incrementing refcount" path
-    // that crashes the Nyan Gun's bomb Draw (EXECUTE on heap).
-    if ( !pMaterial->IsErrorMaterial() )
-    {
-        pMaterial->IncrementReferenceCount();
-    }
-
     lua_pushmaterial( L, pMaterial );
     lua_pushnumber( L, (lua_Number)( Plat_FloatTime() - flStart ) );
     return 2;
 }
 
-/*
-** HL2SB: CreateMaterial( name, paramsTable ) -- GMod's runtime material builder.
-**
-** paramsTable is a flat Lua table.  Key "shader" picks the shader (default
-** "UnlitGeneric"); every other key becomes a VMT variable.  Numbers go in as
-** floats, booleans as 0/1, strings verbatim.  The material is created (or
-** replaced) via IMaterialSystem::CreateMaterial so subsequent Material( name )
-** finds it.
-*/
+static bool OPGM_CopyMaterialParameters( lua_State *L, int iTable, KeyValues *pOutput,
+    int nDepth, bool bSkipLegacyShader )
+{
+    if ( nDepth >= 64 || !lua_checkstack( L, 3 ) )
+        return false;
+
+    const int iTop = lua_gettop( L );
+    iTable = lua_absindex( L, iTable );
+    lua_pushnil( L );
+    while ( lua_next( L, iTable ) )
+    {
+        const int nType = lua_type( L, -1 );
+        if ( nType == LUA_TSTRING || nType == LUA_TNUMBER ||
+             nType == LUA_TBOOLEAN || nType == LUA_TTABLE )
+        {
+            lua_pushvalue( L, -2 );
+            const char *pszKey = lua_tostring( L, -1 );
+            if ( pszKey && pszKey[0] && !( bSkipLegacyShader && !Q_stricmp( pszKey, "shader" ) ) )
+            {
+                KeyValues *pValue = new KeyValues( pszKey );
+                pOutput->AddSubKey( pValue );
+                if ( nType == LUA_TTABLE )
+                {
+                    if ( !OPGM_CopyMaterialParameters( L, -2, pValue, nDepth + 1, false ) )
+                    {
+                        lua_settop( L, iTop );
+                        return false;
+                    }
+                }
+                else if ( nType == LUA_TBOOLEAN )
+                    pValue->SetInt( NULL, lua_toboolean( L, -2 ) ? 1 : 0 );
+                else
+                    pValue->SetString( NULL, lua_tostring( L, -2 ) );
+            }
+            lua_pop( L, 1 );
+        }
+        lua_pop( L, 1 );
+    }
+    return true;
+}
+
+static int OPGM_CopyMaterialParametersProtected( lua_State *L )
+{
+    KeyValues *pOutput = static_cast<KeyValues *>( lua_touserdata( L, lua_upvalueindex( 1 ) ) );
+    if ( !OPGM_CopyMaterialParameters( L, 1, pOutput, 0, lua_toboolean( L, 2 ) != 0 ) )
+        return luaL_error( L, "CreateMaterial: parameters are too deeply nested" );
+    return 0;
+}
+
 static int HL2SB_CreateMaterial( lua_State *L )
 {
     // HL2SB GMod compat: GMod's signature is
@@ -1235,12 +1073,24 @@ static int HL2SB_CreateMaterial( lua_State *L )
     // failed here with "bad argument #2 (table expected, got string)" and left
     // the whole entity unregistered.  Dispatch on the runtime types: a string in
     // slot 2 means the GMod form.
-    const char *pName = luaL_checkstring( L, 1 );
+    size_t nNameLength;
+    const char *pName = luaL_checklstring( L, 1, &nNameLength );
     bool bGModForm = ( lua_type( L, 2 ) == LUA_TSTRING );
     int iParams = bGModForm ? 3 : 2;
     if ( !lua_istable( L, iParams ) )
     {
         luaL_error( L, "CreateMaterial: params table expected (got %s)", lua_typename( L, lua_type( L, iParams ) ) );
+    }
+
+    char szLookup[MAX_PATH];
+    if ( nNameLength >= sizeof(szLookup) - 1 || nNameLength != Q_strlen( pName ) || !pName[0] )
+        return luaL_argerror( L, 1, "invalid material name" );
+    Q_snprintf( szLookup, sizeof(szLookup), "!%s", pName );
+    IMaterial *pExisting = materials->FindMaterial( szLookup, TEXTURE_GROUP_OTHER, false );
+    if ( pExisting && !pExisting->IsErrorMaterial() )
+    {
+        lua_pushmaterial( L, pExisting );
+        return 1;
     }
 
     const char *pszShader = "UnlitGeneric";
@@ -1253,30 +1103,17 @@ static int HL2SB_CreateMaterial( lua_State *L )
         lua_getfield( L, 2, "shader" );
         if ( lua_type( L, -1 ) == LUA_TSTRING )
             pszShader = lua_tostring( L, -1 );
-        lua_pop( L, 1 );
     }
 
     KeyValues *pKV = new KeyValues( pszShader );
-
-    // Walk the params table, skipping the "shader" key.
-    lua_pushnil( L );
-    while ( lua_next( L, iParams ) != 0 )
+    lua_pushlightuserdata( L, pKV );
+    lua_pushcclosure( L, OPGM_CopyMaterialParametersProtected, 1 );
+    lua_pushvalue( L, iParams );
+    lua_pushboolean( L, !bGModForm );
+    if ( lua_pcall( L, 2, 0, 0 ) != LUA_OK )
     {
-        // key at -2, value at -1
-        if ( lua_type( L, -2 ) == LUA_TSTRING )
-        {
-            const char *pszKey = lua_tostring( L, -2 );
-            if ( pszKey[0] != '\0' && Q_stricmp( pszKey, "shader" ) != 0 )
-            {
-                if ( lua_type( L, -1 ) == LUA_TNUMBER )
-                    pKV->SetFloat( pszKey, (float)lua_tonumber( L, -1 ) );
-                else if ( lua_type( L, -1 ) == LUA_TBOOLEAN )
-                    pKV->SetInt( pszKey, lua_toboolean( L, -1 ) ? 1 : 0 );
-                else if ( lua_type( L, -1 ) == LUA_TSTRING )
-                    pKV->SetString( pszKey, lua_tostring( L, -1 ) );
-            }
-        }
-        lua_pop( L, 1 );
+        pKV->deleteThis();
+        return lua_error( L );
     }
 
     IMaterial *pMaterial = materials->CreateMaterial( pName, pKV );
@@ -1284,18 +1121,22 @@ static int HL2SB_CreateMaterial( lua_State *L )
 
     if ( !pMaterial || pMaterial->IsErrorMaterial() )
     {
+        if ( pMaterial ) pMaterial->DecrementReferenceCount();
         lua_pushnil( L );
         return 1;
     }
 
-    pMaterial->IncrementReferenceCount();
     lua_pushmaterial( L, pMaterial );
     return 1;
 }
 
-/*
-** Open render ITexture metatable
-*/
+#else
+Color OPGM_GetTextureColor( ITexture *, int, int )
+{
+    return Color( 0, 0, 0, 255 );
+}
+#endif
+
 LUALIB_API int luaopen_ITexture( lua_State *L )
 {
     LUA_PUSH_NEW_METATABLE( L, LUA_ITEXTUREMETANAME );
@@ -1310,58 +1151,14 @@ LUALIB_API int luaopen_ITexture( lua_State *L )
     lua_pushstring( L, LUA_ITEXTUREMETANAME );
     lua_setfield( L, -2, "__type" ); /* metatable.__type = "Texture" */
 
-    /* HL2SB: extend the IMaterial metatable with GMod's names. */
-    luaL_getmetatable( L, LUA_MATERIALLIBNAME );
-    if ( lua_istable( L, -1 ) )
+#ifdef CLIENT_DLL
+    if ( L == LGameUI )
     {
-        lua_pushcfunction( L, HL2SB_IMaterial_GetTexture );
-        lua_setfield( L, -2, "GetTexture" );
-
-        lua_pushcfunction( L, HL2SB_IMaterial_Width );
-        lua_setfield( L, -2, "Width" );
-
-        lua_pushcfunction( L, HL2SB_IMaterial_Height );
-        lua_setfield( L, -2, "Height" );
-
-        lua_pushcfunction( L, HL2SB_IMaterial_IsError );
-        lua_setfield( L, -2, "IsError" );
-
-        // Overrides limaterial.cpp's version, which can only read VTF low-res
-        // images (and therefore samples .png materials as black).
-        lua_pushcfunction( L, HL2SB_IMaterial_GetColor );
-        lua_setfield( L, -2, "GetColor" );
-
-        lua_pushcfunction( L, HL2SB_IMaterial_SetInt );
-        lua_setfield( L, -2, "SetInt" );
-        lua_pushcfunction( L, HL2SB_IMaterial_GetInt );
-        lua_setfield( L, -2, "GetInt" );
-        if ( L == LGameUI ) {
-            lua_pushcfunction( L, HL2SB_IMaterial_SetDynamicImage );
-            lua_setfield( L, -2, "SetDynamicImage" );
-        }
-        lua_pushcfunction( L, HL2SB_IMaterial_SetFloat );
-        lua_setfield( L, -2, "SetFloat" );
-        lua_pushcfunction( L, HL2SB_IMaterial_GetFloat );
-        lua_setfield( L, -2, "GetFloat" );
-        // HL2SB: IMaterial:SetVector / GetVector -- the matproxy result write
-        // (hl1sweps' weapon-colour proxy).
-        lua_pushcfunction( L, HL2SB_IMaterial_SetVector );
-        lua_setfield( L, -2, "SetVector" );
-        lua_pushcfunction( L, HL2SB_IMaterial_GetVector );
-        lua_setfield( L, -2, "GetVector" );
-        lua_pushcfunction( L, HL2SB_IMaterial_SetTexture );
-        lua_setfield( L, -2, "SetTexture" );
-        lua_pushcfunction( L, HL2SB_IMaterial_SetString );
-        lua_setfield( L, -2, "SetString" );
-
-        // HL2SB: IMaterial:GetShader() -- the shader NAME.  The stock DImage
-        // branches on it (lua/vgui/dimage.lua:122: string.find on
-        // "VertexLitGeneric"/"Cable" to pick its UV path); without the binding
-        // that call was "attempt to call a nil value (method 'GetShader')".
-        lua_pushcfunction( L, HL2SB_IMaterial_GetShader );
-        lua_setfield( L, -2, "GetShader" );
+        luaL_getmetatable( L, LUA_MATERIALLIBNAME );
+        lua_pushcfunction( L, HL2SB_IMaterial_SetDynamicImage );
+        lua_setfield( L, -2, "SetDynamicImage" );
+        lua_pop( L, 1 );
     }
-    lua_pop( L, 1 );
 
     /* HL2SB: GMod's Material( path ) constructor.  Registered under GMod's
     ** real C name "C_Material" (gmod_surface.lua's Lua Material wrapper calls
@@ -1377,19 +1174,11 @@ LUALIB_API int luaopen_ITexture( lua_State *L )
     if ( L == LGameUI ) {
         lua_pushcfunction( L, HL2SB_DynamicMaterial );
         lua_setglobal( L, "DynamicMaterial" );
+    } else {
+        lua_pushcfunction( L, HL2SB_CreateMaterial );
+        lua_setglobal( L, "CreateMaterial" );
     }
-
-    /* HL2SB: GMod's CreateMaterial( name, paramsTable ).
-    **
-    ** paramsTable keys map to VMT variables; the "shader" key selects the
-    ** shader (default UnlitGeneric).  Creates or replaces a named material
-    ** at runtime -- useful for addons that build materials from params
-    ** instead of shipping .vmt files.
-    **
-    ** Minimal but real: reads string/number/bool from the Lua table into a
-    ** KeyValues tree, then materials->CreateMaterial(). */
-    lua_pushcfunction( L, HL2SB_CreateMaterial );
-    lua_setglobal( L, "CreateMaterial" );
+#endif
 
     return 1;
 }

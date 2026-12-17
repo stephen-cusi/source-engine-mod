@@ -4505,15 +4505,6 @@ static int Panel_HTMLForward(lua_State *L) {
   if (HTML *p = dynamic_cast<HTML *>(luaL_checkpanel(L, 1))) p->GoForward();
   return 0;
 }
-static int OPGM_HTMLMaterialReferenceGC(lua_State *L) {
-  IMaterial **ref = static_cast<IMaterial **>(luaL_testudata(L, 1, "OPGM_HTMLMaterialRef"));
-  if (ref && *ref) {
-    (*ref)->DecrementReferenceCount();
-    *ref = NULL;
-  }
-  return 0;
-}
-
 static int Panel_HTMLGetMaterial(lua_State *L) {
   CHL2SBLuaHTML *html = dynamic_cast<CHL2SBLuaHTML *>(luaL_checkpanel(L, 1));
   if (!html || !html->m_servoTexture || !g_pMatSystemSurface)
@@ -4523,34 +4514,7 @@ static int Panel_HTMLGetMaterial(lua_State *L) {
   if (!material)
     return 0;
 
-  // A queued frame or panel removal may replace the procedural texture. Keep
-  // the returned material alive for as long as its Lua wrapper is reachable.
   lua_pushmaterial(L, material);
-  const int wrapper = lua_gettop(L);
-  lua_getfield(L, LUA_REGISTRYINDEX, "OPGM_HTMLMaterialRefs");
-  if (!lua_istable(L, -1)) {
-    lua_pop(L, 1);
-    lua_newtable(L);
-    lua_newtable(L);
-    lua_pushliteral(L, "k");
-    lua_setfield(L, -2, "__mode");
-    lua_setmetatable(L, -2);
-    lua_pushvalue(L, -1);
-    lua_setfield(L, LUA_REGISTRYINDEX, "OPGM_HTMLMaterialRefs");
-  }
-
-  lua_pushvalue(L, wrapper);
-  IMaterial **ref = static_cast<IMaterial **>(lua_newuserdata(L, sizeof(IMaterial *)));
-  *ref = NULL;
-  if (luaL_newmetatable(L, "OPGM_HTMLMaterialRef")) {
-    lua_pushcfunction(L, OPGM_HTMLMaterialReferenceGC);
-    lua_setfield(L, -2, "__gc");
-  }
-  lua_setmetatable(L, -2);
-  material->IncrementReferenceCount();
-  *ref = material;
-  lua_rawset(L, -3);
-  lua_pop(L, 1);
   return 1;
 }
 

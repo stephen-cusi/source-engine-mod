@@ -10,14 +10,19 @@
 
 #include "cbase.h"
 #include "materialsystem/imaterial.h"
-#include "materialsystem/imaterialvar.h"	// HL2SB (2026-10-03): IMaterialVar for IMaterial:SetString
+#include "materialsystem/imaterialvar.h"
+#include "materialsystem/imaterialsystem.h"
+#include "materialsystem/itexture.h"
 #include "luamanager.h"
 #include "luasrclib.h"
 #include "limaterial.h"
 #include "lColor.h"
 #include "mathlib/lvector.h"
+#include "mathlib/lvmatrix.h"
 #include "filesystem.h"
 #include "tier1/KeyValues.h"
+#include "tier2/tier2.h"
+#include "texture_group_names.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -29,8 +34,8 @@
 
 
 LUA_API lua_IMaterial *lua_tomaterial (lua_State *L, int idx) {
-  lua_IMaterial **ppMaterial = (lua_IMaterial **)lua_touserdata(L, idx);
-  return *ppMaterial;
+  lua_IMaterial **ppMaterial = static_cast<lua_IMaterial **>(luaL_testudata(L, idx, LUA_MATERIALLIBNAME));
+  return ppMaterial && lua_objlen(L, idx) == sizeof(*ppMaterial) ? *ppMaterial : NULL;
 }
 
 
@@ -45,41 +50,33 @@ LUA_API void lua_pushmaterial (lua_State *L, lua_IMaterial *pMaterial) {
     lua_pushnil(L);
   else {
     lua_IMaterial **ppMaterial = (lua_IMaterial **)lua_newuserdata(L, sizeof(pMaterial));
-    *ppMaterial = pMaterial;
-    luaL_getmetatable(L, "IMaterial");
+    *ppMaterial = NULL;
+    luaL_getmetatable(L, LUA_MATERIALLIBNAME);
     lua_setmetatable(L, -2);
+    pMaterial->IncrementReferenceCount();
+    *ppMaterial = pMaterial;
   }
 }
 
 
 LUALIB_API lua_IMaterial *luaL_checkmaterial (lua_State *L, int narg) {
-  lua_IMaterial **d = (lua_IMaterial **)luaL_checkudata(L, narg, "IMaterial");
-  return *d;
+  lua_IMaterial *material = lua_tomaterial(L, narg);
+  if (!material) luaL_argerror(L, narg, "valid IMaterial expected");
+  return material;
 }
 
-
-static int IMaterial_AddRef (lua_State *L) {
-  luaL_checkmaterial(L, 1)->AddRef();
-  return 0;
-}
 
 static int IMaterial_AlphaModulate (lua_State *L) {
-  luaL_checkmaterial(L, 1)->AlphaModulate(luaL_checknumber(L, 1));
+  luaL_checkmaterial(L, 1)->AlphaModulate(luaL_checknumber(L, 2));
   return 0;
 }
 
 static int IMaterial_ColorModulate (lua_State *L) {
-  luaL_checkmaterial(L, 1)->ColorModulate(luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3));
-  return 0;
-}
-
-static int IMaterial_DecrementReferenceCount (lua_State *L) {
-  luaL_checkmaterial(L, 1)->DecrementReferenceCount();
-  return 0;
-}
-
-static int IMaterial_DeleteIfUnreferenced (lua_State *L) {
-  luaL_checkmaterial(L, 1)->DeleteIfUnreferenced();
+  IMaterial *material = luaL_checkmaterial(L, 1);
+  const float red = luaL_checknumber(L, 2);
+  const float green = luaL_checknumber(L, 3);
+  const float blue = luaL_checknumber(L, 4);
+  material->ColorModulate(red, green, blue);
   return 0;
 }
 
@@ -118,7 +115,7 @@ static int IMaterial_GetMaterialPage (lua_State *L) {
 }
 
 static int IMaterial_GetMaterialVarFlag (lua_State *L) {
-  lua_pushboolean(L, luaL_checkmaterial(L, 1)->GetMaterialVarFlag((MaterialVarFlags_t)luaL_checkint(L, 1)));
+  lua_pushboolean(L, luaL_checkmaterial(L, 1)->GetMaterialVarFlag((MaterialVarFlags_t)luaL_checkint(L, 2)));
   return 1;
 }
 
@@ -143,7 +140,7 @@ static int IMaterial_GetNumPasses (lua_State *L) {
 }
 
 static int IMaterial_GetPropertyFlag (lua_State *L) {
-  lua_pushboolean(L, luaL_checkmaterial(L, 1)->GetPropertyFlag((MaterialPropertyTypes_t)luaL_checkint(L, 1)));
+  lua_pushboolean(L, luaL_checkmaterial(L, 1)->GetPropertyFlag((MaterialPropertyTypes_t)luaL_checkint(L, 2)));
   return 1;
 }
 
@@ -170,11 +167,6 @@ static int IMaterial_GetTextureMemoryBytes (lua_State *L) {
 static int IMaterial_HasProxy (lua_State *L) {
   lua_pushboolean(L, luaL_checkmaterial(L, 1)->HasProxy());
   return 1;
-}
-
-static int IMaterial_IncrementReferenceCount (lua_State *L) {
-  luaL_checkmaterial(L, 1)->IncrementReferenceCount();
-  return 0;
 }
 
 static int IMaterial_InMaterialPage (lua_State *L) {
@@ -213,7 +205,7 @@ static int IMaterial_IsVertexLit (lua_State *L) {
 }
 
 static int IMaterial_NeedsFullFrameBufferTexture (lua_State *L) {
-  lua_pushboolean(L, luaL_checkmaterial(L, 1)->NeedsFullFrameBufferTexture(luaL_optboolean(L, 1, 1)));
+  lua_pushboolean(L, luaL_checkmaterial(L, 1)->NeedsFullFrameBufferTexture(luaL_optboolean(L, 2, true)));
   return 1;
 }
 
@@ -223,7 +215,7 @@ static int IMaterial_NeedsLightmapBlendAlpha (lua_State *L) {
 }
 
 static int IMaterial_NeedsPowerOfTwoFrameBufferTexture (lua_State *L) {
-  lua_pushboolean(L, luaL_checkmaterial(L, 1)->NeedsPowerOfTwoFrameBufferTexture(luaL_optboolean(L, 1, 1)));
+  lua_pushboolean(L, luaL_checkmaterial(L, 1)->NeedsPowerOfTwoFrameBufferTexture(luaL_optboolean(L, 2, true)));
   return 1;
 }
 
@@ -257,23 +249,19 @@ static int IMaterial_RefreshPreservingMaterialVars (lua_State *L) {
   return 0;
 }
 
-static int IMaterial_Release (lua_State *L) {
-  luaL_checkmaterial(L, 1)->Release();
-  return 0;
-}
-
 static int IMaterial_SetMaterialVarFlag (lua_State *L) {
-  luaL_checkmaterial(L, 1)->SetMaterialVarFlag((MaterialVarFlags_t)luaL_checkint(L, 1), luaL_checkboolean(L, 2));
+  luaL_checkmaterial(L, 1)->SetMaterialVarFlag((MaterialVarFlags_t)luaL_checkint(L, 2), luaL_checkboolean(L, 3));
   return 0;
 }
 
 static int IMaterial_SetShader (lua_State *L) {
-  luaL_checkmaterial(L, 1)->SetShader(luaL_checkstring(L, 1));
+  // Kept as a callable compatibility stub by the public interface.
+  (void)L;
   return 0;
 }
 
 static int IMaterial_SetUseFixedFunctionBakedLighting (lua_State *L) {
-  luaL_checkmaterial(L, 1)->SetUseFixedFunctionBakedLighting(luaL_checkboolean(L, 1));
+  luaL_checkmaterial(L, 1)->SetUseFixedFunctionBakedLighting(luaL_checkboolean(L, 2));
   return 0;
 }
 
@@ -293,7 +281,8 @@ static int IMaterial_WasReloadedFromWhitelist (lua_State *L) {
 }
 
 static int IMaterial___tostring (lua_State *L) {
-  lua_pushfstring(L, "IMaterial: %s", luaL_checkmaterial(L, 1)->GetName());
+  IMaterial *material = lua_tomaterial(L, 1);
+  lua_pushfstring(L, "Material [%s]", material ? material->GetName() : "NULL");
   return 1;
 }
 
@@ -310,51 +299,261 @@ static int IMaterial_Recompute (lua_State *L) {
 }
 
 
-//-----------------------------------------------------------------------------
-// Purpose: HL2SB - IMaterial:GetColor( x, y )
-//
-// GMod samples an atlas pixel through the material, and lua/derma/
-// derma_gwen.lua:125 does exactly that while BUILDING its nine-slice borders
-// (GWEN.CreateTextureBorder -> GWEN.TextureColor):
-//
-//     local mat = SKIN.GwenTexture        -- Material( "gwenskin/GModDefault.png" )
-//     return mat:GetColor( x, y )
-//
-// That runs at LOAD time of lua/skins/default.lua, so without this binding the
-// whole skin file failed:
-//
-//     [Lua] FAILED lua/skins/default.lua:
-//       lua/derma/derma_gwen.lua:125: attempt to call a nil value (method 'GetColor')
-//
-// and the failure is silent everywhere else: DefineSkin( "Default", ... ) at the
-// end of the file never ran, DefaultSkin stayed the empty table derma.lua starts
-// with, derma.SkinHook then returned early for EVERY type
-// ("if ( !func ) then return end"), so no Derma panel painted anything at all --
-// the GMod undo notice included.  The undo itself worked the whole time.
-//
-// s/t are normalised (0..1); GetLowResColorSample hands back floats in 0..1.
-//-----------------------------------------------------------------------------
-static int IMaterial_GetColor (lua_State *L) {
-  IMaterial *pMaterial = luaL_checkmaterial(L, 1);
-  float s = (float)luaL_checknumber(L, 2);
-  float t = (float)luaL_checknumber(L, 3);
+extern Color OPGM_GetTextureColor(ITexture *pTexture, int x, int y);
+LUA_API void lua_pushitexture(lua_State *L, ITexture *texture);
+LUALIB_API ITexture *luaL_checkitexture(lua_State *L, int narg);
 
-  float color[3] = { 0.0f, 0.0f, 0.0f };
-  pMaterial->GetLowResColorSample(s, t, color);
+static IMaterialVar *OPGM_MaterialVar(IMaterial *material, const char *name) {
+  bool found = false;
+  IMaterialVar *value = material->FindVar(name, &found, false);
+  return found ? value : NULL;
+}
 
-  lua_pushcolor(L, Color((int)(color[0] * 255.0f), (int)(color[1] * 255.0f), (int)(color[2] * 255.0f), 255));
+static IMaterialVar *OPGM_MaterialArgVar(lua_State *L) {
+  IMaterial *material = luaL_checkmaterial(L, 1);
+  return OPGM_MaterialVar(material, luaL_checkstring(L, 2));
+}
+
+static ITexture *OPGM_MaterialTexture(IMaterial *material, const char *name) {
+  IMaterialVar *value = OPGM_MaterialVar(material, name);
+  if (!value) return NULL;
+
+  // Loading shader parameters alone does not initialize their texture handles.
+  if (!value->IsTexture() && !material->IsPrecached()) {
+    material->GetMappingWidth();
+    value = OPGM_MaterialVar(material, name);
+    if (!value) return NULL;
+  }
+  if (value->IsTexture()) return value->GetTextureValue();
+
+#ifdef CLIENT_DLL
+  // A queued texture write can precede the type update on the render thread.
+  if (g_pMaterialSystem) {
+    CMatRenderContextPtr context(g_pMaterialSystem);
+    if (context->GetCallQueue())
+      return value->GetTextureValue();
+  }
+#endif
+
+  return NULL;
+}
+
+static int OPGM_MaterialInt(lua_Number value) {
+  const lua_Number lower = static_cast<lua_Number>(INT_MIN) - 1.0;
+  const lua_Number upper = static_cast<lua_Number>(INT_MAX) + 1.0;
+  return value > lower && value < upper ? static_cast<int>(value) : INT_MIN;
+}
+
+static int IMaterial_GetInt(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (!value) return 0;
+  lua_pushinteger(L, value->GetIntValue());
   return 1;
 }
 
+static int IMaterial_SetInt(lua_State *L) {
+  IMaterial *material = luaL_checkmaterial(L, 1);
+  IMaterialVar *param = OPGM_MaterialVar(material, luaL_checkstring(L, 2));
+  if (!param) return 0;
+  const int value = OPGM_MaterialInt(luaL_checknumber(L, 3));
+  if (param->GetIntValue() != value) {
+    param->SetIntValue(value);
+    material->RecomputeStateSnapshots();
+  }
+  return 0;
+}
 
+static int IMaterial_GetFloat(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (!value) return 0;
+  lua_pushnumber(L, value->GetFloatValue());
+  return 1;
+}
 
-//-----------------------------------------------------------------------------
-// HL2SB GMod compat (2026-10-03): IMaterial:SetString( var, value ). The
-// reference halo module resets "$color"/"$alpha" on the pp/copy material through the
-// string path before the screen-quad restore draw.
-// string path before the screen-quad restore draw.  Undefined vars are a
-// silent no-op here, same as IMaterialVar's own contract.
-//-----------------------------------------------------------------------------
+static int IMaterial_SetFloat(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (value)
+    value->SetFloatValue(luaL_checknumber(L, 3));
+  return 0;
+}
+
+static int IMaterial_GetVector(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (!value) return 0;
+  Vector vector(0, 0, 0);
+  value->GetVecValue(vector.Base(), 3);
+  lua_pushvector(L, vector);
+  return 1;
+}
+
+static int IMaterial_SetVector(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (value) {
+    const Vector &vector = luaL_checkvector(L, 3);
+    value->SetVecValue(vector.Base(), 3);
+  }
+  return 0;
+}
+
+static int IMaterial_GetTexture(lua_State *L) {
+  IMaterial *material = luaL_checkmaterial(L, 1);
+  ITexture *texture = OPGM_MaterialTexture(material, luaL_checkstring(L, 2));
+  if (IsErrorTexture(texture)) return 0;
+  lua_pushitexture(L, texture);
+  return 1;
+}
+
+static int IMaterial_SetTexture(lua_State *L) {
+  IMaterial *material = luaL_checkmaterial(L, 1);
+  const char *name = luaL_checkstring(L, 2);
+  IMaterialVar *param = OPGM_MaterialVar(material, name);
+  if (!param) return 0;
+
+  ITexture *texture;
+  if (lua_type(L, 3) == LUA_TSTRING) {
+    if (!g_pMaterialSystem) return 0;
+    texture = g_pMaterialSystem->FindTexture(lua_tostring(L, 3), "");
+  } else {
+    texture = luaL_checkitexture(L, 3);
+  }
+
+  ITexture *current = OPGM_MaterialTexture(material, name);
+  if (texture && texture != current) {
+    // Material precaching can reinitialize its shader variables.
+    param = OPGM_MaterialVar(material, name);
+    if (param) {
+      param->SetTextureValue(texture);
+      material->RecomputeStateSnapshots();
+    }
+  }
+  return 0;
+}
+
+static int IMaterial_Width(lua_State *L) {
+  ITexture *texture = OPGM_MaterialTexture(luaL_checkmaterial(L, 1), "$basetexture");
+  if (!texture) return 0;
+  lua_pushinteger(L, texture->GetActualWidth());
+  return 1;
+}
+
+static int IMaterial_Height(lua_State *L) {
+  ITexture *texture = OPGM_MaterialTexture(luaL_checkmaterial(L, 1), "$basetexture");
+  if (!texture) return 0;
+  lua_pushinteger(L, texture->GetActualHeight());
+  return 1;
+}
+
+static int OPGM_IMaterialColor(lua_State *L, bool separateComponents) {
+  IMaterial *material = luaL_checkmaterial(L, 1);
+  ITexture *texture = OPGM_MaterialTexture(material, "$basetexture");
+  if (!texture) return 0;
+
+  const int x = OPGM_MaterialInt(luaL_checknumber(L, 2));
+  const int y = OPGM_MaterialInt(luaL_checknumber(L, 3));
+  const Color color = OPGM_GetTextureColor(texture, x, y);
+  if (!separateComponents) {
+    lua_pushcolor(L, color);
+    return 1;
+  }
+
+  lua_pushinteger(L, color.r());
+  lua_pushinteger(L, color.g());
+  lua_pushinteger(L, color.b());
+  lua_pushinteger(L, color.a());
+  return 4;
+}
+
+static int IMaterial_GetColor(lua_State *L) {
+  return OPGM_IMaterialColor(L, false);
+}
+
+static int IMaterial_GetColor4Part(lua_State *L) {
+  return OPGM_IMaterialColor(L, true);
+}
+
+static int IMaterial_GetVectorLinear(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (!value) return 0;
+  Vector vector(0, 0, 0);
+  value->GetLinearVecValue(vector.Base(), 3);
+  lua_pushvector(L, vector);
+  return 1;
+}
+
+static int IMaterial_GetVector4D(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (!value) return 0;
+  float vector[4] = {};
+  value->GetVecValue(vector, 4);
+  for (float component : vector)
+    lua_pushnumber(L, component);
+  return 4;
+}
+
+static int IMaterial_SetVector4D(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (value) {
+    float vector[4];
+    for (int i = 0; i < 4; ++i)
+      vector[i] = luaL_checknumber(L, 3 + i);
+    value->SetVecValue(vector, 4);
+  }
+  return 0;
+}
+
+static int IMaterial_GetMatrix(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (!value) return 0;
+  lua_pushvmatrix(L, value->GetMatrixValue());
+  return 1;
+}
+
+static int IMaterial_SetMatrix(lua_State *L) {
+  IMaterialVar *value = OPGM_MaterialArgVar(L);
+  if (value)
+    value->SetMatrixValue(luaL_checkvmatrix(L, 3));
+  return 0;
+}
+
+static int IMaterial_GetKeyValues(lua_State *L) {
+  IMaterial *material = luaL_checkmaterial(L, 1);
+  IMaterialVar **params = material->GetShaderParams();
+  lua_newtable(L);
+  if (!params) return 1;
+
+  const int count = material->ShaderParamCount();
+  for (int i = 0; i < count; ++i) {
+    IMaterialVar *value = params[i];
+    if (!value || !value->GetName()[0]) continue;
+    switch (value->GetType()) {
+      case MATERIAL_VAR_TYPE_FLOAT: lua_pushnumber(L, value->GetFloatValue()); break;
+      case MATERIAL_VAR_TYPE_INT: lua_pushinteger(L, value->GetIntValue()); break;
+      case MATERIAL_VAR_TYPE_STRING: lua_pushstring(L, value->GetStringValue()); break;
+      case MATERIAL_VAR_TYPE_VECTOR: {
+        Vector vector(0, 0, 0);
+        value->GetVecValue(vector.Base(), 3);
+        lua_pushvector(L, vector);
+        break;
+      }
+      case MATERIAL_VAR_TYPE_TEXTURE: lua_pushitexture(L, value->GetTextureValue()); break;
+      case MATERIAL_VAR_TYPE_MATRIX: lua_pushvmatrix(L, value->GetMatrixValue()); break;
+      case MATERIAL_VAR_TYPE_UNDEFINED: continue;
+      default: lua_pushstring(L, value->GetStringValue()); break;
+    }
+    lua_setfield(L, -2, value->GetName());
+  }
+  return 1;
+}
+
+static int IMaterial___gc(lua_State *L) {
+  lua_IMaterial **slot = static_cast<lua_IMaterial **>(luaL_testudata(L, 1, LUA_MATERIALLIBNAME));
+  if (slot && lua_objlen(L, 1) == sizeof(*slot) && *slot) {
+    (*slot)->DecrementReferenceCount();
+    *slot = NULL;
+  }
+  return 0;
+}
+
 static int IMaterial_SetString (lua_State *L) {
   IMaterial *pMaterial = luaL_checkmaterial(L, 1);
   const char *pszVarName = luaL_checkstring(L, 2);
@@ -371,7 +570,7 @@ static int IMaterial_GetString (lua_State *L) {
   IMaterialVar *value = material->FindVar(luaL_checkstring(L, 2), &found, false);
   const char *text = found && value ? value->GetStringValue() : NULL;
   if (text && text[0] != '<') lua_pushstring(L, text);
-  else lua_pushnil(L);
+  else return 0;
   return 1;
 }
 
@@ -385,12 +584,26 @@ static int IMaterial_SetUndefined (lua_State *L) {
 }
 
 static const luaL_Reg IMaterialmeta[] = {
+  {"__gc", IMaterial___gc},
+  {"GetColor4Part", IMaterial_GetColor4Part},
+  {"GetInt", IMaterial_GetInt},
+  {"SetInt", IMaterial_SetInt},
+  {"GetFloat", IMaterial_GetFloat},
+  {"SetFloat", IMaterial_SetFloat},
+  {"GetVector", IMaterial_GetVector},
+  {"SetVector", IMaterial_SetVector},
+  {"GetTexture", IMaterial_GetTexture},
+  {"SetTexture", IMaterial_SetTexture},
+  {"GetShader", IMaterial_GetShaderName},
+  {"IsError", IMaterial_IsErrorMaterial},
+  {"Width", IMaterial_Width},
+  {"Height", IMaterial_Height},
+  {"GetVectorLinear", IMaterial_GetVectorLinear},
+  {"GetVector4D", IMaterial_GetVector4D},
+  {"SetVector4D", IMaterial_SetVector4D},
   {"SetUndefined", IMaterial_SetUndefined},
-  {"AddRef", IMaterial_AddRef},
   {"AlphaModulate", IMaterial_AlphaModulate},
   {"ColorModulate", IMaterial_ColorModulate},
-  {"DecrementReferenceCount", IMaterial_DecrementReferenceCount},
-  {"DeleteIfUnreferenced", IMaterial_DeleteIfUnreferenced},
   {"GetAlphaModulation", IMaterial_GetAlphaModulation},
   {"GetColorModulation", IMaterial_GetColorModulation},
   {"GetColor", IMaterial_GetColor},
@@ -409,7 +622,6 @@ static const luaL_Reg IMaterialmeta[] = {
   {"GetShaderName", IMaterial_GetShaderName},
   {"GetTextureGroupName", IMaterial_GetTextureGroupName},
   {"GetTextureMemoryBytes", IMaterial_GetTextureMemoryBytes},
-  {"IncrementReferenceCount", IMaterial_IncrementReferenceCount},
   {"InMaterialPage", IMaterial_InMaterialPage},
   {"IsAlphaTested", IMaterial_IsAlphaTested},
   {"IsErrorMaterial", IMaterial_IsErrorMaterial},
@@ -427,7 +639,6 @@ static const luaL_Reg IMaterialmeta[] = {
   {"RecomputeStateSnapshots", IMaterial_RecomputeStateSnapshots},
   {"Refresh", IMaterial_Refresh},
   {"RefreshPreservingMaterialVars", IMaterial_RefreshPreservingMaterialVars},
-  {"Release", IMaterial_Release},
   {"SetMaterialVarFlag", IMaterial_SetMaterialVarFlag},
   {"SetString", IMaterial_SetString},
   {"SetShader", IMaterial_SetShader},
@@ -441,28 +652,9 @@ static const luaL_Reg IMaterialmeta[] = {
 
 
 #ifndef CLIENT_DLL
-/*
-** HL2SB GMod compat: Material( path ) on the SERVER.
-**
-** GMod defines Material() on both realms, and GMod entity scripts call it at
-** FILE SCOPE -- weapon_nyangun's lua/entities/ent_nyan_bomb.lua opens with
-**
-**     local nyan_cat = Material( "nyan/cat.png" )
-**     local nyan_cat_rev = Material( "nyan/cat_reversed.png" )
-**
-** above its `if ( CLIENT ) then ... return end` guard.  On this engine the
-** client's Material() is the Lua proxy in
-** lua/includes/extensions/gmod_surface.lua, which starts with
-** `if ( not _CLIENT ) then return end` -- so the SERVER had no Material at all,
-** the entity script threw on line 8, scripted_ents/entity.register never ran, and
-** ents.Create( "ent_nyan_bomb" ) silently returned NULL.
-**
-** Shared addon scripts also read and modify shader parameters while building
-** attachment tables. Keep those overrides on the Lua proxy, without loading
-** textures or mutating materials in the rendering system from the server.
-*/
-// Keep the server proxy separate from actual renderer pointers. The stock
-// type() and TypeID() inspect userdata MetaName/MetaID during save/restore.
+// Image names and materials that cannot be loaded by the server's native backend
+// keep the existing metadata proxy used by shared addon setup. Keep that proxy
+// separate from live renderer pointers. GLua's TypeID still identifies it as IMaterial.
 static const char *const serverMaterialMeta = "ServerMaterial";
 
 static void PushServerMaterialData(lua_State *L) {
@@ -531,18 +723,13 @@ static int luasrc_Material_server_GetString (lua_State *L) {
   return 1;
 }
 
-static int HL2SB_ServerMaterialInt (lua_Number value) {
-  return value > static_cast<lua_Number>(INT_MIN) - 1.0 &&
-    value < static_cast<lua_Number>(INT_MAX) + 1.0 ? static_cast<int>(value) : INT_MIN;
-}
-
 static int luasrc_Material_server_GetInt (lua_State *L) {
   const char *key = luaL_checkstring(L, 2);
   luasrc_Material_server_GetString(L);
   int isNumber = 0;
   const lua_Number value = lua_tonumberx(L, -1, &isNumber);
   if (isNumber) {
-    lua_pushinteger(L, HL2SB_ServerMaterialInt(value));
+    lua_pushinteger(L, OPGM_MaterialInt(value));
     return 1;
   }
 
@@ -568,7 +755,7 @@ static void HL2SB_PushServerMaterialParams (lua_State *L) {
 
 static int luasrc_Material_server_SetInt (lua_State *L) {
   const char *key = luaL_checkstring(L, 2);
-  const int value = HL2SB_ServerMaterialInt(luaL_checknumber(L, 3));
+  const int value = OPGM_MaterialInt(luaL_checknumber(L, 3));
   HL2SB_PushServerMaterialParams(L);
   lua_pushinteger(L, value);
   lua_setfield(L, -2, key);
@@ -643,6 +830,17 @@ static int luasrc_Material_server_GetTexture (lua_State *L) {
 
 static int luasrc_Material_server (lua_State *L) {
   const char *pszPath = luaL_checkstring(L, 1);
+  if (!pszPath[0]) return 0;
+
+  const char *extension = Q_GetFileExtension(Q_UnqualifiedFileName(pszPath));
+  if (g_pMaterialSystem && (!extension || !Q_stricmp(extension, "vmt"))) {
+    const char *name = !Q_strnicmp(pszPath, "materials/", 10) ? pszPath + 10 : pszPath;
+    IMaterial *material = g_pMaterialSystem->FindMaterial(name, TEXTURE_GROUP_OTHER, false);
+    if (material && !material->IsErrorMaterial()) {
+      lua_pushmaterial(L, material);
+      return 1;
+    }
+  }
 
   lua_IMaterial **proxy = static_cast<lua_IMaterial **>(lua_newuserdata(L, sizeof(lua_IMaterial *)));
   *proxy = NULL;
@@ -708,6 +906,18 @@ static void RegisterServerMaterial(lua_State *L) {
 LUALIB_API int luaopen_IMaterial (lua_State *L) {
   luaL_newmetatable(L, LUA_MATERIALLIBNAME);
   luaL_register(L, NULL, IMaterialmeta);
+#ifdef CLIENT_DLL
+  if (L != LGameUI)
+#endif
+  {
+    static const luaL_Reg gameMethods[] = {
+      {"GetMatrix", IMaterial_GetMatrix},
+      {"SetMatrix", IMaterial_SetMatrix},
+      {"GetKeyValues", IMaterial_GetKeyValues},
+      {NULL, NULL}
+    };
+    luaL_register(L, NULL, gameMethods);
+  }
   lua_pushvalue(L, -1);  /* push metatable */
   lua_setfield(L, -2, "__index");  /* metatable.__index = metatable */
   lua_pushstring(L, "material");

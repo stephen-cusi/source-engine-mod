@@ -1291,12 +1291,12 @@ static const luaL_Reg luasrclibs[] = {
 #endif
   {LUA_QANGLELIBNAME, luaopen_QAngle},
   {LUA_RANDOMLIBNAME, luaopen_random},
+  {LUA_ITEXTUREMETANAME, luaopen_ITexture},
 #ifdef CLIENT_DLL
   // HL2SB: ported from Experiment: Source.  `Renders` carries GMod's render.*
   // (render.SetColorModulation, render.DrawSprite, render.PushRenderTarget, ...);
   // the Lua content aliases the global `render` onto it.  ITexture is the userdata
   // those bindings hand back, so its metatable is installed first.
-  {LUA_ITEXTUREMETANAME, luaopen_ITexture},
   {LUA_RENDERSLIBNAME, luaopen_render},
   // HL2SB: ported from Experiment: Source.  GMod's chat.* lives here.
   {LUA_CHATSLIBNAME, luaopen_Chats},

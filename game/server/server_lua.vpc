@@ -127,6 +127,7 @@ $Project "Server (Garry's Mod)"
 
 		// HL2SB: Experiment-style binding framework + ported libraries
 		$File "$SRCDIR/game/shared/lua/luabinding.cpp"
+		$File "$SRCDIR/game/client/lua/litexture.cpp"
 		$File "$SRCDIR/game/shared/lua/lentities.cpp"
 		$File "$SRCDIR/game/shared/lua/lbaseflex_shared.cpp"
 		$File "$SRCDIR/game/shared/lua/lbaseanimating_shared.cpp"
