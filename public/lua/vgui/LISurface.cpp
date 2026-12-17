@@ -45,15 +45,35 @@ extern ConVar hl2sb_dev_msgs;
 
 using namespace vgui;
 
+static bool OPGM_TrySurfacePixel( double value, int &pixel )
+{
+  if ( !( value > static_cast<double>( INT_MIN ) - 1.0 &&
+          value < static_cast<double>( INT_MAX ) + 1.0 ) )
+    return false;
+  pixel = static_cast<int>( value );
+  return true;
+}
+
 // GMod HUDs pass Lua numbers even when ISurface needs pixels or byte colors.
 // In particular, ARC9 computes fractional coordinates, font sizes and alpha.
 static int SurfaceCheckPixel( lua_State *L, int arg )
 {
-  const double value = luaL_checknumber( L, arg );
-  if ( !( value > static_cast<double>( INT_MIN ) - 1.0 &&
-          value < static_cast<double>( INT_MAX ) + 1.0 ) )
+  int pixel;
+  if ( !OPGM_TrySurfacePixel( luaL_checknumber( L, arg ), pixel ) )
     return luaL_argerror( L, arg, "pixel value out of range" );
-  return static_cast<int>( value );
+  return pixel;
+}
+
+// Off-screen projections can exceed ISurface's pixel range. Discard those
+// primitives without interrupting the rest of the Lua paint callback.
+static bool OPGM_ReadSurfaceRect( lua_State *L, int &x, int &y, int &width, int &height )
+{
+  const double left = luaL_checknumber( L, 1 );
+  const double top = luaL_checknumber( L, 2 );
+  const double wide = luaL_checknumber( L, 3 );
+  const double tall = luaL_checknumber( L, 4 );
+  return OPGM_TrySurfacePixel( left, x ) && OPGM_TrySurfacePixel( top, y ) &&
+         OPGM_TrySurfacePixel( wide, width ) && OPGM_TrySurfacePixel( tall, height );
 }
 
 static int SurfaceEndPixel( int position, int size )
@@ -396,12 +416,11 @@ static int surface_DrawFilledRect (lua_State *L) {
 }
 
 static int surface_DrawRect (lua_State *L) {
+  int x, y, width, height;
+  if ( !OPGM_ReadSurfaceRect( L, x, y, width, height ) )
+    return 0;
   HL2SB_FrameStats_AddSurfaceDraw();
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_SURF_RECT );
-  const int x = SurfaceCheckPixel( L, 1 );
-  const int y = SurfaceCheckPixel( L, 2 );
-  const int width = SurfaceCheckPixel( L, 3 );
-  const int height = SurfaceCheckPixel( L, 4 );
   surface()->DrawFilledRect( x, y, SurfaceEndPixel( x, width ), SurfaceEndPixel( y, height ) );
   return 0;
 }
@@ -457,10 +476,9 @@ static int surface_DrawLine (lua_State *L) {
 }
 
 static int surface_DrawCircle (lua_State *L) {
-  const int x = SurfaceCheckPixel( L, 1 );
-  const int y = SurfaceCheckPixel( L, 2 );
+  const double left = luaL_checknumber( L, 1 );
+  const double top = luaL_checknumber( L, 2 );
   const double radius = luaL_checknumber( L, 3 );
-  const int pixelRadius = SurfaceCheckPixel( L, 3 );
   if ( !lua_isnoneornil( L, 4 ) ) {
     int channels[4] = { 255, 255, 255, 255 };
     if ( lua_istable( L, 4 ) ) {
@@ -479,8 +497,15 @@ static int surface_DrawCircle (lua_State *L) {
     }
     surface()->DrawSetColor( channels[0], channels[1], channels[2], channels[3] );
   }
-  const double magnitude = radius < 0 ? -radius : radius;
-  const int segments = static_cast<int>( clamp( magnitude, 8.0, 64.0 ) );
+  int x, y, pixelRadius;
+  if ( !OPGM_TrySurfacePixel( left, x ) || !OPGM_TrySurfacePixel( top, y ) ||
+       !( radius > -FLT_MAX && radius < FLT_MAX ) )
+    return 0;
+  const float drawRadius = static_cast<float>( radius );
+  if ( !OPGM_TrySurfacePixel( drawRadius, pixelRadius ) )
+    return 0;
+  const float magnitude = drawRadius < 0.0f ? -drawRadius : drawRadius;
+  const int segments = static_cast<int>( clamp( magnitude, 8.0f, 64.0f ) );
   surface()->DrawOutlinedCircle( x, y, pixelRadius, segments );
   return 0;
 }
@@ -491,13 +516,12 @@ static int surface_DrawOutlinedCircle (lua_State *L) {
 }
 
 static int surface_DrawOutlinedRect (lua_State *L) {
+  int x, y, width, height, thickness;
+  if ( !OPGM_ReadSurfaceRect( L, x, y, width, height ) ||
+       !OPGM_TrySurfacePixel( luaL_optnumber( L, 5, 1.0 ), thickness ) )
+    return 0;
   HL2SB_FrameStats_AddSurfaceDraw();
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_SURF_RECT );
-  const int x = SurfaceCheckPixel( L, 1 );
-  const int y = SurfaceCheckPixel( L, 2 );
-  const int width = SurfaceCheckPixel( L, 3 );
-  const int height = SurfaceCheckPixel( L, 4 );
-  const int thickness = lua_isnoneornil( L, 5 ) ? 1 : SurfaceCheckPixel( L, 5 );
   if ( width <= 0 || height <= 0 || thickness <= 0 )
     return 0;
 
