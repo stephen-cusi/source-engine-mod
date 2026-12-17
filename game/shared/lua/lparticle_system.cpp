@@ -32,15 +32,6 @@ static void LuaPrecacheParticleSystem( const char *name )
     PrecacheParticleSystem( name );
 }
 
-// From particle_property.h, restated: particle_property.h drags in the
-// client-only particles_new.h, so a shared file cannot include it.  Argh:
-// server considers -1 to be an invalid attachment, whereas the client uses 0.
-#ifdef CLIENT_DLL
-#define HL2SB_INVALID_PARTICLE_ATTACHMENT	0
-#else
-#define HL2SB_INVALID_PARTICLE_ATTACHMENT	-1
-#endif
-
 LUA_REGISTRATION_INIT( ParticleSystems )
 
 LUA_BINDING_BEGIN( ParticleSystems, Precache, "library", "Precache a particle system." )
@@ -114,7 +105,7 @@ static int LuaGlobal_ParticleEffectAttach( lua_State *Lstate )
 	const char *pszParticleName = luaL_checkstring( Lstate, 1 );
 	int iAttachType = luaL_checkint( Lstate, 2 );
 	CBaseEntity *pEntity = luaL_checkentity( Lstate, 3 );
-	int iAttachmentID = luaL_optint( Lstate, 4, HL2SB_INVALID_PARTICLE_ATTACHMENT );
+	int iAttachmentID = luaL_checkint( Lstate, 4 );
 
 #ifdef CLIENT_DLL
 	HL2SB_ClientAttachParticleEffect( pszParticleName, iAttachType, pEntity, iAttachmentID );

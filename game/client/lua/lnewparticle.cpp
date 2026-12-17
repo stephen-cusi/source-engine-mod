@@ -19,10 +19,7 @@
 //          c_particle_system.cpp's ParticleEffectCallback) and call the
 //          HL2SB_Client* helpers here on the client.
 //
-//          The wrapper holds a CSmartPtr, so the script can keep an effect
-//          alive across frames even after the entity it was attached to is
-//          gone; once nothing references it and emission has stopped, the
-//          particle manager reaps it (same refcount design as GMod's).
+//          Lua wrappers hold a handle invalidated by native effect destruction.
 //
 // $NoKeywords: $
 //===========================================================================//
@@ -132,15 +129,18 @@ static CNewParticleEffect *HL2SB_CreateAt( const char *pszName,
 CNewParticleEffect *HL2SB_ClientCreateParticleEffect( const char *pszName,
 	const Vector &vecPos, const QAngle &angOrient, CBaseEntity *pParent )
 {
-	if ( pParent == NULL || pParent->IsDormant() )
+	if ( pParent == NULL )
 		return HL2SB_CreateAt( HL2SB_ResolveImpactParticleName( pszName ), vecPos, angOrient );
+	if ( pParent->IsDormant() )
+		return NULL;
 
-	// Parented: follow the entity's origin, and orient CP0 by the given
-	// angles -- the wiki note "you must provide the entity argument for the
-	// angles to take effect" is about exactly this combination.
-	CNewParticleEffect *pEffect = pParent->ParticleProp()->Create( pszName, PATTACH_ABSORIGIN_FOLLOW );
+	// Match the custom-origin setup of the networked particle callback.
+	CNewParticleEffect *pEffect = pParent->ParticleProp()->Create( pszName, PATTACH_CUSTOMORIGIN );
 	if ( pEffect != NULL && pEffect->IsValid() )
 	{
+		pEffect->SetSortOrigin( vecPos );
+		pEffect->SetControlPoint( 0, vecPos );
+		pEffect->SetControlPoint( 1, vecPos );
 		Vector vecForward, vecRight, vecUp;
 		AngleVectors( angOrient, &vecForward, &vecRight, &vecUp );
 		pEffect->SetControlPointOrientation( 0, vecForward, vecRight, vecUp );
@@ -193,29 +193,25 @@ LUA_BINDING_END()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, GetOwner, "method", "Returns the entity the particle effect is attached to, or NULL.", "client" )
 {
 	CNewParticleEffect *pEffect = LuaNewParticle_checkalive( L, 1 );
-	CBaseEntity *pOwner = pEffect->GetOwner();
-	if ( pOwner != NULL )
-		lua_pushentity( L, pOwner );
-	else
-		lua_pushnil( L );
+	lua_pushentity( L, pEffect->GetOwner() );
 	return 1;
 }
 LUA_BINDING_END()
 
 // The engine stores control points in fixed arrays. Its assertions are disabled in Release.
-static int LuaNewParticle_CheckControlPoint( lua_State *L, int argument )
+static int OPGM_ReadParticleControlPoint( lua_State *L, int argument )
 {
 	const lua_Integer point = luaL_checkinteger( L, argument );
-	luaL_argcheck( L, point >= 0 && point < MAX_PARTICLE_CONTROL_POINTS, argument,
-		"particle control point out of range" );
-	return static_cast<int>( point );
+	return point >= 0 && point < MAX_PARTICLE_CONTROL_POINTS ? static_cast<int>( point ) : -1;
 }
 
 // SetControlPoint( controlPoint, position )
 LUA_BINDING_BEGIN( CNewParticleEffectReg, SetControlPoint, "method", "Sets the position of the given control point.", "client" )
 {
 	CNewParticleEffect *pEffect = LuaNewParticle_checkalive( L, 1 );
-	pEffect->SetControlPoint( LuaNewParticle_CheckControlPoint( L, 2 ), luaL_checkvector( L, 3 ) );
+	const int nPoint = OPGM_ReadParticleControlPoint( L, 2 );
+	if ( nPoint >= 0 )
+		pEffect->SetControlPoint( nPoint, luaL_checkvector( L, 3 ) );
 	return 0;
 }
 LUA_BINDING_END()
@@ -224,7 +220,9 @@ LUA_BINDING_END()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, SetControlPointEntity, "method", "Makes the given control point follow the entity's origin.", "client" )
 {
 	CNewParticleEffect *pEffect = LuaNewParticle_checkalive( L, 1 );
-	pEffect->SetControlPointEntity( LuaNewParticle_CheckControlPoint( L, 2 ), luaL_checkentity( L, 3 ) );
+	const int nPoint = OPGM_ReadParticleControlPoint( L, 2 );
+	if ( nPoint >= 0 )
+		pEffect->SetControlPointEntity( nPoint, luaL_checkentity( L, 3 ) );
 	return 0;
 }
 LUA_BINDING_END()
@@ -234,7 +232,9 @@ LUA_BINDING_END()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, SetControlPointOrientation, "method", "Sets the orientation of the given control point, either from a Quaternion or from forward/right/up vectors.", "client" )
 {
 	CNewParticleEffect *pEffect = LuaNewParticle_checkalive( L, 1 );
-	int nPoint = LuaNewParticle_CheckControlPoint( L, 2 );
+	const int nPoint = OPGM_ReadParticleControlPoint( L, 2 );
+	if ( nPoint < 0 )
+		return 0;
 	if ( lua_istable( L, 3 ) )
 	{
 		Quaternion q;
@@ -261,7 +261,9 @@ LUA_BINDING_END()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, SetControlPointForwardVector, "method", "Sets the forward vector of the given control point.", "client" )
 {
 	CNewParticleEffect *pEffect = LuaNewParticle_checkalive( L, 1 );
-	pEffect->SetControlPointForwardVector( LuaNewParticle_CheckControlPoint( L, 2 ), luaL_checkvector( L, 3 ) );
+	const int nPoint = OPGM_ReadParticleControlPoint( L, 2 );
+	if ( nPoint >= 0 )
+		pEffect->SetControlPointForwardVector( nPoint, luaL_checkvector( L, 3 ) );
 	return 0;
 }
 LUA_BINDING_END()
@@ -269,7 +271,9 @@ LUA_BINDING_END()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, SetControlPointUpVector, "method", "Sets the up vector of the given control point.", "client" )
 {
 	CNewParticleEffect *pEffect = LuaNewParticle_checkalive( L, 1 );
-	pEffect->SetControlPointUpVector( LuaNewParticle_CheckControlPoint( L, 2 ), luaL_checkvector( L, 3 ) );
+	const int nPoint = OPGM_ReadParticleControlPoint( L, 2 );
+	if ( nPoint >= 0 )
+		pEffect->SetControlPointUpVector( nPoint, luaL_checkvector( L, 3 ) );
 	return 0;
 }
 LUA_BINDING_END()
@@ -277,7 +281,9 @@ LUA_BINDING_END()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, SetControlPointRightVector, "method", "Sets the right vector of the given control point.", "client" )
 {
 	CNewParticleEffect *pEffect = LuaNewParticle_checkalive( L, 1 );
-	pEffect->SetControlPointRightVector( LuaNewParticle_CheckControlPoint( L, 2 ), luaL_checkvector( L, 3 ) );
+	const int nPoint = OPGM_ReadParticleControlPoint( L, 2 );
+	if ( nPoint >= 0 )
+		pEffect->SetControlPointRightVector( nPoint, luaL_checkvector( L, 3 ) );
 	return 0;
 }
 LUA_BINDING_END()
@@ -286,7 +292,12 @@ LUA_BINDING_END()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, SetControlPointParent, "method", "Sets the parent control point of the given control point.", "client" )
 {
 	CNewParticleEffect *pEffect = LuaNewParticle_checkalive( L, 1 );
-	pEffect->SetControlPointParent( LuaNewParticle_CheckControlPoint( L, 2 ), LuaNewParticle_CheckControlPoint( L, 3 ) );
+	const int nPoint = OPGM_ReadParticleControlPoint( L, 2 );
+	if ( nPoint < 0 )
+		return 0;
+	const int nParent = OPGM_ReadParticleControlPoint( L, 3 );
+	if ( nParent >= 0 )
+		pEffect->SetControlPointParent( nPoint, nParent );
 	return 0;
 }
 LUA_BINDING_END()
@@ -295,20 +306,19 @@ LUA_BINDING_END()
 LUA_BINDING_BEGIN( CNewParticleEffectReg, AddControlPoint, "method", "Adds a control point that follows the given entity.", "client" )
 {
 	CNewParticleEffect *pEffect = LuaNewParticle_checkalive( L, 1 );
-	int nPoint = LuaNewParticle_CheckControlPoint( L, 2 );
+	CBaseEntity *pOwner = pEffect->GetOwner();
+	if ( !pOwner )
+		return 0;
+	const int nPoint = OPGM_ReadParticleControlPoint( L, 2 );
+	if ( nPoint < 0 )
+		return 0;
 	CBaseEntity *pEntity = luaL_checkentity( L, 3 );
-	ParticleAttachment_t iAttachType = (ParticleAttachment_t)luaL_checkint( L, 4 );
+	const ParticleAttachment_t iAttachType = static_cast<ParticleAttachment_t>(
+		clamp( luaL_checkint( L, 4 ), 0, MAX_PATTACH_TYPES - 1 ) );
 	const char *pszAttachment = lua_isnoneornil( L, 5 ) ? NULL : luaL_checkstring( L, 5 );
 	Vector vecOffset = lua_isnoneornil( L, 6 ) ? vec3_origin : luaL_checkvector( L, 6 );
 
-	// The per-control-point follow machinery lives on the owning entity's
-	// CParticleProperty; a free-standing effect can only pin the point to the
-	// entity's origin.
-	CBaseEntity *pOwnerEnt = pEffect->GetOwner();
-	if ( pOwnerEnt != NULL && pOwnerEnt->ParticleProp() != NULL )
-		pOwnerEnt->ParticleProp()->AddControlPoint( pEffect, nPoint, pEntity, iAttachType, pszAttachment, vecOffset );
-	else
-		pEffect->SetControlPointEntity( nPoint, pEntity );
+	pOwner->ParticleProp()->AddControlPoint( pEffect, nPoint, pEntity, iAttachType, pszAttachment, vecOffset );
 	return 0;
 }
 LUA_BINDING_END()
@@ -479,16 +489,17 @@ static int LuaGlobal_CreateParticleSystem( lua_State *Lstate )
 {
 	CBaseEntity *pEnt = luaL_checkentity( Lstate, 1 );
 	const char *pszName = luaL_checkstring( Lstate, 2 );
-	int iAttachType = luaL_checkint( Lstate, 3 );
+	int iAttachType = clamp( luaL_checkint( Lstate, 3 ), 0, MAX_PATTACH_TYPES - 1 );
 	int iAttachment = luaL_optint( Lstate, 4, INVALID_PARTICLE_ATTACHMENT );
 	Vector vecOffset = lua_isnoneornil( Lstate, 5 ) ? vec3_origin : luaL_checkvector( Lstate, 5 );
 
 	CNewParticleEffect *pEffect = pEnt->ParticleProp()->Create( pszName,
 		(ParticleAttachment_t)iAttachType, iAttachment, vecOffset );
-	if ( pEffect != NULL && !pEffect->IsValid() )
+	if ( pEffect == NULL || !pEffect->IsValid() )
 	{
 		if ( hl2sb_dev_msgs.GetBool() )
 			luasrc_LuaInfoMsgF( "[HL2SB] CreateParticleSystem('%s'): the particle system is unknown -- was it loaded with game.AddParticles and registered with PrecacheParticleSystem?\n", pszName );
+		return 0;
 	}
 	HL2SB_PushNewParticleEffect( Lstate, pEffect );
 	return 1;
@@ -501,7 +512,20 @@ static int LuaGlobal_CreateParticleSystemNoEntity( lua_State *Lstate )
 	QAngle angOrient( 0, 0, 0 );
 	if ( !lua_isnoneornil( Lstate, 3 ) )
 		angOrient = luaL_checkangle( Lstate, 3 );
-	HL2SB_PushNewParticleEffect( Lstate, HL2SB_CreateAt( pszName, vecPos, angOrient ) );
+	CNewParticleEffect *pEffect = HL2SB_CreateAt( pszName, vecPos, angOrient );
+	if ( !pEffect || !pEffect->IsValid() )
+		return 0;
+	HL2SB_PushNewParticleEffect( Lstate, pEffect );
+	return 1;
+}
+
+static int OPGM_NewParticleToString( lua_State *L )
+{
+	CNewParticleEffect *pEffect = LuaNewParticle_getalive( L, 1 );
+	char description[256];
+	V_snprintf( description, sizeof( description ), "CNewParticleEffect [%s]",
+		pEffect && pEffect->IsValid() ? pEffect->GetEffectName() : "NULL" );
+	lua_pushstring( L, description );
 	return 1;
 }
 
@@ -517,6 +541,8 @@ LUALIB_API int luaopen_CNewParticleEffect( lua_State *Lstate )
 	lua_setfield( Lstate, -2, "__index" );
 	lua_pushcfunction( Lstate, LuaNewParticle_gc );
 	lua_setfield( Lstate, -2, "__gc" );
+	lua_pushcfunction( Lstate, OPGM_NewParticleToString );
+	lua_setfield( Lstate, -2, "__tostring" );
 	lua_pop( Lstate, 1 );
 
 	lua_pushcfunction( Lstate, LuaGlobal_CreateParticleSystem );

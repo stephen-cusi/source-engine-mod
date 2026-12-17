@@ -89,11 +89,6 @@ static int CEffectData_GetEffectNameIndex (lua_State *L) {
     return 1;
   }
 
-// HL2SB GMod compat (Nuke Pack audit 2026-09-20): CEffectData:SetEntity( ent )
-// -- the server half of `effectdata:SetEntity( weapon )` before util.Effect
-// (nuke_blastwave's guiding effects read it back client-side via GetEntity).
-// 2026-09-22: un-guarded from the server -- the CLIENT needs it just as much
-// (cf_beast's CallOnClient'd Muzzle sets the viewmodel on the EffectData).
 // Client stores a handle (m_hEntity); server stores an int index (m_nEntIndex).
 bool HL2SB_IsEntityUserdata(lua_State *L, int index);
 
@@ -230,13 +225,13 @@ HL2SB_EFFECTDATA_INT_ACCESSORS( Color,        m_nColor )
     return 1;
   }
   static int CEffectData_SetEntIndex (lua_State *L) {
-    luaL_checkeffect(L, 1).m_nEntIndex = luaL_checkint(L, 2);
+    luaL_checkeffect(L, 1).m_nEntIndex = CEffectData_CheckInt(L, 2);
     return 0;
   }
 #endif
 
 static int CEffectData___index (lua_State *L) {
-  CEffectData data = luaL_checkeffect(L, 1);
+  const CEffectData &data = luaL_checkeffect(L, 1);
   const char *field = luaL_checkstring(L, 2);
   if (Q_strcmp(field, "m_fFlags") == 0)
     lua_pushinteger(L, data.m_fFlags);
@@ -318,8 +313,18 @@ static int CEffectData___newindex (lua_State *L) {
   return 0;
 }
 
+static bool CEffectData_HasStorage (lua_State *L) {
+  return lua_type(L, 1) == LUA_TUSERDATA && lua_rawlen(L, 1) == sizeof(LuaEffectData)
+    && luaL_testudata(L, 1, LUA_EFFECTDATALIBNAME) != NULL;
+}
+
+static int CEffectData_IsValid (lua_State *L) {
+  lua_pushboolean(L, CEffectData_HasStorage(L));
+  return 1;
+}
+
 static int CEffectData___tostring (lua_State *L) {
-  lua_pushfstring(L, "CEffectData: %p", luaL_checkudata(L, 1, "CEffectData"));
+  lua_pushstring(L, CEffectData_HasStorage(L) ? "CEffectData" : "CEffectData [NULL]");
   return 1;
 }
 
@@ -330,11 +335,7 @@ static const luaL_Reg CEffectDatameta[] = {
 #endif
   {"GetEffectNameIndex", CEffectData_GetEffectNameIndex},
   {"GetEntity", CEffectData_GetEntity},
-  // HL2SB (2026-09-22): SetEntity is CLIENT-safe too -- m_nEntIndex is a plain
-  // field on the shared CEffectData.  It used to be server-only, and
-  // cf_beast's Muzzle() (which runs on the CLIENT via Weapon:CallOnClient)
-  // died on "attempt to call a nil value (method 'SetEntity')" before every
-  // muzzle flash / shell eject.
+  {"IsValid", CEffectData_IsValid},
   {"SetEntity", CEffectData_SetEntity},
   // HL2SB GMod compat: the field accessors lua/effects/*.lua is written against.
   {"GetStart", CEffectData_GetStart},

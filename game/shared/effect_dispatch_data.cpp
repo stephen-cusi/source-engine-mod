@@ -71,6 +71,7 @@
 		RecvPropFloat( RECVINFO( m_ControlPoint1.m_vecOffset[0] ) ),
 		RecvPropFloat( RECVINFO( m_ControlPoint1.m_vecOffset[1] ) ),
 		RecvPropFloat( RECVINFO( m_ControlPoint1.m_vecOffset[2] ) ),
+		RecvPropBool( RECVINFO( m_bAllowOverride ) ),
 
 	END_RECV_TABLE()
 
@@ -114,7 +115,8 @@
 		SendPropIntWithMinusOneFlag( SENDINFO_NOCHECK( m_nSurfaceProp ), 8, SendProxy_ShortAddOne ),
 		SendPropInt( SENDINFO_NOCHECK( m_iEffectName ), MAX_EFFECT_DISPATCH_STRING_BITS, SPROP_UNSIGNED ),
 
-		SendPropInt( SENDINFO_NOCHECK( m_nMaterial ), MAX_MODEL_INDEX_BITS, SPROP_UNSIGNED ),
+		// Effect data can carry a material index or an effect-defined value.
+		SendPropInt( SENDINFO_NOCHECK( m_nMaterial ), 13, SPROP_UNSIGNED ),
 		SendPropInt( SENDINFO_NOCHECK( m_nDamageType ), 32, SPROP_UNSIGNED ),
 		SendPropInt( SENDINFO_NOCHECK( m_nHitBox ), 12, SPROP_UNSIGNED ),
 
@@ -133,6 +135,7 @@
 		SendPropFloat( SENDINFO_NOCHECK( m_ControlPoint1.m_vecOffset[0] ), -1, SPROP_COORD ),
 		SendPropFloat( SENDINFO_NOCHECK( m_ControlPoint1.m_vecOffset[1] ), -1, SPROP_COORD ),
 		SendPropFloat( SENDINFO_NOCHECK( m_ControlPoint1.m_vecOffset[2] ), -1, SPROP_COORD ),
+		SendPropBool( SENDINFO_NOCHECK( m_bAllowOverride ) ),
 
 	END_SEND_TABLE()
 

@@ -129,7 +129,7 @@ void HL2SB_DispatchLocalEffect( const char *pEffectName, const CEffectData &m_Ef
 //-----------------------------------------------------------------------------
 void DispatchEffectToCallback( const char *pEffectName, const CEffectData &data )
 {
-	HL2SB_DispatchLocalEffect( pEffectName, data, true );
+	HL2SB_DispatchLocalEffect( pEffectName, data, data.m_bAllowOverride );
 }
 
 static void RecordEffect( const char *pEffectName, const CEffectData &data )
@@ -169,6 +169,7 @@ static void RecordEffect( const char *pEffectName, const CEffectData &data )
 		msg->SetInt( "color", data.m_nColor );
 		msg->SetInt( "damagetype", data.m_nDamageType );
 		msg->SetInt( "hitbox", data.m_nHitBox );
+		msg->SetBool( "allowoverride", data.m_bAllowOverride );
  		msg->SetString( "effectname", pEffectName );
 
 		// FIXME: Need to write the attachment name here
@@ -297,6 +298,7 @@ void TE_DispatchEffect( IRecipientFilter& filter, float delay, KeyValues *pKeyVa
 	data.m_nHitBox = pKeyValues->GetInt( "hitbox" );
 	data.m_nColor = pKeyValues->GetInt( "color" );
 	data.m_nAttachmentIndex = pKeyValues->GetInt( "attachmentindex" );
+	data.m_bAllowOverride = pKeyValues->GetBool( "allowoverride", true );
 
 	// NOTE: Ptrs are our way of indicating it's an entindex
 	ClientEntityHandle_t hWorld = ClientEntityList().EntIndexToHandle( 0 );

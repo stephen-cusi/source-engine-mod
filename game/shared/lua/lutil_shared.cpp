@@ -1259,10 +1259,11 @@ void HL2SB_DispatchLocalEffect( const char *name, const CEffectData &data, bool 
 static int luasrc_UTIL_Effect (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 1);
   CEffectData data = luaL_checkeffect(L, 2);
-#ifdef CLIENT_DLL
   const bool bAllowOverride = lua_type( L, 3 ) != LUA_TBOOLEAN || lua_toboolean( L, 3 ) != 0;
+#ifdef CLIENT_DLL
   HL2SB_DispatchLocalEffect( pszName, data, bAllowOverride );
 #else
+  data.m_bAllowOverride = bAllowOverride;
   if ( lua_type( L, 4 ) == LUA_TBOOLEAN && lua_toboolean( L, 4 ) ) {
     CPASFilter filter( data.m_vOrigin );
     filter.SetIgnorePredictionCull( true );

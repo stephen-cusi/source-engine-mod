@@ -23,23 +23,21 @@
 // TracerSound uses the native near-miss distance and cooldown service.
 // Its optional fourth argument replaces the selected sound script.
 //
-// Everything plays through the client's own local effect systems -- the
-// tempents manager (c_te_bubbles.cpp / c_te_bubbletrail.cpp) and the view
-// beams (the exact call the networked TE_BeamRingPoint makes).  GMod's
-// `delay` argument is a networked-TE scheduling value with no local
-// equivalent; it is accepted everywhere and ignored.
+// Local effects use the client temp-entity dispatcher and its prediction
+// rules. The dispatcher accepts delay, but local delivery is immediate.
 //=============================================================================//
 
 #include "cbase.h"
 
 #include "itempents.h"
-#include "c_te_legacytempents.h"	// extern ITempEnts *tempents (local playback)
-#include "iviewrender_beams.h"		// extern IViewRenderBeams *beams
+#include "c_recipientfilter.h"
+#include "beam_flags.h"
 #include "c_baseentity.h"			// C_BaseEntity::PrecacheModel
 #include "luamanager.h"
 #include "luasrclib.h"
 #include "mathlib/lvector.h"
 #include "lColor.h"
+#include <limits.h>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -49,20 +47,30 @@ extern ConVar hl2sb_dev_msgs;
 #define HL2SB_EFFECTS_BUBBLE_MODEL "sprites/bubble.vmt"
 #define HL2SB_EFFECTS_BEAM_MODEL "sprites/lgtning.vmt"
 
+static int OPGM_EffectsInt( lua_Number value )
+{
+	// Match the binding's signed 32-bit truncation on every target.
+	if ( !( value >= INT_MIN && value < static_cast<lua_Number>( INT_MAX ) + 1.0 ) )
+		return INT_MIN;
+	return static_cast<int>( value );
+}
+
 // effects.Bubbles( mins, maxs, count, height, speed = 0, delay = 0 )
 //
-// Local playback through the client's own tempents (the same path the
-// networked TE_Bubbles callback takes).  GMod's `delay` is a networked-TE
-// scheduling value with no local equivalent here, so it is accepted and
-// ignored -- the effect plays immediately.
 static int leffects_Bubbles( lua_State *L )
 {
-	Vector mins = luaL_checkvector( L, 1 );
-	Vector maxs = luaL_checkvector( L, 2 );
-	int count = luaL_checkint( L, 3 );
-	float height = (float)luaL_optnumber( L, 4, 0 );
+	Vector &mins = luaL_checkvector( L, 1 );
+	Vector &maxs = luaL_checkvector( L, 2 );
+	// The native box normalizes the supplied corners in place, before it
+	// validates the remaining arguments.
+	const Vector orderedMins( MIN( mins.x, maxs.x ), MIN( mins.y, maxs.y ), MIN( mins.z, maxs.z ) );
+	const Vector orderedMaxs( MAX( mins.x, maxs.x ), MAX( mins.y, maxs.y ), MAX( mins.z, maxs.z ) );
+	mins = orderedMins;
+	maxs = orderedMaxs;
+	int count = OPGM_EffectsInt( luaL_checknumber( L, 3 ) );
+	float height = (float)luaL_checknumber( L, 4 );
 	float speed = (float)luaL_optnumber( L, 5, 0 );
-	// arg 6 = delay: accepted, ignored (see comment above)
+	float delay = (float)luaL_optnumber( L, 6, 0 );
 
 	int iModel = C_BaseEntity::PrecacheModel( HL2SB_EFFECTS_BUBBLE_MODEL );
 	if ( iModel < 0 )
@@ -73,19 +81,21 @@ static int leffects_Bubbles( lua_State *L )
 		return 0;
 	}
 
-	tempents->Bubbles( mins, maxs, height, iModel, count, speed );
+	CLocalPlayerFilter filter;
+	filter.SetIgnorePredictionCull( true );
+	te->Bubbles( filter, delay, &mins, &maxs, height, iModel, count, speed );
 	return 0;
 }
 
 // effects.BubbleTrail( startPos, endPos, count, height, speed = 0, delay = 0 )
 static int leffects_BubbleTrail( lua_State *L )
 {
-	Vector start = luaL_checkvector( L, 1 );
-	Vector end = luaL_checkvector( L, 2 );
-	int count = luaL_checkint( L, 3 );
-	float height = (float)luaL_optnumber( L, 4, 0 );
+	const Vector start = luaL_checkvector( L, 1 );
+	const Vector end = luaL_checkvector( L, 2 );
+	int count = OPGM_EffectsInt( luaL_checknumber( L, 3 ) );
+	float height = (float)luaL_checknumber( L, 4 );
 	float speed = (float)luaL_optnumber( L, 5, 0 );
-	// arg 6 = delay: accepted, ignored (see comment above)
+	float delay = (float)luaL_optnumber( L, 6, 0 );
 
 	int iModel = C_BaseEntity::PrecacheModel( HL2SB_EFFECTS_BUBBLE_MODEL );
 	if ( iModel < 0 )
@@ -96,7 +106,9 @@ static int leffects_BubbleTrail( lua_State *L )
 		return 0;
 	}
 
-	tempents->BubbleTrail( start, end, height, iModel, count, speed );
+	CLocalPlayerFilter filter;
+	filter.SetIgnorePredictionCull( true );
+	te->BubbleTrail( filter, delay, &start, &end, height, iModel, count, speed );
 	return 0;
 }
 
@@ -109,36 +121,38 @@ static int leffects_BeamRingPoint( lua_State *L )
 	float startRadius = (float)luaL_checknumber( L, 3 );
 	float endRadius = (float)luaL_checknumber( L, 4 );
 	float width = (float)luaL_checknumber( L, 5 );
-	float amplitude = (float)luaL_optnumber( L, 6, 0 );
+	float amplitude = (float)luaL_checknumber( L, 6 );
 	lua_Color color = luaL_checkcolor( L, 7 );
 
 	// wiki: extra table, every key optional.
-	float speed = 0;
-	float framerate = 0;
+	int speed = 0;
+	int framerate = 0;
 	int spread = 0;
 	int flags = 0;
+	float delay = 0;
 	const char *material = HL2SB_EFFECTS_BEAM_MODEL;
 
 	if ( lua_istable( L, 8 ) )
 	{
+		flags = FBEAM_FADEOUT;
 		lua_getfield( L, 8, "speed" );
-		if ( lua_isnumber( L, -1 ) ) speed = (float)lua_tonumber( L, -1 );
+		if ( lua_isnumber( L, -1 ) ) speed = OPGM_EffectsInt( lua_tonumber( L, -1 ) );
 		lua_pop( L, 1 );
 
 		lua_getfield( L, 8, "spread" );
-		if ( lua_isnumber( L, -1 ) ) spread = lua_tointeger( L, -1 );
+		if ( lua_isnumber( L, -1 ) ) spread = OPGM_EffectsInt( lua_tonumber( L, -1 ) );
 		lua_pop( L, 1 );
 
-		// arg "delay": accepted for the wiki signature, ignored (see Bubbles)
 		lua_getfield( L, 8, "delay" );
+		if ( lua_isnumber( L, -1 ) ) delay = (float)lua_tonumber( L, -1 );
 		lua_pop( L, 1 );
 
 		lua_getfield( L, 8, "flags" );
-		if ( lua_isnumber( L, -1 ) ) flags = lua_tointeger( L, -1 );
+		if ( lua_isnumber( L, -1 ) ) flags = OPGM_EffectsInt( lua_tonumber( L, -1 ) );
 		lua_pop( L, 1 );
 
 		lua_getfield( L, 8, "framerate" );
-		if ( lua_isnumber( L, -1 ) ) framerate = (float)lua_tonumber( L, -1 );
+		if ( lua_isnumber( L, -1 ) ) framerate = OPGM_EffectsInt( lua_tonumber( L, -1 ) );
 		lua_pop( L, 1 );
 
 		lua_getfield( L, 8, "material" );
@@ -155,13 +169,10 @@ static int leffects_BeamRingPoint( lua_State *L )
 		return 0;
 	}
 
-	// Same field mapping as the networked TE_BeamRingPoint free function
-	// (c_te_beamringpoint.cpp): spread feeds the end-width slot, speed and
-	// framerate are 0.1-scaled by the TE layer's convention.
-	beams->CreateBeamRingPoint( pos, startRadius, endRadius, iModel, 0 /* halo */, 0.0f /* haloScale */,
-		life, width, 0.1f * spread, 0.0f /* fadeLength */, amplitude,
-		(float)color.a(), 0.1f * speed, 0 /* startFrame */, 0.1f * framerate,
-		(float)color.r(), (float)color.g(), (float)color.b(), flags );
+	CLocalPlayerFilter filter;
+	filter.SetIgnorePredictionCull( true );
+	te->BeamRingPoint( filter, delay, pos, startRadius, endRadius, iModel, 0, 0, framerate,
+		life, width, spread, amplitude, color.r(), color.g(), color.b(), color.a(), speed, flags );
 	return 0;
 }
 
@@ -171,7 +182,7 @@ static int leffects_TracerSound( lua_State *L )
 {
     const Vector &start = luaL_checkvector( L, 1 );
     const Vector &end = luaL_checkvector( L, 2 );
-    const int type = (int)luaL_optnumber( L, 3, 1 );
+    const int type = OPGM_EffectsInt( luaL_optnumber( L, 3, 1 ) );
     const char *soundOverride = luaL_optstring( L, 4, NULL );
     FX_TracerSound( start, end, type, soundOverride );
     return 0;

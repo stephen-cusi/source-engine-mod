@@ -82,12 +82,17 @@ class CLuaNativeEffect : public C_BaseAnimating
 public:
 	DECLARE_CLASS( CLuaNativeEffect, C_BaseAnimating );
 
-	CLuaNativeEffect() : m_nRenderRef( LUA_NOREF ), m_nThinkRef( LUA_NOREF ), m_nPhysicsCollideRef( LUA_NOREF ), m_nInitialModelIndex( -1 ), m_nRenderingFlags( 0 ), m_bReady( false ), m_bRendering( false ) { ++s_nLuaEffects; }
+	CLuaNativeEffect() : m_nRenderRef( LUA_NOREF ), m_nThinkRef( LUA_NOREF ), m_nPhysicsCollideRef( LUA_NOREF ),
+		m_nStartTouchRef( LUA_NOREF ), m_nTouchRef( LUA_NOREF ), m_nEndTouchRef( LUA_NOREF ),
+		m_nInitialModelIndex( -1 ), m_nRenderingFlags( 0 ), m_bReady( false ), m_bRendering( false ) { ++s_nLuaEffects; }
 	virtual ~CLuaNativeEffect()
 	{
 		if ( L && m_nRenderRef >= 0 ) lua_unref( L, m_nRenderRef );
 		if ( L && m_nThinkRef >= 0 ) lua_unref( L, m_nThinkRef );
 		if ( L && m_nPhysicsCollideRef >= 0 ) lua_unref( L, m_nPhysicsCollideRef );
+		if ( L && m_nStartTouchRef >= 0 ) lua_unref( L, m_nStartTouchRef );
+		if ( L && m_nTouchRef >= 0 ) lua_unref( L, m_nTouchRef );
+		if ( L && m_nEndTouchRef >= 0 ) lua_unref( L, m_nEndTouchRef );
 		--s_nLuaEffects;
 	}
 
@@ -189,7 +194,14 @@ public:
 		if ( PushCallback( "Render" ) ) m_nRenderRef = luaL_ref( L, LUA_REGISTRYINDEX );
 		if ( PushCallback( "Think" ) ) m_nThinkRef = luaL_ref( L, LUA_REGISTRYINDEX );
 		if ( PushCallback( "PhysicsCollide" ) ) m_nPhysicsCollideRef = luaL_ref( L, LUA_REGISTRYINDEX );
+		if ( PushCallback( "StartTouch" ) ) m_nStartTouchRef = luaL_ref( L, LUA_REGISTRYINDEX );
+		if ( PushCallback( "Touch" ) ) m_nTouchRef = luaL_ref( L, LUA_REGISTRYINDEX );
+		if ( PushCallback( "EndTouch" ) ) m_nEndTouchRef = luaL_ref( L, LUA_REGISTRYINDEX );
 	}
+
+	void StartTouch( C_BaseEntity *pOther ) override { CallTouchHook( m_nStartTouchRef, pOther ); }
+	void Touch( C_BaseEntity *pOther ) override { CallTouchHook( m_nTouchRef, pOther ); }
+	void EndTouch( C_BaseEntity *pOther ) override { CallTouchHook( m_nEndTouchRef, pOther ); }
 
 	bool HasPhysicsCollide() { return L && m_nPhysicsCollideRef >= 0 && !IsMarkedForDeletion(); }
 	bool PushPhysicsCollide() { return PushStoredCallback( m_nPhysicsCollideRef ); }
@@ -201,9 +213,23 @@ public:
 	}
 
 private:
+	void CallTouchHook( int nReference, C_BaseEntity *pOther )
+	{
+		if ( IsMarkedForDeletion() || !PushStoredCallback( nReference ) )
+			return;
+		const int nTop = lua_gettop( L ) - 1;
+		lua_pushentity( L, this );
+		lua_pushentity( L, pOther );
+		luasrc_pcall( L, 2, 0, 0 );
+		lua_settop( L, nTop );
+	}
+
 	int m_nRenderRef;
 	int m_nThinkRef;
 	int m_nPhysicsCollideRef;
+	int m_nStartTouchRef;
+	int m_nTouchRef;
+	int m_nEndTouchRef;
 	int m_nInitialModelIndex;
 	int m_nRenderingFlags;
 	bool m_bReady;

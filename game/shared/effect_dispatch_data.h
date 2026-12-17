@@ -70,6 +70,7 @@ public:
 
 	bool									m_bControlPoint1;
 	te_tf_particle_effects_control_point_t	m_ControlPoint1;
+	bool							m_bAllowOverride;
 
 // Don't mess with stuff below here. DispatchEffect handles all of this.
 public:
@@ -106,6 +107,9 @@ public:
 		m_bControlPoint1 = false;
 		m_ControlPoint1.m_eParticleAttachment = PATTACH_ABSORIGIN;
 		m_ControlPoint1.m_vecOffset.Init();
+
+		m_bAllowOverride = true;
+		m_iEffectName = -1;
 	}
 
 	int GetEffectNameIndex() { return m_iEffectName; }
