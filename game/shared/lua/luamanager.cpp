@@ -602,6 +602,7 @@ static int luasrc_DeriveGamemode( lua_State *state ) {
 
 void HL2SB_OpenLuaHTTP( lua_State *state );
 void HL2SB_CancelLuaHTTP( lua_State *state );
+void OPGM_CancelLuaFileReads( lua_State *state );
 
 static const luaL_Reg base_funcs[] = {
   {"print", luasrc_print},
@@ -1765,6 +1766,7 @@ void luasrc_shutdown (void) {
   HL2SB_ShutdownBoneCallbacks();
 #endif
   HL2SB_CancelLuaHTTP( L );
+  OPGM_CancelLuaFileReads( L );
   lua_close(L);
   ResetLuaAmmoTypes();
 

@@ -28,6 +28,9 @@
 #include <string>
 #include <vector>
 #include <errno.h>
+#if defined( POSIX )
+#include <fcntl.h>
+#endif
 #ifdef _X360
 #include "xbox/xbox_launch.h"
 #endif
@@ -5114,8 +5117,81 @@ bool CBaseFileSystem::GetCaseCorrectFullPath_Ptr( const char *pFullPath, OUT_Z_C
 
 
 
+// Only DATA-relative removal can reach this path. The VFS-selected root is
+// trusted, but the data directory and all descendants are opened without
+// following links. Closing these handles also releases the parents on Windows.
+static void OPGM_RemoveEmptyDataDirectory( const char *pWriteRoot, char *pRelativePath )
+{
+	std::vector<const char *> parts;
+	for ( char *pPart = pRelativePath; *pPart; )
+	{
+		char *pSlash = strchr( pPart, '/' );
+		if ( pSlash )
+			*pSlash = 0;
+		const size_t nPart = strlen( pPart );
+		if ( !nPart || pPart[nPart - 1] == '.' || pPart[nPart - 1] == ' ' ||
+		     strchr( pPart, ':' ) )
+			return;
+		parts.push_back( pPart );
+		if ( !pSlash )
+			break;
+		pPart = pSlash + 1;
+	}
+	if ( parts.size() < 2 )
+		return;
+
+#if defined( _WIN32 ) && !defined( _X360 )
+	std::string fullPath( pWriteRoot );
+	std::vector<HANDLE> directories;
+	for ( size_t i = 0; i < parts.size(); ++i )
+	{
+		if ( !fullPath.empty() && fullPath.back() != '/' && fullPath.back() != '\\' )
+			fullPath += '\\';
+		fullPath += parts[i];
+		const bool bTarget = i + 1 == parts.size();
+		wchar_t wszPath[MAX_FILEPATH];
+		if ( fullPath.size() >= ARRAYSIZE( wszPath ) ||
+		     !V_UTF8ToUnicode( fullPath.c_str(), wszPath, sizeof( wszPath ) ) )
+			break;
+		HANDLE hDirectory = CreateFileW( wszPath,
+			FILE_READ_ATTRIBUTES | ( bTarget ? DELETE : 0 ),
+			FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL );
+		if ( hDirectory == INVALID_HANDLE_VALUE )
+			break;
+		directories.push_back( hDirectory );
+
+		BY_HANDLE_FILE_INFORMATION info;
+		if ( !GetFileInformationByHandle( hDirectory, &info ) ||
+		     !( info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) ||
+		     ( info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ) )
+			break;
+		if ( bTarget )
+		{
+			FILE_DISPOSITION_INFO disposition = { TRUE };
+			SetFileInformationByHandle( hDirectory, FileDispositionInfo, &disposition, sizeof( disposition ) );
+		}
+	}
+	for ( auto it = directories.rbegin(); it != directories.rend(); ++it )
+		CloseHandle( *it );
+#elif defined( POSIX )
+	int fdParent = open( pWriteRoot, O_RDONLY | O_DIRECTORY | O_CLOEXEC );
+	for ( size_t i = 0; fdParent != -1 && i + 1 < parts.size(); ++i )
+	{
+		const int fdChild = openat( fdParent, parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC );
+		close( fdParent );
+		fdParent = fdChild;
+	}
+	if ( fdParent != -1 )
+	{
+		unlinkat( fdParent, parts.back(), AT_REMOVEDIR );
+		close( fdParent );
+	}
+#endif
+}
+
 //-----------------------------------------------------------------------------
-// Deletes a file
+// Deletes a file or an empty DATA directory on the explicit write path.
 //-----------------------------------------------------------------------------
 void CBaseFileSystem::RemoveFile( char const* pRelativePath, const char *pathID )
 {
@@ -5136,6 +5212,28 @@ void CBaseFileSystem::RemoveFile( char const* pRelativePath, const char *pathID 
 	else
 	{
 		ComputeFullWritePath( szScratchFileName, sizeof( szScratchFileName ), pRelativePath, pathID );
+		if ( pathID && !Q_stricmp( pathID, "DEFAULT_WRITE_PATH" ) &&
+		     V_strlen( pRelativePath ) < MAX_PATH )
+		{
+			char szDataPath[MAX_PATH];
+			V_strncpy( szDataPath, pRelativePath, sizeof( szDataPath ) );
+			V_FixSlashes( szDataPath, '/' );
+			V_StripTrailingSlash( szDataPath );
+			if ( !V_strnicmp( szDataPath, "data/", 5 ) )
+			{
+				CSearchPath *pWritePath = FindWritePath( pRelativePath, pathID );
+				if ( !pWritePath || V_strlen( pWritePath->GetPathString() ) +
+				     V_strlen( pRelativePath ) >= sizeof( szScratchFileName ) )
+					return;
+
+				struct _stat info;
+				if ( FS_stat( szScratchFileName, &info ) != -1 && ( info.st_mode & _S_IFDIR ) )
+				{
+					OPGM_RemoveEmptyDataDirectory( pWritePath->GetPathString(), szDataPath );
+					return;
+				}
+			}
+		}
 	}
 	int fail = unlink( szScratchFileName );
 	if ( fail != 0 )

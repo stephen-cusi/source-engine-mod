@@ -15,6 +15,11 @@
 #include "luasrclib.h"
 #include "lfilesystem.h"
 #include "tier1/utlvector.h"
+#include "igamesystem.h"
+#include <atomic>
+#include <memory>
+#include <string>
+#include <vector>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -403,128 +408,107 @@ static const luaL_Reg filesystemlib[] = {
 };
 
 
-static int FileHandle_t___gc (lua_State *L) {
-  FileHandle_t hFile = lua_tofilehandle(L, 1);
-  if (hFile != FILESYSTEM_INVALID_HANDLE)
-    filesystem->Close(hFile);
+static int FileHandle_Close (lua_State *L) {
+  FileHandle_t &hFile = lua_tofilehandle(L, 1);
+  if (hFile != FILESYSTEM_INVALID_HANDLE) {
+    const FileHandle_t hClosing = hFile;
+    hFile = FILESYSTEM_INVALID_HANDLE;
+    filesystem->Close(hClosing);
+  }
   return 0;
+}
+
+static int FileHandle_t___gc (lua_State *L) {
+  return FileHandle_Close(L);
 }
 
 static int FileHandle_t___tostring (lua_State *L) {
-  FileHandle_t hFile = lua_tofilehandle(L, 1);
-  if (hFile == FILESYSTEM_INVALID_HANDLE)
-    lua_pushstring(L, "FILESYSTEM_INVALID_HANDLE");
-  else
-    lua_pushfstring(L, "FileHandle_t: %p", lua_tofilehandle(L, 1));
+  lua_pushstring(L, lua_tofilehandle(L, 1) == FILESYSTEM_INVALID_HANDLE ? "File [NULL]" : "File");
   return 1;
 }
 
-
-/*
-** HL2SB: GMod's File object methods.
-**
-** lua/includes/extensions/file.lua (Garry's Mod's own file extension, shipped
-** here verbatim) rebuilds file.Read / file.Write on top of file.Open, and then
-** does `local str = f:Read( f:Size() )` / `f:Close()`.  The FileHandle_t
-** metatable used to carry nothing but __gc and __tostring, so loading that
-** extension failed on both realms:
-**
-**   [Lua] FAILED lua/includes/extensions/player_auth.lua:
-**         file.lua:10: attempt to call a nil value (method 'Size')
-*/
-static int FileHandle_Close (lua_State *L) {
-  FileHandle_t &hFile = luaL_checkfilehandle(L, 1);
-
-  if (hFile != FILESYSTEM_INVALID_HANDLE) {
-    filesystem->Close(hFile);
-    hFile = FILESYSTEM_INVALID_HANDLE;
-  }
-
-  return 0;
+static int OPGM_FileInteger(lua_State *L, int arg) {
+  const lua_Number value = luaL_checknumber(L, arg);
+  return value > -2147483649.0 && value < 2147483648.0 ? static_cast<int>(value) : INT_MIN;
 }
 
 static int FileHandle_EndOfFile (lua_State *L) {
-  lua_pushboolean(L, filesystem->EndOfFile(luaL_checkfilehandle(L, 1)));
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+  lua_pushboolean(L, filesystem->EndOfFile(hFile));
   return 1;
 }
 
 static int FileHandle_Flush (lua_State *L) {
-  filesystem->Flush(luaL_checkfilehandle(L, 1));
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile != FILESYSTEM_INVALID_HANDLE)
+    filesystem->Flush(hFile);
   return 0;
 }
 
-// f:Read( [bytes] ) defaults to the remaining bytes.
 static int FileHandle_Read (lua_State *L) {
-  const FileHandle_t hFile = luaL_checkfilehandle( L, 1 );
-  const unsigned size = filesystem->Size( hFile );
-  const unsigned position = filesystem->Tell( hFile );
-  const int remaining = size > position ? static_cast<int>( MIN( size - position, static_cast<unsigned>( INT_MAX ) ) ) : 0;
-  int nBytes = luaL_optint( L, 2, remaining );
-  if ( nBytes <= 0 || nBytes > remaining ) {
-    if ( HL2SB_ReportLuaStrictIssue( L, "File:Read() - Invalid requested size %i\n", nBytes ) )
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+
+  const unsigned size = filesystem->Size(hFile);
+  const unsigned position = filesystem->Tell(hFile);
+  const int remaining = size > position ? static_cast<int>(MIN(size - position, static_cast<unsigned>(INT_MAX))) : 0;
+  int nBytes = lua_isnoneornil(L, 2) ? remaining : OPGM_FileInteger(L, 2);
+  if (nBytes <= 0 || nBytes > remaining) {
+    if (HL2SB_ReportLuaStrictIssue(L, "File:Read() - Invalid requested size %i\n", nBytes))
       return 0;
-    nBytes = MIN( nBytes, remaining );
-    if ( nBytes <= 0 )
+    nBytes = MIN(nBytes, remaining);
+    if (nBytes <= 0)
       return 0;
   }
 
-  CUtlVector<char> buffer;
-  buffer.SetCount( nBytes );
-  const int nRead = filesystem->Read( buffer.Base(), nBytes, hFile );
-  if ( nRead <= 0 )
+  char *buffer = static_cast<char *>(lua_newuserdata(L, nBytes));
+  const int nRead = filesystem->Read(buffer, nBytes, hFile);
+  if (nRead <= 0)
     return 0;
-  lua_pushlstring( L, buffer.Base(), nRead );
+  lua_pushlstring(L, buffer, nRead);
   return 1;
 }
 
-// f:Seek( offset, whence ) -> number.  GMod's whence is a string ("set"/"cur"/
-// "end"); the plain 0/1/2 numbers C uses are accepted too.
 static int FileHandle_Seek (lua_State *L) {
-  FileHandle_t hFile = luaL_checkfilehandle(L, 1);
-  int nOffset = luaL_checkint(L, 2);
-  FileSystemSeek_t nWhence = FILESYSTEM_SEEK_HEAD;
-
-  if (lua_type(L, 3) == LUA_TSTRING) {
-    const char *pWhence = lua_tostring(L, 3);
-
-    if (!V_stricmp(pWhence, "cur") || !V_stricmp(pWhence, "current"))
-      nWhence = FILESYSTEM_SEEK_CURRENT;
-    else if (!V_stricmp(pWhence, "end") || !V_stricmp(pWhence, "tail"))
-      nWhence = FILESYSTEM_SEEK_TAIL;
-  } else if (lua_isnumber(L, 3)) {
-    int nWhence = lua_tointeger(L, 3);
-    nWhence = (nWhence == 1) ? FILESYSTEM_SEEK_CURRENT : (nWhence == 2) ? FILESYSTEM_SEEK_TAIL : FILESYSTEM_SEEK_HEAD;
-  }
-
-  // IFileSystem::Seek returns void in this fork, so report the new position the
-  // way GMod's File:Seek does.
-  filesystem->Seek(hFile, nOffset, nWhence);
-  lua_pushinteger(L, filesystem->Tell(hFile));
-  return 1;
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile != FILESYSTEM_INVALID_HANDLE)
+    filesystem->Seek(hFile, OPGM_FileInteger(L, 2), FILESYSTEM_SEEK_HEAD);
+  return 0;
 }
 
 static int FileHandle_Size (lua_State *L) {
-  lua_pushinteger(L, filesystem->Size(luaL_checkfilehandle(L, 1)));
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+  lua_pushnumber(L, filesystem->Size(hFile));
   return 1;
 }
 
 static int FileHandle_Tell (lua_State *L) {
-  lua_pushinteger(L, filesystem->Tell(luaL_checkfilehandle(L, 1)));
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+  lua_pushnumber(L, filesystem->Tell(hFile));
   return 1;
 }
 
 static int FileHandle_Write (lua_State *L) {
-  const FileHandle_t hFile = luaL_checkfilehandle( L, 1 );
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+
   size_t nLength = 0;
-  const char *pData = luaL_checklstring( L, 2, &nLength );
-  if ( !nLength ) {
-    HL2SB_ReportLuaStrictIssue( L, "File:Write() - Invalid write size %i\n", 0 );
+  const char *pData = luaL_checklstring(L, 2, &nLength);
+  if (!nLength || nLength > INT_MAX) {
+    HL2SB_ReportLuaStrictIssue(L, "File:Write() - Invalid write size %i\n", nLength ? INT_MAX : 0);
     return 0;
   }
 
-  filesystem->Write( pData, (int)nLength, hFile );
-  lua_pushinteger( L, (lua_Integer)nLength );
-  return 1;
+  filesystem->Write(pData, static_cast<int>(nLength), hFile);
+  return 0;
 }
 
 /*
@@ -538,19 +522,20 @@ static int FileHandle_Write (lua_State *L) {
 ** died on "attempt to call a nil value (method 'ReadLong')".
 **
 ** All multi-byte values are little-endian (the wiki pins GMod's default
-** endianness) and short reads at end-of-file answer zero.
+** endianness) and partial reads have zero-filled trailing bytes. A read of zero bytes returns no value.
 */
 
 static bool FileHandle_ReadBytes ( lua_State *L, void *pOut, int nBytes )
 {
-  FileHandle_t hFile = luaL_checkfilehandle(L, 1);
-  return filesystem->Read(pOut, nBytes, hFile) == nBytes;
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  return hFile != FILESYSTEM_INVALID_HANDLE && filesystem->Read(pOut, nBytes, hFile) > 0;
 }
 
 // File:ReadBool() -> boolean.  One byte, true when non-zero.
 static int FileHandle_ReadBool (lua_State *L) {
   byte b = 0;
-  FileHandle_ReadBytes(L, &b, 1);
+  if (!FileHandle_ReadBytes(L, &b, 1))
+    return 0;
   lua_pushboolean(L, b != 0);
   return 1;
 }
@@ -558,46 +543,63 @@ static int FileHandle_ReadBool (lua_State *L) {
 // File:ReadByte() -> number.  Unsigned 8-bit.
 static int FileHandle_ReadByte (lua_State *L) {
   byte b = 0;
-  FileHandle_ReadBytes(L, &b, 1);
+  if (!FileHandle_ReadBytes(L, &b, 1))
+    return 0;
   lua_pushinteger(L, b);
   return 1;
 }
 
-static unsigned short FileHandle_ReadLE16 (lua_State *L) {
+static bool FileHandle_ReadLE16 (lua_State *L, unsigned short &value) {
   byte b[2] = { 0, 0 };
-  FileHandle_ReadBytes(L, b, 2);
-  return (unsigned short)( b[0] | ( b[1] << 8 ) );
+  if (!FileHandle_ReadBytes(L, b, 2))
+    return false;
+  value = static_cast<unsigned short>(b[0] | (b[1] << 8));
+  return true;
 }
 
-static unsigned int FileHandle_ReadLE32 (lua_State *L) {
+static bool FileHandle_ReadLE32 (lua_State *L, unsigned int &value) {
   byte b[4] = { 0, 0, 0, 0 };
-  FileHandle_ReadBytes(L, b, 4);
-  return (unsigned int)b[0] | ( (unsigned int)b[1] << 8 ) |
-         ( (unsigned int)b[2] << 16 ) | ( (unsigned int)b[3] << 24 );
+  if (!FileHandle_ReadBytes(L, b, 4))
+    return false;
+  value = static_cast<unsigned int>(b[0]) | (static_cast<unsigned int>(b[1]) << 8) |
+          (static_cast<unsigned int>(b[2]) << 16) | (static_cast<unsigned int>(b[3]) << 24);
+  return true;
 }
 
 // File:ReadShort() -> number.  Signed little-endian 16-bit.
 static int FileHandle_ReadShort (lua_State *L) {
-  lua_pushinteger(L, (short)FileHandle_ReadLE16(L));
+  unsigned short value;
+  if (!FileHandle_ReadLE16(L, value))
+    return 0;
+  lua_pushnumber(L, static_cast<short>(value));
   return 1;
 }
 
 // File:ReadUShort() -> number.  Unsigned little-endian 16-bit.
 static int FileHandle_ReadUShort (lua_State *L) {
-  lua_pushinteger(L, FileHandle_ReadLE16(L));
+  unsigned short value;
+  if (!FileHandle_ReadLE16(L, value))
+    return 0;
+  lua_pushnumber(L, value);
   return 1;
 }
 
 // File:ReadLong() -> number.  Signed little-endian 32-bit.
 static int FileHandle_ReadLong (lua_State *L) {
-  lua_pushinteger(L, (int)FileHandle_ReadLE32(L));
+  unsigned int value;
+  if (!FileHandle_ReadLE32(L, value))
+    return 0;
+  lua_pushnumber(L, static_cast<int>(value));
   return 1;
 }
 
 // File:ReadULong() -> number.  Unsigned little-endian 32-bit; pushed as a
 // double so values above 2^31 keep their magnitude.
 static int FileHandle_ReadULong (lua_State *L) {
-  lua_pushnumber(L, (double)FileHandle_ReadLE32(L));
+  unsigned int value;
+  if (!FileHandle_ReadLE32(L, value))
+    return 0;
+  lua_pushnumber(L, value);
   return 1;
 }
 
@@ -605,7 +607,8 @@ static int FileHandle_ReadULong (lua_State *L) {
 // is little-endian, so the raw bytes copy straight into the value.
 static int FileHandle_ReadFloat (lua_State *L) {
   byte b[4] = { 0, 0, 0, 0 };
-  FileHandle_ReadBytes(L, b, 4);
+  if (!FileHandle_ReadBytes(L, b, 4))
+    return 0;
   float f = 0.0f;
   memcpy(&f, b, 4);
   lua_pushnumber(L, (double)f);
@@ -615,7 +618,8 @@ static int FileHandle_ReadFloat (lua_State *L) {
 // File:ReadDouble() -> number.  8-byte IEEE-754 little-endian double.
 static int FileHandle_ReadDouble (lua_State *L) {
   byte b[8] = { 0 };
-  FileHandle_ReadBytes(L, b, 8);
+  if (!FileHandle_ReadBytes(L, b, 8))
+    return 0;
   double d = 0.0;
   memcpy(&d, b, 8);
   lua_pushnumber(L, d);
@@ -627,7 +631,8 @@ static int FileHandle_ReadDouble (lua_State *L) {
 // decimal spelling of the unsigned 64-bit value.
 static int FileHandle_ReadUInt64 (lua_State *L) {
   byte b[8] = { 0 };
-  FileHandle_ReadBytes(L, b, 8);
+  if (!FileHandle_ReadBytes(L, b, 8))
+    return 0;
   unsigned long long v = 0;
   for ( int i = 7; i >= 0; i-- )
     v = ( v << 8 ) | b[i];
@@ -639,14 +644,16 @@ static int FileHandle_ReadUInt64 (lua_State *L) {
 
 // File:ReadLine() -> string.  Reads up to and including the '\n'; '\r'
 // characters are skipped entirely, a '\0' ends the line but still yields a
-// trailing newline, and the result never exceeds 8192 characters.
+// trailing newline. The 8192-byte buffer reserves one byte for termination.
 static int FileHandle_ReadLine (lua_State *L) {
-  FileHandle_t hFile = luaL_checkfilehandle(L, 1);
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
 
   char szLine[8192];
   int nLen = 0;
 
-  while (nLen < (int)sizeof(szLine)) {
+  while (nLen < (int)sizeof(szLine) - 1) {
     char c = 0;
     if (filesystem->Read(&c, 1, hFile) != 1)
       break;  // end of file
@@ -664,101 +671,125 @@ static int FileHandle_ReadLine (lua_State *L) {
       break;
   }
 
+  if (!nLen)
+    return 0;
   lua_pushlstring(L, szLine, nLen);
   return 1;
 }
 
-// File:Skip( amount ) -> amount.  Moves the pointer relative to the current
-// position (negative skips backwards); the wiki documents the return as the
-// amount itself.
 static int FileHandle_Skip (lua_State *L) {
-  FileHandle_t hFile = luaL_checkfilehandle(L, 1);
-  int nAmount = luaL_checkint(L, 2);
-  filesystem->Seek(hFile, nAmount, FILESYSTEM_SEEK_CURRENT);
-  lua_pushinteger(L, nAmount);
-  return 1;
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile != FILESYSTEM_INVALID_HANDLE)
+    filesystem->Seek(hFile, OPGM_FileInteger(L, 2), FILESYSTEM_SEEK_CURRENT);
+  return 0;
 }
 
-static void FileHandle_WriteBytes (lua_State *L, const void *pData, int nBytes) {
-  filesystem->Write(pData, nBytes, luaL_checkfilehandle(L, 1));
-}
-
-static void FileHandle_WriteLE16 (lua_State *L, unsigned short v) {
+static void FileHandle_WriteLE16 (FileHandle_t hFile, unsigned short v) {
   byte b[2] = { (byte)( v & 0xFF ), (byte)( ( v >> 8 ) & 0xFF ) };
-  FileHandle_WriteBytes(L, b, 2);
+  filesystem->Write(b, 2, hFile);
 }
 
-static void FileHandle_WriteLE32 (lua_State *L, unsigned int v) {
+static void FileHandle_WriteLE32 (FileHandle_t hFile, unsigned int v) {
   byte b[4] = { (byte)( v & 0xFF ), (byte)( ( v >> 8 ) & 0xFF ),
                 (byte)( ( v >> 16 ) & 0xFF ), (byte)( ( v >> 24 ) & 0xFF ) };
-  FileHandle_WriteBytes(L, b, 4);
+  filesystem->Write(b, 4, hFile);
 }
 
 // File:WriteBool( bool ).  One byte, 1 or 0.
 static int FileHandle_WriteBool (lua_State *L) {
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
   byte b = (lua_toboolean(L, 2) != 0) ? 1 : 0;
-  FileHandle_WriteBytes(L, &b, 1);
+  filesystem->Write(&b, 1, hFile);
   return 0;
 }
 
 // File:WriteByte( uint8 ).
 static int FileHandle_WriteByte (lua_State *L) {
-  byte b = (byte)((unsigned int)luaL_checknumber(L, 2) & 0xFFu);
-  FileHandle_WriteBytes(L, &b, 1);
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+  const byte b = static_cast<byte>(OPGM_FileInteger(L, 2));
+  filesystem->Write(&b, 1, hFile);
   return 0;
 }
 
 // File:WriteShort( int16 ).
 static int FileHandle_WriteShort (lua_State *L) {
-  FileHandle_WriteLE16(L, (unsigned short)(short)luaL_checknumber(L, 2));
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+  FileHandle_WriteLE16(hFile, static_cast<unsigned short>(OPGM_FileInteger(L, 2)));
   return 0;
 }
 
 // File:WriteUShort( uint16 ).
 static int FileHandle_WriteUShort (lua_State *L) {
-  FileHandle_WriteLE16(L, (unsigned short)(unsigned int)luaL_checknumber(L, 2));
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+  FileHandle_WriteLE16(hFile, static_cast<unsigned short>(OPGM_FileInteger(L, 2)));
   return 0;
 }
 
 // File:WriteLong( int32 ).
 static int FileHandle_WriteLong (lua_State *L) {
-  FileHandle_WriteLE32(L, (unsigned int)(int)luaL_checknumber(L, 2));
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+  FileHandle_WriteLE32(hFile, static_cast<unsigned int>(OPGM_FileInteger(L, 2)));
   return 0;
 }
 
 // File:WriteULong( uint32 ).
 static int FileHandle_WriteULong (lua_State *L) {
-  FileHandle_WriteLE32(L, (unsigned int)(unsigned long long)luaL_checknumber(L, 2));
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
+  const lua_Number value = luaL_checknumber(L, 2);
+  const long long converted = value >= -9223372036854775808.0 && value < 9223372036854775808.0
+      ? static_cast<long long>(value) : 0;
+  FileHandle_WriteLE32(hFile, static_cast<unsigned int>(converted));
   return 0;
 }
 
 // File:WriteFloat( float ).  4-byte IEEE-754 little-endian.
 static int FileHandle_WriteFloat (lua_State *L) {
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
   float f = (float)luaL_checknumber(L, 2);
   byte b[4];
   memcpy(b, &f, 4);
-  FileHandle_WriteBytes(L, b, 4);
+  filesystem->Write(b, 4, hFile);
   return 0;
 }
 
 // File:WriteDouble( double ).  8-byte IEEE-754 little-endian.
 static int FileHandle_WriteDouble (lua_State *L) {
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
   double d = luaL_checknumber(L, 2);
   byte b[8];
   memcpy(b, &d, 8);
-  FileHandle_WriteBytes(L, b, 8);
+  filesystem->Write(b, 8, hFile);
   return 0;
 }
 
 // File:WriteUInt64( string uint64 ).  The value arrives as its decimal
 // spelling (the mirror of ReadUInt64); numbers are accepted too.
 static int FileHandle_WriteUInt64 (lua_State *L) {
+  const FileHandle_t hFile = lua_tofilehandle(L, 1);
+  if (hFile == FILESYSTEM_INVALID_HANDLE)
+    return 0;
   const char *pszValue = luaL_checkstring(L, 2);
   unsigned long long v = V_strtoui64(pszValue, NULL, 10);
   byte b[8];
   for ( int i = 0; i < 8; i++ )
     b[i] = (byte)( ( v >> ( 8 * i ) ) & 0xFF );
-  FileHandle_WriteBytes(L, b, 8);
+  filesystem->Write(b, 8, hFile);
   return 0;
 }
 
@@ -1033,6 +1064,35 @@ static bool HL2SB_LowerForData( const char *pPrefix )
 	return !V_strcmp( pPrefix, "data/" );
 }
 
+static bool OPGM_RelativeFileName( const char *pszName, size_t nLength )
+{
+  if ( !nLength || nLength >= MAX_PATH - sizeof( "data/" ) ||
+       strlen( pszName ) != nLength || pszName[0] == '/' || pszName[0] == '\\' ||
+       strchr( pszName, ':' ) )
+    return false;
+
+  for ( const char *pPart = pszName; *pPart; )
+  {
+    const size_t nPart = strcspn( pPart, "/\\" );
+    if ( nPart && ( pPart[nPart - 1] == '.' || pPart[nPart - 1] == ' ' ) )
+      return false;
+    pPart += nPart;
+    if ( *pPart )
+      ++pPart;
+  }
+  return true;
+}
+
+static bool OPGM_DataFilePath( lua_State *L, int arg, char (&szFull)[ MAX_PATH ] )
+{
+  size_t nLength;
+  const char *pszName = luaL_checklstring( L, arg, &nLength );
+  if ( !OPGM_RelativeFileName( pszName, nLength ) )
+    return false;
+  HL2SB_MakeFilePath( szFull, sizeof( szFull ), "data/", pszName, true );
+  return true;
+}
+
 // https://wiki.facepunch.com/gmod/file.Open : "it returns nil ... the file
 // extension is '.db; .mdmp; .dmp' or the file is 'server.cfg; autoexec.cfg;
 // config.cfg; listenserver.cfg; mount.cfg'".  Applies to READS too, not just
@@ -1074,9 +1134,7 @@ static bool HL2SB_OpenBlocked( const char *pPath )
 // of the following" -- the write-side extension whitelist.  GMod enforces it on
 // every write it considers legal, and its own Lua wrapper (file.Write /
 // file.Append -> file.Open "wb"/"ab" "DATA") inherits the answer, so the check
-// lives here in file.Open.  Only the DATA side enforces it: writes outside
-// data/ are already impossible in GMod, so this fork's extra reach stays
-// unrestricted.
+// lives in file.Open and the native bootstrap wrappers for DATA writes.
 static bool HL2SB_WriteExtAllowed( const char *pPath )
 {
 	if ( !pPath || !pPath[ 0 ] )
@@ -1159,7 +1217,13 @@ static char *HL2SB_ReadFileContents( IFileSystem *pFS, const char *pPath,
 // DATA is the default GMod's extensions/file.lua uses, and its own
 // gamemodes/sandbox/gamemode/persistence.lua reads back what file.Write stored.
 static int file_Read (lua_State *L) {
-  const char *pszPath = luaL_checkstring(L, 1);
+  size_t nPathLength;
+  const char *pszPath = luaL_checklstring(L, 1, &nPathLength);
+  if ( !OPGM_RelativeFileName( pszPath, nPathLength ) || HL2SB_OpenBlocked( pszPath ) )
+  {
+    lua_pushnil( L );
+    return 1;
+  }
   IFileSystem *pFS = HL2SB_FileSystem();
 
   char szPrefix[ 16 ];
@@ -1179,8 +1243,7 @@ static int file_Read (lua_State *L) {
 }
 
 // file.Write / file.Append: GMod writes into data/ (extensions/file.lua opens
-// "wb"/"ab" against "DATA") and lowercases the name.  The third argument is an
-// extension this binding has always accepted; GMod's own signature stops at two.
+// "wb"/"ab" against "DATA") and lowercases the name.
 static int file_WriteInternal (lua_State *L, const char *pszMode) {
   const char *pszPath = luaL_checkstring(L, 1);
   size_t nLen = 0;
@@ -1188,12 +1251,14 @@ static int file_WriteInternal (lua_State *L, const char *pszMode) {
 
   IFileSystem *pFS = HL2SB_FileSystem();
 
-  char szPrefix[ 16 ];
-  const char *pszPathID = HL2SB_ResolveFilePathID( pFS, HL2SB_GetPathArg( L, 3, "DATA" ),
-                                                   szPrefix, sizeof( szPrefix ) );
-
   char szFull[ MAX_PATH ];
-  HL2SB_MakeFilePath( szFull, sizeof( szFull ), szPrefix, pszPath, HL2SB_LowerForData( szPrefix ) );
+  if ( nLen > INT_MAX || !OPGM_DataFilePath( L, 1, szFull ) ||
+       !HL2SB_WriteExtAllowed( pszPath ) || HL2SB_OpenBlocked( pszPath ) )
+  {
+    lua_pushboolean( L, false );
+    return 1;
+  }
+  const char *pszPathID = "DEFAULT_WRITE_PATH";
   HL2SB_MakeParentDirs( pFS, szFull, pszPathID );
 
   FileHandle_t fh = pFS->Open(szFull, pszMode, pszPathID);
@@ -1235,33 +1300,28 @@ static int file_Exists (lua_State *L) {
 
 // file.Delete( name [, path] ) -> boolean
 //
-// GMod documents path as "DATA" here and reports whether the delete worked;
-// RemoveFile is void, so that answer is "it was there, and now it is gone".
-// A missing name must stay SILENT (GMod answers false without console noise),
-// so RemoveFile only runs when something was actually there -- the engine's
-// RemoveFile spews "Unable to remove" when it misses.  Directories are checked
-// in the success test too: engine FileExists answers false for them, and this
-// engine has no RemoveDirectory, so an empty folder honestly reports false.
+// DATA uses the filesystem's writable path. Existing files and empty
+// directories can be removed. A missing or remaining entry reports false.
 static int file_Delete (lua_State *L) {
   IFileSystem *pFS = HL2SB_FileSystem();
-
-  char szPrefix[ 16 ];
-  const char *pszPathID = HL2SB_ResolveFilePathID( pFS, HL2SB_GetPathArg( L, 2, "DATA" ),
-                                                   szPrefix, sizeof( szPrefix ) );
-
   char szFull[ MAX_PATH ];
-  HL2SB_MakeFilePath( szFull, sizeof( szFull ), szPrefix, luaL_checkstring(L, 1),
-                      HL2SB_LowerForData( szPrefix ) );
+  const char *pszPathArg = HL2SB_GetPathArg( L, 2, "DATA" );
+  if ( !pszPathArg || V_stricmp( pszPathArg, "DATA" ) ||
+       !OPGM_DataFilePath( L, 1, szFull ) )
+  {
+    lua_pushboolean( L, false );
+    return 1;
+  }
+  const char *pszPathID = "DEFAULT_WRITE_PATH";
 
-  bool bExisted = pFS->FileExists( szFull, pszPathID ) || pFS->IsDirectory( szFull, pszPathID );
-
-  // RemoveFile only knows files: on a directory (or a miss) it fails and
-  // spews "Unable to remove", neither of which GMod does.
-  if ( pFS->FileExists( szFull, pszPathID ) )
-    pFS->RemoveFile( szFull, pszPathID );
-
-  lua_pushboolean( L, bExisted && !pFS->FileExists( szFull, pszPathID ) &&
-                        !pFS->IsDirectory( szFull, pszPathID ) );
+  if ( !pFS->FileExists( szFull, pszPathID ) && !pFS->IsDirectory( szFull, pszPathID ) )
+  {
+    lua_pushboolean( L, false );
+    return 1;
+  }
+  pFS->RemoveFile( szFull, pszPathID );
+  lua_pushboolean( L, !pFS->FileExists( szFull, pszPathID ) &&
+                      !pFS->IsDirectory( szFull, pszPathID ) );
   return 1;
 }
 
@@ -1331,16 +1391,9 @@ static int file_IsDir (lua_State *L) {
 // (the wiki shows file.CreateDir("a/b/c/d/e/f/g") doing exactly that).
 static int file_CreateDir (lua_State *L) {
   IFileSystem *pFS = HL2SB_FileSystem();
-
-  char szPrefix[ 16 ];
-  const char *pszPathID = HL2SB_ResolveFilePathID( pFS, HL2SB_GetPathArg( L, 2, "DATA" ),
-                                                   szPrefix, sizeof( szPrefix ) );
-
   char szFull[ MAX_PATH ];
-  HL2SB_MakeFilePath( szFull, sizeof( szFull ), szPrefix, luaL_checkstring(L, 1),
-                      HL2SB_LowerForData( szPrefix ) );
-
-  pFS->CreateDirHierarchy( szFull, pszPathID );
+  if ( OPGM_DataFilePath( L, 1, szFull ) )
+    pFS->CreateDirHierarchy( szFull, "DEFAULT_WRITE_PATH" );
   return 0;
 }
 
@@ -1349,76 +1402,176 @@ static int file_CreateDir (lua_State *L) {
 // The wiki: constrained to the data/ folder, both names forced to lowercase,
 // and no path argument.  RenameFile creates the destination's directories.
 static int file_Rename (lua_State *L) {
-  const char *pszOld = luaL_checkstring(L, 1);
-  const char *pszNew = luaL_checkstring(L, 2);
-
   IFileSystem *pFS = HL2SB_FileSystem();
-
-  char szPrefix[ 16 ];
-  const char *pszPathID = HL2SB_ResolveFilePathID( pFS, "DATA", szPrefix, sizeof( szPrefix ) );
-
   char szOld[ MAX_PATH ];
   char szNew[ MAX_PATH ];
-  HL2SB_MakeFilePath( szOld, sizeof( szOld ), szPrefix, pszOld, HL2SB_LowerForData( szPrefix ) );
-  HL2SB_MakeFilePath( szNew, sizeof( szNew ), szPrefix, pszNew, HL2SB_LowerForData( szPrefix ) );
-
-  lua_pushboolean( L, pFS->RenameFile( szOld, szNew, pszPathID ) );
+  const bool bValidOld = OPGM_DataFilePath( L, 1, szOld );
+  const bool bValidNew = OPGM_DataFilePath( L, 2, szNew );
+  const bool bValidPaths = bValidOld && bValidNew &&
+    !HL2SB_OpenBlocked( szOld ) && !HL2SB_OpenBlocked( szNew );
+  const char *pszPathID = "DEFAULT_WRITE_PATH";
+  lua_pushboolean( L, bValidPaths &&
+    ( HL2SB_WriteExtAllowed( szNew ) || pFS->IsDirectory( szOld, pszPathID ) ) &&
+    pFS->RenameFile( szOld, szNew, pszPathID ) );
   return 1;
 }
 
-// file.AsyncRead( fileName, gamePath, callback [, sync] ) -> FSASYNC status
-//
-// GMod reports through the callback: callback( fileName, gamePath, status,
-// data ).  This engine's filesystem has no asynchronous path, and `sync` is
-// GMod's own way of asking for the synchronous one, so the read happens inline
-// and the callback is still called with GMod's arguments and status codes.
-static int file_AsyncRead (lua_State *L) {
-  const char *pszPath = luaL_checkstring(L, 1);
-  const char *pszPathArg = HL2SB_GetPathArg( L, 2, "DATA" );
-  luaL_checktype( L, 3, LUA_TFUNCTION );
+struct OPGMFileRead
+{
+  lua_State *pState = NULL;
+  int nCallback = LUA_NOREF;
+  IFileSystem *pFileSystem = NULL;
+  FSAsyncControl_t hRead = NULL;
+  std::string name;
+  std::string path;
+  std::string pathID;
+  std::string data;
+  FSAsyncStatus_t status = FSASYNC_ERR_FAILURE;
+  std::atomic<bool> done{ false };
+};
 
-  IFileSystem *pFS = HL2SB_FileSystem();
+static void OPGM_FileReadComplete( const FileAsyncRequest_t &request, int nBytes, FSAsyncStatus_t status )
+{
+  OPGMFileRead *pRead = static_cast<OPGMFileRead *>( request.pContext );
+  pRead->status = status;
+  if ( status == FSASYNC_OK && request.pData && nBytes > 0 )
+    pRead->data.assign( static_cast<const char *>( request.pData ), nBytes );
+  pRead->done.store( true, std::memory_order_release );
+}
 
-  // wiki file.AsyncRead: "All limitations of file.Read also apply" -- file.Read
-  // rides on file.Open in GMod's Lua extension, so the block list rides here.
-  if ( HL2SB_OpenBlocked( pszPath ) )
+class OPGMFileReads : public CAutoGameSystemPerFrame
+{
+public:
+#ifdef CLIENT_DLL
+  void Update( float ) override { Pump(); }
+#else
+  void FrameUpdatePostEntityThink() override { Pump(); }
+#endif
+
+  void Shutdown() override
   {
-    lua_pushvalue( L, 3 );
-    lua_pushvalue( L, 1 );
-    lua_pushvalue( L, 2 );
-    lua_pushinteger( L, FSASYNC_ERR_FILEOPEN );
-    lua_pushnil( L );
-    lua_call( L, 4, 0 );
-    lua_pushinteger( L, FSASYNC_ERR_FILEOPEN );
-    return 1;
+    for ( const auto &read : m_Reads )
+    {
+      if ( read->hRead )
+      {
+        read->pFileSystem->AsyncFinish( read->hRead );
+        read->pFileSystem->AsyncRelease( read->hRead );
+      }
+    }
+    m_Reads.clear();
   }
 
+  OPGMFileRead *Append()
+  {
+    m_Reads.emplace_back( new OPGMFileRead );
+    return m_Reads.back().get();
+  }
+
+  void Cancel( lua_State *L )
+  {
+    for ( const auto &read : m_Reads )
+    {
+      if ( read->pState == L )
+      {
+        luaL_unref( L, LUA_REGISTRYINDEX, read->nCallback );
+        read->pState = NULL;
+      }
+    }
+  }
+
+private:
+  void Pump()
+  {
+    // The filesystem completion thread only publishes bytes and status.
+    // Move completed entries out before entering Lua, which can queue more.
+    size_t nOriginal = m_Reads.size();
+    for ( size_t i = 0; i < nOriginal; )
+    {
+      OPGMFileRead *pRead = m_Reads[i].get();
+      if ( !pRead->done.load( std::memory_order_acquire ) )
+      {
+        ++i;
+        continue;
+      }
+      std::unique_ptr<OPGMFileRead> read = std::move( m_Reads[i] );
+      m_Reads.erase( m_Reads.begin() + i );
+      --nOriginal;
+      if ( pRead->hRead )
+        pRead->pFileSystem->AsyncRelease( pRead->hRead );
+      lua_State *L = read->pState;
+      if ( !L )
+        continue;
+      const int nTop = lua_gettop( L );
+      lua_rawgeti( L, LUA_REGISTRYINDEX, read->nCallback );
+      luaL_unref( L, LUA_REGISTRYINDEX, read->nCallback );
+      lua_pushlstring( L, read->name.data(), read->name.size() );
+      lua_pushlstring( L, read->path.data(), read->path.size() );
+      lua_pushinteger( L, read->status );
+      lua_pushlstring( L, read->data.data(), read->data.size() );
+      luasrc_pcall( L, 4, 0, 0 );
+      lua_settop( L, nTop );
+    }
+  }
+
+  std::vector<std::unique_ptr<OPGMFileRead>> m_Reads;
+};
+
+static OPGMFileReads s_OPGMFileReads;
+static int s_OPGMFileReadThread;
+
+void OPGM_CancelLuaFileReads( lua_State *L )
+{
+  s_OPGMFileReads.Cancel( L );
+}
+
+static int file_AsyncRead( lua_State *L )
+{
+  size_t nPathLength;
+  const char *pszPath = luaL_checklstring( L, 1, &nPathLength );
+  const char *pszPathArg = luaL_checkstring( L, 2 );
+  luaL_checktype( L, 3, LUA_TFUNCTION );
+  if ( !lua_isnoneornil( L, 4 ) )
+    luaL_checktype( L, 4, LUA_TBOOLEAN );
+  const bool bSync = lua_toboolean( L, 4 ) != 0;
+  IFileSystem *pFS = HL2SB_FileSystem();
   char szPrefix[ 16 ];
   const char *pszPathID = HL2SB_ResolveFilePathID( pFS, pszPathArg, szPrefix, sizeof( szPrefix ) );
-
   char szFull[ MAX_PATH ];
   HL2SB_MakeFilePath( szFull, sizeof( szFull ), szPrefix, pszPath, false );
 
-  int nLen = 0;
-  char *pBuf = HL2SB_ReadFileContents( pFS, szFull, pszPathID, &nLen );
-
-  int nStatus = pBuf ? FSASYNC_OK : FSASYNC_ERR_FILEOPEN;
-
-  // [func] [fileName] [gamePath] [status] [data]
+  lua_pushlightuserdata( L, &s_OPGMFileReadThread );
+  lua_rawget( L, LUA_REGISTRYINDEX );
+  lua_State *pMainState = lua_tothread( L, -1 );
+  lua_pop( L, 1 );
   lua_pushvalue( L, 3 );
-  lua_pushvalue( L, 1 );
-  lua_pushvalue( L, 2 );
-  lua_pushinteger( L, nStatus );
-  if ( pBuf )
-    lua_pushlstring( L, pBuf, nLen );
-  else
-    lua_pushnil( L );
+  const int nCallback = luaL_ref( L, LUA_REGISTRYINDEX );
+  OPGMFileRead *pRead = s_OPGMFileReads.Append();
+  pRead->pState = pMainState;
+  pRead->nCallback = nCallback;
+  pRead->pFileSystem = pFS;
+  pRead->name = pszPath;
+  pRead->path = pszPathArg;
+  if ( pszPathID )
+    pRead->pathID = pszPathID;
 
-  free( pBuf );
+  FSAsyncStatus_t status = FSASYNC_ERR_FILEOPEN;
+  if ( OPGM_RelativeFileName( pszPath, nPathLength ) && !HL2SB_OpenBlocked( pszPath ) )
+  {
+    FileAsyncRequest_t request;
+    request.pszFilename = szFull;
+    request.pszPathID = pszPathID ? pRead->pathID.c_str() : NULL;
+    request.flags = bSync ? FSASYNC_FLAGS_SYNC : 0;
+    request.pContext = pRead;
+    request.pfnCallback = OPGM_FileReadComplete;
+    status = pFS->AsyncRead( request, &pRead->hRead );
+  }
+  if ( status < FSASYNC_OK && !pRead->hRead )
+  {
+    pRead->status = status;
+    pRead->done.store( true, std::memory_order_release );
+  }
 
-  lua_call( L, 4, 0 );
-
-  lua_pushinteger( L, nStatus );
+  lua_pushinteger( L, status );
   return 1;
 }
 
@@ -1575,29 +1728,24 @@ static int __cdecl HL2SB_FindNameCmp( const HL2SBFindItem_t *pA, const HL2SBFind
 }
 
 static int file_Find (lua_State *L) {
-	const char *pszRequest = luaL_checkstring( L, 1 );
+	size_t nRequestLength;
+	const char *pszRequest = luaL_checklstring( L, 1, &nRequestLength );
+	if ( !OPGM_RelativeFileName( pszRequest, nRequestLength ) )
+		return 0;
 
-	// GMod's first argument is either a bare folder or a folder plus a glob; a
-	// bare folder gets "*" appended as its pattern.  Split on the last slash.
+	// Pass an explicit filename or wildcard as the last path component.
 	char szIn[ MAX_PATH ];
 	V_strncpy( szIn, pszRequest, sizeof( szIn ) );
 	V_FixSlashes( szIn, '/' );
 
 	char szFolder[ MAX_PATH ];
 	char szGlob[ MAX_PATH ];
-	bool bHasGlob = ( strchr( szIn, '*' ) != NULL );
 	char *pLastSlash = strrchr( szIn, '/' );
 
-	if ( !bHasGlob )
+	if ( pLastSlash )
 	{
-		V_strncpy( szFolder, szIn, sizeof( szFolder ) );
-		V_strncat( szFolder, "/", sizeof( szFolder ) );
-		V_strncpy( szGlob, "*", sizeof( szGlob ) );
-	}
-	else if ( pLastSlash )
-	{
-		V_strncpy( szFolder, szIn, (int)( pLastSlash - szIn ) + 1 );	// keeps the slash
-		V_strncpy( szGlob, pLastSlash + 1, sizeof( szGlob ) );
+		V_strncpy( szFolder, szIn, (int)( pLastSlash - szIn ) + 1 );
+		V_strncpy( szGlob, pLastSlash[1] ? pLastSlash + 1 : "*", sizeof( szGlob ) );
 	}
 	else
 	{
@@ -1787,7 +1935,8 @@ static int file_Find (lua_State *L) {
 // The third argument is GMod's gamePath -- a path ID such as "DATA", not a
 // folder -- and it used to be dropped on the floor.
 static int file_Open (lua_State *L) {
-  const char *pszPath = luaL_checkstring(L, 1);
+  size_t nPathLength;
+  const char *pszPath = luaL_checklstring(L, 1, &nPathLength);
   const char *pszMode = luaL_optstring(L, 2, "r");
 
   IFileSystem *pFS = HL2SB_FileSystem();
@@ -1796,11 +1945,16 @@ static int file_Open (lua_State *L) {
   // against "DATA") and picks up its lowercase naming rule.  The read side has
   // no documented default, so an omitted path searches every search path --
   // strictly more than the "MOD" this used to hardcode.
-  const bool bWriting = ( strchr( pszMode, 'w' ) != NULL || strchr( pszMode, 'a' ) != NULL );
+  const bool bWriting = pszMode[0] == 'w' || pszMode[0] == 'a' || strchr( pszMode, '+' );
+  const char *pszModeSuffix = pszMode[0] ? pszMode + 1 : pszMode;
+  const bool bValidMode = ( pszMode[0] == 'r' || pszMode[0] == 'w' || pszMode[0] == 'a' ) &&
+    ( !pszModeSuffix[0] || !strcmp( pszModeSuffix, "b" ) || !strcmp( pszModeSuffix, "t" ) ||
+      !strcmp( pszModeSuffix, "+" ) || !strcmp( pszModeSuffix, "b+" ) || !strcmp( pszModeSuffix, "+b" ) ||
+      !strcmp( pszModeSuffix, "t+" ) || !strcmp( pszModeSuffix, "+t" ) );
 
   // GMod's block list (wiki file.Open): extensions ".db/.mdmp/.dmp" and the
   // five config file names answer nil on every mode, reads included.
-  if ( HL2SB_OpenBlocked( pszPath ) )
+  if ( !bValidMode || !OPGM_RelativeFileName( pszPath, nPathLength ) || HL2SB_OpenBlocked( pszPath ) )
   {
     lua_pushnil(L);
     return 1;
@@ -1817,7 +1971,8 @@ static int file_Open (lua_State *L) {
   // GMod's write-side extension whitelist (wiki file.Write), enforced on the
   // DATA side -- the only write path GMod legally allows.  A blocked name
   // answers nil, which the Lua file.Write/file.Append wrappers report as false.
-  if ( bWriting && HL2SB_LowerForData( szPrefix ) && !HL2SB_WriteExtAllowed( pszPath ) )
+  if ( bWriting && ( !pszPathID || V_strcmp( pszPathID, "DEFAULT_WRITE_PATH" ) ||
+                     !HL2SB_LowerForData( szPrefix ) || !HL2SB_WriteExtAllowed( pszPath ) ) )
   {
     lua_pushnil(L);
     return 1;
@@ -1857,7 +2012,6 @@ static const luaL_Reg file_funcs[] = {
   {"IsDir",     file_IsDir},
   {"CreateDir", file_CreateDir},
   {"Find",      file_Find},
-  {"AsyncRead", file_AsyncRead},
   {NULL, NULL}
 };
 
@@ -1905,6 +2059,17 @@ LUALIB_API int luaopen_Files (lua_State *L) {
   // luaopen_filesystem, but the main menu state opens this library on its own.
   HL2SB_RegisterFileHandleMeta(L);
   luaL_register(L, LUA_FILESLIBNAME, file_funcs);
+  lua_getglobal( L, "MENU_DLL" );
+  const bool bMenu = lua_toboolean( L, -1 ) != 0;
+  lua_pop( L, 1 );
+  if ( !bMenu )
+  {
+    lua_pushlightuserdata( L, &s_OPGMFileReadThread );
+    lua_pushthread( L );
+    lua_rawset( L, LUA_REGISTRYINDEX );
+    lua_pushcfunction( L, file_AsyncRead );
+    lua_setfield( L, -2, "AsyncRead" );
+  }
   HL2SB_PushFSAsyncGlobals(L);
   return 1;
 }
