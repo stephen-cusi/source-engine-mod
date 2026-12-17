@@ -11,6 +11,7 @@
 #include "vphysics_interface.h"
 #include "vphysics/performance.h"
 #include "vphysics/friction.h"
+#include "vphysics/opgm_physicsobject_query.h"
 #include "tier1/utlvector.h"
 #include "luamanager.h"
 #include "inputsystem/ButtonCode.h"
@@ -22,8 +23,14 @@
 #include "mathlib/vmatrix.h"
 #include "igamesystem.h"
 #include "physics_shared.h"
+#include "mathlib/lvmatrix.h"
+#include "worldsize.h"
 #ifndef CLIENT_DLL
 #include "physics_impact_damage.h"
+#include "vehicle_base.h"
+#include "vphysics/vehicles.h"
+#else
+#include "client_class.h"
 #endif
 #include "tier1/utlmap.h"
 #include <climits>
@@ -561,6 +568,64 @@ LUALIB_API lua_IPhysicsObject *luaL_checkphysicsobject (lua_State *L, int narg) 
 }
 
 
+/*
+** OpenGMod PhysObj argument helpers.
+**
+** GMod reads PhysObj boolean arguments by truthiness, so nil and an omitted
+** argument mean false rather than raising a type error.
+*/
+static bool OPGM_PhysObjArgBool (lua_State *L, int narg) {
+  return lua_toboolean(L, narg) != 0;
+}
+
+/*
+** GMod rejects SetPos, SetAngles and UpdateShadow targets outside these
+** limits and prints a message instead of moving the object. The position
+** bound is eight times the map coordinate limit; the angle bound is the
+** square of 360000 degrees. Comparisons fail for NaN, so NaN is rejected too.
+*/
+static bool OPGM_PhysObjPositionIsReasonable (const Vector &position) {
+  const float limit = MAX_COORD_FLOAT * 8.0f;
+  for (int i = 0; i < 3; ++i) {
+    if (!(position[i] > -limit && position[i] < limit))
+      return false;
+  }
+  return true;
+}
+
+static bool OPGM_PhysObjAnglesAreReasonable (const QAngle &angles) {
+  const float limit = (float)(360000.0 * 360000.0);
+  for (int i = 0; i < 3; ++i) {
+    if (!(angles[i] > -limit && angles[i] < limit))
+      return false;
+  }
+  return true;
+}
+
+/*
+** The jeep and APC skip direct pose updates so the chassis and wheels
+** stay together. The base prop_vehicle class does not opt into this.
+*/
+static bool OPGM_PhysObjOwnerHasWheelPhysics (IPhysicsObject *object) {
+  CBaseEntity *owner = static_cast<CBaseEntity *>(object->GetGameData());
+  if (!owner)
+    return false;
+#ifdef CLIENT_DLL
+  ClientClass *clientClass = owner->GetClientClass();
+  if (!clientClass)
+    return false;
+  const char *name = clientClass->GetName();
+  return !Q_strcmp(name, "CPropJeep") || !Q_strcmp(name, "CPropJeepEpisodic");
+#else
+  CPropVehicle *vehicle = dynamic_cast<CPropVehicle *>(owner);
+  return vehicle && (vehicle->GetVehicleType() & VEHICLE_TYPE_CAR_WHEELS) != 0 &&
+      (vehicle->ClassMatches("prop_vehicle_jeep") ||
+       vehicle->ClassMatches("prop_vehicle_jeep_old") ||
+       vehicle->ClassMatches("prop_vehicle_apc"));
+#endif
+}
+
+
 LUALIB_API lua_IPhysicsSurfaceProps *luaL_checkphysicssurfaceprops (lua_State *L, int narg) {
   lua_IPhysicsSurfaceProps **d = (lua_IPhysicsSurfaceProps **)luaL_checkudata(L, narg, "IPhysicsSurfaceProps");
   return *d;
@@ -809,18 +874,32 @@ static int IPhysicsObject_AddVelocity (lua_State *L) {
   return 0;
 }
 
+/*
+** GMod skips the call when the force or torque has a non-finite component,
+** so inf or NaN never reaches the solver. ApplyForceOffset checks only the
+** force, not the world position. Torque is passed straight to vphysics,
+** which treats it as a world-space angular impulse.
+*/
 static int IPhysicsObject_ApplyForceCenter (lua_State *L) {
-  luaL_checkphysicsobject(L, 1)->ApplyForceCenter(luaL_checkvector(L, 2));
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  const Vector force = luaL_checkvector(L, 2);
+  if (force.IsValid()) object->ApplyForceCenter(force);
   return 0;
 }
 
 static int IPhysicsObject_ApplyForceOffset (lua_State *L) {
-  luaL_checkphysicsobject(L, 1)->ApplyForceOffset(luaL_checkvector(L, 2), luaL_checkvector(L, 3));
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  const Vector force = luaL_checkvector(L, 2);
+  if (!force.IsValid()) return 0;
+  const Vector position = luaL_checkvector(L, 3);
+  object->ApplyForceOffset(force, position);
   return 0;
 }
 
 static int IPhysicsObject_ApplyTorqueCenter (lua_State *L) {
-  luaL_checkphysicsobject(L, 1)->ApplyTorqueCenter(luaL_checkvector(L, 2));
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  const AngularImpulse torque = luaL_checkvector(L, 2);
+  if (torque.IsValid()) object->ApplyTorqueCenter(torque);
   return 0;
 }
 
@@ -881,17 +960,17 @@ static int IPhysicsObject_AlignAngles (lua_State *L) {
 }
 
 static int IPhysicsObject_EnableCollisions (lua_State *L) {
-  luaL_checkphysicsobject(L, 1)->EnableCollisions(luaL_checkboolean(L, 2));
+  luaL_checkphysicsobject(L, 1)->EnableCollisions(OPGM_PhysObjArgBool(L, 2));
   return 0;
 }
 
 static int IPhysicsObject_EnableDrag (lua_State *L) {
-  luaL_checkphysicsobject(L, 1)->EnableDrag(luaL_checkboolean(L, 2));
+  luaL_checkphysicsobject(L, 1)->EnableDrag(OPGM_PhysObjArgBool(L, 2));
   return 0;
 }
 
 static int IPhysicsObject_EnableGravity (lua_State *L) {
-  luaL_checkphysicsobject(L, 1)->EnableGravity(luaL_checkboolean(L, 2));
+  luaL_checkphysicsobject(L, 1)->EnableGravity(OPGM_PhysObjArgBool(L, 2));
   return 0;
 }
 
@@ -915,7 +994,7 @@ void HL2SB_SetPhysicsObjectMotion( IPhysicsObject *object, bool enable ) {
 
 static int IPhysicsObject_EnableMotion (lua_State *L) {
   IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
-  const bool enable = luaL_checkboolean(L, 2);
+  const bool enable = OPGM_PhysObjArgBool(L, 2);
 #ifdef GAME_DLL
   HL2SB_SetPhysicsObjectMotion(object, enable);
 #else
@@ -1112,24 +1191,18 @@ static int IPhysicsObject_GetMaterialIndex (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat: IPhysicsObject:GetMaterial() -> the surface property name
-// ("Metal", "Wood", "Default", ...).  GMod's physics objects answer this and
-// addons build sound names from it --
-//
-//     material = phys:GetMaterial()
-//     ent:EmitSound( material .. ".ImpactHard", ... )
-//
-// (npc_verity's AttackNearbyTargets does exactly that).  Without it the call
-// raised "attempt to call a nil value (method 'GetMaterial')" and abandoned the
-// rest of the attack.  Same database Entity:GetMaterialType() reads, one level
-// up (the surface PROP name rather than the gamematerial byte).
+// IPhysicsObject:GetMaterial() -> the surface property name ("metal",
+// "wood", ...). Addons build sound names from it, for example
+// ent:EmitSound( phys:GetMaterial() .. ".ImpactHard" ). GMod returns
+// "default" when the surface database has no name for the index, so the
+// sound name never starts with an empty string.
 static int IPhysicsObject_GetMaterial (lua_State *L) {
   IPhysicsObject *pPhysics = luaL_checkphysicsobject(L, 1);
   const char *pszName = NULL;
-  if ( pPhysics != NULL && physprops != NULL ) {
+  if ( physprops != NULL ) {
     pszName = physprops->GetPropName( pPhysics->GetMaterialIndex() );
   }
-  lua_pushstring(L, pszName ? pszName : "");
+  lua_pushstring(L, pszName ? pszName : "default");
   return 1;
 }
 
@@ -1169,24 +1242,27 @@ static int IPhysicsObject_GetPosition (lua_State *L) {
   return 2;
 }
 
-// HL2SB GMod compat (2026-09-25): PhysObj:SetAngles( angle ) -- GMod sets just
-// the orientation, keeping the current position.  combustible_lemon's Detonate
-// zeroes its velocity then SetAngles+Sleep; with the method missing the chain
-// errored and Sleep never ran, so the "asleep" grenade kept falling and dragged
-// its lingering fire through the floor.
+// PhysObj:SetAngles( angle ) sets only the orientation and keeps the current
+// position, always as a teleport. combustible_lemon's Detonate relies on it
+// before Sleep. GMod skips four-wheel vehicles and rejects unreasonable
+// angles with a console message, without raising a Lua error.
 static int IPhysicsObject_SetAngles (lua_State *L) {
   IPhysicsObject *pPhysics = luaL_checkphysicsobject(L, 1);
+  if (OPGM_PhysObjOwnerHasWheelPhysics(pPhysics))
+    return 0;
   QAngle angles = luaL_checkangle(L, 2);
+  if (!OPGM_PhysObjAnglesAreReasonable(angles)) {
+    Msg("PhysObj:SetAngles( %f %f %f ): Ignoring unreasonable angles.\n", angles.x, angles.y, angles.z);
+    return 0;
+  }
   Vector worldPosition;
   pPhysics->GetPosition(&worldPosition, NULL);
   pPhysics->SetPosition(worldPosition, angles, true);
   return 0;
 }
 
-// HL2SB GMod compat (2026-09-25): PhysObj:GetPos() -- position only.  The
-// lemon ammo bag's flush-align loop calls phys:GetPos() on every ragdoll
-// piece; with the method missing the loop errored on the first piece and the
-// flag/health/undo setup after it never ran.
+// PhysObj:GetPos() returns the world position only. The lemon ammo bag's
+// flush-align loop calls it on every ragdoll piece.
 static int IPhysicsObject_GetPos (lua_State *L) {
   Vector worldPosition;
   luaL_checkphysicsobject(L, 1)->GetPosition(&worldPosition, NULL);
@@ -1194,12 +1270,19 @@ static int IPhysicsObject_GetPos (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat (2026-09-25): PhysObj:SetPos( vec ) -- same loop, second
-// half: phys:SetPos( phys:GetPos() + offset ).  GetPos alone was not enough.
+// PhysObj:SetPos( vec [, teleport] ) keeps the current angles. The optional
+// teleport flag is read by truthiness. GMod skips four-wheel vehicles and
+// rejects positions outside the extended map bounds with a console message.
 static int IPhysicsObject_SetPos (lua_State *L) {
   IPhysicsObject *pPhysics = luaL_checkphysicsobject(L, 1);
+  if (OPGM_PhysObjOwnerHasWheelPhysics(pPhysics))
+    return 0;
   Vector worldPosition = luaL_checkvector(L, 2);
-  const bool teleport = luaL_optboolean(L, 3, 0) != 0;
+  const bool teleport = OPGM_PhysObjArgBool(L, 3);
+  if (!OPGM_PhysObjPositionIsReasonable(worldPosition)) {
+    Msg("PhysObj:SetPos( %f %f %f ): Ignoring unreasonable position.\n", worldPosition.x, worldPosition.y, worldPosition.z);
+    return 0;
+  }
   QAngle angles;
   pPhysics->GetPosition(NULL, &angles);
   pPhysics->SetPosition(worldPosition, angles, teleport);
@@ -1449,33 +1532,43 @@ static int IPhysicsObject_SetVelocity (lua_State *L) {
 }
 
 /*
-** HL2SB GMod compat: PhysObj:UpdateShadow( position, angle, frameTime ).
+** PhysObj:UpdateShadow( position, angle, frameTime ).
 **
 ** Moves a physics shadow (or any object driven by a shadow controller) toward
 ** a target pose while keeping collision response -- what the physgun, the
 ** +use carry and the crane use instead of SetPos.  The vphysics entry takes
-** (pos, ang, tempDisableGravity, timeOffset); GMod's Lua surface passes the
-** frame time and no gravity override, so gravity stays on.
+** (pos, ang, tempDisableGravity, timeOffset); GMod passes the frame time as
+** the time offset and never disables gravity, and has no fifth argument.
+** Unreasonable targets are rejected with a console message, as in SetPos.
 */
 static int IPhysicsObject_UpdateShadow (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
   Vector position = luaL_checkvector(L, 2);
   QAngle angles = luaL_checkangle(L, 3);
+  if (!OPGM_PhysObjPositionIsReasonable(position)) {
+    Msg("PhysObj:UpdateShadow( %f %f %f ): Ignoring unreasonable position.\n", position.x, position.y, position.z);
+    return 0;
+  }
+  if (!OPGM_PhysObjAnglesAreReasonable(angles)) {
+    Msg("PhysObj:UpdateShadow( %f %f %f ): Ignoring unreasonable angles.\n", angles.x, angles.y, angles.z);
+    return 0;
+  }
   float frameTime = (float)luaL_checknumber(L, 4);
-  bool bDisableGravity = luaL_optboolean(L, 5, 0) ? true : false;
-  luaL_checkphysicsobject(L, 1)->UpdateShadow(position, angles, bDisableGravity, frameTime);
+  object->UpdateShadow(position, angles, false, frameTime);
   return 0;
 }
 
 /*
-** HL2SB GMod compat: PhysObj:ComputeShadowControl( params [, deltaTime] ).
+** PhysObj:ComputeShadowControl( params ).
 **
 ** Drives ANY physics object (shadow or not) toward params.pos / params.angle.
 ** The table members and their defaults are the ShadowControlParams structure
-** from the wiki; delta (the simulation step) may also be handed in as the
-** legacy second argument -- ENTITY:PhysicsSimulate's deltaTime is the caller
-** that does that.
+** from the wiki. GMod reads only the table: delta defaults to 0.1 and
+** secondstoarrive to two ticks. A secondstoarrive of exactly zero raises a
+** Lua error; other values, including negative ones, reach vphysics as given.
 */
 static int IPhysicsObject_ComputeShadowControl (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
   luaL_checktype(L, 2, LUA_TTABLE);
 
   hlshadowcontrol_params_t params;
@@ -1512,23 +1605,23 @@ static int IPhysicsObject_ComputeShadowControl (lua_State *L) {
   params.teleportDistance = lua_isnil(L, -1) ? 0.0f : (float)luaL_checknumber(L, -1);
   lua_pop(L, 1);
 
-  // Wiki: "Cannot be 0! Will give errors if you do." -- a zero seconds-to-arrive
-  // divides by zero inside the controller, so clamp to the smallest tick.
   float secondsToArrive = 0.0f;
   lua_getfield(L, 2, "secondstoarrive");
   secondsToArrive = lua_isnil(L, -1) ? (TICK_INTERVAL * 2.0f) : (float)luaL_checknumber(L, -1);
   lua_pop(L, 1);
-  secondsToArrive = MAX(secondsToArrive, TICK_INTERVAL);
 
   float deltaTime = 0.1f;
   lua_getfield(L, 2, "delta");
   if (!lua_isnil(L, -1))
     deltaTime = (float)luaL_checknumber(L, -1);
   lua_pop(L, 1);
-  if (lua_isnumber(L, 3))               // legacy (params, deltaTime) shape
-    deltaTime = (float)lua_tonumber(L, 3);
 
-  luaL_checkphysicsobject(L, 1)->ComputeShadowControl(params, secondsToArrive, deltaTime);
+  // Wiki: "Cannot be 0! Will give errors if you do." GMod raises this error
+  // instead of calling the controller, which would divide by zero.
+  if (secondsToArrive == 0.0f)
+    return luaL_error(L, "ComputeShadowControl Error! secondstoarrive cannot be 0!\n");
+
+  object->ComputeShadowControl(params, secondsToArrive, deltaTime);
   return 0;
 }
 
@@ -1621,8 +1714,178 @@ static int IPhysicsObject_WorldToLocalVector (lua_State *L) {
   return 1;
 }
 
+/*
+** GMod formats a live handle as "PhysObject [<name>][Entity <index>]", using
+** -1 when the object has no owning entity, and a dead or NULL handle as
+** "[NULL PhysObject]".
+*/
 static int IPhysicsObject___tostring (lua_State *L) {
-  lua_pushfstring(L, "IPhysicsObject: %p", luaL_checkudata(L, 1, "IPhysicsObject"));
+  luaL_checkudata(L, 1, "IPhysicsObject");
+  IPhysicsObject *object = lua_tophysicsobject(L, 1);
+  if (!object) {
+    lua_pushstring(L, "[NULL PhysObject]");
+    return 1;
+  }
+  int index = -1;
+  CBaseEntity *owner = static_cast<CBaseEntity *>(object->GetGameData());
+  if (owner) {
+#ifndef CLIENT_DLL
+    index = owner->edict() ? owner->entindex() : 0;
+#else
+    index = owner->entindex();
+#endif
+  }
+  const char *name = object->GetName();
+  char buffer[256];
+  Q_snprintf(buffer, sizeof(buffer), "PhysObject [%s][Entity %d]", name ? name : "", index);
+  lua_pushstring(L, buffer);
+  return 1;
+}
+
+/*
+** Every push creates a new userdata, so equality compares the physics
+** objects. GMod raises the NULL physics object error when either side is
+** NULL or no longer alive. LuaJIT only calls __eq when both operands share
+** it; Lua 5.4 also calls it for mixed operands such as phys == NULL, which
+** must stay false rather than raise a type error.
+*/
+static int IPhysicsObject___eq (lua_State *L) {
+  if (!luaL_testudata(L, 1, LUA_PHYSICSOBJECTLIBNAME) || !luaL_testudata(L, 2, LUA_PHYSICSOBJECTLIBNAME)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  IPhysicsObject *left = luaL_checkphysicsobject(L, 1);
+  IPhysicsObject *right = luaL_checkphysicsobject(L, 2);
+  lua_pushboolean(L, left == right);
+  return 1;
+}
+
+/* GMod's game index accessor, the same value vphysics stores per object. */
+static int IPhysicsObject_GetIndex (lua_State *L) {
+  lua_pushinteger(L, luaL_checkphysicsobject(L, 1)->GetGameIndex());
+  return 1;
+}
+
+/* GMod reads the buoyancy ratio that vphysics keeps after SetBuoyancyRatio or
+** material changes. */
+static int IPhysicsObject_GetBuoyancyRatio (lua_State *L) {
+  const IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  const IOPGMPhysicsObjectQuery *query = physics ? static_cast<IOPGMPhysicsObjectQuery *>(
+      physics->QueryInterface(OPGM_PHYSICSOBJECT_QUERY_VERSION)) : NULL;
+  if (!query)
+    return 0;
+  lua_pushnumber(L, query->GetBuoyancyRatio(object));
+  return 1;
+}
+
+static int IPhysicsObject_GetSpeedDamping (lua_State *L) {
+  float speed = 0.0f, rot = 0.0f;
+  luaL_checkphysicsobject(L, 1)->GetDamping(&speed, &rot);
+  lua_pushnumber(L, speed);
+  return 1;
+}
+
+static int IPhysicsObject_GetRotDamping (lua_State *L) {
+  float speed = 0.0f, rot = 0.0f;
+  luaL_checkphysicsobject(L, 1)->GetDamping(&speed, &rot);
+  lua_pushnumber(L, rot);
+  return 1;
+}
+
+/* Sets only the angular drag coefficient, leaving linear drag unchanged. */
+static int IPhysicsObject_SetAngleDragCoefficient (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  float angularDrag = (float)luaL_checknumber(L, 2);
+  object->SetDragCoefficient(NULL, &angularDrag);
+  return 0;
+}
+
+/* The shadow target pose, read through GetShadowPosition. */
+static int IPhysicsObject_GetShadowPos (lua_State *L) {
+  Vector position(0, 0, 0);
+  luaL_checkphysicsobject(L, 1)->GetShadowPosition(&position, NULL);
+  lua_pushvector(L, position);
+  return 1;
+}
+
+static int IPhysicsObject_GetShadowAngles (lua_State *L) {
+  QAngle angles(0, 0, 0);
+  luaL_checkphysicsobject(L, 1)->GetShadowPosition(NULL, &angles);
+  lua_pushangle(L, angles);
+  return 1;
+}
+
+/* World transform as a VMatrix whose last row is 0 0 0 1. */
+static int IPhysicsObject_GetPositionMatrix (lua_State *L) {
+  matrix3x4_t transform;
+  luaL_checkphysicsobject(L, 1)->GetPositionMatrix(&transform);
+  VMatrix matrix(transform);
+  lua_pushvmatrix(L, matrix);
+  return 1;
+}
+
+/* GMod reports the FVPHYSICS_PENETRATING game flag. */
+static int IPhysicsObject_IsPenetrating (lua_State *L) {
+  lua_pushboolean(L, (luaL_checkphysicsobject(L, 1)->GetGameFlags() & FVPHYSICS_PENETRATING) != 0);
+  return 1;
+}
+
+/*
+** Collision mesh vertices in the object's local space, three per triangle,
+** each as { pos = Vector }. GMod returns no value when the object has no
+** collision model or vphysics creates no vertex list.
+*/
+static int IPhysicsObject_GetMesh (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  const CPhysCollide *collide = object->GetCollide();
+  if (!collide || !physcollision)
+    return 0;
+  Vector *vertices = NULL;
+  const int count = physcollision->CreateDebugMesh(collide, &vertices);
+  if (!vertices)
+    return 0;
+  lua_createtable(L, count > 0 ? count : 0, 0);
+  for (int i = 0; i < count; ++i) {
+    lua_createtable(L, 0, 1);
+    lua_pushvector(L, vertices[i]);
+    lua_setfield(L, -2, "pos");
+    lua_rawseti(L, -2, i + 1);
+  }
+  physcollision->DestroyDebugMesh(count, vertices);
+  return 1;
+}
+
+/*
+** One array per convex piece, each holding the triangle vertices of that
+** piece as { pos = Vector } in local space. No value when there is no
+** collision model or query model.
+*/
+static int IPhysicsObject_GetMeshConvexes (lua_State *L) {
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 1);
+  const CPhysCollide *collide = object->GetCollide();
+  if (!collide || !physcollision)
+    return 0;
+  ICollisionQuery *query = physcollision->CreateQueryModel(const_cast<CPhysCollide *>(collide));
+  if (!query)
+    return 0;
+  const int convexCount = query->ConvexCount();
+  lua_createtable(L, convexCount > 0 ? convexCount : 0, 0);
+  for (int convex = 0; convex < convexCount; ++convex) {
+    const int triangleCount = query->TriangleCount(convex);
+    lua_createtable(L, triangleCount > 0 ? triangleCount * 3 : 0, 0);
+    for (int triangle = 0; triangle < triangleCount; ++triangle) {
+      Vector verts[3];
+      query->GetTriangleVerts(convex, triangle, verts);
+      for (int corner = 0; corner < 3; ++corner) {
+        lua_createtable(L, 0, 1);
+        lua_pushvector(L, verts[corner]);
+        lua_setfield(L, -2, "pos");
+        lua_rawseti(L, -2, triangle * 3 + corner + 1);
+      }
+    }
+    lua_rawseti(L, -2, convex + 1);
+  }
+  physcollision->DestroyQueryModel(query);
   return 1;
 }
 
@@ -1731,7 +1994,19 @@ static const luaL_Reg IPhysicsObjectmeta[] = {
   {"Wake", IPhysicsObject_Wake},
   {"WorldToLocal", IPhysicsObject_WorldToLocal},
   {"WorldToLocalVector", IPhysicsObject_WorldToLocalVector},
+  {"GetIndex", IPhysicsObject_GetIndex},
+  {"GetBuoyancyRatio", IPhysicsObject_GetBuoyancyRatio},
+  {"GetSpeedDamping", IPhysicsObject_GetSpeedDamping},
+  {"GetRotDamping", IPhysicsObject_GetRotDamping},
+  {"SetAngleDragCoefficient", IPhysicsObject_SetAngleDragCoefficient},
+  {"GetShadowPos", IPhysicsObject_GetShadowPos},
+  {"GetShadowAngles", IPhysicsObject_GetShadowAngles},
+  {"GetPositionMatrix", IPhysicsObject_GetPositionMatrix},
+  {"IsPenetrating", IPhysicsObject_IsPenetrating},
+  {"GetMesh", IPhysicsObject_GetMesh},
+  {"GetMeshConvexes", IPhysicsObject_GetMeshConvexes},
   {"__tostring", IPhysicsObject___tostring},
+  {"__eq", IPhysicsObject___eq},
   {NULL, NULL}
 };
 

@@ -5,6 +5,7 @@
 // $NoKeywords: $
 //=============================================================================//
 #include "cbase.h"
+#include "vphysics/opgm_physicsobject_query.h"
 #include "ivp_surman_polygon.hxx"
 #include "ivp_compact_ledge.hxx"
 #include "ivp_compact_ledge_solver.hxx"
@@ -707,6 +708,19 @@ float CPhysicsObject::GetVolume() const
 	return m_volume;
 }
 
+
+namespace
+{
+class COPGMPhysicsObjectQuery : public IOPGMPhysicsObjectQuery
+{
+public:
+	float GetBuoyancyRatio( const IPhysicsObject *object ) const override
+	{
+		return static_cast<const CPhysicsObject *>( object )->GetBuoyancyRatio();
+	}
+};
+}
+EXPOSE_SINGLE_INTERFACE( COPGMPhysicsObjectQuery, IOPGMPhysicsObjectQuery, OPGM_PHYSICSOBJECT_QUERY_VERSION );
 
 void CPhysicsObject::SetBuoyancyRatio( float ratio )
 {
