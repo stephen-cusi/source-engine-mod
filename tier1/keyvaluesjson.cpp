@@ -9,6 +9,10 @@
 #include "tier1/strtools.h"
 #include <stdint.h> // INT32_MIN defn
 
+// Parsing, KeyValues destruction, and Lua conversion all use the native stack.
+// Keep this bound independent of Lua options that relax conversion limits.
+static const int kOPGMMaxJSONContainerDepth = 256;
+
 KeyValuesJSONParser::KeyValuesJSONParser( const CUtlBuffer &buf )
 {
 	Init( (const char *)buf.Base(), buf.TellPut() );
@@ -47,7 +51,7 @@ KeyValues *KeyValuesJSONParser::ParseFile()
 
 		// Parse the the entire file as one big object
 		KeyValues *pResult = new KeyValues("");
-		if ( !ParseObject( pResult ) )
+		if ( !ParseObject( pResult, 1 ) )
 		{
 			pResult->deleteThis();
 			return NULL;
@@ -63,7 +67,7 @@ KeyValues *KeyValuesJSONParser::ParseFile()
 	if ( m_eToken == '[' )
 	{
 		KeyValues *pResult = new KeyValues("");
-		if ( !ParseArray( pResult ) )
+		if ( !ParseArray( pResult, 1 ) )
 		{
 			pResult->deleteThis();
 			return NULL;
@@ -78,7 +82,7 @@ KeyValues *KeyValuesJSONParser::ParseFile()
 	return NULL;
 }
 
-bool KeyValuesJSONParser::ParseObject( KeyValues *pObject )
+bool KeyValuesJSONParser::ParseObject( KeyValues *pObject, int nContainerDepth )
 {
 	Assert( m_eToken == '{' );
 	int nOpenDelimLine = m_nLine;
@@ -119,7 +123,7 @@ bool KeyValuesJSONParser::ParseObject( KeyValues *pObject )
 		NextToken();
 
 		// Recursively parse the value
-		if ( !ParseValue( pChildValue ) )
+		if ( !ParseValue( pChildValue, nContainerDepth ) )
 		{
 			pChildValue->deleteThis();
 			return false;
@@ -151,7 +155,7 @@ bool KeyValuesJSONParser::ParseObject( KeyValues *pObject )
 	return true;
 }
 
-bool KeyValuesJSONParser::ParseArray( KeyValues *pArray )
+bool KeyValuesJSONParser::ParseArray( KeyValues *pArray, int nContainerDepth )
 {
 	Assert( m_eToken == '[' );
 	int nOpenDelimLine = m_nLine;
@@ -180,7 +184,7 @@ bool KeyValuesJSONParser::ParseArray( KeyValues *pArray )
 		KeyValues *pChildValue = new KeyValues( szKeyName );
 
 		// Recursively parse the value
-		if ( !ParseValue( pChildValue ) )
+		if ( !ParseValue( pChildValue, nContainerDepth ) )
 		{
 			pChildValue->deleteThis();
 			return false;
@@ -220,12 +224,17 @@ bool KeyValuesJSONParser::ParseArray( KeyValues *pArray )
 	return true;
 }
 
-bool KeyValuesJSONParser::ParseValue( KeyValues *pValue )
+bool KeyValuesJSONParser::ParseValue( KeyValues *pValue, int nContainerDepth )
 {
+	if ( ( m_eToken == '{' || m_eToken == '[' ) && nContainerDepth >= kOPGMMaxJSONContainerDepth )
+	{
+		V_sprintf_safe( m_szErrMsg, "JSON container nesting exceeds %d levels", kOPGMMaxJSONContainerDepth );
+		return false;
+	}
 	switch ( m_eToken )
 	{
-		case '{': return ParseObject( pValue );
-		case '[': return ParseArray( pValue );
+		case '{': return ParseObject( pValue, nContainerDepth + 1 );
+		case '[': return ParseArray( pValue, nContainerDepth + 1 );
 		case kToken_String:
 			pValue->SetString( NULL, m_vecTokenChars.Base() );
 			NextToken();
@@ -394,12 +403,34 @@ void KeyValuesJSONParser::NextToken()
 
 			case '/':
 				// C++-style comment?
-				if ( m_cur < m_end && m_cur[1] == '/' )
+				if ( m_end - m_cur >= 2 && m_cur[1] == '/' )
 				{
 					m_cur += 2;
 					while ( m_cur < m_end && *m_cur != '\n' && *m_cur != '\r' )
 						++m_cur;
 					// Leave newline as the next character, we'll handle it above
+					break;
+				}
+				if ( m_end - m_cur >= 2 && m_cur[1] == '*' )
+				{
+					m_cur += 2;
+					while ( m_end - m_cur >= 2 && ( m_cur[0] != '*' || m_cur[1] != '/' ) )
+					{
+						const char previous = *m_cur++;
+						if ( previous == '\n' || previous == '\r' )
+						{
+							++m_nLine;
+							if ( m_cur < m_end && *m_cur == ( '\n' + '\r' - previous ) )
+								++m_cur;
+						}
+					}
+					if ( m_end - m_cur < 2 )
+					{
+						V_strcpy_safe( m_szErrMsg, "Unterminated block comment" );
+						m_eToken = kToken_Err;
+						return;
+					}
+					m_cur += 2;
 					break;
 				}
 				// | fall 

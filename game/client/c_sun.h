@@ -43,6 +43,8 @@ class C_SunGlowOverlay : public CGlowOverlay
 
 public:
 
+	float OPGM_GetObstructionScale() const { return m_flGlowObstructionScale; }
+
 	void SetModulateByDot( bool state = true )
 	{
 		m_bModulateByDot = state;

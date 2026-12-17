@@ -27,6 +27,7 @@
 #include "filesystem.h"
 #include "decals.h"
 #include "tier1/lzmaDecoder.h"		// HL2SB GMod compat: CLZMA ("LZMA!" blobs)
+#include "model_types.h"
 #include "eventlist.h"				// HL2SB GMod compat: util.GetAnimEvent*By*
 #include "ltakedamageinfo.h"		// HL2SB GMod compat: util.BlastDamageInfo
 // HL2SB: CSoundEnvelopeController, which owns the engine's CSoundPatch objects.
@@ -39,19 +40,22 @@
 #include <climits>
 #include "hl2sb_framestats_cat.h"	// HL2SB frame profiler: per-category buckets
 
-#ifdef CLIENT_DLL
 #include "datacache/imdlcache.h"
 #include "istudiorender.h"
 #include "mathlib/lvmatrix.h"
 #include "materialsystem/imaterial.h"
+
+#ifdef CLIENT_DLL
 #include "materialsystem/limaterial.h"
 #include "engine/imaterialdecals.h"
+#include "engine/iopgmdecalremoval.h"
 #include "engine/IStaticPropMgr.h"
 #include "engine/ICollideable.h"
 #include "engine/ivmodelinfo.h"
-#include "model_types.h"
 #include "c_te_effect_dispatch.h"
 #include "c_pixel_visibility.h"
+#include "ivieweffects.h"
+#include "shake.h"
 #include "physpropclientside.h"
 #include "c_soundscape.h"
 #include "c_user_message_register.h"
@@ -432,37 +436,18 @@ static int luasrc_SharedRandomAngle (lua_State *L) {
 }
 
 //-----------------------------------------------------------------------------
-// HL2SB: GMod's `filter` field, in all three of its forms.
-//
-//   filter = entity   -> that entity is skipped (what this fork always did)
-//   filter = { ... }  -> the entities in the table are skipped
-//   filter = function( ent ) -> called for every candidate entity; true means
-//                               the trace HITS it, false means skip
-//                               (GMod wiki, Structures/Trace: "Return true to hit
-//                               the entity, false to skip it")
-//
-//   The function form is not optional decoration: SCP-096's SeeMe() decides "a
-//   player is looking at me" by running two eye traces whose *filter* is where
-//   the hit is recorded --
-//
-//       local tr = util.TraceLine( { start = self:EyePos(), endpos = ..., 
-//           filter = function( ent )
-//               if ( ent:IsPlayer() && ent:Alive() ) then ok1 = 1; return true end
-//               return false
-//           end } )
-//
-//   The old parser read `filter` with lua_toentity(), which answers NULL for a
-//   function, so the filter was dropped, the callback never ran, ok1/ok2 stayed
-//   0 and SeeMe() could never return true -- silently, because an ignored filter
-//   is indistinguishable from a trace that simply missed.
+// Trace filters can omit a single entity, match a list, or ask a Lua callback
+// whether each candidate should be hit.
 //-----------------------------------------------------------------------------
+bool HL2SB_IsEntityUserdata( lua_State *L, int index );
+
 class CLuaTraceFilter : public ITraceFilter
 {
 public:
-	CLuaTraceFilter( void ) { m_L = NULL; m_nRef = LUA_NOREF; m_nType = LUA_TNIL; m_pFilterEntity = NULL; m_nCollisionGroup = COLLISION_GROUP_NONE; m_bIgnoreWorld = false; m_bWhitelist = false; }
+	CLuaTraceFilter( void ) { m_L = NULL; m_nRef = LUA_NOREF; m_nType = LUA_TNIL; m_pFilterEntity = NULL; m_nCollisionGroup = COLLISION_GROUP_NONE; m_bIgnoreWorld = false; m_bWhitelist = false; m_bHitClientOnly = true; }
 	~CLuaTraceFilter() { Release(); }
 
-	void Setup( lua_State *pL, int nIndex, IHandleEntity *pFilterEntity, int nCollisionGroup )
+	void Setup( lua_State *pL, int nIndex, IHandleEntity *pFilterEntity, int nCollisionGroup, bool bAllowClassNames = true )
 	{
 		Release();
 
@@ -478,39 +463,33 @@ public:
 		}
 		else if ( m_nType == LUA_TTABLE )
 		{
-			// Resolved to handles once, so identity is a pointer compare (each push
-			// of an entity makes a fresh userdata, so Lua-side equality would not
-			// work here).  Both the keys and the values are collected: GMod scripts
-			// write both `filter = { ent }` and `filter = { [ent] = true }`.
+			// Lua traces accept a sequence of entity handles and exact class names.
 			lua_pushvalue( pL, nIndex );
-
-			lua_pushnil( pL );
-			while ( lua_next( pL, -2 ) != 0 )
+			for ( int i = 1; ; ++i )
 			{
-				CBaseEntity *pKey = lua_toentity( pL, -2 );
-				if ( pKey != NULL )
-					m_ignoreList.AddToTail( pKey );
-
-				CBaseEntity *pValue = lua_toentity( pL, -1 );
+				lua_rawgeti( pL, -1, i );
+				const bool bClassName = bAllowClassNames && lua_type( pL, -1 ) == LUA_TSTRING;
+				const bool bEntity = HL2SB_IsEntityUserdata( pL, -1 );
+				CBaseEntity *pValue = bEntity ? lua_toentity( pL, -1 ) : NULL;
 				if ( pValue != NULL )
 					m_ignoreList.AddToTail( pValue );
-
+				else if ( bClassName )
+					m_classList.AddToTail( CUtlString( lua_tostring( pL, -1 ) ) );
 				lua_pop( pL, 1 );
+				if ( !bClassName && ( bAllowClassNames ? !bEntity : pValue == NULL ) )
+					break;
 			}
 
 			lua_pop( pL, 1 );
 		}
 	}
 
-	// HL2SB GMod compat: GMod's util.TraceLine family takes `ignoreworld = true`
-	// (the parser stores it next to the filter fields, and scp173's
-	// util.TraceLineEx sets it after the first world hit so later passes reach
-	// entities the world would shadow).
 	void SetIgnoreWorld( bool bIgnoreWorld ) { m_bIgnoreWorld = bIgnoreWorld; }
 	void SetWhitelist( bool whitelist )
 	{
 		m_bWhitelist = whitelist;
 	}
+	void SetHitClientOnly( bool bHitClientOnly ) { m_bHitClientOnly = bHitClientOnly; }
 
 	void Release( void )
 	{
@@ -521,8 +500,10 @@ public:
 		m_nRef = LUA_NOREF;
 		m_nType = LUA_TNIL;
 		m_ignoreList.RemoveAll();
+		m_classList.RemoveAll();
 		m_bIgnoreWorld = false;
 		m_bWhitelist = false;
+		m_bHitClientOnly = true;
 	}
 
 	virtual TraceType_t GetTraceType( void ) const { return m_bIgnoreWorld ? TRACE_ENTITIES_ONLY : TRACE_EVERYTHING; }
@@ -545,6 +526,10 @@ public:
 		CBaseEntity *pEntity = EntityFromEntityHandle( pHandleEntity );
 		if ( pEntity == NULL )
 			return false;
+#ifdef CLIENT_DLL
+		if ( !m_bHitClientOnly && pEntity->entindex() < 0 )
+			return false;
+#endif
 
 		if ( !pEntity->ShouldCollide( m_nCollisionGroup, contentsMask ) )
 			return false;
@@ -566,6 +551,8 @@ public:
 				}
 			}
 		}
+		for ( int i = 0; !listed && i < m_classList.Count(); ++i )
+			listed = Q_strcmp( m_classList[i].Get(), pEntity->GetClassname() ) == 0;
 		if ( m_bWhitelist )
 			return listed;
 		if ( listed )
@@ -597,40 +584,23 @@ private:
 	int						 m_nCollisionGroup;
 	bool					 m_bIgnoreWorld;
 	bool                     m_bWhitelist;
+	bool                     m_bHitClientOnly;
 	CUtlVector< EHANDLE > m_ignoreList;
+	CUtlVector< CUtlString > m_classList;
 };
 
 //-----------------------------------------------------------------------------
-// HL2SB GMod compat: GMod's util.TraceLine / util.TraceHull take a *table*
-//
-//     local tr = util.TraceLine( { start = a, endpos = b, filter = ply,
-//                                  mask = MASK_SHOT } )
-//
-// and return the trace, while this fork's binding takes positional arguments with
-// an out-parameter trace (#6 / #8).  Both spellings are accepted now: the table
-// form builds the trace itself and returns it (GMod's TraceResult).
-//
-// The ported flechette gun does exactly the GMod spelling and threw
-//     weapon_flechettegun/shared.lua:72: bad argument #6 to 'TraceLine'
-//     (CGameTrace expected, got no value)
-// so it never reached ents.Create() below it.
-//
-// `filter` accepts an entity, a table of entities, or a function (see
-// CLuaTraceFilter above).
+// Table-form traces use these settings; legacy positional overloads remain available.
 //-----------------------------------------------------------------------------
-static bool luasrc_TraceArgsFromTable (lua_State *L, Vector *pStart, Vector *pEnd, Vector *pMins, Vector *pMaxs,
+static void luasrc_TraceArgsFromTable (lua_State *L, Vector *pStart, Vector *pEnd, Vector *pMins, Vector *pMaxs,
                                         int *pMask, int *pCollisionGroup, CLuaTraceFilter &luaFilter)
 {
   *pStart = vec3_origin;
   *pEnd = vec3_origin;
-  *pMins = vec3_origin;
-  *pMaxs = vec3_origin;
-  // HL2SB GMod compat: GMod's util.TraceLine/TraceHull default mask when the
-  // data table carries no "mask" key is MASK_SOLID (0x0200400B): the literal
-  // loaded into r8 as the fallback of the "mask" key read in GMod x64
-  // server.dll's shared trace argument parser.  MASK_SHOT additionally matches
-  // CONTENTS_DEBRIS/CONTENTS_HITBOX, so the old default stopped eye traces on
-  // gibs that GMod traces pass straight through.
+  if ( pMins ) *pMins = vec3_origin;
+  if ( pMaxs ) *pMaxs = vec3_origin;
+  // Default to solid geometry. Callers can opt in to debris and hitboxes
+  // by supplying a mask that includes them.
   *pMask = MASK_SOLID;
   *pCollisionGroup = COLLISION_GROUP_NONE;
 
@@ -642,13 +612,19 @@ static bool luasrc_TraceArgsFromTable (lua_State *L, Vector *pStart, Vector *pEn
   if ( !lua_isnoneornil( L, -1 ) ) *pEnd = luaL_checkvector( L, -1 );
   lua_pop( L, 1 );
 
-  lua_getfield( L, 1, "mins" );
-  if ( !lua_isnoneornil( L, -1 ) ) *pMins = luaL_checkvector( L, -1 );
-  lua_pop( L, 1 );
+  if ( pMins )
+  {
+    lua_getfield( L, 1, "mins" );
+    if ( !lua_isnoneornil( L, -1 ) ) *pMins = luaL_checkvector( L, -1 );
+    lua_pop( L, 1 );
+  }
 
-  lua_getfield( L, 1, "maxs" );
-  if ( !lua_isnoneornil( L, -1 ) ) *pMaxs = luaL_checkvector( L, -1 );
-  lua_pop( L, 1 );
+  if ( pMaxs )
+  {
+    lua_getfield( L, 1, "maxs" );
+    if ( !lua_isnoneornil( L, -1 ) ) *pMaxs = luaL_checkvector( L, -1 );
+    lua_pop( L, 1 );
+  }
 
   lua_getfield( L, 1, "mask" );
   if ( lua_isnumber( L, -1 ) ) *pMask = (int)lua_tointeger( L, -1 );
@@ -658,12 +634,6 @@ static bool luasrc_TraceArgsFromTable (lua_State *L, Vector *pStart, Vector *pEn
   if ( lua_isnumber( L, -1 ) ) *pCollisionGroup = (int)lua_tointeger( L, -1 );
   lua_pop( L, 1 );
 
-  // HL2SB GMod compat: `ignoreworld = true` -- GMod's parser reads it right
-  // after collisiongroup and before filter (x64 server.dll trace argument
-  // parser), and keeps it beside the filter fields.  With it set the world
-  // stops participating in the trace, which util.TraceLineEx relies on: after
-  // the first world hit it turns this on so subsequent passes see past the
-  // world instead of stopping on it again.
   bool bIgnoreWorld = false;
   lua_getfield( L, 1, "ignoreworld" );
   if ( !lua_isnil( L, -1 ) ) bIgnoreWorld = lua_toboolean( L, -1 ) != 0;
@@ -676,22 +646,16 @@ static bool luasrc_TraceArgsFromTable (lua_State *L, Vector *pStart, Vector *pEn
 
   lua_getfield( L, 1, "filter" );
 
-  CBaseEntity *pFilterEntity = lua_toentity( L, -1 );
-  if ( pFilterEntity || lua_isfunction( L, -1 ) || lua_istable( L, -1 ) || bIgnoreWorld || whitelist )
-  {
-    luaFilter.Setup( L, -1, pFilterEntity, *pCollisionGroup );
-    luaFilter.SetIgnoreWorld( bIgnoreWorld );
-    luaFilter.SetWhitelist( whitelist );
-  }
-  else
-  {
-    lua_pop( L, 1 );
-    return false;
-  }
-
+  CBaseEntity *pFilterEntity = HL2SB_IsEntityUserdata( L, -1 ) ? lua_toentity( L, -1 ) : NULL;
+  luaFilter.Setup( L, -1, pFilterEntity, *pCollisionGroup );
+  luaFilter.SetIgnoreWorld( bIgnoreWorld );
+  luaFilter.SetWhitelist( whitelist );
   lua_pop( L, 1 );
-
-  return true;
+#ifdef CLIENT_DLL
+  lua_getfield( L, 1, "hitclientonly" );
+  luaFilter.SetHitClientOnly( lua_toboolean( L, -1 ) != 0 );
+  lua_pop( L, 1 );
+#endif
 }
 
 // Table-form traces return a mutable TraceResult. Reuse a supplied output
@@ -710,20 +674,13 @@ static void luasrc_PushTraceOutput( lua_State *L, const CGameTrace &trace )
 static int luasrc_UTIL_TraceLine (lua_State *L) {
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_UTIL_TRACE );
   if ( lua_istable( L, 1 ) ) {
-    Vector vecStart, vecEnd, vecMins, vecMaxs;
-    int nMask = MASK_SHOT, nCollisionGroup = COLLISION_GROUP_NONE;
+    Vector vecStart, vecEnd;
+    int nMask, nCollisionGroup;
     CGameTrace trace;
-
     CLuaTraceFilter luaFilter;
-    const bool useLuaFilter = luasrc_TraceArgsFromTable( L, &vecStart, &vecEnd, &vecMins, &vecMaxs, &nMask, &nCollisionGroup, luaFilter );
-
-    // GMod line traces test studio hitboxes even when the supplied mask omits them.
-    nMask |= CONTENTS_HITBOX;
-
-    if ( useLuaFilter )
-      UTIL_TraceLine( vecStart, vecEnd, nMask, &luaFilter, &trace );
-    else
-      UTIL_TraceLine( vecStart, vecEnd, nMask, NULL, nCollisionGroup, &trace );
+    luasrc_TraceArgsFromTable( L, &vecStart, &vecEnd, NULL, NULL, &nMask, &nCollisionGroup, luaFilter );
+    // Line traces test studio hitboxes even when the specified mask omits them.
+    UTIL_TraceLine( vecStart, vecEnd, nMask | CONTENTS_HITBOX, &luaFilter, &trace );
 
     luaFilter.Release();
 
@@ -738,16 +695,11 @@ static int luasrc_UTIL_TraceLine (lua_State *L) {
 static int luasrc_UTIL_TraceHull (lua_State *L) {
   if ( lua_istable( L, 1 ) ) {
     Vector vecStart, vecEnd, vecMins, vecMaxs;
-    int nMask = MASK_SHOT, nCollisionGroup = COLLISION_GROUP_NONE;
+    int nMask, nCollisionGroup;
     CGameTrace trace;
-
     CLuaTraceFilter luaFilter;
-    const bool useLuaFilter = luasrc_TraceArgsFromTable( L, &vecStart, &vecEnd, &vecMins, &vecMaxs, &nMask, &nCollisionGroup, luaFilter );
-
-    if ( useLuaFilter )
-      UTIL_TraceHull( vecStart, vecEnd, vecMins, vecMaxs, nMask, &luaFilter, &trace );
-    else
-      UTIL_TraceHull( vecStart, vecEnd, vecMins, vecMaxs, nMask, NULL, nCollisionGroup, &trace );
+    luasrc_TraceArgsFromTable( L, &vecStart, &vecEnd, &vecMins, &vecMaxs, &nMask, &nCollisionGroup, luaFilter );
+    UTIL_TraceHull( vecStart, vecEnd, vecMins, vecMaxs, nMask, &luaFilter, &trace );
 
     luaFilter.Release();
 
@@ -760,39 +712,16 @@ static int luasrc_UTIL_TraceHull (lua_State *L) {
 }
 
 static int luasrc_UTIL_TraceEntity (lua_State *L) {
-  // HL2SB GMod compat: util.TraceEntity( tracedata, ent ).
-  //
-  // Wiki: "Runs a trace using the entity's collisionmodel between two points.
-  // This does not take the entity's angles into account and will trace its
-  // unrotated collisionmodel." -- so the ENTITY supplies the hull, and the
-  // standard Trace structure supplies start/endpos/filter/mask, and the result is
-  // a TraceResult.
-  //
-  // The old positional Team Sandbox form (entity, start, end, mask, startEnt,
-  // collisionGroup, trace) is kept below for in-tree callers.  windgrin_npc calls
-  // the GMod form every frame (util.TraceEntity( data, self.target )); with only
-  // the positional binding it raised
-  //
-  //     bad argument #5 to 'TraceEntity' (number expected, got no value)
-  //
-  // once per tick and its targeting never ran.
+  // Sweep the entity without rotating its collision bounds.
   if ( lua_istable( L, 1 ) )
   {
     CBaseEntity *pEntity = luaL_checkentity( L, 2 );
-    Vector vecStart, vecEnd, vecMins, vecMaxs;
-    int nMask = MASK_SHOT, nCollisionGroup = COLLISION_GROUP_NONE;
+    Vector vecStart, vecEnd;
+    int nMask, nCollisionGroup;
     CGameTrace trace;
-
     CLuaTraceFilter luaFilter;
-    const bool useLuaFilter = luasrc_TraceArgsFromTable( L, &vecStart, &vecEnd, &vecMins, &vecMaxs, &nMask, &nCollisionGroup, luaFilter );
-
-    Vector vecHullMin = pEntity->CollisionProp()->OBBMins();
-    Vector vecHullMax = pEntity->CollisionProp()->OBBMaxs();
-
-    if ( useLuaFilter )
-      UTIL_TraceHull( vecStart, vecEnd, vecHullMin, vecHullMax, nMask, &luaFilter, &trace );
-    else
-      UTIL_TraceHull( vecStart, vecEnd, vecHullMin, vecHullMax, nMask, NULL, nCollisionGroup, &trace );
+    luasrc_TraceArgsFromTable( L, &vecStart, &vecEnd, NULL, NULL, &nMask, &nCollisionGroup, luaFilter );
+    enginetrace->SweepCollideable( pEntity->CollisionProp(), vecStart, vecEnd, vec3_angle, nMask, &luaFilter, &trace );
 
     luaFilter.Release();
 
@@ -800,7 +729,7 @@ static int luasrc_UTIL_TraceEntity (lua_State *L) {
     return 1;
   }
 
-  UTIL_TraceEntity(luaL_checkentity(L, 1), luaL_checkvector(L, 2), luaL_checkvector(L, 3), luaL_checkint(L, 4), luaL_checkentity(L, 5), luaL_checkint(L, 5), &luaL_checktrace(L, 6));
+  UTIL_TraceEntity(luaL_checkentity(L, 1), luaL_checkvector(L, 2), luaL_checkvector(L, 3), luaL_checkint(L, 4), lua_toentity(L, 5), luaL_checkint(L, 6), &luaL_checktrace(L, 7));
   return 0;
 }
 
@@ -890,10 +819,24 @@ static int luasrc_UTIL_DecalMaterial (lua_State *L) {
 
 #ifdef CLIENT_DLL
 static IHL2SBMaterialDecals *s_MaterialDecals;
+static IOPGMDecalRemoval *s_OPGMDecalRemoval;
 
 void HL2SB_MaterialDecalConnect( CreateInterfaceFn factory )
 {
   s_MaterialDecals = static_cast<IHL2SBMaterialDecals *>(factory(HL2SB_MATERIAL_DECALS_VERSION, NULL));
+  s_OPGMDecalRemoval = static_cast<IOPGMDecalRemoval *>(factory(OPGM_DECAL_REMOVAL_VERSION, NULL));
+}
+
+static int OPGM_UtilRemoveDecalsAt( lua_State *L )
+{
+  const Vector position = luaL_checkvector( L, 1 );
+  const float distance = (float)luaL_checknumber( L, 2 );
+  const int limit = luaL_optint( L, 3, 0 );
+  const bool permanent = lua_toboolean( L, 4 ) != 0;
+  const int count = s_OPGMDecalRemoval && position.IsValid() && IsFinite( distance )
+      ? s_OPGMDecalRemoval->RemoveDecalsAt( position, distance, limit, permanent ) : 0;
+  lua_pushinteger( L, count );
+  return 1;
 }
 
 static int luasrc_UTIL_DecalEx (lua_State *L) {
@@ -949,7 +892,7 @@ static int luasrc_UTIL_Decal (lua_State *L) {
   CLuaTraceFilter filter;
   CBaseEntity *pFilterEntity = lua_isnoneornil( L, 4 ) ? NULL : lua_toentity( L, 4 );
   if ( pFilterEntity || lua_istable( L, 4 ) )
-    filter.Setup( L, 4, pFilterEntity, COLLISION_GROUP_NONE );
+    filter.Setup( L, 4, pFilterEntity, COLLISION_GROUP_NONE, false );
 
   CGameTrace trace;
   UTIL_TraceLine( vecStart, vecEnd, MASK_SOLID, &filter, &trace );
@@ -1013,26 +956,14 @@ static int luasrc_util_PrecacheSound (lua_State *L) {
   return 0;
 }
 
-// HL2SB GMod compat: util.PrecacheModel(mdl).  GMod scripts (gmod_camera, many
-// workshop SWEPs and addons) wrap model paths in Model(...) or call
-// util.PrecacheModel directly.  Precaching is a server-side operation; on the
-// client the argument is validated and dropped, matching GMod's behaviour.
+static const model_t *OPGM_UtilLoadStudioModel( const char *pName );
+
 static int luasrc_util_PrecacheModel (lua_State *L) {
-  const char *pszName = luaL_checkstring(L, 1);
-#ifdef CLIENT_DLL
-  const int length = Q_strlen( pszName );
-  if ( pszName[0] > ' ' && length > 3 && !strchr( pszName, '*' ) &&
-       Q_stricmp( pszName + length - 4, ".bsp" ) )
-    (void)modelinfo->GetModelIndex( pszName );
-#else
-  if ( !HL2SB_PrecacheOnce( pszName ) ) return 0;
-  CBaseEntity::PrecacheModel( pszName );
-#endif
+  OPGM_UtilLoadStudioModel( luaL_checkstring( L, 1 ) );
   return 0;
 }
 
-#ifdef CLIENT_DLL
-// GetTriangles returns the same model-space vertex data used by the renderer.
+// Both realms load the studio model and extract the same LOD and skin batches.
 static int luasrc_util_GetModelMeshes( lua_State *L ) {
   const char *name = luaL_checkstring( L, 1 );
   int lod = luaL_optint( L, 2, 0 );
@@ -1041,7 +972,7 @@ static int luasrc_util_GetModelMeshes( lua_State *L ) {
   if ( lua_type( L, 3 ) == LUA_TSTRING ) bodygroups = lua_tostring( L, 3 );
   else body = luaL_optint( L, 3, 0 );
   int skin = luaL_optint( L, 4, 0 );
-  if ( !name[0] || name[0] == '*' || !mdlcache || !g_pStudioRender || !engine->LoadModel( name, true ) ) {
+  if ( !mdlcache || !g_pStudioRender || !OPGM_UtilLoadStudioModel( name ) ) {
     lua_pushnil( L );
     return 1;
   }
@@ -1140,22 +1071,8 @@ static int luasrc_util_GetModelMeshes( lua_State *L ) {
   mdlcache->Release( handle );
   return 2;
 }
-#endif
 
-/*
-** HL2SB GMod compat: util.GetModelInfo( modelname ) -> table | nil.
-**
-** GMod answers a table (at least { SkinCount = n }) for any loadable model and
-** the minecraft SWEP's block menu builds its skin variants from it
-** (cl_init.lua:322, `test["SkinCount"] > 1`).  With no binding at all the whole
-** createBlockMenu() aborted there, leaving mc_blockCounter and every later
-** control nil -- the "menu opens basically empty" symptom.
-**
-** Client realm: the block models are never precached at map load, so force the
-** same on-demand load ClientsideModel uses (engine->LoadModel +
-** RegisterDynamicModel, see lbaseflex_shared.cpp).  Server realm: only models
-** already in the precache table are answerable.
-*/
+// Model info is loaded on demand in both realms.
 static int luasrc_util_GetModelInfo (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 1);
 
@@ -1172,28 +1089,7 @@ static int luasrc_util_GetModelInfo (lua_State *L) {
     }
   }
 
-  model_t *pModel = NULL;
-
-#ifdef CLIENT_DLL
-  int nModelIndex = modelinfo->GetModelIndex( pszName );
-  if ( nModelIndex != -1 )
-  {
-    pModel = ( model_t * )modelinfo->GetModel( nModelIndex );
-    if ( modelinfo->GetStudiomodel( pModel ) == NULL )
-      pModel = NULL;    // stale pointer after a map change
-  }
-  if ( pModel == NULL )
-  {
-    pModel = ( model_t * )engine->LoadModel( pszName, true );
-    if ( pModel != NULL )
-      modelinfo->RegisterDynamicModel( pszName, true );
-  }
-#else
-  int nModelIndex = modelinfo->GetModelIndex( pszName );
-  if ( nModelIndex != -1 )
-    pModel = ( model_t * )modelinfo->GetModel( nModelIndex );
-#endif
-
+  const model_t *pModel = OPGM_UtilLoadStudioModel( pszName );
   if ( pModel == NULL )
   {
     lua_pushnil( L );
@@ -1312,21 +1208,46 @@ static int luasrc_util_GetModelInfo (lua_State *L) {
 ** filter argument.
 */
 #ifdef CLIENT_DLL
+static const char s_OPGMPixelVisType[] = "pixelvis_handle_t";
+static const int s_OPGMPixelVisTypeID = 31;
+
+static void OPGM_RegisterPixelVis( lua_State *L )
+{
+  if ( luaL_newmetatable( L, s_OPGMPixelVisType ) )
+  {
+    lua_pushstring( L, s_OPGMPixelVisType );
+    lua_setfield( L, -2, "__type" );
+    lua_pushstring( L, s_OPGMPixelVisType );
+    lua_setfield( L, -2, "MetaName" );
+    lua_pushinteger( L, s_OPGMPixelVisTypeID );
+    lua_setfield( L, -2, "MetaID" );
+  }
+  lua_pop( L, 1 );
+  lua_pushinteger( L, s_OPGMPixelVisTypeID );
+  lua_setglobal( L, "TYPE_PIXELVISHANDLE" );
+}
+
 static int luasrc_UTIL_GetPixelVisibleHandle(lua_State *L) {
   pixelvis_handle_t *handle = (pixelvis_handle_t *)lua_newuserdata(L, sizeof(pixelvis_handle_t));
   *handle = 0;
-  luaL_newmetatable(L, "PixelVisHandle");
-  lua_setmetatable(L, -2);
+  luaL_getmetatable( L, s_OPGMPixelVisType );
+  lua_setmetatable( L, -2 );
   return 1;
 }
 
 static int luasrc_UTIL_PixelVisible(lua_State *L) {
-  Vector position = luaL_checkvector(L, 1);
-  float radius = luaL_checknumber(L, 2);
-  pixelvis_handle_t *handle = (pixelvis_handle_t *)luaL_checkudata(L, 3, "PixelVisHandle");
+  pixelvis_handle_t *handle = (pixelvis_handle_t *)luaL_testudata( L, 3, s_OPGMPixelVisType );
+  if ( !handle )
+    return luaL_error( L, "Tried to use a NULL pixelvis_handle_t!" );
+
+  const Vector position = luaL_checkvector( L, 1 );
+  const float radius = (float)luaL_checknumber( L, 2 );
+  if ( !position.IsValid() || !IsFinite( radius ) )
+    return 0;
+
   pixelvis_queryparams_t params;
-  params.Init(position, radius);
-  lua_pushnumber(L, PixelVisibility_FractionVisible(params, handle));
+  params.Init( position, radius );
+  lua_pushnumber( L, PixelVisibility_FractionVisible( params, handle ) );
   return 1;
 }
 #endif
@@ -1338,10 +1259,9 @@ void HL2SB_DispatchLocalEffect( const char *name, const CEffectData &data, bool 
 static int luasrc_UTIL_Effect (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 1);
   CEffectData data = luaL_checkeffect(L, 2);
-  int bAllowOverride = luaL_optboolean(L, 3, 1);
-
 #ifdef CLIENT_DLL
-  HL2SB_DispatchLocalEffect( pszName, data, bAllowOverride != 0 );
+  const bool bAllowOverride = lua_type( L, 3 ) != LUA_TBOOLEAN || lua_toboolean( L, 3 ) != 0;
+  HL2SB_DispatchLocalEffect( pszName, data, bAllowOverride );
 #else
   if ( lua_type( L, 4 ) == LUA_TBOOLEAN && lua_toboolean( L, 4 ) ) {
     CPASFilter filter( data.m_vOrigin );
@@ -1491,11 +1411,8 @@ static int luasrc_UTIL_BlastDamage (lua_State *L) {
     return 0;
   }
 
-  if ( !IsFinite( flRadius ) || flRadius <= 0.0f ) {
-    HL2SB_WarnOnce( "blastdamage-radius",
-      "util.BlastDamage got a non-positive radius (%.3f); ignored", flRadius );
+  if ( !IsFinite( flRadius ) || flRadius < 0.0f || !vecOrigin.IsValid() )
     return 0;
-  }
   if ( !IsFinite( flDamage ) )
     flDamage = 0.0f;
 
@@ -1512,81 +1429,55 @@ static int luasrc_UTIL_BlastDamage (lua_State *L) {
       "util.BlastDamage with a NULL attacker (owner entity already gone); damage is attributed to the world" );
   }
 
-  CTakeDamageInfo info( pInflictor, pAttacker, flDamage, DMG_BLAST );
-  g_pGameRules->RadiusDamage( info, vecOrigin, flRadius, CLASS_NONE, NULL );
-#else
-  luaL_checkvector( L, 3 );
-  luaL_checknumber( L, 4 );
-  luaL_checknumber( L, 5 );
+  CTakeDamageInfo info( pInflictor, pAttacker, vec3_origin, vecOrigin, flDamage, DMG_BLAST, 0, &vecOrigin );
+  RadiusDamage( info, vecOrigin, flRadius, CLASS_NONE, NULL );
 #endif
   return 0;
 }
-
-// HL2SB GMod compat (2026-09-24): util.ScreenShake( pos, amplitude, frequency,
-// duration, radius ) -- wiki util.ScreenShake, server realm (client gets the
-// shake via the usermessage).  combustible_lemon's Detonate calls this right
-// after BlastDamage; with the name missing the call raised and every error
-// after it in the detonation path died silently.
-static int luasrc_UTIL_ScreenShake (lua_State *L) {
-  Vector vecCenter = luaL_checkvector( L, 1 );
-  float flAmplitude = (float)luaL_checknumber( L, 2 );
-  float flFrequency = (float)luaL_checknumber( L, 3 );
-  float flDuration  = (float)luaL_checknumber( L, 4 );
-  float flRadius    = (float)luaL_checknumber( L, 5 );
 
 #ifndef CLIENT_DLL
-  // GMod's default command is SHAKE_START; the 6th argument is the wiki's
-  // airshake boolean (Source's bAirshake), not a ShakeCommand_t.
-  bool bAirshake = ( lua_isnone( L, 6 ) ) ? false : ( lua_toboolean( L, 6 ) != 0 );
-  UTIL_ScreenShake( vecCenter, flAmplitude, flFrequency, flDuration, flRadius, SHAKE_START, bAirshake );
+void OPGM_ScreenShakeFiltered( const Vector &center, float amplitude, float frequency, float duration,
+                              float radius, ShakeCommand_t command, bool airShake, const IRecipientFilter *pRecipients );
+#endif
+
+static int luasrc_UTIL_ScreenShake (lua_State *L) {
+  const Vector center = luaL_checkvector( L, 1 );
+  const float amplitude = (float)luaL_checknumber( L, 2 );
+  const float frequency = (float)luaL_checknumber( L, 3 );
+  const float duration = (float)luaL_checknumber( L, 4 );
+  const float radius = (float)luaL_checknumber( L, 5 );
+  if ( !IsFinite( amplitude ) || !IsFinite( frequency ) || !IsFinite( duration ) || !IsFinite( radius ) )
+    return 0;
+
+#ifdef CLIENT_DLL
+  // Local shakes apply directly to the view without radius or ground checks.
+  ScreenShake_t shake = { SHAKE_START, amplitude, frequency, duration };
+  vieweffects->Shake( shake );
 #else
-  (void)flAmplitude; (void)flFrequency; (void)flDuration; (void)flRadius;
+  const IRecipientFilter *pRecipients = NULL;
+  if ( luaL_testudata( L, 7, "CRecipientFilter" ) || luaL_testudata( L, 7, "CPASFilter" ) )
+    pRecipients = &luaL_checkrecipientfilter( L, 7 );
+  OPGM_ScreenShakeFiltered( center, amplitude, frequency, duration, radius, SHAKE_START,
+                           lua_toboolean( L, 6 ) != 0, pRecipients );
 #endif
   return 0;
 }
 
-// HL2SB GMod compat: util.IsInWorld( position ).
-//
-// Wiki: "Returns whether the given position is in the world."  The fork only had
-// Entity:IsInWorld, and the windgrin_npc nextbot calls the util form to validate a
-// trace hit position every time it recomputes its path:
-//
-//     if d.Hit && util.IsInWorld( d.HitPos ) then ...      -- npc_windgrinbot.lua
-//
-// util.IsInWorld answered nil, so its RecomputeTargetPath raised on every tick and
-// no path was ever built.  The test is the engine's own coordinate bounds check
-// (CBaseEntity::IsInWorld), applied to the point.
+#ifndef CLIENT_DLL
+// The world BSP marks points outside its playable space with cluster -1.
 static int luasrc_UTIL_IsInWorld (lua_State *L) {
-  Vector vecPos = luaL_checkvector( L, 1 );
-
-  bool bInside = vecPos.x > MIN_COORD_FLOAT && vecPos.x < MAX_COORD_FLOAT &&
-                 vecPos.y > MIN_COORD_FLOAT && vecPos.y < MAX_COORD_FLOAT &&
-                 vecPos.z > MIN_COORD_FLOAT && vecPos.z < MAX_COORD_FLOAT;
-
-  lua_pushboolean( L, bInside );
+  const bool bVector = luaL_testudata( L, 1, LUA_VECTORLIBNAME ) != NULL;
+  lua_pushboolean( L, bVector && engine->GetClusterForOrigin( lua_tovector( L, 1 ) ) != -1 );
   return 1;
 }
+#endif
 
 // -----------------------------------------------------------------------------
-// HL2SB GMod compat (2026-09-25): util.TableToJSON / util.JSONToTable.
+// Serialization for util.TableToJSON and util.JSONToTable.
 //
-// GMod implements both engine-side (RapidJSON).  Here decode goes through
-// Valve's KeyValuesJSONParser (tier1/keyvaluesjson.cpp - battle-tested, and
-// already in every link that pulls tier1), encode is a direct Lua-table
-// emitter.
-//
-// Wiki semantics reproduced:
-// - TableToJSON( table, prettyPrint=false ) -> string.  Non-serializable
-//   values (functions, userdata, nil) are dropped "as if it wasn't in the
-//   table"; all keys become strings.
-// - JSONToTable( json ) -> table|nil.  nil on invalid input; JSON null -> nil;
-//   numeric-looking keys convert back to numbers "wherever possible";
-//   sequential numeric keys (JSON arrays) come back as 1-based Lua arrays.
-//
-// Known deviations (documented, none hit stock addons): GMod's parser also
-// tolerates comments/trailing commas and tracks array-vs-object identity for
-// numeric keys; Valve's parser is strict JSON and both shapes collapse to the
-// same KeyValues tree.
+// The decoder walks the validated KeyValues tree alongside the original JSON
+// tokens to retain booleans, numeric values, and the object/array distinction.
+// The encoder emits JSON directly from the Lua table.
 // -----------------------------------------------------------------------------
 
 static void JSON_EmitEscaped( CUtlString &out, const char *psz )
@@ -1796,7 +1687,6 @@ static void JSON_EmitValue( lua_State *L, int idx, CUtlString &out, bool pretty,
 }
 
 // util.TableToJSON( table, prettyPrint=false )
-// (non-static: net_WriteTable reuses the emitter, lnet.cpp)
 LUA_API int luasrc_UTIL_TableToJSON( lua_State *L )
 {
 	luaL_checktype( L, 1, LUA_TTABLE );
@@ -1816,9 +1706,21 @@ static void JSON_SkipWhitespace( const char *&p )
 	for ( ;; )
 	{
 		while ( *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' ) ++p;
-		if ( p[0] != '/' || p[1] != '/' ) return;
-		p += 2;
-		while ( *p && *p != '\r' && *p != '\n' ) ++p;
+		if ( p[0] != '/' )
+			return;
+		if ( p[1] == '/' )
+		{
+			p += 2;
+			while ( *p && *p != '\r' && *p != '\n' ) ++p;
+		}
+		else if ( p[1] == '*' )
+		{
+			p += 2;
+			while ( *p && !( p[0] == '*' && p[1] == '/' ) ) ++p;
+			if ( *p ) p += 2;
+		}
+		else
+			return;
 	}
 }
 
@@ -1835,7 +1737,31 @@ static void JSON_SkipString( const char *&p )
 	if ( *p ) ++p;
 }
 
-static void JSON_KVToLua( lua_State *L, KeyValues *pNode, const char *&pJson, bool ignoreConversions )
+static void OPGM_JSONSkipRemainingChildren( const char *&p )
+{
+	int depth = 0;
+	while ( *p )
+	{
+		JSON_SkipWhitespace( p );
+		if ( *p == '"' || *p == '\'' )
+		{
+			JSON_SkipString( p );
+			continue;
+		}
+		if ( *p == '{' || *p == '[' )
+			++depth;
+		else if ( *p == '}' || *p == ']' )
+		{
+			if ( depth == 0 )
+				return;
+			--depth;
+		}
+		if ( *p )
+			++p;
+	}
+}
+
+static void JSON_KVToLua( lua_State *L, KeyValues *pNode, const char *&pJson, bool ignoreLimits, bool ignoreConversions )
 {
 	if ( !lua_checkstack( L, 8 ) ) luaL_error( L, "JSON stack overflow" );
 	JSON_SkipWhitespace( pJson );
@@ -1891,8 +1817,14 @@ static void JSON_KVToLua( lua_State *L, KeyValues *pNode, const char *&pJson, bo
 	lua_newtable( L );
 
 	int arrayIdx = 0;
+	int nEntries = 0;
 	for ( KeyValues *p = pChild; p != NULL; p = p->GetNextKey() )
 	{
+		if ( !ignoreLimits && nEntries++ >= 15000 )
+		{
+			OPGM_JSONSkipRemainingChildren( pJson );
+			break;
+		}
 		JSON_SkipWhitespace( pJson );
 		const char *pKeyStart = NULL;
 		const char *pKeyEnd = NULL;
@@ -1906,7 +1838,7 @@ static void JSON_KVToLua( lua_State *L, KeyValues *pNode, const char *&pJson, bo
 		}
 		if ( isArray )
 		{
-			JSON_KVToLua( L, p, pJson, ignoreConversions );
+			JSON_KVToLua( L, p, pJson, ignoreLimits, ignoreConversions );
 			lua_rawseti( L, -2, ++arrayIdx );
 		}
 		else
@@ -1939,7 +1871,7 @@ static void JSON_KVToLua( lua_State *L, KeyValues *pNode, const char *&pJson, bo
 					lua_pushnumber( L, numericKey );
 				}
 			}
-			JSON_KVToLua( L, p, pJson, ignoreConversions );
+			JSON_KVToLua( L, p, pJson, ignoreLimits, ignoreConversions );
 			lua_settable( L, -3 );
 		}
 		JSON_SkipWhitespace( pJson );
@@ -1951,7 +1883,6 @@ static void JSON_KVToLua( lua_State *L, KeyValues *pNode, const char *&pJson, bo
 }
 
 // util.JSONToTable( json )
-// (non-static: net_ReadTable reuses the decoder, lnet.cpp)
 LUA_API int luasrc_UTIL_JSONToTable( lua_State *L )
 {
 	const char *pszJson = luaL_checkstring( L, 1 );
@@ -1964,7 +1895,9 @@ LUA_API int luasrc_UTIL_JSONToTable( lua_State *L )
 		return 1;
 	}
 
-	JSON_KVToLua( L, pRoot, pszJson, lua_toboolean( L, 3 ) != 0 );
+	JSON_KVToLua( L, pRoot, pszJson,
+		lua_type( L, 2 ) == LUA_TBOOLEAN && lua_toboolean( L, 2 ),
+		lua_type( L, 3 ) == LUA_TBOOLEAN && lua_toboolean( L, 3 ) );
 	pRoot->deleteThis();
 	return 1;
 }
@@ -1988,7 +1921,7 @@ static bool HL2SB_UtilModelExistsOnDisk( const char *pName )
 }
 
 //=============================================================================
-// HL2SB: GMod's util library, second batch (2026-09-25, wiki-checked).
+// Shared utility bindings.
 //
 // Covers the members addons reach for that the Source-era UTIL_* bindings
 // above did not: codecs (Base64/CRC/MD5/SHA1/SHA256/Compress/Decompress),
@@ -1999,9 +1932,7 @@ static bool HL2SB_UtilModelExistsOnDisk( const char *pName )
 //=============================================================================
 
 //-----------------------------------------------------------------------------
-// Base64 (util.Base64Encode / util.Base64Decode).  Encode is RFC 2045: a line
-// break after every 76th character unless `inline` asks for the raw form.
-// Decode tolerates line breaks and other whitespace.
+// Wrapped Base64 uses 54-byte groups (72 encoded characters).
 //-----------------------------------------------------------------------------
 static const char s_szBase64Alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -2016,7 +1947,8 @@ static int luasrc_util_Base64Encode (lua_State *L) {
   }
 
   size_t nB64 = ( ( nLen + 2 ) / 3 ) * 4;
-  size_t nBreaks = bInline ? 0 : ( nB64 / 76 ) + 1;
+  const size_t nWrapColumns = 72;
+  size_t nBreaks = bInline ? 0 : ( nB64 / nWrapColumns ) + 1;
   char *pOut = (char *)malloc( nB64 + nBreaks + 1 );
   if ( !pOut ) {
     lua_pushnil( L );
@@ -2040,7 +1972,7 @@ static int luasrc_util_Base64Encode (lua_State *L) {
 
     if ( !bInline ) {
       nLine += 4;
-      if ( nLine >= 76 && i < nLen ) {
+      if ( nLine >= nWrapColumns && i < nLen ) {
         pOut[ nOut++ ] = '\n';
         nLine = 0;
       }
@@ -2083,7 +2015,7 @@ static int luasrc_util_Base64Decode (lua_State *L) {
   size_t nOut = 0;
   for ( size_t i = 0; i < nLen; i++ ) {
     unsigned char c = (unsigned char)pIn[ i ];
-    if ( c == '\n' || c == '\r' || c == ' ' || c == '\t' || c == '=' )
+    if ( c == '\n' || c == '\r' || c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '=' )
       continue;
 
     int nValue = s_Reverse[ c ];
@@ -2228,12 +2160,9 @@ int HL2SB_LuaSHA256 (lua_State *L) {
 }
 
 //-----------------------------------------------------------------------------
-// util.Compress / util.Decompress -- LZMA in GMod's envelope: an 8-byte
-// little-endian uncompressed-size prefix followed by the raw LZMA stream
-// (5 property bytes + 8-byte size + data).  The decoder objects come from
-// tier1 (LzmaDec.c); the encoder (LzmaEnc.c/LzFind.c) joined tier1's build
-// for this.  Decompress also accepts the engine's own "LZMA!"-wrapped blobs
-// and honours the wiki's maxSize guard against decompression bombs.
+// util.Compress emits five LZMA property bytes and an eight-byte little-endian
+// uncompressed size, followed by the compressed data. Decompress also accepts
+// buffers saved by earlier OpenGMod builds and engine LZMA-wrapped blobs.
 //-----------------------------------------------------------------------------
 static void *HL2SB_LzmaAlloc( void *p, size_t size ) { (void)p; return malloc( size ); }
 static void HL2SB_LzmaFree( void *p, void *address ) { (void)p; free( address ); }
@@ -2247,60 +2176,72 @@ static int luasrc_util_Compress (lua_State *L) {
     return 1;
   }
 
-  size_t nDestCap = nLen + nLen / 20 * 21 + ( 1 << 16 );
-  Byte *pDest = (Byte *)malloc( nDestCap );
-  if ( !pDest ) {
-    lua_pushnil( L );
-    return 1;
-  }
+  if ( nLen > INT_MAX )
+    return 0;
+  const size_t nHeaderSize = LZMA_PROPS_SIZE + 8;
+  SizeT nDestLen = nLen + nLen / 3 + 128;
+  Byte *pDest = static_cast<Byte *>( malloc( nHeaderSize + nDestLen ) );
+  if ( !pDest )
+    return 0;
 
   CLzmaEncProps props;
   LzmaEncProps_Init( &props );
-  props.level = 9;
+  props.level = 5;
+  props.dictSize = 1 << 16;
+  props.lc = 3;
+  props.lp = 0;
+  props.pb = 2;
+  props.fb = 32;
+  props.numThreads = 2;
 
-  SizeT nDestLen = nDestCap;
-  Byte propsEncoded[ LZMA_PROPS_SIZE ];
   SizeT nPropsSize = LZMA_PROPS_SIZE;
 
   ISzAlloc alloc = { HL2SB_LzmaAlloc, HL2SB_LzmaFree };
-  SRes res = LzmaEncode( pDest, &nDestLen, (const Byte *)pIn, nLen,
-                         &props, propsEncoded, &nPropsSize, 0, NULL, &alloc, &alloc );
+  const SRes res = LzmaEncode( pDest + nHeaderSize, &nDestLen, reinterpret_cast<const Byte *>( pIn ), nLen,
+                              &props, pDest, &nPropsSize, 0, NULL, &alloc, &alloc );
   if ( res != SZ_OK || nPropsSize != LZMA_PROPS_SIZE ) {
     free( pDest );
-    lua_pushnil( L );
-    return 1;
+    return 0;
   }
 
-  // GMod envelope: 8-byte LE uncompressed size, then the raw stream (props
-  // (5) + size (8) + data).  The SDK's one-shot LzmaEncode delegates to
-  // LzmaEnc_MemEncode, which emits RAW compressed data with NO 13-byte
-  // header -- the header-writing helper is Valve's own 5-arg LzmaEncode in
-  // utils/lzma/lzma.cpp (its "strip theirs" comment refers to that one).
-  // Stripping 13 bytes from the raw output was chopping real compressed
-  // data, and the decoder answered SZ_ERROR_DATA on our own output.
-  size_t nRawData = nDestLen;
-  size_t nTotal = 8 + LZMA_PROPS_SIZE + 8 + nRawData;
-  char *pOut = (char *)malloc( nTotal );
-  if ( !pOut ) {
-    free( pDest );
-    lua_pushnil( L );
-    return 1;
-  }
+  for ( int i = 0; i < 8; ++i )
+    pDest[ LZMA_PROPS_SIZE + i ] = static_cast<Byte>( static_cast<uint64>( nLen ) >> ( 8 * i ) );
 
-  size_t nAt = 0;
-  for ( int i = 0; i < 8; i++ )
-    pOut[ nAt++ ] = (char)( ( (unsigned long long)nLen >> ( 8 * i ) ) & 0xFF );
-  memcpy( pOut + nAt, propsEncoded, LZMA_PROPS_SIZE );
-  nAt += LZMA_PROPS_SIZE;
-  for ( int i = 0; i < 8; i++ )
-    pOut[ nAt++ ] = (char)( ( (unsigned long long)nLen >> ( 8 * i ) ) & 0xFF );
-  memcpy( pOut + nAt, pDest, nRawData );
-  nAt += nRawData;
+  lua_pushlstring( L, reinterpret_cast<const char *>( pDest ), nHeaderSize + nDestLen );
   free( pDest );
-
-  lua_pushlstring( L, pOut, nAt );
-  free( pOut );
   return 1;
+}
+
+static bool OPGM_UtilDecodeLzma( lua_State *L, const char *pInput, size_t nInput,
+                                uint64 nSize, size_t nMaxSize )
+{
+  const size_t nHeaderSize = LZMA_PROPS_SIZE + 8;
+  if ( nInput <= nHeaderSize || nSize == 0 || nSize > INT_MAX || ( nMaxSize && nSize > nMaxSize ) )
+    return false;
+
+  const Byte *pBytes = reinterpret_cast<const Byte *>( pInput );
+  const uint32 nDictionarySize = static_cast<uint32>( pBytes[1] ) |
+    ( static_cast<uint32>( pBytes[2] ) << 8 ) |
+    ( static_cast<uint32>( pBytes[3] ) << 16 ) |
+    ( static_cast<uint32>( pBytes[4] ) << 24 );
+  if ( pBytes[0] >= 225 || nDictionarySize < 4096 )
+    return false;
+
+  SizeT nOutput = static_cast<SizeT>( nSize );
+  Byte *pOut = static_cast<Byte *>( malloc( nOutput ) );
+  if ( !pOut )
+    return false;
+
+  SizeT nData = nInput - nHeaderSize;
+  ELzmaStatus status;
+  ISzAlloc alloc = { HL2SB_LzmaAlloc, HL2SB_LzmaFree };
+  const SRes result = LzmaDecode( pOut, &nOutput, pBytes + nHeaderSize, &nData,
+    pBytes, LZMA_PROPS_SIZE, LZMA_FINISH_ANY, &status, &alloc );
+  const bool bSuccess = result == SZ_OK && nOutput == nSize;
+  if ( bSuccess )
+    lua_pushlstring( L, reinterpret_cast<const char *>( pOut ), nOutput );
+  free( pOut );
+  return bSuccess;
 }
 
 static int luasrc_util_Decompress (lua_State *L) {
@@ -2354,10 +2295,8 @@ static int luasrc_util_Decompress (lua_State *L) {
 
   constexpr size_t nSizeBytes = 8;
   constexpr size_t nAloneHeaderSize = LZMA_PROPS_SIZE + nSizeBytes;
-  if ( nLen <= nAloneHeaderSize ) {
-    lua_pushnil( L );
-    return 1;
-  }
+  if ( nLen <= nAloneHeaderSize )
+    return 0;
 
   const auto readSize = [nSizeBytes]( const char *pSize ) {
     unsigned long long size = 0;
@@ -2366,46 +2305,19 @@ static int luasrc_util_Decompress (lua_State *L) {
     return size;
   };
 
-  // Workshop presets also ship the standard .lzma layout with no prefix.
-  // Recognize our older size-prefixed output by its matching size fields.
-  size_t nPrefixBytes = 0;
-  unsigned long long nActual = readSize( pIn + LZMA_PROPS_SIZE );
+  const uint64 nSize = readSize( pIn + LZMA_PROPS_SIZE );
+  if ( OPGM_UtilDecodeLzma( L, pIn, nLen, nSize, nMaxSize ) )
+    return 1;
+
+  // Earlier OpenGMod versions wrote an extra size before the standard header.
   if ( nLen > nSizeBytes + nAloneHeaderSize ) {
-    const unsigned long long nPrefixedSize = readSize( pIn );
-    const unsigned long long nInnerSize = readSize( pIn + nSizeBytes + LZMA_PROPS_SIZE );
-    if ( nPrefixedSize > 0 && nPrefixedSize <= 0x7FFFFFFFull &&
-         ( nPrefixedSize == nInnerSize || nInnerSize == ~0ull ) ) {
-      nPrefixBytes = nSizeBytes;
-      nActual = nPrefixedSize;
-    }
+    const uint64 nPrefixedSize = readSize( pIn );
+    const uint64 nInnerSize = readSize( pIn + nSizeBytes + LZMA_PROPS_SIZE );
+    if ( ( nPrefixedSize == nInnerSize || nInnerSize == ~0ull ) &&
+         OPGM_UtilDecodeLzma( L, pIn + nSizeBytes, nLen - nSizeBytes, nPrefixedSize, nMaxSize ) )
+      return 1;
   }
-  if ( nActual == 0 || nActual > 0x7FFFFFFFull || ( nMaxSize > 0 && (unsigned long long)nMaxSize < nActual ) ) {
-    lua_pushnil( L );
-    return 1;
-  }
-
-  SizeT nOutput = static_cast<SizeT>( nActual );
-  unsigned char *pOut = static_cast<unsigned char *>( malloc( nOutput ) );
-  if ( !pOut ) {
-    lua_pushnil( L );
-    return 1;
-  }
-
-  const auto *pProperties = reinterpret_cast<const Byte *>( pIn + nPrefixBytes );
-  SizeT nInput = nLen - nPrefixBytes - nAloneHeaderSize;
-  ELzmaStatus status;
-  ISzAlloc alloc = { HL2SB_LzmaAlloc, HL2SB_LzmaFree };
-  const SRes result = LzmaDecode( pOut, &nOutput, pProperties + nAloneHeaderSize, &nInput,
-    pProperties, LZMA_PROPS_SIZE, LZMA_FINISH_END, &status, &alloc );
-  if ( result != SZ_OK || nOutput != nActual ) {
-    free( pOut );
-    lua_pushnil( L );
-    return 1;
-  }
-
-  lua_pushlstring( L, reinterpret_cast<const char *>( pOut ), nOutput );
-  free( pOut );
-  return 1;
+  return 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -2415,17 +2327,19 @@ static int luasrc_util_Decompress (lua_State *L) {
 //-----------------------------------------------------------------------------
 static int luasrc_util_SteamIDTo64 (lua_State *L) {
   const char *pIn = luaL_checkstring( L, 1 );
-  int nUniverse = 0, nAuthServer = 0;
-  unsigned int nAccountId = 0;
-  if ( sscanf( pIn, "STEAM_%d:%d:%u", &nUniverse, &nAuthServer, &nAccountId ) != 3 ) {
-    lua_pushnil( L );
+  if ( !Q_strnicmp( pIn, "STEAM_", 6 ) )
+    pIn += 6;
+  unsigned short nInstance = 0;
+  unsigned int nAuthServer = 0, nAccountHalf = 0;
+  char cExtra = '\0';
+  const int nFields = sscanf( pIn, "%hu:%u:%u%c", &nInstance, &nAuthServer, &nAccountHalf, &cExtra );
+  if ( cExtra || nFields < 2 || ( nFields == 2 && nInstance != 1 ) ) {
+    lua_pushliteral( L, "0" );
     return 1;
   }
 
-  unsigned long long nId64 = 76561197960265728ull +
-                             ( (unsigned long long)( nUniverse > 0 ? nUniverse - 1 : 0 ) << 32 ) +
-                             (unsigned long long)nAuthServer +
-                             (unsigned long long)nAccountId * 2ull;
+  const uint32 nAccount = nAccountHalf * 2u + nAuthServer;
+  const unsigned long long nId64 = 76561197960265728ull + nAccount;
   char szBuf[ 32 ];
   Q_snprintf( szBuf, sizeof( szBuf ), "%llu", nId64 );
   lua_pushstring( L, szBuf );
@@ -2434,17 +2348,9 @@ static int luasrc_util_SteamIDTo64 (lua_State *L) {
 
 static int luasrc_util_SteamIDFrom64 (lua_State *L) {
   const char *pIn = luaL_checkstring( L, 1 );
-  unsigned long long nId64 = V_strtoui64( pIn, NULL, 10 );
-  unsigned long long nAccount = nId64 - 76561197960265728ull;
-  if ( nAccount > 0xFFFFFFFFull ) {
-    lua_pushnil( L );
-    return 1;
-  }
-
-  int nAuthServer = (int)( nAccount % 2 );
-  unsigned int nAccountId = (unsigned int)( nAccount / 2 );
+  const uint32 nAccount = static_cast<uint32>( V_strtoui64( pIn, NULL, 10 ) );
   char szBuf[ 32 ];
-  Q_snprintf( szBuf, sizeof( szBuf ), "STEAM_0:%d:%u", nAuthServer, nAccountId );
+  Q_snprintf( szBuf, sizeof( szBuf ), "STEAM_0:%u:%u", nAccount & 1u, nAccount >> 1 );
   lua_pushstring( L, szBuf );
   return 1;
 }
@@ -2469,8 +2375,7 @@ static int luasrc_util_SharedRandom (lua_State *L) {
 }
 
 //-----------------------------------------------------------------------------
-// util.AimVector( ang, fov, x, y, scrW, scrH ).  The view basis scaled by the
-// screen position in tangent space, matching gui.ScreenToVector's inverse.
+// util.AimVector uses horizontal FOV to set the distance to the image plane.
 //-----------------------------------------------------------------------------
 static int luasrc_util_AimVector (lua_State *L) {
   QAngle viewAng = luaL_checkangle( L, 1 );
@@ -2480,15 +2385,13 @@ static int luasrc_util_AimVector (lua_State *L) {
   float flScrW = (float)luaL_checknumber( L, 5 );
   float flScrH = (float)luaL_checknumber( L, 6 );
 
-  float flAspect = ( flScrH != 0.0f ) ? ( flScrW / flScrH ) : 1.0f;
-  float flTanHalf = tanf( DEG2RAD( flFov ) * 0.5f );
-  float flXN = ( 2.0f * flX / flScrW - 1.0f );
-  float flYN = ( 1.0f - 2.0f * flY / flScrH );
+  float flHalfWidth = flScrW * 0.5f;
+  float flDistance = flHalfWidth / tanf( DEG2RAD( flFov ) * 0.5f );
 
   Vector vecForward, vecRight, vecUp;
   AngleVectors( viewAng, &vecForward, &vecRight, &vecUp );
 
-  Vector vecDir = vecForward + vecRight * ( flXN * flTanHalf * flAspect ) + vecUp * ( flYN * flTanHalf );
+  Vector vecDir = vecForward * flDistance + vecRight * ( flX - flHalfWidth ) + vecUp * ( flScrH * 0.5f - flY );
   VectorNormalize( vecDir );
   lua_pushvector( L, vecDir );
   return 1;
@@ -2532,50 +2435,6 @@ static int luasrc_util_IntersectRayWithPlane (lua_State *L) {
   return 2;
 }
 
-// Ray vs axis-aligned slabs in the box's local space.  Returns the entry
-// fraction and the local-space entry normal, or false for a miss.
-static bool HL2SB_RayAABBLocal ( const Vector &vecLocalStart, const Vector &vecLocalDelta,
-                                 const Vector &vecMins, const Vector &vecMaxs,
-                                 float &flFraction, Vector &vecLocalNormal )
-{
-  float flTMin = 0.0f, flTMax = 1.0f;
-  int nAxis = -1;
-  float flSign = 0.0f;
-
-  for ( int i = 0; i < 3; i++ ) {
-    float flStart = vecLocalStart[ i ];
-    float flDelta = vecLocalDelta[ i ];
-    float flLo = vecMins[ i ], flHi = vecMaxs[ i ];
-
-    if ( fabsf( flDelta ) < 1e-8f ) {
-      if ( flStart < flLo || flStart > flHi )
-        return false;
-      continue;
-    }
-
-    float flInv = 1.0f / flDelta;
-    float flT1 = ( flLo - flStart ) * flInv;
-    float flT2 = ( flHi - flStart ) * flInv;
-    float flThisSign = -1.0f;
-    if ( flT1 > flT2 ) {
-      float flSwap = flT1; flT1 = flT2; flT2 = flSwap;
-      flThisSign = 1.0f;
-    }
-    if ( flT1 > flTMin ) { flTMin = flT1; nAxis = i; flSign = flThisSign; }
-    if ( flT2 < flTMax ) flTMax = flT2;
-    if ( flTMin > flTMax )
-      return false;
-  }
-
-  if ( nAxis < 0 || flTMax < 0.0f || flTMin > 1.0f )
-    return false;
-
-  flFraction = flTMin;
-  vecLocalNormal.Init( 0, 0, 0 );
-  vecLocalNormal[ nAxis ] = flSign;
-  return true;
-}
-
 //-----------------------------------------------------------------------------
 // util.IntersectRayWithOBB( rayStart, rayDelta, boxOrigin, boxAngles, mins,
 // maxs ) -> hit position, world normal, fraction -- or nothing.
@@ -2588,27 +2447,17 @@ static int luasrc_util_IntersectRayWithOBB (lua_State *L) {
   Vector vecMins = luaL_checkvector( L, 5 );
   Vector vecMaxs = luaL_checkvector( L, 6 );
 
-  matrix3x4_t matBox;
-  AngleMatrix( angBox, vecBoxOrigin, matBox );
-
-  matrix3x4_t matInv;
-  MatrixInvert( matBox, matInv );
-
-  Vector vecLocalStart, vecLocalDelta;
-  VectorTransform( vecStart, matInv, vecLocalStart );
-  VectorRotate( vecDelta, matInv, vecLocalDelta );
-
-  float flFraction = 0.0f;
-  Vector vecLocalNormal;
-  if ( !HL2SB_RayAABBLocal( vecLocalStart, vecLocalDelta, vecMins, vecMaxs, flFraction, vecLocalNormal ) )
+  Ray_t ray;
+  ray.Init( vecStart, vecStart + vecDelta );
+  matrix3x4_t boxToWorld;
+  AngleMatrix( angBox, vecBoxOrigin, boxToWorld );
+  CBaseTrace trace;
+  if ( !IntersectRayWithOBB( ray, boxToWorld, vecMins, vecMaxs, 0.0f, &trace ) )
     return 0;
 
-  Vector vecWorldNormal;
-  VectorRotate( vecLocalNormal, matBox, vecWorldNormal );
-
-  lua_pushvector( L, vecStart + vecDelta * flFraction );
-  lua_pushvector( L, vecWorldNormal );
-  lua_pushnumber( L, flFraction );
+  lua_pushvector( L, vecStart + vecDelta * trace.fraction );
+  lua_pushvector( L, trace.plane.normal );
+  lua_pushnumber( L, trace.fraction );
   return 3;
 }
 
@@ -2622,20 +2471,8 @@ static int luasrc_util_IntersectRayWithSphere (lua_State *L) {
   Vector vecCenter = luaL_checkvector( L, 3 );
   float flRadius = (float)luaL_checknumber( L, 4 );
 
-  Vector vecM = vecOrigin - vecCenter;
-  float flA = vecDelta.Dot( vecDelta );
-  if ( flA < 1e-12f )
-    return 0;
-  float flB = 2.0f * vecM.Dot( vecDelta );
-  float flC = vecM.Dot( vecM ) - flRadius * flRadius;
-  float flDisc = flB * flB - 4.0f * flA * flC;
-  if ( flDisc < 0.0f )
-    return 0;
-
-  float flSqrt = sqrtf( flDisc );
-  float flT1 = ( -flB - flSqrt ) / ( 2.0f * flA );
-  float flT2 = ( -flB + flSqrt ) / ( 2.0f * flA );
-  if ( flT2 < 0.0f || flT1 > 1.0f )
+  float flT1, flT2;
+  if ( !IntersectInfiniteRayWithSphere( vecOrigin, vecDelta, vecCenter, flRadius, &flT1, &flT2 ) )
     return 0;
 
   lua_pushnumber( L, flT1 );
@@ -2653,7 +2490,7 @@ static int luasrc_util_IntersectRayWithTriangle (lua_State *L) {
   Vector vecA = luaL_checkvector( L, 3 );
   Vector vecB = luaL_checkvector( L, 4 );
   Vector vecC = luaL_checkvector( L, 5 );
-  bool bOneSided = ( lua_toboolean( L, 6 ) != 0 );
+  bool bOneSided = lua_isboolean( L, 6 ) && lua_toboolean( L, 6 ) != 0;
 
   Ray_t ray;
   ray.Init( vecOrigin, vecEnd );
@@ -2667,8 +2504,7 @@ static int luasrc_util_IntersectRayWithTriangle (lua_State *L) {
 }
 
 //-----------------------------------------------------------------------------
-// The Is*Intersecting* geometry family.  This fork's mathlib does not publish
-// the box/cone tests, so they are implemented here from first principles.
+// Axis-aligned box and sphere overlap queries.
 //-----------------------------------------------------------------------------
 static int luasrc_util_IsBoxIntersectingBox (lua_State *L) {
   Vector a1 = luaL_checkvector( L, 1 ), a2 = luaL_checkvector( L, 2 );
@@ -2704,9 +2540,6 @@ static int luasrc_util_IsSphereIntersectingSphere (lua_State *L) {
   return 1;
 }
 
-// Separating-axis test over the 3+3 face normals (edge-cross axes covered by
-// the 6-axis variant are redundant for these box representations, so the two
-// boxes are tested in each other's frames through both axis sets).
 static int luasrc_util_IsOBBIntersectingOBB (lua_State *L) {
   Vector vecOrigin1 = luaL_checkvector( L, 1 );
   QAngle ang1 = luaL_checkangle( L, 2 );
@@ -2716,48 +2549,8 @@ static int luasrc_util_IsOBBIntersectingOBB (lua_State *L) {
   Vector vecMins2 = luaL_checkvector( L, 7 ), vecMaxs2 = luaL_checkvector( L, 8 );
   float flTolerance = (float)luaL_optnumber( L, 9, 0.0 );
 
-  matrix3x4_t mat1, mat2;
-  AngleMatrix( ang1, vecOrigin1, mat1 );
-  AngleMatrix( ang2, vecOrigin2, mat2 );
-
-  Vector axes1[ 3 ], axes2[ 3 ];
-  MatrixGetColumn( mat1, 0, axes1[ 0 ] );
-  MatrixGetColumn( mat1, 1, axes1[ 1 ] );
-  MatrixGetColumn( mat1, 2, axes1[ 2 ] );
-  MatrixGetColumn( mat2, 0, axes2[ 0 ] );
-  MatrixGetColumn( mat2, 1, axes2[ 1 ] );
-  MatrixGetColumn( mat2, 2, axes2[ 2 ] );
-
-  Vector vecHalf1 = ( vecMaxs1 - vecMins1 ) * 0.5f;
-  Vector vecHalf2 = ( vecMaxs2 - vecMins2 ) * 0.5f;
-  Vector vecCenter1 = vecOrigin1 + ( vecMins1 + vecMaxs1 ) * 0.5f;
-  Vector vecCenter2 = vecOrigin2 + ( vecMins2 + vecMaxs2 ) * 0.5f;
-  Vector vecD = vecCenter2 - vecCenter1;
-
-  Vector vecTest[ 6 ];
-  for ( int i = 0; i < 3; i++ ) vecTest[ i ] = axes1[ i ];
-  for ( int i = 0; i < 3; i++ ) vecTest[ 3 + i ] = axes2[ i ];
-
-  bool bIntersects = true;
-  for ( int nAxis = 0; nAxis < 6 && bIntersects; nAxis++ ) {
-    Vector vecL = vecTest[ nAxis ];
-    float flLen = vecL.Length();
-    if ( flLen < 1e-6f )
-      continue;
-    vecL /= flLen;
-
-    float flRadiusA = 0.0f, flRadiusB = 0.0f;
-    for ( int i = 0; i < 3; i++ ) {
-      flRadiusA += fabsf( axes1[ i ].Dot( vecL ) ) * vecHalf1[ i ];
-      flRadiusB += fabsf( axes2[ i ].Dot( vecL ) ) * vecHalf2[ i ];
-    }
-
-    float flDist = fabsf( vecD.Dot( vecL ) );
-    if ( flDist > flRadiusA + flRadiusB + flTolerance )
-      bIntersects = false;
-  }
-
-  lua_pushboolean( L, bIntersects );
+  lua_pushboolean( L, IsOBBIntersectingOBB( vecOrigin1, ang1, vecMins1, vecMaxs1,
+                                          vecOrigin2, ang2, vecMins2, vecMaxs2, flTolerance ) );
   return 1;
 }
 
@@ -2765,20 +2558,10 @@ static int luasrc_util_IsPointInCone (lua_State *L) {
   Vector vecPoint = luaL_checkvector( L, 1 );
   Vector vecOrigin = luaL_checkvector( L, 2 );
   Vector vecAxis = luaL_checkvector( L, 3 );
-  float flSine = (float)luaL_checknumber( L, 4 );
+  float flCosine = (float)luaL_checknumber( L, 4 );
   float flLength = (float)luaL_checknumber( L, 5 );
 
-  Vector vecD = vecPoint - vecOrigin;
-  float flH = vecD.Dot( vecAxis );
-  if ( flH < 0.0f || flH > flLength ) {
-    lua_pushboolean( L, false );
-    return 1;
-  }
-
-  Vector vecPerp = vecD - vecAxis * flH;
-  float flHalfAngleSlope = flSine / sqrtf( 1.0f - flSine * flSine );
-  float flConeRadius = flH * flHalfAngleSlope;
-  lua_pushboolean( L, vecPerp.LengthSqr() <= flConeRadius * flConeRadius );
+  lua_pushboolean( L, IsPointInCone( vecPoint, vecOrigin, vecAxis, flCosine, flLength ) );
   return 1;
 }
 
@@ -2786,22 +2569,11 @@ static int luasrc_util_IsRayIntersectingRay (lua_State *L) {
   Vector s1 = luaL_checkvector( L, 1 ), e1 = luaL_checkvector( L, 2 );
   Vector s2 = luaL_checkvector( L, 3 ), e2 = luaL_checkvector( L, 4 );
 
-  // Closest points of two segments (clamped), Ericson ch. 5.
-  Vector d1 = e1 - s1, d2 = e2 - s2, r = s1 - s2;
-  float a = d1.Dot( d1 ), e = d2.Dot( d2 ), f = d2.Dot( r );
-  float c = d1.Dot( r ), b = d1.Dot( d2 );
-  float flDenom = a * e - b * b;
-
+  Ray_t ray1, ray2;
+  ray1.Init( s1, e1 );
+  ray2.Init( s2, e2 );
   float flS = 0.0f, flT = 0.0f;
-  if ( flDenom > 1e-8f )
-    flS = clamp( ( b * f - c * e ) / flDenom, 0.0f, 1.0f );
-  float flTNom = b * flS + f;
-  flT = ( e > 1e-8f ) ? clamp( flTNom / e, 0.0f, 1.0f ) : 0.0f;
-
-  Vector p1 = s1 + d1 * flS;
-  Vector p2 = s2 + d2 * flT;
-
-  lua_pushboolean( L, p1.DistToSqr( p2 ) < 0.01f );
+  lua_pushboolean( L, IntersectRayWithRay( ray1, ray2, flS, flT ) );
   lua_pushnumber( L, flS );
   lua_pushnumber( L, flT );
   return 3;
@@ -2815,107 +2587,72 @@ static int luasrc_util_IsSphereIntersectingCone (lua_State *L) {
   float flSine = (float)luaL_checknumber( L, 5 );
   float flCosine = (float)luaL_checknumber( L, 6 );
 
-  Vector vecD = vecCenter - vecOrigin;
-  float flH = vecD.Dot( vecAxis );
-  float flPerp = ( vecD - vecAxis * flH ).Length();
-
-  // Signed distance from the sphere center to the cone's lateral surface.
-  float flLatDist = flPerp * flCosine - flH * flSine;
-  if ( flLatDist > flRadius ) {
-    lua_pushboolean( L, false );
-    return 1;
-  }
-  if ( flH >= 0.0f ) {
-    lua_pushboolean( L, true );
-    return 1;
-  }
-  // Behind the apex: the sphere must still reach it.
-  lua_pushboolean( L, vecD.Length() <= flRadius );
+  lua_pushboolean( L, IsSphereIntersectingCone( vecCenter, flRadius, vecOrigin, vecAxis, flSine, flCosine ) );
   return 1;
 }
 
 //-----------------------------------------------------------------------------
-// Model membership: IsModelLoaded / IsValidModel / IsValidProp /
-// IsValidRagdoll.  IsValidModel follows the wiki's name rules (leading space,
-// wrong root, animation-only name fragments, .bsp), then precaches.
-//-----------------------------------------------------------------------------
-static bool HL2SB_UtilModelNameValid ( const char *pName )
+// Model membership uses the engine's per-realm model indices. Model validation
+// also loads valid studio models that have not yet been indexed.
+static const model_t *OPGM_UtilLoadStudioModel( const char *pName )
 {
-  static const char *const s_pBadFragments[] = {
-    "_gestures", "_animations", "_postures", "_gst", "_pst", "_shd", "_ss", "_anm", ".bsp", "cs_fix"
-  };
+  const size_t length = Q_strlen( pName );
+  if ( (signed char)pName[0] <= ' ' || length < 4 || strchr( pName, '*' ) ||
+       V_stristr( pName, ".bsp" ) || V_stricmp( pName + length - 4, ".mdl" ) )
+    return NULL;
 
-  if ( !pName || pName[ 0 ] == '\0' || pName[ 0 ] == ' ' )
-    return false;
-  if ( !V_strnicmp( pName, "maps", 4 ) )
-    return false;
-  if ( V_strnicmp( pName, "models", 6 ) != 0 )
-    return false;
-
-  char szLower[ MAX_PATH ];
-  V_strncpy( szLower, pName, sizeof( szLower ) );
-  V_strlower( szLower );
-  for ( int i = 0; i < ARRAYSIZE( s_pBadFragments ); i++ ) {
-    if ( strstr( szLower, s_pBadFragments[ i ] ) )
-      return false;
+  int index = modelinfo->GetModelIndex( pName );
+  const model_t *model = index != -1 ? modelinfo->GetModel( index ) : NULL;
+  if ( !model && HL2SB_UtilModelExistsOnDisk( pName ) )
+  {
+#ifdef CLIENT_DLL
+    model = engine->LoadModel( pName, true );
+    if ( model && modelinfo->GetModelType( model ) == mod_studio )
+      modelinfo->RegisterDynamicModel( pName, true );
+#else
+    index = CBaseEntity::PrecacheModel( pName, true );
+    if ( index != -1 )
+      model = modelinfo->GetModel( index );
+#endif
   }
-  return true;
+
+  if ( !model || modelinfo->GetModelType( model ) != mod_studio )
+    return NULL;
+  const studiohdr_t *header = modelinfo->GetStudiomodel( model );
+  return header && header->numbodyparts > 0 ? model : NULL;
 }
 
-// Engine PrecacheModel spelling differs per realm; the shared name lives on
-// the model preview side.  Declared locally so this file keeps one registry.
 static int luasrc_util_IsModelLoaded (lua_State *L) {
   const char *pName = luaL_checkstring( L, 1 );
-  int nIndex = modelinfo->GetModelIndex( pName );
-  lua_pushboolean( L, nIndex >= 0 && modelinfo->GetModel( nIndex ) != NULL );
+  lua_pushboolean( L, modelinfo->GetModelIndex( pName ) != -1 );
   return 1;
 }
 
 static int luasrc_util_IsValidModel (lua_State *L) {
   const char *pName = luaL_checkstring( L, 1 );
-  if ( !HL2SB_UtilModelNameValid( pName ) ) {
-    lua_pushboolean( L, false );
-    return 1;
-  }
-
-  // "If the model isn't precached on the server, AND if the model file
-  // doesn't exist on disk" -> invalid; otherwise running this precaches it.
-  if ( modelinfo->GetModelIndex( pName ) < 0 &&
-       !HL2SB_UtilModelExistsOnDisk( pName ) ) {
-    lua_pushboolean( L, false );
-    return 1;
-  }
-
-  CBaseEntity::PrecacheModel( pName );
-  lua_pushboolean( L, true );
+  if ( (signed char)pName[0] <= ' ' )
+    return 0;
+  lua_pushboolean( L, OPGM_UtilLoadStudioModel( pName ) != NULL );
   return 1;
 }
 
 static int luasrc_util_IsValidProp (lua_State *L) {
   const char *pName = luaL_checkstring( L, 1 );
-  int nIndex = modelinfo->GetModelIndex( pName );
-  if ( nIndex < 0 || !HL2SB_UtilModelNameValid( pName ) ) {
-    lua_pushboolean( L, false );
-    return 1;
-  }
-
-  vcollide_t *pCollide = modelinfo->GetVCollide( nIndex );
-  // A multi-body collision model belongs to the ragdoll spawn path.
-  lua_pushboolean( L, pCollide != NULL && pCollide->solidCount == 1 );
+  if ( (signed char)pName[0] <= ' ' )
+    return 0;
+  const model_t *model = V_stristr( pName, "coreball.mdl" ) ? NULL : OPGM_UtilLoadStudioModel( pName );
+  const vcollide_t *collision = model ? modelinfo->GetVCollide( model ) : NULL;
+  lua_pushboolean( L, collision && collision->solidCount == 1 );
   return 1;
 }
 
 static int luasrc_util_IsValidRagdoll (lua_State *L) {
   const char *pName = luaL_checkstring( L, 1 );
-  int nIndex = modelinfo->GetModelIndex( pName );
-  if ( nIndex < 0 ) {
-    lua_pushboolean( L, false );
-    return 1;
-  }
-
-  // A ragdoll setup is a vcollide with more than one solid (bone solids).
-  vcollide_t *pCollide = modelinfo->GetVCollide( nIndex );
-  lua_pushboolean( L, pCollide != NULL && pCollide->solidCount > 1 );
+  if ( (signed char)pName[0] <= ' ' )
+    return 0;
+  const model_t *model = OPGM_UtilLoadStudioModel( pName );
+  const vcollide_t *collision = model ? modelinfo->GetVCollide( model ) : NULL;
+  lua_pushboolean( L, collision && collision->solidCount > 1 );
   return 1;
 }
 
@@ -2926,23 +2663,15 @@ static int luasrc_util_IsValidRagdoll (lua_State *L) {
 //-----------------------------------------------------------------------------
 static int luasrc_util_GetSurfaceIndex (lua_State *L) {
   const char *pName = luaL_checkstring( L, 1 );
-  int nIndex = physprops->GetSurfaceIndex( pName );
-  if ( nIndex < 0 ) {
-    lua_pushnil( L );
-    return 1;
-  }
-  lua_pushinteger( L, nIndex );
+  lua_pushinteger( L, physprops->GetSurfaceIndex( pName ) );
   return 1;
 }
 
 static int luasrc_util_GetSurfacePropName (lua_State *L) {
-  int nIndex = luaL_checkint( L, 1 );
-  const char *pName = physprops->GetPropName( nIndex );
-  if ( !pName ) {
-    lua_pushnil( L );
-    return 1;
-  }
-  lua_pushstring( L, pName );
+  const int nIndex = luaL_checkint( L, 1 );
+  if ( nIndex < 0 || nIndex >= physprops->SurfacePropCount() )
+    return 0;
+  lua_pushstring( L, physprops->GetPropName( nIndex ) );
   return 1;
 }
 
@@ -2955,8 +2684,10 @@ static void HL2SB_PushSurfaceSoundField (lua_State *L, const char *pKey, unsigne
 }
 
 static int luasrc_util_GetSurfaceData (lua_State *L) {
-  int nIndex = luaL_checkint( L, 1 );
-  surfacedata_t *pData = physprops->GetSurfaceData( nIndex );
+  const int nIndex = luaL_checkint( L, 1 );
+  if ( nIndex < 0 || nIndex >= physprops->SurfacePropCount() )
+    return 0;
+  const surfacedata_t *pData = physprops->GetSurfaceData( nIndex );
   if ( !pData ) {
     return 0;
   }
@@ -2999,50 +2730,33 @@ static int luasrc_util_GetSurfaceData (lua_State *L) {
 }
 
 //-----------------------------------------------------------------------------
-// Activity / anim-event name lookups (shared lists).  Unknown names answer
-// nil, the way GMod answers nil for names the lists do not carry.
+// The shared lists return -1 for a missing name and NULL for a missing ID.
 //-----------------------------------------------------------------------------
 static int luasrc_util_GetActivityIDByName (lua_State *L) {
   const char *pName = luaL_checkstring( L, 1 );
-  int nIndex = ActivityList_IndexForName( pName );
-  if ( nIndex < 0 ) {
-    lua_pushnil( L );
-    return 1;
-  }
-  lua_pushinteger( L, nIndex );
+  lua_pushinteger( L, ActivityList_IndexForName( pName ) );
   return 1;
 }
 
+static int OPGM_UtilLookupID( lua_State *L ) {
+  const lua_Number value = luaL_checknumber( L, 1 );
+  return value > -2147483649.0 && value < 2147483648.0
+    ? static_cast<int>( value ) : (-2147483647 - 1);
+}
+
 static int luasrc_util_GetActivityNameByID (lua_State *L) {
-  int nIndex = luaL_checkint( L, 1 );
-  const char *pName = ActivityList_NameForIndex( nIndex );
-  if ( !pName || !pName[ 0 ] ) {
-    lua_pushnil( L );
-    return 1;
-  }
-  lua_pushstring( L, pName );
+  lua_pushstring( L, ActivityList_NameForIndex( OPGM_UtilLookupID( L ) ) );
   return 1;
 }
 
 static int luasrc_util_GetAnimEventIDByName (lua_State *L) {
   const char *pName = luaL_checkstring( L, 1 );
-  int nIndex = EventList_IndexForName( pName );
-  if ( nIndex < 0 ) {
-    lua_pushnil( L );
-    return 1;
-  }
-  lua_pushinteger( L, nIndex );
+  lua_pushinteger( L, EventList_IndexForName( pName ) );
   return 1;
 }
 
 static int luasrc_util_GetAnimEventNameByID (lua_State *L) {
-  int nIndex = luaL_checkint( L, 1 );
-  const char *pName = EventList_NameForIndex( nIndex );
-  if ( !pName || !pName[ 0 ] ) {
-    lua_pushnil( L );
-    return 1;
-  }
-  lua_pushstring( L, pName );
+  lua_pushstring( L, EventList_NameForIndex( OPGM_UtilLookupID( L ) ) );
   return 1;
 }
 
@@ -3060,10 +2774,8 @@ static int luasrc_UTIL_BlastDamageInfo (lua_State *L) {
       "util.BlastDamageInfo called with g_pGameRules == NULL (level shutting down?); ignored" );
     return 0;
   }
-  if ( !IsFinite( flRadius ) || flRadius <= 0.0f ) {
-    luaL_error( L, "util.BlastDamageInfo: damageRadius must be > 0" );
+  if ( !IsFinite( flRadius ) || flRadius < 0.0f || !vecOrigin.IsValid() )
     return 0;
-  }
 
   RadiusDamage( dmgInfo, vecOrigin, flRadius, CLASS_NONE, NULL );
 #endif
@@ -3072,31 +2784,17 @@ static int luasrc_UTIL_BlastDamageInfo (lua_State *L) {
 
 //-----------------------------------------------------------------------------
 // util.TraceEntityHull( tracedata, ent ) -- GMod-shape: like TraceHull but the
-// hull comes from the entity's AABB, and the table's mins/maxs are ignored.
+// hull comes from the entity's unrotated, origin-relative bounds.
 //-----------------------------------------------------------------------------
 static int luasrc_UTIL_TraceEntityHull (lua_State *L) {
   if ( lua_istable( L, 1 ) ) {
-    Vector vecStart, vecEnd, vecMins, vecMaxs;
-    int nMask = MASK_SHOT, nCollisionGroup = COLLISION_GROUP_NONE;
+    CBaseEntity *pEntity = luaL_checkentity( L, 2 );
+    Vector vecStart, vecEnd;
+    int nMask, nCollisionGroup;
     CGameTrace trace;
-
     CLuaTraceFilter luaFilter;
-    const bool useLuaFilter = luasrc_TraceArgsFromTable( L, &vecStart, &vecEnd, &vecMins, &vecMaxs, &nMask, &nCollisionGroup, luaFilter );
-
-    CBaseEntity *pEnt = lua_toentity( L, 2 );
-    if ( !pEnt ) {
-      luaL_argerror( L, 2, "Entity expected" );
-      return 0;
-    }
-
-    Vector vecHalf = pEnt->CollisionProp()->OBBSize() * 0.5f;
-    vecMins = vecHalf * -1.0f;
-    vecMaxs = vecHalf;
-
-    if ( useLuaFilter )
-      UTIL_TraceHull( vecStart, vecEnd, vecMins, vecMaxs, nMask, &luaFilter, &trace );
-    else
-      UTIL_TraceHull( vecStart, vecEnd, vecMins, vecMaxs, nMask, pEnt, nCollisionGroup, &trace );
+    luasrc_TraceArgsFromTable( L, &vecStart, &vecEnd, NULL, NULL, &nMask, &nCollisionGroup, luaFilter );
+    UTIL_TraceHull( vecStart, vecEnd, pEntity->CollisionProp()->OBBMins(), pEntity->CollisionProp()->OBBMaxs(), nMask, &luaFilter, &trace );
 
     luaFilter.Release();
     luasrc_PushTraceOutput( L, trace );
@@ -3111,25 +2809,43 @@ static int luasrc_UTIL_TraceEntityHull (lua_State *L) {
 }
 
 //-----------------------------------------------------------------------------
-// util.FilterText -- no Steam text filter on this fork, so the input passes
-// through unchanged (GMod filters only specific blocked phrases anyway).
+// The bundled Steam API does not expose its text filter.
 //-----------------------------------------------------------------------------
+#ifdef CLIENT_DLL
 static int luasrc_util_FilterText (lua_State *L) {
-  const char *pIn = luaL_checkstring( L, 1 );
-  lua_pushstring( L, pIn );
+  size_t nLength;
+  const char *pIn = luaL_checklstring( L, 1, &nLength );
+  lua_pushlstring( L, pIn, nLength );
   return 1;
 }
+#endif
 
 //-----------------------------------------------------------------------------
-// Menu-path helpers (they work in the game realms too; GMod only names them
-// "_Menu").  RelativePathToGMA_Menu has no equivalent here (no workshop tree).
+// Menu path helpers work with mounted content and preserve search path priority.
 //-----------------------------------------------------------------------------
+#ifdef CLIENT_DLL
+bool OPGM_PushWorkshopPackInfo( lua_State *L, const char *pszPackedPath );
+
+static bool OPGM_UtilMenuRelativePath( const char *pszInput, char ( &szOutput )[MAX_PATH] )
+{
+  if ( !pszInput[0] || V_IsAbsolutePath( pszInput ) || V_strlen( pszInput ) >= sizeof( szOutput ) )
+    return false;
+  V_strncpy( szOutput, pszInput, sizeof( szOutput ) );
+  return V_RemoveDotSlashes( szOutput );
+}
+
 static int luasrc_util_RelativePathToFull (lua_State *L) {
-  const char *pPath = luaL_checkstring( L, 1 );
+  const char *pInput = luaL_checkstring( L, 1 );
   const char *pMount = luaL_optstring( L, 2, "MOD" );
 
+  char szRelative[MAX_PATH];
+  if ( !OPGM_UtilMenuRelativePath( pInput, szRelative ) ) {
+    lua_pushnil( L );
+    return 1;
+  }
+
   char szFull[ MAX_PATH ];
-  const char *pResult = HL2SB_UtilFS()->RelativePathToFullPath( pPath, pMount, szFull, sizeof( szFull ) );
+  const char *pResult = HL2SB_UtilFS()->RelativePathToFullPath( szRelative, pMount, szFull, sizeof( szFull ) );
   if ( !pResult || !pResult[ 0 ] ) {
     lua_pushnil( L );
     return 1;
@@ -3140,15 +2856,53 @@ static int luasrc_util_RelativePathToFull (lua_State *L) {
 
 static int luasrc_util_FullPathToRelative (lua_State *L) {
   const char *pFull = luaL_checkstring( L, 1 );
+  const char *pMount = luaL_optstring( L, 2, "MOD" );
 
   char szRel[ MAX_PATH ];
-  if ( !HL2SB_UtilFS()->FullPathToRelativePath( pFull, szRel, sizeof( szRel ) ) || !szRel[ 0 ] ) {
+  if ( !HL2SB_UtilFS()->FullPathToRelativePathEx( pFull, pMount, szRel, sizeof( szRel ) ) || !szRel[ 0 ] ) {
     lua_pushnil( L );
     return 1;
   }
   lua_pushstring( L, szRel );
   return 1;
 }
+
+static int OPGM_UtilRelativePathToGMA( lua_State *L )
+{
+  const char *pszRelative = luaL_checkstring( L, 1 );
+  char szRelative[MAX_PATH];
+  if ( !OPGM_UtilMenuRelativePath( pszRelative, szRelative ) ) {
+    lua_pushnil( L );
+    return 1;
+  }
+  char szFull[MAX_PATH];
+  PathTypeQuery_t pathType;
+  const char *pszFull = HL2SB_UtilFS()->RelativePathToFullPath( szRelative, "GAME",
+    szFull, sizeof( szFull ), FILTER_NONE, &pathType );
+  if ( !pszFull || !IS_PACKFILE( pathType ) || !OPGM_PushWorkshopPackInfo( L, pszFull ) )
+    lua_pushnil( L );
+  return 1;
+}
+
+LUALIB_API int luaopen_OPGMMenuUtil( lua_State *L )
+{
+  static const luaL_Reg functions[] = {
+    { "Compress", luasrc_util_Compress },
+    { "Decompress", luasrc_util_Decompress },
+    { "FullPathToRelative_Menu", luasrc_util_FullPathToRelative },
+    { "RelativePathToFull_Menu", luasrc_util_RelativePathToFull },
+    { "RelativePathToGMA_Menu", OPGM_UtilRelativePathToGMA },
+    { "JSONToTable", luasrc_UTIL_JSONToTable },
+    { "TableToJSON", luasrc_UTIL_TableToJSON },
+    { "Base64Encode", luasrc_util_Base64Encode },
+    { "Base64Decode", luasrc_util_Base64Decode },
+    { "AimVector", luasrc_util_AimVector },
+    { NULL, NULL },
+  };
+  luaL_register( L, "util", functions );
+  return 1;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // HL2SB GMod compat: the pooled Lua net message names (see lnet.cpp).  The
@@ -3159,17 +2913,15 @@ static int luasrc_util_FullPathToRelative (lua_State *L) {
 // 0 = not pooled (lutil has no header for the lnet internals; local externs)
 unsigned short HL2SB_NetStringToID( const char *pszName );
 const char *HL2SB_NetworkIDToString( unsigned short nID );
+#ifndef CLIENT_DLL
 unsigned short HL2SB_AddNetworkString( const char *pszName );
 
 static int luasrc_util_AddNetworkString (lua_State *L) {
   const char *pName = luaL_checkstring( L, 1 );
-  // reference behavior: GMod's util.AddNetworkString is server side only and
-  // returns the pooled id; this fork keeps a permissive client realm variant
-  // that resolves already-replicated names (shared builtin scripts call it on
-  // both realms).
   lua_pushinteger( L, HL2SB_AddNetworkString( pName ) );
   return 1;
 }
+#endif
 
 static int luasrc_util_NetworkStringToID (lua_State *L) {
   const char *pName = luaL_checkstring( L, 1 );
@@ -3179,26 +2931,23 @@ static int luasrc_util_NetworkStringToID (lua_State *L) {
 }
 
 static int luasrc_util_NetworkIDToString (lua_State *L) {
-  int nID = (int)luaL_checkint( L, 1 );
-  if ( nID <= 0 || nID > 0xffff ) {
-    lua_pushnil( L );
-    return 1;
-  }
+  const int nID = OPGM_UtilLookupID( L );
+  if ( nID <= 0 || nID >= 0xffff )
+    return 0;
   const char *pName = HL2SB_NetworkIDToString( (unsigned short)nID );
-  if ( !pName ) {
-    lua_pushnil( L );
-    return 1;
-  }
+  if ( !pName )
+    return 0;
   lua_pushstring( L, pName );
   return 1;
 }
 
 static const luaL_Reg util_funcs[] = {
-  // HL2SB GMod compat (2026-09-25): engine-side JSON (see the block above).
   {"TableToJSON",  luasrc_UTIL_TableToJSON},
   {"JSONToTable",  luasrc_UTIL_JSONToTable},
   // HL2SB: pooled Lua net message names (see the block above).
+#ifndef CLIENT_DLL
   {"AddNetworkString",    luasrc_util_AddNetworkString},
+#endif
   {"NetworkStringToID",   luasrc_util_NetworkStringToID},
   {"NetworkIDToString",   luasrc_util_NetworkIDToString},
   // {"UTIL_VecToYaw",  luasrc_UTIL_VecToYaw},
@@ -3213,8 +2962,9 @@ static const luaL_Reg util_funcs[] = {
   {"SharedRandomAngle",  luasrc_SharedRandomAngle},
   // {"UTIL_TraceLine",  luasrc_UTIL_TraceLine},
   {"TraceLine",  luasrc_UTIL_TraceLine},
-  // HL2SB GMod compat: util.IsInWorld( position ) (see the definition above).
+#ifndef CLIENT_DLL
   {"IsInWorld",  luasrc_UTIL_IsInWorld},
+#endif
   // {"UTIL_TraceHull",  luasrc_UTIL_TraceHull},
   {"TraceHull",  luasrc_UTIL_TraceHull},
   // {"UTIL_TraceEntity",  luasrc_UTIL_TraceEntity},
@@ -3246,6 +2996,7 @@ static const luaL_Reg util_funcs[] = {
   {"Decal",  luasrc_UTIL_Decal},
 #ifdef CLIENT_DLL
   {"DecalEx", luasrc_UTIL_DecalEx},
+  {"RemoveDecalsAt", OPGM_UtilRemoveDecalsAt},
 #endif
   // {"UTIL_IsSpaceEmpty",  luasrc_UTIL_IsSpaceEmpty},
   {"IsSpaceEmpty",  luasrc_UTIL_IsSpaceEmpty},
@@ -3257,15 +3008,15 @@ static const luaL_Reg util_funcs[] = {
   {"GetModelInfo",   luasrc_util_GetModelInfo},
   // HL2SB GMod effect compat (lua/effects/*.lua, sprite trails, radius damage)
   {"Effect",  luasrc_UTIL_Effect},
-#ifdef CLIENT_DLL
   {"GetModelMeshes", luasrc_util_GetModelMeshes},
+#ifdef CLIENT_DLL
   {"GetPixelVisibleHandle", luasrc_UTIL_GetPixelVisibleHandle},
   {"PixelVisible", luasrc_UTIL_PixelVisible},
 #endif
   {"SpriteTrail",  luasrc_UTIL_SpriteTrail},
   {"BlastDamage",  luasrc_UTIL_BlastDamage},
   {"ScreenShake",  luasrc_UTIL_ScreenShake},
-  // HL2SB: GMod util, second batch (2026-09-25) -- codecs, SteamIDs,
+  // Codecs, SteamID conversion,
   // geometry, surface props, model membership, damage, traces, misc.
   {"Base64Encode",           luasrc_util_Base64Encode},
   {"Base64Decode",           luasrc_util_Base64Decode},
@@ -3304,9 +3055,9 @@ static const luaL_Reg util_funcs[] = {
   {"GetAnimEventNameByID",   luasrc_util_GetAnimEventNameByID},
   {"BlastDamageInfo",        luasrc_UTIL_BlastDamageInfo},
   {"TraceEntityHull",        luasrc_UTIL_TraceEntityHull},
+#ifdef CLIENT_DLL
   {"FilterText",             luasrc_util_FilterText},
-  {"RelativePathToFull_Menu", luasrc_util_RelativePathToFull},
-  {"FullPathToRelative_Menu", luasrc_util_FullPathToRelative},
+#endif
   {NULL, NULL}
 };
 
@@ -3883,6 +3634,9 @@ static void HL2SB_OpenSoundPatch( lua_State *L ) {
 }
 
 LUALIB_API int luaopen_UTIL_shared (lua_State *L) {
+#ifdef CLIENT_DLL
+  OPGM_RegisterPixelVis( L );
+#endif
   // luaL_register(L, "_G", util_funcs);
   luaL_register(L, "util", util_funcs);
 

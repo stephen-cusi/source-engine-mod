@@ -6,6 +6,7 @@
 
 #include "render_pch.h"
 #include "r_decal.h"
+#include "engine/iopgmdecalremoval.h"
 #include "client.h"
 #include <materialsystem/imaterialsystemhardwareconfig.h>
 #include "decal.h"
@@ -663,6 +664,39 @@ static void R_DecalAddToDestroyList( decal_t *pDecal )
 		s_pDecalDestroyList = pDecal;
 	}
 }
+
+namespace
+{
+class COPGMDecalRemoval : public IOPGMDecalRemoval
+{
+public:
+	int RemoveDecalsAt( const Vector &position, float distance, int limit, bool permanent ) override
+	{
+		const float distanceSqr = distance * distance;
+		const decal_t *pQueuedTail = s_pDecalDestroyList;
+		while ( pQueuedTail && pQueuedTail->pDestroyList )
+			pQueuedTail = pQueuedTail->pDestroyList;
+
+		int removed = 0;
+		for ( int i = 0; i < s_aDecalPool.Count(); ++i )
+		{
+			decal_t *pDecal = s_aDecalPool[i];
+			if ( !pDecal || pDecal == pQueuedTail || pDecal->pDestroyList ||
+				 ( !permanent && ( pDecal->flags & FDECAL_PERMANENT ) ) ||
+				 pDecal->position.DistToSqr( position ) > distanceSqr )
+				continue;
+
+			R_DecalAddToDestroyList( pDecal );
+			if ( ++removed == limit && limit > 0 )
+				break;
+		}
+		return removed;
+	}
+};
+COPGMDecalRemoval s_OPGMDecalRemoval;
+}
+
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( COPGMDecalRemoval, IOPGMDecalRemoval, OPGM_DECAL_REMOVAL_VERSION, s_OPGMDecalRemoval );
 
 // Unlink pdecal from any surface it's attached to
 void R_DecalUnlink( decal_t *pdecal, worldbrushdata_t *pData )

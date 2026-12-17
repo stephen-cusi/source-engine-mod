@@ -34,9 +34,9 @@ public:
 
 private:
 
-	bool ParseObject( KeyValues *pObject );
-	bool ParseArray( KeyValues *pArray );
-	bool ParseValue( KeyValues *pValue );
+	bool ParseObject( KeyValues *pObject, int nContainerDepth );
+	bool ParseArray( KeyValues *pArray, int nContainerDepth );
+	bool ParseValue( KeyValues *pValue, int nContainerDepth );
 	void Init( const char *pszText, int cbSize );
 
 	const char *m_cur;

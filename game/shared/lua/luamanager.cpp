@@ -961,6 +961,8 @@ void luasrc_init_gameui (void) {
   // that is what its "LuaMenu" path ID is for.
   luaopen_Files(LGameUI);
   luaopen_Sql(LGameUI);
+  LUALIB_API int luaopen_OPGMMenuUtil( lua_State *L );
+  luaopen_OPGMMenuUtil( LGameUI );
 
   // HL2SB: platform facts for the menu realm (system.IsAndroid() picks the
   // touch layout in the Addons dialog, the same switch the derma skin's

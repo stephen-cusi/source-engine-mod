@@ -217,7 +217,7 @@ static const luaL_Reg util_funcs[] = {
 };
 
 //=============================================================================
-// HL2SB: GMod's util library, client realm (2026-09-25).
+// Client-side GMod utility bindings.
 //=============================================================================
 
 // util.IsSkyboxVisibleFromPoint( position ) -> boolean.  The engine client
@@ -242,9 +242,11 @@ static int luasrc_util_IsPlayerSpeaking (lua_State *L) {
   return 2;
 }
 
-// util.GetSunInfo() -> SunInfo table or nil.  GMod's obstruction number comes
-// from pixel-visibility queries this fork does not expose, so it stays 0
-// ("fully visible"); direction/enabled are the fields addons act on.
+static const char *OPGM_SunMaterialName( int nModelIndex ) {
+  const model_t *pModel = nModelIndex ? modelinfo->GetModel( nModelIndex ) : NULL;
+  return pModel ? modelinfo->GetModelName( pModel ) : "";
+}
+
 static int luasrc_util_GetSunInfo (lua_State *L) {
   C_Sun *pSun = NULL;
   int nCount = ClientEntityList().GetHighestEntityIndex();
@@ -262,16 +264,27 @@ static int luasrc_util_GetSunInfo (lua_State *L) {
   if ( pSun == NULL )
     return 0;
 
-  lua_newtable( L );
-  lua_pushstring( L, "direction" );      lua_pushvector( L, pSun->m_vDirection ); lua_rawset( L, -3 );
-  lua_pushstring( L, "obstruction" );    lua_pushnumber( L, 0 );                  lua_rawset( L, -3 );
-  lua_pushstring( L, "overlayColor" );   lua_pushcolor( L, Color( 255, 255, 255, 255 ) );  lua_rawset( L, -3 );
-  lua_pushstring( L, "overlayMaterial" );lua_pushstring( L, "" );                 lua_rawset( L, -3 );
-  lua_pushstring( L, "overlaySize" );    lua_pushnumber( L, 0 );                  lua_rawset( L, -3 );
-  lua_pushstring( L, "sunColor" );       lua_pushcolor( L, Color( 255, 255, 255, 255 ) );  lua_rawset( L, -3 );
-  lua_pushstring( L, "sunMaterial" );    lua_pushstring( L, "" );                 lua_rawset( L, -3 );
-  lua_pushstring( L, "sunSize" );        lua_pushnumber( L, 0 );                  lua_rawset( L, -3 );
-  lua_pushstring( L, "enabled" );        lua_pushboolean( L, pSun->m_bOn );       lua_rawset( L, -3 );
+  const color32 sunColor = pSun->GetRenderColor();
+  const color32 overlayColor = pSun->m_clrOverlay;
+  lua_createtable( L, 0, 9 );
+  lua_pushvector( L, pSun->m_vDirection );
+  lua_setfield( L, -2, "direction" );
+  lua_pushnumber( L, pSun->m_GlowOverlay.OPGM_GetObstructionScale() );
+  lua_setfield( L, -2, "obstruction" );
+  lua_pushcolor( L, Color( overlayColor.r, overlayColor.g, overlayColor.b, overlayColor.a ) );
+  lua_setfield( L, -2, "overlayColor" );
+  lua_pushstring( L, OPGM_SunMaterialName( pSun->m_nOverlayMaterial ) );
+  lua_setfield( L, -2, "overlayMaterial" );
+  lua_pushinteger( L, pSun->m_nOverlaySize );
+  lua_setfield( L, -2, "overlaySize" );
+  lua_pushcolor( L, Color( sunColor.r, sunColor.g, sunColor.b, sunColor.a ) );
+  lua_setfield( L, -2, "sunColor" );
+  lua_pushstring( L, OPGM_SunMaterialName( pSun->m_nMaterial ) );
+  lua_setfield( L, -2, "sunMaterial" );
+  lua_pushinteger( L, pSun->m_nSize );
+  lua_setfield( L, -2, "sunSize" );
+  lua_pushboolean( L, pSun->m_bOn );
+  lua_setfield( L, -2, "enabled" );
   return 1;
 }
 

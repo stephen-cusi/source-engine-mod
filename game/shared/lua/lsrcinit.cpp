@@ -4228,6 +4228,17 @@ static int HL2SB_KeyValuesToTablePreserveOrder(lua_State *L)
 extern int luasrc_UTIL_TableToJSON(lua_State *L);
 extern int luasrc_UTIL_JSONToTable(lua_State *L);
 
+static int OPGM_UtilTimerCycle(lua_State *L)
+{
+  static CCycleCount previous;
+  CCycleCount now, elapsed;
+  now.Sample();
+  CCycleCount::Sub(now, previous, elapsed);
+  lua_pushnumber(L, elapsed.GetMillisecondsF());
+  previous.Sample();
+  return 1;
+}
+
 void HL2SB_InstallMenuUtilBindings(lua_State *state)
 {
   lua_getglobal(state, "util");
@@ -4236,6 +4247,7 @@ void HL2SB_InstallMenuUtilBindings(lua_State *state)
     lua_pushcfunction(state, luasrc_UTIL_JSONToTable); lua_setfield(state, -2, "JSONToTable");
     lua_pushcfunction(state, HL2SB_UIKeyValuesToTable); lua_setfield(state, -2, "KeyValuesToTable");
     lua_pushcfunction(state, HL2SB_UITableToKeyValues); lua_setfield(state, -2, "TableToKeyValues");
+    lua_pushcfunction(state, OPGM_UtilTimerCycle); lua_setfield(state, -2, "TimerCycle");
   }
   lua_pop(state, 1);
 }
@@ -4246,17 +4258,6 @@ static int lua_ProtectedCall(lua_State *L)
   const int arguments = lua_gettop(L) - 1;
   const int status = luasrc_pcall(L, arguments, 0, 0);
   lua_pushboolean(L, status == LUA_OK);
-  return 1;
-}
-
-static int HL2SB_TimerCycle(lua_State *L)
-{
-  static CCycleCount previous;
-  CCycleCount now, elapsed;
-  now.Sample();
-  CCycleCount::Sub(now, previous, elapsed);
-  lua_pushnumber(L, elapsed.GetMillisecondsF());
-  previous.Sample();
   return 1;
 }
 
@@ -4935,7 +4936,9 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
   lua_pushcfunction(L, HL2SB_UITableToKeyValues); lua_setfield(L, -2, "TableToKeyValues");
   lua_pushcfunction(L, HL2SB_UIKeyValuesToTable); lua_setfield(L, -2, "KeyValuesToTable");
   lua_pushcfunction(L, HL2SB_KeyValuesToTablePreserveOrder); lua_setfield(L, -2, "KeyValuesToTablePreserveOrder");
-  lua_pushcfunction(L, HL2SB_TimerCycle); lua_setfield(L, -2, "TimerCycle");
+#ifndef CLIENT_DLL
+  lua_pushcfunction(L, OPGM_UtilTimerCycle); lua_setfield(L, -2, "TimerCycle");
+#endif
   lua_pushcfunction(L, lua_ProtectedCall); lua_setglobal(L, "ProtectedCall");
   lua_pop(L, 1);
 

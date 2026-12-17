@@ -1061,7 +1061,7 @@ inline void TransmitShakeEvent( CBasePlayer *pPlayer, float localAmplitude, floa
 //			bAirShake - if this is false, then it will only shake players standing on the ground.
 //-----------------------------------------------------------------------------
 const float MAX_SHAKE_AMPLITUDE = 16.0f;
-void UTIL_ScreenShake( const Vector &center, float amplitude, float frequency, float duration, float radius, ShakeCommand_t eCommand, bool bAirShake )
+void OPGM_ScreenShakeFiltered( const Vector &center, float amplitude, float frequency, float duration, float radius, ShakeCommand_t eCommand, bool bAirShake, const IRecipientFilter *pRecipients )
 {
 	int			i;
 	float		localAmplitude;
@@ -1082,6 +1082,16 @@ void UTIL_ScreenShake( const Vector &center, float amplitude, float frequency, f
 			continue;
 		}
 
+		if ( pRecipients )
+		{
+			int slot = 0;
+			const int count = pRecipients->GetRecipientCount();
+			while ( slot < count && pRecipients->GetRecipientIndex( slot ) != i )
+				++slot;
+			if ( slot == count )
+				continue;
+		}
+
 		localAmplitude = ComputeShakeAmplitude( center, pPlayer->WorldSpaceCenter(), amplitude, radius );
 
 		// This happens if the player is outside the radius, in which case we should ignore 
@@ -1093,6 +1103,11 @@ void UTIL_ScreenShake( const Vector &center, float amplitude, float frequency, f
 	}
 }
 
+
+void UTIL_ScreenShake( const Vector &center, float amplitude, float frequency, float duration, float radius, ShakeCommand_t eCommand, bool bAirShake )
+{
+	OPGM_ScreenShakeFiltered( center, amplitude, frequency, duration, radius, eCommand, bAirShake, NULL );
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: Shake an object and all players on or near it

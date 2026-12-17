@@ -355,6 +355,36 @@ bool HL2SB_WorkshopScriptSource( const char *path, char *title, size_t titleSize
 	return true;
 }
 
+bool OPGM_PushWorkshopPackInfo( lua_State *L, const char *pszPackedPath )
+{
+	std::string archive( pszPackedPath );
+	std::replace( archive.begin(), archive.end(), '\\', '/' );
+	const char *pszExt = V_stristr( archive.c_str(), ".gma/" );
+	if ( !pszExt )
+		return false;
+	archive.resize( pszExt - archive.c_str() + 4 );
+
+	const std::string gameDirectory = CurrentGameDirectory();
+	size_t nFileStart;
+	const std::string id = WorkshopIdForPath( archive, gameDirectory, LocalWorkshopRoots( gameDirectory ), nFileStart );
+	if ( id.empty() )
+		return false;
+
+	HL2SBLocalGMAMetadata metadata;
+	HL2SB_ReadLocalGMAMetadata( archive.c_str(), metadata );
+	lua_newtable( L );
+	lua_pushnumber( L, static_cast<lua_Number>( V_strtoui64( id.c_str(), NULL, 10 ) ) );
+	lua_setfield( L, -2, "ID" );
+	lua_pushstring( L, archive.c_str() );
+	lua_setfield( L, -2, "File" );
+	lua_pushstring( L, metadata.title.empty() ? id.c_str() : metadata.title.c_str() );
+	lua_setfield( L, -2, "Title" );
+	// Offline archives have no workshop account metadata.
+	lua_pushnumber( L, 0 );
+	lua_setfield( L, -2, "Author" );
+	return true;
+}
+
 // Use the same paths and item IDs as mounting, including for files inside packs.
 bool HL2SB_IsDisabledWorkshopAddonPath( const char *path )
 {
