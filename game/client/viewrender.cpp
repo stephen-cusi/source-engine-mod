@@ -1954,6 +1954,11 @@ const char *COM_GetModDirectory();
 // This renders the entire 3D view.
 void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatToDraw )
 {
+	OPGM_RenderViewWithID( view, nClearFlags, whatToDraw, VIEW_MAIN );
+}
+
+void CViewRender::OPGM_RenderViewWithID( const CViewSetup &view, int nClearFlags, int whatToDraw, view_id_t viewID )
+{
 	C_BaseAnimating::AutoAllowBoneAccess boneaccess( true, true );
 	VPROF( "CViewRender::RenderView" );
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
@@ -2096,7 +2101,7 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 		{
 			if ( !bSkipSceneDraw )
 			{
-				ViewDrawScene( bDrew3dSkybox, nSkyboxVisible, view, nClearFlags, VIEW_MAIN, whatToDraw & RENDERVIEW_DRAWVIEWMODEL );
+				ViewDrawScene( bDrew3dSkybox, nSkyboxVisible, view, nClearFlags, viewID, whatToDraw & RENDERVIEW_DRAWVIEWMODEL );
 			}
 		}
 		else

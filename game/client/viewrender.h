@@ -81,6 +81,7 @@ enum view_id_t
 	VIEW_INTRO_CAMERA = 6,
 	VIEW_SHADOW_DEPTH_TEXTURE = 7,
 	VIEW_SSAO = 8,
+	OPGM_VIEW_LUA_MAX = 9, // Upper bound accepted by render.RenderView.
 	VIEW_ID_COUNT
 };
 view_id_t CurrentViewID();
@@ -368,6 +369,7 @@ public:
 	// Render functions
 	virtual	void	Render( vrect_t *rect );
 	virtual void	RenderView( const CViewSetup &view, int nClearFlags, int whatToDraw );
+	void			OPGM_RenderViewWithID( const CViewSetup &view, int nClearFlags, int whatToDraw, view_id_t viewID );
 	virtual void	RenderPlayerSprites();
 	virtual void	Render2DEffectsPreHUD( const CViewSetup &view );
 	virtual void	Render2DEffectsPostHUD( const CViewSetup &view );

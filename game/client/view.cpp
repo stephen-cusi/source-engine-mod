@@ -1086,6 +1086,10 @@ void CViewRender::SetUpOverView()
 //-----------------------------------------------------------------------------
 void CViewRender::Render( vrect_t *rect )
 {
+#ifdef LUA_SDK
+	extern void OPGM_RecoverLuaRenderTargets();
+	OPGM_RecoverLuaRenderTargets();
+#endif
 	extern void HL2SB_ResetDrawLocalPlayerCache();
 	HL2SB_ResetDrawLocalPlayerCache();
 

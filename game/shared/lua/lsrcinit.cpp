@@ -1618,7 +1618,7 @@ static const LuaTypeInfo_t s_LuaTypeInfo[] = {
   { LUA_VECTORLIBNAME,          "Vector",          LUA_TYPE_VECTOR,     NULL },
   { LUA_QANGLELIBNAME,          "Angle",           LUA_TYPE_ANGLE,      NULL },
   { LUA_COLORLIBNAME,           "Color",           LUA_TYPE_COLOR,      NULL, /*bIsTableType*/ true },
-  { LUA_VMATRIXLIBNAME,         "VMatrix",         LUA_TYPE_MATRIX,     NULL },
+  { "VMatrix",                  "VMatrix",         LUA_TYPE_MATRIX,     NULL },
   { LUA_MATRIXLIBNAME,          "VMatrix",         LUA_TYPE_MATRIX,     NULL },
   { LUA_GAMETRACELIBNAME,       "Trace",           LUA_TYPE_USERDATA,   NULL },
   { LUA_KEYVALUESLIBNAME,       "KeyValues",       LUA_TYPE_USERDATA,   NULL },

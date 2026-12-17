@@ -904,6 +904,11 @@ LUALIB_API int luaopen_VMatrix (lua_State *L) {
   luaL_register(L, NULL, VMatrixmeta);
   lua_pushstring(L, "vmatrix");
   lua_setfield(L, -2, "__type");  /* metatable.__type = "vmatrix" */
+  // The menu state opens this library directly, outside gameplay type setup.
+  lua_pushliteral(L, "VMatrix");
+  lua_setfield(L, -2, "MetaName");
+  lua_pushinteger(L, 29); // TYPE_MATRIX
+  lua_setfield(L, -2, "MetaID");
   luaL_register(L, "_G", _G_funcs);
   lua_pop(L, 2);
   luaL_register(L, LUA_VMATRIXLIBNAME, VMatrix_funcs);
