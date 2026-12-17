@@ -42,4 +42,10 @@ void CHL1Item::Activate( void )
 		UTIL_Remove( this );
 		return;
 	}
+
+#ifdef HL2SB
+	// HL1 pickups bypass CItem::FallThink, which records the respawn transform.
+	SetOriginalSpawnOrigin( GetAbsOrigin() );
+	SetOriginalSpawnAngles( GetAbsAngles() );
+#endif
 }

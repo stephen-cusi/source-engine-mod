@@ -402,6 +402,9 @@ void CNPC_Barnacle_HL1::BarnacleThink ( void )
 //-----------------------------------------------------------------------------
 void CNPC_Barnacle_HL1::Event_Killed( const CTakeDamageInfo &info )
 {
+#ifdef HL2SB
+	SendOnKilledGameEvent( info );
+#endif
 	AddSolidFlags( FSOLID_NOT_SOLID );
 	m_takedamage		= DAMAGE_NO;
 	m_lifeState			= LIFE_DEAD;

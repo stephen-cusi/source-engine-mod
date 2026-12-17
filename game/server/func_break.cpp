@@ -75,13 +75,33 @@ extern Vector		g_vecAttackDir;
 		"unused (weapon_molotov) 25",// 25
 		"item_dynamic_resupply",	// 26
 	};
-#else
+#endif
+
+#if defined( HL1_DLL ) || defined( HL2SB )
 	// Half-Life 1 spawn objects!
+#ifdef HL1_DLL
 	const char *CBreakable::pSpawnObjects[] =
+#else
+	static const char *const s_pOPGMHL1SpawnObjects[] =
+#endif
 	{
 		NULL,				// 0
 		"item_battery",		// 1
 		"item_healthkit",	// 2
+#ifdef HL2SB
+		"weapon_glock_hl1",	// 3
+		"ammo_9mmclip",		// 4
+		"weapon_mp5_hl1",	// 5
+		"ammo_9mmar",		// 6
+		"ammo_argrenades",	// 7
+		"weapon_shotgun_hl1",// 8
+		"ammo_buckshot",	// 9
+		"weapon_crossbow_hl1",// 10
+		"ammo_crossbow",	// 11
+		"weapon_357_hl1",	// 12
+		"ammo_357",			// 13
+		"weapon_rpg_hl1",	// 14
+#else
 		"weapon_glock",		// 3
 		"ammo_9mmclip",		// 4
 		"weapon_mp5",		// 5
@@ -94,6 +114,7 @@ extern Vector		g_vecAttackDir;
 		"weapon_357",		// 12
 		"ammo_357",			// 13
 		"weapon_rpg",		// 14
+#endif
 		"ammo_rpgclip",		// 15
 		"ammo_gaussclip",	// 16
 		"weapon_handgrenade",// 17
@@ -102,6 +123,20 @@ extern Vector		g_vecAttackDir;
 		"weapon_snark",		// 20
 		"weapon_hornetgun",	// 21
 	};
+#endif
+
+#ifdef HL2SB
+static bool OPGM_IsHalfLifeSourceCampaignMap()
+{
+	const char *pszMapName = STRING( gpGlobals->mapname );
+	const int nLength = Q_strlen( pszMapName );
+	if ( nLength < 4 )
+		return false;
+
+	return ( pszMapName[0] == 'c' && pszMapName[1] >= '0' && pszMapName[1] <= '5'
+		&& pszMapName[2] == 'a' && pszMapName[3] >= '0' && pszMapName[3] <= '9' )
+		|| !Q_strnicmp( pszMapName, "t0a0", 4 );
+}
 #endif
 
 const char *pFGDPropData[] =
@@ -218,6 +253,14 @@ bool CBreakable::KeyValue( const char *szKeyName, const char *szValue )
 	else if (FStrEq(szKeyName, "spawnobject") )
 	{
 		int object = atoi( szValue );
+#ifdef HL2SB
+		if ( OPGM_IsHalfLifeSourceCampaignMap() )
+		{
+			if ( object > 0 && object < ARRAYSIZE( s_pOPGMHL1SpawnObjects ) )
+				m_iszSpawnObject = MAKE_STRING( s_pOPGMHL1SpawnObjects[object] );
+			return true;
+		}
+#endif
 		if ( object > 0 && object < ARRAYSIZE(pSpawnObjects) )
 			m_iszSpawnObject = MAKE_STRING( pSpawnObjects[object] );
 	}

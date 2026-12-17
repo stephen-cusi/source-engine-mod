@@ -679,6 +679,9 @@ void CNPC_Leech::UpdateMotion( void )
 
 void CNPC_Leech::Event_Killed( const CTakeDamageInfo &info )
 {
+#ifdef HL2SB
+	SendOnKilledGameEvent( info );
+#endif
 	Vector			vecSplatDir;
 	trace_t			tr;
 
