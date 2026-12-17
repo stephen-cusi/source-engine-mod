@@ -1744,11 +1744,22 @@ int CAudioSourceStreamWave::GetCacheStatus( void )
 // Decoded samples remain owned by the source until all mixers release it.
 // Stream-marked OGG uses this bounded in-memory source as well; compressed
 // packets and PCM both have explicit caps to avoid unbounded allocations.
-class CAudioSourceOgg : public CAudioSourceWave
+class COPGMAudioSourcePCM : public CAudioSourceWave
 {
 public:
-	CAudioSourceOgg( CSfxTable *sfx ) : CAudioSourceWave( sfx ), m_samples( NULL ) {}
-	~CAudioSourceOgg() { free( m_samples ); }
+	COPGMAudioSourcePCM( CSfxTable *sfx ) : CAudioSourceWave( sfx ), m_samples( NULL ) {}
+	~COPGMAudioSourcePCM() { free( m_samples ); }
+
+	bool SetSamples( const int16 *pSamples, int sampleRate, int sampleCount, int loopStart )
+	{
+		m_samples = (short *)malloc( (size_t)sampleCount * sizeof(short) );
+		if ( !m_samples )
+			return false;
+		V_memcpy( m_samples, pSamples, (size_t)sampleCount * sizeof(short) );
+		InitPCM( 1, sampleRate, sampleCount );
+		m_loopStart = loopStart;
+		return true;
+	}
 
 	bool Load()
 	{
@@ -1780,14 +1791,7 @@ public:
 		stb_vorbis_close( decoder );
 		free( encoded );
 		if ( decoded <= 0 ) return false;
-		m_channels = info.channels;
-		m_rate = info.sample_rate;
-		m_bits = 16;
-		m_format = WAVE_FORMAT_PCM;
-		m_sampleSize = sizeof(short) * m_channels;
-		m_sampleCount = decoded;
-		m_numDecodedSamples = decoded;
-		m_dataSize = m_sampleCount * m_sampleSize;
+		InitPCM( info.channels, info.sample_rate, decoded );
 		return true;
 	}
 	virtual CAudioMixer *CreateMixer( int initialStreamPosition = 0 )
@@ -1796,6 +1800,7 @@ public:
 	}
 	virtual int GetOutputData( void **data, int pos, int count, char copyBuf[AUDIOSOURCE_COPYBUF_SIZE] )
 	{
+		pos = ConvertLoopedPosition( pos );
 		if ( pos < 0 || pos >= m_sampleCount ) { *data = NULL; return 0; }
 		count = MIN( count, m_sampleCount - pos );
 		*data = (char *)m_samples + pos * m_sampleSize;
@@ -1810,12 +1815,34 @@ public:
 	virtual int ZeroCrossingBefore( int sample ) { return sample; }
 	virtual int ZeroCrossingAfter( int sample ) { return sample; }
 private:
+	void InitPCM( int channels, int sampleRate, int sampleCount )
+	{
+		m_channels = channels;
+		m_rate = sampleRate;
+		m_bits = 16;
+		m_format = WAVE_FORMAT_PCM;
+		m_sampleSize = sizeof(short) * channels;
+		m_sampleCount = sampleCount;
+		m_numDecodedSamples = sampleCount;
+		m_dataSize = sampleCount * m_sampleSize;
+	}
+
 	short *m_samples;
 };
 
+CAudioSource *OPGM_CreateGeneratedWave( CSfxTable *sfx, const int16 *pSamples, int sampleRate,
+	int sampleCount, int loopStart )
+{
+	COPGMAudioSourcePCM *source = new COPGMAudioSourcePCM( sfx );
+	if ( source->SetSamples( pSamples, sampleRate, sampleCount, loopStart ) )
+		return source;
+	delete source;
+	return NULL;
+}
+
 static CAudioSource *Audio_CreateMemoryOgg( CSfxTable *sfx )
 {
-	CAudioSourceOgg *source = new CAudioSourceOgg( sfx );
+	COPGMAudioSourcePCM *source = new COPGMAudioSourcePCM( sfx );
 	if ( source->Load() ) return source;
 	delete source;
 	return NULL;
@@ -1928,8 +1955,14 @@ CAudioSource *Audio_CreateMemoryWave( CSfxTable *pSfx )
 // Input  : *pName - 
 // Output : float
 //-----------------------------------------------------------------------------
+extern bool OPGM_GetGeneratedSoundDuration( const char *pName, float &duration );
+
 float AudioSource_GetSoundDuration( char const *pName )
 {
+	float duration;
+	if ( OPGM_GetGeneratedSoundDuration( pName, duration ) )
+		return duration;
+
 #if defined( MP3_SUPPORT )
 	if ( Audio_IsMP3( pName ) )
 	{

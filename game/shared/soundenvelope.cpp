@@ -239,6 +239,7 @@ public:
 	CSoundPatch()
 	{
 		g_SoundPatchCount++;
+		m_nOPGMSpecialDSP = 0;
 		m_iszSoundName = NULL_STRING;
 		m_iszSoundScriptName = NULL_STRING;
 		m_flCloseCaptionDuration = soundpatch_captionlength.GetFloat();
@@ -270,6 +271,8 @@ public:
 	void	SetBaseFlags( int iFlags ) { m_baseFlags = iFlags; }
 	void	SetSoundLevel( soundlevel_t soundlevel ) { m_soundlevel = soundlevel; }
 	soundlevel_t GetSoundLevel() const { return m_soundlevel; }
+	void OPGM_SetDSP( int nDSP ) { m_nOPGMSpecialDSP = nDSP; }
+	int OPGM_GetDSP() const { return m_nOPGMSpecialDSP; }
 	
 	// Returns the ent index
 	int		EntIndex() const;
@@ -294,6 +297,7 @@ private:
 	int				m_flags;
 	int				m_baseFlags;
 	int				m_isPlaying;
+	int				m_nOPGMSpecialDSP;
 	float			m_flScriptVolume;	// Volume for this sound in sounds.txt
 	CCopyRecipientFilter m_Filter;
 
@@ -321,6 +325,16 @@ soundlevel_t HL2SB_SoundPatchGetSoundLevel( CSoundPatch *pSound )
 bool HL2SB_SoundPatchIsPlaying( CSoundPatch *pSound )
 {
 	return pSound && pSound->IsPlaying();
+}
+
+void OPGM_SoundPatchSetDSP( CSoundPatch *pSound, int nDSP )
+{
+	pSound->OPGM_SetDSP( nDSP );
+}
+
+int OPGM_SoundPatchGetDSP( CSoundPatch *pSound )
+{
+	return pSound->OPGM_GetDSP();
 }
 #include "tier0/memdbgon.h"
 
@@ -499,8 +513,7 @@ void CSoundPatch::Shutdown( void )
 	if ( m_isPlaying )
 	{
 		int entIndex = EntIndex();
-		Assert( entIndex >= 0 );
-		// BUGBUG: Don't crash in release mode
+		// Lua can release its last patch reference after the entity is gone.
 		if ( entIndex >= 0 )
 		{
 			CBaseEntity::StopSound( entIndex, m_entityChannel, STRING( m_iszSoundName ) );
@@ -527,8 +540,7 @@ bool CSoundPatch::Update( float time, float deltaTime )
 
 	if ( EntIndex() < 0 )
 	{
-		// FIXME:  The pointer to this soundpatch is probably leaked since no entity is around to clean it up (ywb)
-		DevWarning( "CSoundPatch::Update:  Removing CSoundPatch (%s) with NULL EHandle\n", STRING(m_iszSoundName) );
+		m_isPlaying = false;
 		return false;
 	}
 
@@ -563,6 +575,7 @@ bool CSoundPatch::Update( float time, float deltaTime )
 		ep.m_pSoundName = STRING(m_iszSoundName);
 		ep.m_flVolume = GetVolumeForEngine();
 		ep.m_SoundLevel = m_soundlevel;
+		ep.m_nSpecialDSP = m_nOPGMSpecialDSP;
 		ep.m_nFlags = m_flags;
 		ep.m_nPitch = (int)m_pitch.Value();
 
@@ -596,6 +609,7 @@ void CSoundPatch::StartSound( float flStartTime )
 		ep.m_pSoundName = STRING(m_iszSoundName);
 		ep.m_flVolume = GetVolumeForEngine();
 		ep.m_SoundLevel = m_soundlevel;
+		ep.m_nSpecialDSP = m_nOPGMSpecialDSP;
 		ep.m_nFlags = (SND_CHANGE_VOL | m_baseFlags);
 		ep.m_nPitch = (int)m_pitch.Value();
 		ep.m_bEmitCloseCaption = false;
@@ -626,6 +640,7 @@ void CSoundPatch::ResumeSound( void )
 			ep.m_pSoundName = STRING(m_iszSoundName);
 			ep.m_flVolume = GetVolumeForEngine();
 			ep.m_SoundLevel = m_soundlevel;
+			ep.m_nSpecialDSP = m_nOPGMSpecialDSP;
 			ep.m_nFlags = (SND_CHANGE_VOL | SND_CHANGE_PITCH | m_baseFlags);
 			ep.m_nPitch = (int)m_pitch.Value();
 
@@ -658,6 +673,7 @@ void CSoundPatch::AddPlayerPost( CBasePlayer *pPlayer )
 		ep.m_pSoundName = STRING(m_iszSoundName);
 		ep.m_flVolume = GetVolumeForEngine();
 		ep.m_SoundLevel = m_soundlevel;
+		ep.m_nSpecialDSP = m_nOPGMSpecialDSP;
 		ep.m_nFlags = (SND_CHANGE_VOL | m_baseFlags);
 		ep.m_nPitch = (int)m_pitch.Value();
 
@@ -729,6 +745,7 @@ public:
 	void SaveSoundPatch( CSoundPatch *pSound, ISave *pSave );
 	void RestoreSoundPatch( CSoundPatch **ppSound, IRestore *pRestore );
 	void StopEntitySounds( const CBaseEntity *pEntity );
+	void OPGM_QueueDestroy( CSoundPatch *pSound ) { m_OPGMDeferredDestroy.AddToTail( pSound ); }
 
 	virtual void	OnRestore();
 
@@ -786,9 +803,16 @@ public:
 	{
 		SystemReset();
 	}
+
+	void Shutdown() override
+	{
+		OPGM_DrainDeferredDestroy();
+	}
 	
 private:
+	void OPGM_DrainDeferredDestroy();
 	CUtlVector<CSoundPatch *>			m_soundList;
+	CUtlVector<CSoundPatch *>			m_OPGMDeferredDestroy;
 	CUtlPriorityQueue<SoundCommand_t *>	m_commandList;
 	float				m_flLastTime;
 };
@@ -879,9 +903,22 @@ void CSoundControllerImp::CommandAdd( CSoundPatch *pSound, float executeDeltaTim
 	CommandInsert( pCommand );
 }
 
+void CSoundControllerImp::OPGM_DrainDeferredDestroy()
+{
+	// A Lua finalizer can run during EmitSound while the controller still
+	// holds the patch. Release it only between controller updates.
+	while ( m_OPGMDeferredDestroy.Count() )
+	{
+		CSoundPatch *pSound = m_OPGMDeferredDestroy.Tail();
+		m_OPGMDeferredDestroy.Remove( m_OPGMDeferredDestroy.Count() - 1 );
+		SoundDestroy( pSound );
+	}
+}
+
 // Reset the whole system (level change, etc.)
 void CSoundControllerImp::SystemReset( void )
 {
+	OPGM_DrainDeferredDestroy();
 	for ( int i = m_soundList.Count()-1; i >=0; i-- )
 	{
 		CSoundPatch *pNode = m_soundList[i];
@@ -904,6 +941,7 @@ void CSoundControllerImp::SystemReset( void )
 void CSoundControllerImp::SystemUpdate( void )
 {
 	VPROF( "CSoundControllerImp::SystemUpdate" );
+	OPGM_DrainDeferredDestroy();
 	float time = g_pEffects->Time();
 	float deltaTime = time - m_flLastTime;
 	
@@ -1280,6 +1318,11 @@ void CSoundControllerImp::OnRestore()
 // Singleton accessors
 //-----------------------------------------------------------------------------
 static CSoundControllerImp g_Controller;
+void OPGM_QueueSoundPatchDestroy( CSoundPatch *pSound )
+{
+	g_Controller.OPGM_QueueDestroy( pSound );
+}
+
 CSoundEnvelopeController &CSoundEnvelopeController::GetController( void )
 {
 	return g_Controller;

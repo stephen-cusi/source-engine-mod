@@ -30,9 +30,8 @@
 //  * Documented differences (nothing is silently faked):
 //      - PlayURL accepts finite HTTP(S) audio responses. Open-ended radio
 //        streams need an incremental decoder and are not supported here.
-//      - GetTagsHTTP/Meta/MP4/WMA return nil (offline only). GetTagsOGG /
-//        GetTagsVendor are a planned phase 2. GetTagsID3 reads ID3v1 only
-//        (same as the reference contract).
+//      - HTTP, live stream, MP4 and WMA metadata are unavailable. MP3 metadata
+//        comes from ID3v1 tags.
 //      - 3D audio is a distance/pan approximation of the reference 3D mixer,
 //        not a bit-exact port. Cone attenuation is stored but not applied.
 //      - GetAverageBitRate and GetBitsPerSample return 0 (the documented
@@ -283,6 +282,8 @@ public:
 	bool LoadID3Tag( void );	// worker side, right after OpenDecoder
 	const char *GetTag( const char *pKey ) const;
 	bool HasID3Tag( void ) const { return m_bHasID3Tag; }
+	const char *OPGM_VorbisVendor() const { return m_OPGMVorbisVendor.String(); }
+	const CUtlVector<CUtlString> &OPGM_VorbisComments() const { return m_OPGMVorbisComments; }
 	int GetID3Genre( void ) const { return m_nID3Genre; }
 
 private:
@@ -349,6 +350,8 @@ private:
 	bool m_bOnline;
 	char m_szTags[ 512 ];				// ID3v1 fields: "key\0value\0..." , empty key ends
 	bool m_bHasID3Tag;
+	CUtlString m_OPGMVorbisVendor;
+	CUtlVector<CUtlString> m_OPGMVorbisComments;
 	int m_nID3Genre;
 	int m_nLoadError;					// 0 = none
 	int m_nCallbackRef;
@@ -758,6 +761,87 @@ static bool IsVorbisHeader( const unsigned char *header, size_t size )
 		header[28] == 1 && memcmp( header + 29, "vorbis", 6 ) == 0;
 }
 
+static bool OPGM_ReadVorbisString( const unsigned char *&p, const unsigned char *pEnd,
+	CUtlString &value )
+{
+	if ( pEnd - p < 4 )
+		return false;
+	const uint32 nBytes = AudioReadLE32( p );
+	p += 4;
+	if ( nBytes > static_cast<size_t>( pEnd - p ) )
+		return false;
+	value.SetDirect( reinterpret_cast<const char *>( p ), nBytes );
+	p += nBytes;
+	return true;
+}
+
+static void OPGM_ReadVorbisTags( void *pSource, HL2SBAudioReadFn read,
+	CUtlString &vendor, CUtlVector<CUtlString> &tags )
+{
+	unsigned char first[ 58 ];
+	if ( read( pSource, first, sizeof( first ) ) != sizeof( first ) ||
+		!IsVorbisHeader( first, sizeof( first ) ) )
+		return;
+
+	const uint32 serial = AudioReadLE32( first + 14 );
+	CUtlVector<unsigned char> packet;
+	const int kMaxCommentPacket = 256 * 1024;
+	for ( int nPage = 0; nPage < 32; ++nPage )
+	{
+		unsigned char header[ 27 ];
+		if ( read( pSource, header, sizeof( header ) ) != sizeof( header ) ||
+			memcmp( header, "OggS", 4 ) || header[4] != 0 ||
+			AudioReadLE32( header + 14 ) != serial ||
+			( ( header[5] & 1 ) != 0 ) != ( packet.Count() != 0 ) )
+			return;
+
+		unsigned char sizes[ 255 ];
+		const int nSegments = header[26];
+		if ( read( pSource, sizes, nSegments ) != static_cast<size_t>( nSegments ) )
+			return;
+		for ( int i = 0; i < nSegments; ++i )
+		{
+			const int nBytes = sizes[i];
+			if ( packet.Count() + nBytes > kMaxCommentPacket )
+				return;
+			if ( nBytes )
+			{
+				const int nOffset = packet.AddMultipleToTail( nBytes );
+				if ( read( pSource, packet.Base() + nOffset, nBytes ) != static_cast<size_t>( nBytes ) )
+					return;
+			}
+			if ( nBytes == 255 )
+				continue;
+
+			if ( packet.Count() < 12 || packet[0] != 3 ||
+				memcmp( packet.Base() + 1, "vorbis", 6 ) != 0 )
+				return;
+			const unsigned char *p = packet.Base() + 7;
+			const unsigned char *pEnd = packet.Base() + packet.Count();
+			CUtlString parsedVendor;
+			if ( !OPGM_ReadVorbisString( p, pEnd, parsedVendor ) || pEnd - p < 4 )
+				return;
+			const uint32 nComments = AudioReadLE32( p );
+			p += 4;
+			if ( nComments > static_cast<size_t>( pEnd - p ) / 4 )
+				return;
+			CUtlVector<CUtlString> parsedTags;
+			for ( uint32 n = 0; n < nComments; ++n )
+			{
+				CUtlString comment;
+				if ( !OPGM_ReadVorbisString( p, pEnd, comment ) )
+					return;
+				parsedTags.AddToTail( comment );
+			}
+			if ( p == pEnd || !( *p & 1 ) )
+				return;
+			vendor = parsedVendor;
+			tags.Swap( parsedTags );
+			return;
+		}
+	}
+}
+
 // A seekable, single-stream Vorbis file exposes its final PCM position in its
 // last Ogg page. The header and tail may come from either VFS or a URL buffer.
 static uint64 AudioVorbisLengthFromPages( const unsigned char *header, const unsigned char *tail, unsigned int tailSize )
@@ -829,6 +913,8 @@ bool CLuaAudioChannel::OpenDecoder( void )
 			m_nLoadError = m_UrlData.error;
 			return false;
 		}
+		OPGM_ReadVorbisTags( &m_UrlData, AudioUrlRead, m_OPGMVorbisVendor, m_OPGMVorbisComments );
+		AudioUrlSeek( &m_UrlData, 0, false );
 		m_Decoder = g_pAudioDecoder->Open( &m_UrlData, AudioUrlRead, AudioUrlSeek,
 			static_cast<unsigned int>( m_nChannels ), AUDIO_RATE, &result );
 	}
@@ -846,6 +932,8 @@ bool CLuaAudioChannel::OpenDecoder( void )
 			m_nLoadError = BASS_ERROR_FILEOPEN;
 			return false;
 		}
+		OPGM_ReadVorbisTags( ( void * )m_hFile, AudioFileRead, m_OPGMVorbisVendor, m_OPGMVorbisComments );
+		AudioFileSeek( ( void * )m_hFile, 0, false );
 		m_Decoder = g_pAudioDecoder->Open( ( void * )m_hFile, AudioFileRead, AudioFileSeek,
 			static_cast<unsigned int>( m_nChannels ), AUDIO_RATE, &result );
 	}
@@ -1865,30 +1953,19 @@ static int QueueAudioLoad( lua_State *L, bool online )
 	if ( !g_bLuaInitialized )
 		return 0;
 
-	// flags: space separated (reference contract)
 	bool b3D = false, bMono = false, bNoPlay = false, bNoBlock = false;
+	for ( const char *p = pszFlags; *p; )
 	{
-		char szFlags[ 128 ];
-		Q_strncpy( szFlags, pszFlags, sizeof( szFlags ) );
-		char *p = szFlags;
-		while ( *p )
-		{
-			while ( *p == ' ' ) ++p;
-			if ( *p == 0 )
-				break;
-			char *pStart = p;
-			while ( *p && *p != ' ' ) ++p;
-			bool bLast = ( *p == 0 );
-			*p = 0;
-			if ( Q_stricmp( pStart, "3d" ) == 0 ) b3D = true;
-			else if ( Q_stricmp( pStart, "mono" ) == 0 ) bMono = true;
-			else if ( Q_stricmp( pStart, "noplay" ) == 0 ) bNoPlay = true;
-			else if ( Q_stricmp( pStart, "noblock" ) == 0 ) bNoBlock = true;
-			// unknown flags are ignored (reference behavior)
-			if ( bLast )
-				break;
+		while ( *p == ' ' )
 			++p;
-		}
+		const char *pStart = p;
+		while ( *p && *p != ' ' )
+			++p;
+		const size_t nLength = p - pStart;
+		if ( nLength == 2 && Q_strnicmp( pStart, "3d", 2 ) == 0 ) b3D = true;
+		else if ( nLength == 4 && Q_strnicmp( pStart, "mono", 4 ) == 0 ) bMono = true;
+		else if ( nLength == 6 && Q_strnicmp( pStart, "noplay", 6 ) == 0 ) bNoPlay = true;
+		else if ( nLength == 7 && Q_strnicmp( pStart, "noblock", 7 ) == 0 ) bNoBlock = true;
 	}
 
 	int urlError = 0;
@@ -2511,14 +2588,35 @@ static int AudioChannel_GetTagsID3( lua_State *L )
 	return 1;
 }
 
-// The reference contract: no online streams here, so the HTTP/Meta tag
-// families have no source; OGG comments and vendor need a phase 2 decoder
-// surface; MP4/WMA containers are not decoded at all.
+static int OPGM_AudioChannel_GetTagsOGG( lua_State *L )
+{
+	CLuaAudioChannel *pChan = AudioChannel_Check( L, 1 );
+	const CUtlVector<CUtlString> &comments = pChan->OPGM_VorbisComments();
+	if ( !comments.Count() )
+		return 0;
+	lua_createtable( L, comments.Count(), 0 );
+	for ( int i = 0; i < comments.Count(); ++i )
+	{
+		lua_pushlstring( L, comments[i].String(), comments[i].Length() );
+		lua_rawseti( L, -2, i );
+	}
+	return 1;
+}
+
+static int OPGM_AudioChannel_GetTagsVendor( lua_State *L )
+{
+	const char *pVendor = AudioChannel_Check( L, 1 )->OPGM_VorbisVendor();
+	if ( !pVendor[0] )
+		return 0;
+	lua_pushstring( L, pVendor );
+	return 1;
+}
+
+// These tags need live protocol metadata or other container support.
 static int AudioChannel_GetTagsNil( lua_State *L )
 {
 	AudioChannel_Check( L, 1 );
-	lua_pushnil( L );
-	return 1;
+	return 0;
 }
 
 //=============================================================================
@@ -2543,7 +2641,7 @@ static int AudioChannel_tostring( lua_State *L )
 
 static int AudioChannel_gc( lua_State *L )
 {
-	CLuaAudioChannel **ppChan = ( CLuaAudioChannel ** )lua_touserdata( L, 1 );
+	CLuaAudioChannel **ppChan = ( CLuaAudioChannel ** )luaL_testudata( L, 1, "IGModAudioChannel" );
 	if ( ppChan && *ppChan )
 	{
 		// Collecting the channel stops the sound (reference contract): the
@@ -2566,8 +2664,8 @@ LUALIB_API int luaopen_AudioChannel( lua_State *L )
 	static const LuaRegEntry s_TagEntries[] =
 	{
 		{ "GetTagsID3", AudioChannel_GetTagsID3 },
-		{ "GetTagsOGG", AudioChannel_GetTagsNil },
-		{ "GetTagsVendor", AudioChannel_GetTagsNil },
+		{ "GetTagsOGG", OPGM_AudioChannel_GetTagsOGG },
+		{ "GetTagsVendor", OPGM_AudioChannel_GetTagsVendor },
 		{ "GetTagsHTTP", AudioChannel_GetTagsNil },
 		{ "GetTagsMeta", AudioChannel_GetTagsNil },
 		{ "GetTagsMP4", AudioChannel_GetTagsNil },

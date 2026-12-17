@@ -3080,44 +3080,7 @@ static int luasrc_SysTime (lua_State *L) {
   return 1;
 }
 
-/*
-** HL2SB GMod compat: CreateSound( entity, sound ) -> CSoundPatch.
-**
-** The Lua wrapper uses the engine sound-envelope controller for entity-bound
-** sounds, including the following addon loop:
-**
-**     self.LoopSound = CreateSound( self.Owner, Sound( "weapons/nyan/nyan_loop.wav" ) )
-**     if ( self.LoopSound ) then self.LoopSound:Play() end
-**     ... self.LoopSound:ChangeVolume( 0, 0.1 ) ...
-**
-** -- was "attempt to call a nil value (global 'CreateSound')" on the first shot.
-**
-** The first cut of this binding was backed by EmitSound(): a fire-and-forget
-** sound that can be re-emitted with SND_CHANGE_VOL / SND_STOP but has no engine
-** object behind it.  That is why the addon's loop could never be stopped or
-** cross-faded -- and the log shows exactly what it did instead:
-**
-**     Direct precache of weapons/nyan/nyan_loop.wav
-**     Late precache of weapons/nyan/nyan_loop.wav
-**
-** (one EmitSound per press, no persistent voice).
-**
-** The channel is now a real voice: a CSoundPatch, created and driven through
-** CSoundEnvelopeController.  That is the engine's own looping-sound object (the
-** one C_BaseEntity::EmitSound( filter, entindex, EmitSound_t& ) and every
-** engine ambient loop is built on), so:
-**
-**     Play()                  -> controller.Play( patch, volume, pitch )
-**     ChangeVolume( v, t )    -> controller.SoundChangeVolume( patch, v, t )
-**                                ... a real ramp, i.e. the cross-fade
-**     Stop()/Shutdown         -> controller.SoundDestroy( patch )
-**
-** The Lua channel is a CSoundPatch userdata with a per-object state table.
-** The patch is created lazily on the first Play(), destroyed
-** by Stop()/Pause()/holster, and forgotten if the owning entity goes away --
-** the engine's controller drops a patch whose entity is gone, so touching the
-** pointer afterwards would be a use-after-free.
-*/
+// A sound userdata owns its patch independently of the controller playback list.
 static const char *const kLuaSoundPatch = "CSoundPatch";
 
 static int HL2SB_ChannelIndex( lua_State *L ) {
@@ -3146,31 +3109,22 @@ static int HL2SB_ChannelNewIndex( lua_State *L ) {
 #define HL2SB_CHANNEL_FIELD_VOLUME   "__hl2sb_volume"
 #define HL2SB_CHANNEL_FIELD_PITCH    "__hl2sb_pitch"
 #define HL2SB_CHANNEL_FIELD_CHANNEL  "__hl2sb_channel"
-#define HL2SB_CHANNEL_FIELD_PLAYING  "__hl2sb_playing"
-#define HL2SB_CHANNEL_FIELD_PATCH    "__hl2sb_patch"
 #define HL2SB_CHANNEL_FIELD_PAUSED   "__hl2sb_paused"
 #define HL2SB_CHANNEL_FIELD_LEVEL    "__hl2sb_level"
 
 static CBaseEntity *HL2SB_ChannelEntity( lua_State *L, int nIndex ) {
   lua_getfield( L, nIndex, HL2SB_CHANNEL_FIELD_ENT );
-  CBaseEntity *pEntity = lua_toentity( L, -1 );
+  CBaseEntity *pEntity = HL2SB_IsEntityUserdata( L, -1 ) ? lua_toentity( L, -1 ) : NULL;
   lua_pop( L, 1 );
   return pEntity;
 }
 
 static CSoundPatch *HL2SB_ChannelPatch( lua_State *L, int nIndex ) {
-  lua_getfield( L, nIndex, HL2SB_CHANNEL_FIELD_PATCH );
-  CSoundPatch *pPatch = (CSoundPatch *)lua_touserdata( L, -1 );
-  lua_pop( L, 1 );
-  return pPatch;
+  return *static_cast<CSoundPatch **>( luaL_checkudata( L, nIndex, kLuaSoundPatch ) );
 }
 
 static void HL2SB_ChannelSetPatch( lua_State *L, int nIndex, CSoundPatch *pPatch ) {
-  if ( pPatch != NULL )
-    lua_pushlightuserdata( L, pPatch );
-  else
-    lua_pushnil( L );
-  lua_setfield( L, nIndex, HL2SB_CHANNEL_FIELD_PATCH );
+  *static_cast<CSoundPatch **>( luaL_checkudata( L, nIndex, kLuaSoundPatch ) ) = pPatch;
 }
 
 static bool HL2SB_ChannelBool( lua_State *L, int nIndex, const char *pszField ) {
@@ -3185,13 +3139,6 @@ static void HL2SB_ChannelSetBool( lua_State *L, int nIndex, const char *pszField
   lua_setfield( L, nIndex, pszField );
 }
 
-static float HL2SB_ChannelVolume( lua_State *L, int nIndex ) {
-  lua_getfield( L, nIndex, HL2SB_CHANNEL_FIELD_VOLUME );
-  const float flVolume = lua_isnumber( L, -1 ) ? (float)lua_tonumber( L, -1 ) : 1.0f;
-  lua_pop( L, 1 );
-  return flVolume;
-}
-
 static void HL2SB_ChannelSetVolume( lua_State *L, int nIndex, float flVolume ) {
   lua_pushnumber( L, flVolume );
   lua_setfield( L, nIndex, HL2SB_CHANNEL_FIELD_VOLUME );
@@ -3204,34 +3151,11 @@ static int HL2SB_ChannelAudioChannel( lua_State *L, int nIndex ) {
   return nChannel;
 }
 
-/*
-** The engine's own looping voice for this channel, created on demand.  Returns
-** NULL when the owning entity or the sound name is gone -- every caller treats
-** that as "nothing to hear".
-*/
-static CSoundPatch *HL2SB_ChannelEnsurePatch( lua_State *L, int nIndex ) {
-  // The entity is checked FIRST: the engine's controller drops a CSoundPatch
-  // whose entity is gone (CSoundPatch::Update -> "Removing CSoundPatch with NULL
-  // EHandle"), so a stored pointer can already be freed and must be forgotten
-  // without touching it.
+static CSoundPatch *HL2SB_ChannelEnsurePatch( lua_State *L, int nIndex, IRecipientFilter *pRecipients = NULL ) {
+  luaL_checkudata( L, nIndex, kLuaSoundPatch );
   CBaseEntity *pEntity = HL2SB_ChannelEntity( L, nIndex );
-  if ( pEntity == NULL ) {
-    // The risk branch the crash hunt cares about: the owner entity died (or the
-    // weapon was dropped) while this channel still owned a live CSoundPatch.
-    // CSoundControllerImp::SystemUpdate() removes such a patch from its update
-    // list WITHOUT deleting it (soundenvelope.cpp:500-513, 920-928), so the
-    // pointer is stale-but-allocated; touching it would be a latent
-    // use-after-free the moment anything else frees or reuses that block.  Drop
-    // it, never dereference it, and say so once.
-    if ( HL2SB_ChannelPatch( L, nIndex ) != NULL ) {
-      HL2SB_WarnOnce( "channel-owner-gone",
-        "CreateSound channel: owner entity went away with a live CSoundPatch; the pointer is dropped unused (the engine leaves such patches allocated)" );
-    }
-    HL2SB_ChannelSetPatch( L, nIndex, NULL );
-    HL2SB_ChannelSetBool( L, nIndex, HL2SB_CHANNEL_FIELD_PLAYING, false );
+  if ( !pEntity )
     return NULL;
-  }
-
   CSoundPatch *pPatch = HL2SB_ChannelPatch( L, nIndex );
   if ( pPatch != NULL )
     return pPatch;
@@ -3263,9 +3187,8 @@ static CSoundPatch *HL2SB_ChannelEnsurePatch( lua_State *L, int nIndex ) {
 #endif
 
   pPatch = CSoundEnvelopeController::GetController().SoundCreate(
-             soundFilter, pEntity->entindex(), HL2SB_ChannelAudioChannel( L, nIndex ),
+             pRecipients ? *pRecipients : soundFilter, pEntity->entindex(), HL2SB_ChannelAudioChannel( L, nIndex ),
              pszSound, SNDLVL_NORM );
-
   if ( pPatch != NULL ) {
     HL2SB_ChannelSetPatch( L, nIndex, pPatch );
     lua_getfield( L, nIndex, HL2SB_CHANNEL_FIELD_LEVEL );
@@ -3277,31 +3200,20 @@ static CSoundPatch *HL2SB_ChannelEnsurePatch( lua_State *L, int nIndex ) {
   return pPatch;
 }
 
-/*
-** Stops the voice and forgets it.  Destroying the patch is what actually stops
-** the loop (the first cut's SND_STOP re-emit did not), so the next Play()
-** creates a fresh one.  When the entity is gone the engine has already taken the
-** patch away and it must NOT be touched again.
-*/
 static void HL2SB_ChannelShutdown( lua_State *L, int nIndex ) {
   CSoundPatch *pPatch = HL2SB_ChannelPatch( L, nIndex );
+  if ( pPatch )
+    CSoundEnvelopeController::GetController().Shutdown( pPatch );
+}
 
-  if ( pPatch != NULL ) {
-    if ( HL2SB_ChannelEntity( L, nIndex ) != NULL ) {
-      CSoundEnvelopeController::GetController().SoundDestroy( pPatch );
-    } else {
-      // Never touch a patch whose owner is gone (see HL2SB_ChannelEnsurePatch):
-      // the controller has already dropped it, and SoundDestroy() would be the
-      // use-after-free.  Forget it instead -- the engine's own comment
-      // (soundenvelope.cpp:511) admits these leak.
-      HL2SB_WarnOnce( "channel-shutdown-owner-gone",
-        "CreateSound channel Stop(): owner entity already gone; the CSoundPatch handle was dropped instead of destroyed" );
-    }
+void OPGM_QueueSoundPatchDestroy( CSoundPatch *pSound );
 
-    HL2SB_ChannelSetPatch( L, nIndex, NULL );
-  }
-
-  HL2SB_ChannelSetBool( L, nIndex, HL2SB_CHANNEL_FIELD_PLAYING, false );
+static int OPGM_ChannelCollect( lua_State *L ) {
+  CSoundPatch *pPatch = HL2SB_ChannelPatch( L, 1 );
+  HL2SB_ChannelSetPatch( L, 1, NULL );
+  if ( pPatch )
+    OPGM_QueueSoundPatchDestroy( pPatch );
+  return 0;
 }
 
 static int luasrc_Channel_GetSoundLevel (lua_State *L) {
@@ -3336,28 +3248,14 @@ static int luasrc_Channel_SetSoundLevel (lua_State *L) {
 }
 
 static int luasrc_Channel_Play (lua_State *L) {
-  luaL_checkudata( L, 1, kLuaSoundPatch );
-
   CSoundPatch *pPatch = HL2SB_ChannelEnsurePatch( L, 1 );
-  if ( pPatch == NULL ) {
-    lua_pushboolean( L, false );
-    return 1;
-  }
-
-  // ARC9 calls Play every Think while a loop is active. The controller's
-  // Play resets the pitch and volume envelopes even for a playing patch.
-  if ( !HL2SB_SoundPatchIsPlaying( pPatch ) ) {
-    lua_getfield( L, 1, HL2SB_CHANNEL_FIELD_PITCH );
-    const float flPitch = lua_isnumber( L, -1 ) ? (float)lua_tonumber( L, -1 ) : PITCH_NORM;
-    lua_pop( L, 1 );
-    const float flStartPitch = IsFinite( flPitch ) ? clamp( flPitch, 0.0f, 255.0f ) : PITCH_NORM;
-    CSoundEnvelopeController::GetController().Play( pPatch, HL2SB_ChannelVolume( L, 1 ), flStartPitch );
-  }
-  HL2SB_ChannelSetBool( L, 1, HL2SB_CHANNEL_FIELD_PLAYING, true );
+  if ( !pPatch )
+    return 0;
+  CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
+  controller.CommandClear( pPatch );
+  controller.Play( pPatch, 1.0f, PITCH_NORM );
   HL2SB_ChannelSetBool( L, 1, HL2SB_CHANNEL_FIELD_PAUSED, false );
-
-  lua_pushboolean( L, true );
-  return 1;
+  return 0;
 }
 
 /*
@@ -3368,23 +3266,16 @@ static int luasrc_Channel_Play (lua_State *L) {
 ** the first frame already sounds charged instead of snapping afterwards.
 */
 static int luasrc_Channel_PlayEx (lua_State *L) {
-  luaL_checkudata( L, 1, kLuaSoundPatch );
-  const float flVolume = (float)luaL_optnumber( L, 2, 1.0f );
-  const float flPitch = (float)luaL_optnumber( L, 3, (double)PITCH_NORM );
-
   CSoundPatch *pPatch = HL2SB_ChannelEnsurePatch( L, 1 );
-  if ( pPatch == NULL ) {
-    lua_pushboolean( L, false );
-    return 1;
-  }
-
-  HL2SB_ChannelSetVolume( L, 1, flVolume );
-  CSoundEnvelopeController::GetController().Play( pPatch, flVolume, flPitch );
-  HL2SB_ChannelSetBool( L, 1, HL2SB_CHANNEL_FIELD_PLAYING, true );
+  const float flVolume = (float)luaL_checknumber( L, 2 );
+  const float flPitch = (float)luaL_checknumber( L, 3 );
+  if ( !pPatch || !IsFinite( flVolume ) || !IsFinite( flPitch ) )
+    return 0;
+  CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
+  controller.CommandClear( pPatch );
+  controller.Play( pPatch, flVolume, clamp( flPitch, 0.0f, 255.0f ) );
   HL2SB_ChannelSetBool( L, 1, HL2SB_CHANNEL_FIELD_PAUSED, false );
-
-  lua_pushboolean( L, true );
-  return 1;
+  return 0;
 }
 
 static int luasrc_Channel_Stop (lua_State *L) {
@@ -3459,7 +3350,7 @@ static int luasrc_Channel_IsPlaying (lua_State *L) {
     return 1;
   }
 
-  lua_pushboolean( L, HL2SB_ChannelBool( L, 1, HL2SB_CHANNEL_FIELD_PLAYING ) );
+  lua_pushboolean( L, HL2SB_SoundPatchIsPlaying( HL2SB_ChannelPatch( L, 1 ) ) );
   return 1;
 }
 
@@ -3477,24 +3368,22 @@ static int luasrc_Channel_ChangePitch (lua_State *L) {
 
 // GMod CSoundPatch:FadeOut( seconds ) -- ramp to 0 then Stop.
 static int luasrc_Channel_FadeOut (lua_State *L) {
-  luaL_checkudata( L, 1, kLuaSoundPatch );
-  const float flSeconds = (float)luaL_optnumber( L, 2, 0.5f );
-
   CSoundPatch *pPatch = HL2SB_ChannelPatch( L, 1 );
-  if ( pPatch != NULL && HL2SB_ChannelEntity( L, 1 ) != NULL ) {
-    float flDur = flSeconds;
-    if ( flDur < 0.01f ) flDur = 0.01f;
-    CSoundEnvelopeController::GetController().SoundChangeVolume( pPatch, 0.0f, flDur );
+  const float flSeconds = (float)luaL_checknumber( L, 2 );
+  if ( HL2SB_SoundPatchIsPlaying( pPatch ) && IsFinite( flSeconds ) ) {
+    CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
+    if ( flSeconds <= 0.0f )
+      controller.Shutdown( pPatch );
+    else
+      controller.SoundFadeOut( pPatch, flSeconds );
   }
-
-  HL2SB_ChannelSetVolume( L, 1, 0.0f );
   return 0;
 }
 
 // GMod CSoundPatch:IsFinished() -- not playing and not paused = finished.
 static int luasrc_Channel_IsFinished (lua_State *L) {
   luaL_checkudata( L, 1, kLuaSoundPatch );
-  bool bPlaying = HL2SB_ChannelBool( L, 1, HL2SB_CHANNEL_FIELD_PLAYING );
+  bool bPlaying = HL2SB_SoundPatchIsPlaying( HL2SB_ChannelPatch( L, 1 ) );
   bool bPaused  = HL2SB_ChannelBool( L, 1, HL2SB_CHANNEL_FIELD_PAUSED );
   bool bValid   = ( HL2SB_ChannelEntity( L, 1 ) != NULL );
   lua_pushboolean( L, bValid && !bPlaying && !bPaused );
@@ -3514,8 +3403,29 @@ static int luasrc_Channel_IsValid (lua_State *L) {
 }
 
 static int luasrc_Channel_GetVolume (lua_State *L) {
-  luaL_checkudata( L, 1, kLuaSoundPatch );
-  lua_pushnumber( L, HL2SB_ChannelVolume( L, 1 ) );
+  CSoundPatch *pPatch = HL2SB_ChannelEnsurePatch( L, 1 );
+  if ( !pPatch )
+    return 0;
+  lua_pushnumber( L, CSoundEnvelopeController::GetController().SoundGetVolume( pPatch ) );
+  return 1;
+}
+
+void OPGM_SoundPatchSetDSP( CSoundPatch *pSound, int nDSP );
+int OPGM_SoundPatchGetDSP( CSoundPatch *pSound );
+
+static int OPGM_ChannelSetDSP( lua_State *L ) {
+  CSoundPatch *pPatch = HL2SB_ChannelEnsurePatch( L, 1 );
+  const double value = luaL_checknumber( L, 2 );
+  if ( pPatch && value >= 0.0 && value < 256.0 )
+    OPGM_SoundPatchSetDSP( pPatch, static_cast<int>( value ) );
+  return 0;
+}
+
+static int OPGM_ChannelGetDSP( lua_State *L ) {
+  CSoundPatch *pPatch = HL2SB_ChannelEnsurePatch( L, 1 );
+  if ( !pPatch )
+    return 0;
+  lua_pushinteger( L, OPGM_SoundPatchGetDSP( pPatch ) );
   return 1;
 }
 
@@ -3547,45 +3457,25 @@ static int luasrc_Channel_False (lua_State *L) {
 }
 
 static int luasrc_CreateSound (lua_State *L) {
+  if ( !HL2SB_IsEntityUserdata( L, 1 ) )
+    return luaL_typerror( L, 1, "Entity" );
   const char *pszSound = luaL_checkstring( L, 2 );
-
-  /* HL2SB (2026-10-07): GMod's CreateSound NEVER answers nil -- a channel it
-  ** cannot back (owner gone, file missing) comes back as an invalid channel
-  ** whose methods fail softly, and scripts only ever guard with
-  ** "if not self.ChargeSound then ... end".  The old nil return made every
-  ** copy that could not create the voice yet store nil, and the first
-  ** ChargeSound:Stop()/ChangePitch() on that copy died with "attempt to index
-  ** a nil value (field 'ChargeSound')" on every think (hl1sweps tau cannon).
-  ** The entity/sound are stored anyway: the patch is still created lazily by
-  ** Play/PlayEx once the owner answers, and until then every method takes the
-  ** same no-patch soft-fail path. */
-  lua_newuserdata( L, 1 );
+  IRecipientFilter *pRecipients = NULL;
+#ifndef CLIENT_DLL
+  if ( luaL_testudata( L, 3, "CRecipientFilter" ) || luaL_testudata( L, 3, "CPASFilter" ) )
+    pRecipients = &luaL_checkrecipientfilter( L, 3 );
+#endif
+  *static_cast<CSoundPatch **>( lua_newuserdata( L, sizeof( CSoundPatch * ) ) ) = NULL;
+  const int nChannelIndex = lua_gettop( L );
   luaL_getmetatable( L, kLuaSoundPatch );
   lua_setmetatable( L, -2 );
   lua_newtable( L );
-
   lua_pushvalue( L, 1 );
   lua_setfield( L, -2, HL2SB_CHANNEL_FIELD_ENT );
-
   lua_pushstring( L, pszSound );
   lua_setfield( L, -2, HL2SB_CHANNEL_FIELD_SOUND );
-
-  lua_pushnumber( L, 1.0f );
-  lua_setfield( L, -2, HL2SB_CHANNEL_FIELD_VOLUME );
-
-  lua_pushinteger( L, CHAN_STATIC );
-  lua_setfield( L, -2, HL2SB_CHANNEL_FIELD_CHANNEL );
-
-  lua_pushboolean( L, false );
-  lua_setfield( L, -2, HL2SB_CHANNEL_FIELD_PLAYING );
-
-  lua_pushboolean( L, false );
-  lua_setfield( L, -2, HL2SB_CHANNEL_FIELD_PAUSED );
-
-  lua_pushnil( L );
-  lua_setfield( L, -2, HL2SB_CHANNEL_FIELD_PATCH );
-
-  lua_setfenv( L, -2 );
+  lua_setfenv( L, nChannelIndex );
+  HL2SB_ChannelEnsurePatch( L, nChannelIndex, pRecipients );
   return 1;
 }
 
@@ -3596,7 +3486,7 @@ static void HL2SB_OpenSoundPatch( lua_State *L ) {
   static const luaL_Reg methods[] = {
     { "__index",      HL2SB_ChannelIndex },
     { "__newindex",   HL2SB_ChannelNewIndex },
-    { "__gc",         luasrc_Channel_Stop },
+    { "__gc",         OPGM_ChannelCollect },
     { "Play",         luasrc_Channel_Play },
     { "PlayEx",       luasrc_Channel_PlayEx },  /* HL2SB: GMod's PlayEx( volume, pitch ) */
     { "Stop",         luasrc_Channel_Stop },
@@ -3605,6 +3495,8 @@ static void HL2SB_OpenSoundPatch( lua_State *L ) {
     { "SetSoundLevel", luasrc_Channel_SetSoundLevel },
     { "GetSoundLevel", luasrc_Channel_GetSoundLevel },
     { "GetSoundName",  luasrc_Channel_GetSoundName },
+    { "GetDSP",        OPGM_ChannelGetDSP },
+    { "SetDSP",        OPGM_ChannelSetDSP },
     { "ChangeVolume", luasrc_Channel_ChangeVolume },
     { "GetVolume",    luasrc_Channel_GetVolume },
     { "SetPitch",     luasrc_Channel_SetPitch },

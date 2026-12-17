@@ -6,6 +6,7 @@
 
 #include "audio_pch.h"
 #include "snd_dma.h"
+#include "engine/iopgmgeneratedsound.h"
 #include "const.h"
 #include "cdll_int.h"
 #include "client_class.h"
@@ -301,9 +302,37 @@ static CClassMemoryPool< CSfxTable > s_SoundPool( MAX_SFX );
 struct SfxDictEntry
 {
 	CSfxTable *pSfx;
+	bool bGenerated;
 };
 
 static CUtlMap< FileNameHandle_t, SfxDictEntry > s_Sounds( 0, 0, DefLessFunc( FileNameHandle_t ) );
+
+static bool OPGM_IsGeneratedSfx( const CSfxTable *pSfx )
+{
+	return pSfx && s_Sounds.IsValidIndex( pSfx->m_namePoolIndex )
+		&& s_Sounds[pSfx->m_namePoolIndex].pSfx == pSfx
+		&& s_Sounds[pSfx->m_namePoolIndex].bGenerated;
+}
+
+static CSfxTable *OPGM_FindGeneratedSfx( const char *pName )
+{
+	if ( !pName || !pName[0] )
+		return NULL;
+	const FileNameHandle_t handle = g_pFileSystem->FindFileName( pName );
+	const int index = handle ? s_Sounds.Find( handle ) : s_Sounds.InvalidIndex();
+	return index != s_Sounds.InvalidIndex() && s_Sounds[index].bGenerated
+		? s_Sounds[index].pSfx : NULL;
+}
+
+bool OPGM_GetGeneratedSoundDuration( const char *pName, float &duration )
+{
+	THREAD_LOCK_SOUND();
+	const CSfxTable *pSfx = OPGM_FindGeneratedSfx( pName );
+	if ( !pSfx )
+		return false;
+	duration = (float)pSfx->pSource->SampleCount() / pSfx->pSource->SampleRate();
+	return true;
+}
 
 class CDummySfx : public CSfxTable
 {
@@ -507,7 +536,7 @@ public:
 			CSfxTable *pSfx = s_Sounds[i].pSfx;
 			if ( pSfx && pSfx->pSource )
 			{
-				if ( pSfx->m_bIsUISound )
+				if ( pSfx->m_bIsUISound || s_Sounds[i].bGenerated )
 				{
 					// never purge ui
 					continue;
@@ -548,7 +577,7 @@ public:
 			CSfxTable *pSfx = s_Sounds[i].pSfx;
 			if ( pSfx && pSfx->pSource )
 			{
-				if ( pSfx->m_bIsUISound )
+				if ( pSfx->m_bIsUISound || s_Sounds[i].bGenerated )
 				{
 					// never purge ui
 					if ( bSpew )
@@ -875,6 +904,7 @@ CSfxTable *S_FindName( const char *szName, int *pfInCache )
 	{
 		SfxDictEntry entry;
 		entry.pSfx = ( CSfxTable * )s_SoundPool.Alloc();
+		entry.bGenerated = false;
 
 		Assert( entry.pSfx );
 
@@ -891,6 +921,65 @@ CSfxTable *S_FindName( const char *szName, int *pfInCache )
 	}
 	return sfx;
 }
+
+extern CAudioSource *OPGM_CreateGeneratedWave( CSfxTable *pSfx, const int16 *pSamples,
+	int sampleRate, int sampleCount, int loopStart );
+
+namespace
+{
+class COPGMGeneratedSound : public IOPGMGeneratedSound
+{
+public:
+	bool HasGeneratedSound( const char *pName ) override
+	{
+		THREAD_LOCK_SOUND();
+		return OPGM_FindGeneratedSfx( pName ) != NULL;
+	}
+
+	bool RegisterGeneratedSound( const char *pName, int sampleRate, const int16 *pSamples,
+		int sampleCount, int loopStart ) override
+	{
+		if ( !pName || !pName[0] || !pSamples || sampleCount <= 0 || sampleCount >= 0x20000000
+			|| ( sampleRate != 11025 && sampleRate != 22050 && sampleRate != 44100 )
+			|| loopStart < -1 || loopStart >= sampleCount )
+			return false;
+
+		const char *pFileName = PSkipSoundChars( pName );
+		if ( !pFileName[0] || V_IsAbsolutePath( pFileName ) || V_strlen( pName ) >= MAX_PATH )
+			return false;
+		char relativePath[MAX_PATH];
+		V_strncpy( relativePath, pFileName, sizeof(relativePath) );
+		if ( !V_RemoveDotSlashes( relativePath ) || !relativePath[0] )
+			return false;
+
+		char path[MAX_PATH + sizeof("sound/") - 1];
+		V_snprintf( path, sizeof(path), "sound/%s", relativePath );
+		if ( g_pFileSystem->FileExists( path, "GAME" ) )
+			return false;
+
+		THREAD_LOCK_SOUND();
+		CSfxTable *pSfx = S_FindName( pName, NULL );
+		if ( !pSfx )
+			return false;
+		if ( pSfx->pSource )
+		{
+			if ( OPGM_IsGeneratedSfx( pSfx ) )
+				Warning( "sound.Generate: %s already exists.\n", pName );
+			return false;
+		}
+		pSfx->pSource = OPGM_CreateGeneratedWave( pSfx, pSamples, sampleRate, sampleCount, loopStart );
+		if ( !pSfx->pSource )
+			return false;
+		s_Sounds[pSfx->m_namePoolIndex].bGenerated = true;
+		return true;
+	}
+};
+
+COPGMGeneratedSound s_OPGMGeneratedSound;
+}
+
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( COPGMGeneratedSound, IOPGMGeneratedSound,
+	OPGM_GENERATED_SOUND_VERSION, s_OPGMGeneratedSound );
 
 //-----------------------------------------------------------------------------
 // S_LoadSound
@@ -1083,7 +1172,7 @@ CSfxTable *S_PrecacheSound( const char *name )
 
 void S_InternalReloadSound( CSfxTable *sfx )
 {
-	if ( !sfx || !sfx->pSource )
+	if ( !sfx || !sfx->pSource || OPGM_IsGeneratedSfx( sfx ) )
 		return;
 
 	sfx->pSource->CacheUnload();
@@ -1204,7 +1293,7 @@ void S_PrefetchSound( char const *name, bool bPlayOnce )
 	// hint the sound to start loading
 	sfx->pSource->Prefetch();
 
-	if ( bPlayOnce )
+	if ( bPlayOnce && !OPGM_IsGeneratedSfx( sfx ) )
 	{
 		sfx->pSource->SetPlayOnce( true );
 	}

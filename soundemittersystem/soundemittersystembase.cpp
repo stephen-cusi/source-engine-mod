@@ -16,6 +16,7 @@
 #include "vstdlib/random.h"
 #include "checksum_crc.h"
 #include "SoundEmitterSystem/isoundemittersystembase.h"
+#include "SoundEmitterSystem/iopgmactorgender.h"
 #include "ifilelist.h"
 
 #include <time.h>
@@ -677,6 +678,20 @@ gender_t CSoundEmitterSystemBase::GetActorGender( char const *actormodel )
 		return GENDER_NONE;
 
 	return m_ActorGenders[ idx ];
+}
+
+void CSoundEmitterSystemBase::OPGM_SetActorGender( const char *pModel, gender_t gender )
+{
+	char actor[256];
+	Q_FileBase( pModel, actor, sizeof( actor ) );
+	if ( !actor[0] )
+		return;
+
+	const UtlHashHandle_t index = m_ActorGenders.Find( actor );
+	if ( index == m_ActorGenders.InvalidHandle() )
+		m_ActorGenders.Insert( actor, gender );
+	else
+		m_ActorGenders[index] = gender;
 }
 
 //-----------------------------------------------------------------------------
@@ -1664,3 +1679,19 @@ void CSoundEmitterSystemBase::ClearSoundOverrides()
 CSoundEmitterSystemBase g_SoundEmitterSystemBase;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CSoundEmitterSystemBase, ISoundEmitterSystemBase, 
 						SOUNDEMITTERSYSTEM_INTERFACE_VERSION, g_SoundEmitterSystemBase );
+
+namespace
+{
+class COPGMActorGender : public IOPGMActorGender
+{
+public:
+	void SetActorGender( const char *pModel, gender_t gender ) override
+	{
+		g_SoundEmitterSystemBase.OPGM_SetActorGender( pModel, gender );
+	}
+};
+COPGMActorGender s_OPGMActorGender;
+}
+
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( COPGMActorGender, IOPGMActorGender,
+								  OPGM_ACTOR_GENDER_VERSION, s_OPGMActorGender );

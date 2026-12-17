@@ -31,10 +31,14 @@
 #include "luasrclib.h"
 #include "lsounds.h"
 #include "engine/IEngineSound.h"
+#include "SoundEmitterSystem/iopgmactorgender.h"
 #include "mathlib/lvector.h"
 #ifdef CLIENT_DLL
 #include "c_recipientfilter.h"
+#include "client_factorylist.h"
+#include "engine/iopgmgeneratedsound.h"
 #include "lc_recipientfilter.h"
+#include <cmath>
 #else
 #include "recipientfilter.h"
 #include "lrecipientfilter.h"
@@ -215,6 +219,40 @@ LUA_BINDING_BEGIN( Sounds, Add, "library", "Creates a sound script." )
 }
 LUA_BINDING_END()
 
+LUA_BINDING_BEGIN( Sounds, AddSoundOverrides, "library", "Loads sound overrides from a mounted script." )
+{
+    const char *name = luaL_checkstring( L, 1 );
+    char path[MAX_PATH];
+    if ( !name[0] || V_IsAbsolutePath( name ) || V_strlen( name ) >= sizeof( path ) )
+        return 0;
+
+    V_strncpy( path, name, sizeof( path ) );
+    if ( V_RemoveDotSlashes( path ) && path[0] )
+        soundemitterbase->AddSoundOverrides( path, false );
+    return 0;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( Sounds, SetActorGender, "library", "Changes the sound-script gender of a model." )
+{
+    const char *model = luaL_checkstring( L, 1 );
+    const char *name = luaL_checkstring( L, 2 );
+    gender_t gender;
+    if ( !V_stricmp( name, "male" ) )
+        gender = GENDER_MALE;
+    else if ( !V_stricmp( name, "female" ) )
+        gender = GENDER_FEMALE;
+    else
+        return 0;
+
+    IOPGMActorGender *actors = static_cast< IOPGMActorGender * >(
+        soundemitterbase->QueryInterface( OPGM_ACTOR_GENDER_VERSION ) );
+    if ( actors )
+        actors->SetActorGender( model, gender );
+    return 0;
+}
+LUA_BINDING_END()
+
 LUA_BINDING_BEGIN( Sounds, GetProperties, "library", "Returns a sound script's properties." )
 {
     const char *name = luaL_checkstring( L, 1 );
@@ -295,8 +333,6 @@ LUA_BINDING_BEGIN( Sounds, Play, "library", "Plays a sound emitting from a place
         filter = CPASAttenuationFilter( vecOrigin, soundLevel );
     }
 
-    float duration = 0;
-
 #ifndef CLIENT_DLL
     // HL2SB GMod compat: a GMod script plays a raw wave by name without ever
     // precaching it, and SV_StartSound then drops it ("SV_StartSound: <wave> not
@@ -319,7 +355,6 @@ LUA_BINDING_BEGIN( Sounds, Play, "library", "Plays a sound emitting from a place
     params.m_nPitch = flPitchPercent;
     params.m_nSpecialDSP = nDSP;
     params.m_flSoundTime = 0;
-    params.m_pflSoundDuration = &duration;
     params.m_bWarnOnDirectWaveReference = false;
     params.m_nChannel = CHAN_AUTO;
     params.m_nFlags = 0;
@@ -336,9 +371,11 @@ static int luasrc_GlobalEmitSound( lua_State *L )
     const Vector origin = luaL_checkvector( L, 2 );
     int entity = (int)luaL_optnumber( L, 3, 0 );
     CSoundParameters soundParameters;
-    CBaseEntity::GetParametersForSound( name, soundParameters, NULL );
+    const bool bHasScript = CBaseEntity::GetParametersForSound( name, soundParameters, NULL );
     EmitSound_t params;
-    params.m_pSoundName = name;
+    // Resolve a script before emission so explicit arguments can override it.
+    params.m_pSoundName = bHasScript && soundParameters.soundname[0]
+        ? soundParameters.soundname : name;
     params.m_pOrigin = &origin;
     params.m_nChannel = (int)luaL_optnumber( L, 4, soundParameters.channel );
     params.m_flVolume = (float)luaL_optnumber( L, 5, soundParameters.volume );
@@ -349,10 +386,10 @@ static int luasrc_GlobalEmitSound( lua_State *L )
     params.m_bWarnOnDirectWaveReference = false;
 #ifndef CLIENT_DLL
     if ( entity < 0 ) entity = 0;
-    if ( name[0] != '!' && name[0] != '?' && HL2SB_PrecacheOnce( name ) )
+    if ( params.m_pSoundName[0] != '!' && params.m_pSoundName[0] != '?' &&
+         HL2SB_PrecacheOnce( params.m_pSoundName ) )
     {
-        CBaseEntity::PrecacheScriptSound( name );
-        enginesound->PrecacheSound( name );
+        enginesound->PrecacheSound( params.m_pSoundName );
     }
 #endif
     lua_CRecipientFilter filter;
@@ -364,9 +401,42 @@ static int luasrc_GlobalEmitSound( lua_State *L )
     return 0;
 }
 
+#ifdef CLIENT_DLL
+static bool s_bOPGMHasGeneratedSound;
+
+static IOPGMGeneratedSound *OPGM_GetGeneratedSoundInterface()
+{
+    static IOPGMGeneratedSound *pGeneratedSound;
+    if ( !pGeneratedSound )
+    {
+        factorylist_t factories;
+        FactoryList_Retrieve( factories );
+        if ( factories.appSystemFactory )
+            pGeneratedSound = static_cast<IOPGMGeneratedSound *>(
+                factories.appSystemFactory( OPGM_GENERATED_SOUND_VERSION, NULL ) );
+    }
+    return pGeneratedSound;
+}
+
+bool OPGM_IsGeneratedSound( const char *pName )
+{
+    if ( !s_bOPGMHasGeneratedSound )
+        return false;
+    IOPGMGeneratedSound *pGeneratedSound = OPGM_GetGeneratedSoundInterface();
+    return pGeneratedSound && pGeneratedSound->HasGeneratedSound( pName );
+}
+#endif
+
 static int luasrc_GlobalSoundDuration( lua_State *L )
 {
     const char *name = luaL_checkstring( L, 1 );
+#ifdef CLIENT_DLL
+    if ( OPGM_IsGeneratedSound( name ) )
+    {
+        lua_pushnumber( L, enginesound->GetSoundDuration( name ) );
+        return 1;
+    }
+#endif
     if ( !Q_stristr( name, ".wav" ) && !Q_stristr( name, ".mp3" ) )
         name = soundemitterbase->GetWavFileForSound( name, GENDER_NONE );
 
@@ -375,6 +445,105 @@ static int luasrc_GlobalSoundDuration( lua_State *L )
 }
 
 #ifdef CLIENT_DLL
+static int16 OPGM_GeneratedSoundSample( lua_Number value )
+{
+    if ( !( value >= -1.0 ) )
+        value = -1.0;
+    if ( value > 1.0 )
+        value = 1.0;
+    return static_cast<int16>( value * 32767.0 );
+}
+
+LUA_BINDING_BEGIN( Sounds, Generate, "library", "Registers a client sound from mono 16-bit PCM samples." )
+{
+    size_t nNameLength;
+    const char *pName = luaL_checklstring( L, 1, &nNameLength );
+    const lua_Number sampleRate = luaL_checknumber( L, 2 );
+
+    if ( nNameLength == 0 || V_strlen( pName ) != nNameLength )
+        return 0;
+    const int nSampleRate = sampleRate >= 11025 && sampleRate < 44101 ? static_cast<int>( sampleRate ) : 0;
+    if ( nSampleRate != 11025 && nSampleRate != 22050 && nSampleRate != 44100 )
+    {
+        luasrc_LuaWarnMsgF( "sound.Generate: Invalid sample rate %.0f\n", static_cast<double>( sampleRate ) );
+        return 0;
+    }
+    const lua_Number duration = luaL_checknumber( L, 3 );
+    const int nMaxSamples = 0x1fffffff;
+    if ( !( duration > 0.0 && duration <= static_cast<double>( nMaxSamples ) / nSampleRate ) )
+    {
+        luasrc_LuaWarnMsgF( "sound.Generate: Invalid sound length %f\n", static_cast<double>( duration ) );
+        return 0;
+    }
+    const float flDuration = static_cast<float>( duration );
+    const float flSampleCount = flDuration * nSampleRate;
+    if ( !( flSampleCount > 0.0f && static_cast<double>( flSampleCount ) <= nMaxSamples ) )
+        return 0;
+    const int nInputType = lua_type( L, 4 );
+    if ( nInputType != LUA_TFUNCTION && nInputType != LUA_TTABLE && nInputType != LUA_TSTRING )
+        return luaL_typerror( L, 4, "function or table or string" );
+
+    // Fill through the fractional tail, but expose only complete frames to the mixer.
+    const int nSampleCount = static_cast<int>( std::ceil( flSampleCount ) );
+    const int nMixerSampleCount = static_cast<int>( flSampleCount );
+    const lua_Number loopStart = luaL_optnumber( L, 5, -1 );
+    const int nLoopStart = loopStart > -1 && loopStart < nMixerSampleCount ? static_cast<int>( loopStart ) : -1;
+
+    IOPGMGeneratedSound *pGeneratedSound = OPGM_GetGeneratedSoundInterface();
+    if ( !pGeneratedSound || soundemitterbase->IsValidIndex( soundemitterbase->GetSoundIndex( pName ) ) )
+        return 0;
+
+    // Let Lua own the temporary buffer even if a sample metamethod raises an error.
+    int16 *pSamples = static_cast<int16 *>( lua_newuserdata( L, sizeof( int16 ) * nSampleCount ) );
+    if ( nInputType == LUA_TSTRING )
+    {
+        size_t nByteCount;
+        const unsigned char *pBytes = reinterpret_cast<const unsigned char *>( lua_tolstring( L, 4, &nByteCount ) );
+        nByteCount = MIN( nByteCount, sizeof( int16 ) * nSampleCount );
+        const int nCompleteSamples = static_cast<int>( nByteCount / 2 );
+        for ( int i = 0; i < nCompleteSamples; ++i )
+        {
+            const int value = pBytes[i * 2] | ( pBytes[i * 2 + 1] << 8 );
+            pSamples[i] = static_cast<int16>( value < 32768 ? value : value - 65536 );
+        }
+        const int nPartialSample = nByteCount % 2 ? 1 : 0;
+        if ( nPartialSample )
+            pSamples[nCompleteSamples] = pBytes[nCompleteSamples * 2];
+        const int nRead = nCompleteSamples + nPartialSample;
+        V_memset( pSamples + nRead, 0, sizeof( int16 ) * ( nSampleCount - nRead ) );
+    }
+    else if ( nInputType == LUA_TTABLE )
+    {
+        for ( int i = 0; i < nSampleCount; ++i )
+        {
+            lua_geti( L, 4, i + 1 );
+            pSamples[i] = lua_type( L, -1 ) == LUA_TNUMBER
+                ? OPGM_GeneratedSoundSample( lua_tonumber( L, -1 ) ) : 0;
+            lua_pop( L, 1 );
+        }
+    }
+    else
+    {
+        for ( int i = 0; i < nSampleCount; ++i )
+        {
+            lua_pushvalue( L, 4 );
+            lua_pushinteger( L, i );
+            if ( luasrc_pcall( L, 1, 1, 0 ) != LUA_OK )
+            {
+                luasrc_LuaWarnMsgF( "sound.Generate: Premature end of stream.\n" );
+                return 0;
+            }
+            pSamples[i] = OPGM_GeneratedSoundSample( lua_tonumber( L, -1 ) );
+            lua_pop( L, 1 );
+        }
+    }
+    if ( nMixerSampleCount > 0 &&
+         pGeneratedSound->RegisterGeneratedSound( pName, nSampleRate, pSamples, nMixerSampleCount, nLoopStart ) )
+        s_bOPGMHasGeneratedSound = true;
+    return 0;
+}
+LUA_BINDING_END()
+
 // HL2SB: GMod's sound.PlayFile (CLIENT only per the reference contract).  The
 // implementation lives in game/client/lua/lgmodaudio.cpp; this entry only
 // registers it on the Sounds library so the Lua-facing table is `sound`.

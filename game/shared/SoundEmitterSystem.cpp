@@ -73,14 +73,24 @@ const wchar_t *GetStringForIndex( int index );
 #endif
 static bool g_bPermitDirectSoundPrecache = false;
 
+#if defined( LUA_SDK ) && defined( CLIENT_DLL )
+bool OPGM_IsGeneratedSound( const char *pName );
+#endif
+
 static bool IsDirectSoundFile( const char *name )
 {
 	if ( !name )
 		return false;
 
 	const char *extension = Q_GetFileExtension( name );
-	return Q_stristr( name, ".wav" ) || Q_stristr( name, ".mp3" ) ||
-		( extension && !Q_stricmp( extension, "ogg" ) );
+	if ( Q_stristr( name, ".wav" ) || Q_stristr( name, ".mp3" ) ||
+		 ( extension && !Q_stricmp( extension, "ogg" ) ) )
+		return true;
+#if defined( LUA_SDK ) && defined( CLIENT_DLL )
+	return OPGM_IsGeneratedSound( name );
+#else
+	return false;
+#endif
 }
 
 #if defined( LUA_SDK ) && !defined( CLIENT_DLL )

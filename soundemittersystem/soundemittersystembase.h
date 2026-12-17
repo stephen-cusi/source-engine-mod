@@ -121,6 +121,7 @@ public:
 
 	virtual void		ExpandSoundNameMacros( CSoundParametersInternal& params, char const *wavename );
 	virtual gender_t	GetActorGender( char const *actormodel );
+	void OPGM_SetActorGender( const char *pModel, gender_t gender );
 	virtual void		GenderExpandString( char const *actormodel, char const *in, char *out, int maxlen );
 	virtual void		GenderExpandString( gender_t gender, char const *in, char *out, int maxlen );
 	virtual bool		IsUsingGenderToken( char const *soundname );

@@ -973,8 +973,12 @@ static int CBaseEntity_StopLoopingSound (lua_State *L) {
   return 0;
 }
 
+#ifdef CLIENT_DLL
+bool OPGM_IsGeneratedSound( const char *pName );
+#endif
+
 static int CBaseEntity_EmitSound (lua_State *L) {
-  if (lua_isuserdata(L, 1) && lua_toentity(L, 1)) {
+  if (HL2SB_IsEntityUserdata(L, 1)) {
 	CBaseEntity *pSoundEnt = luaL_checkentity(L, 1);
 	const char *pszSoundName = luaL_checkstring(L, 2);
 	if ( !pszSoundName[0] )
@@ -991,28 +995,17 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 	bUsePredictionRules = bUsePredictionRules && prediction->InPrediction();
 #endif
 
-	// HL2SB GMod compat #0: Entity:EmitSound( name, soundLevel, pitch, volume, channel ).
-	//
-	// Arg 3 used to be read as a *soundTime* (the Team Sandbox signature) and
-	// nothing else was read at all.  GMod scripts pass GMod's arguments, and the
-	// engine turns a nonzero soundTime into SND_DELAY with
-	// `fDelay = soundtime - curtime` (engine/sv_main.cpp:1151, and the client
-	// mirrors it at cl_main.cpp:729) -- so weapon_nyangun's
-	//
-	//     self:EmitSound( "weapons/nyan/nya1.wav", 100, math.random( 60, 80 ) )
-	//
-	// asked for the sound to start at t=100 SECONDS, i.e. ~100 s after the map
-	// loaded, instead of playing it now at sound level 100 and the requested
-	// pitch.  Every EmitSound call site in this tree's Lua is 1-argument, so
-	// nothing depends on the old reading of arg 3.
-	//
-	// -1 means "not supplied": the sound script's value (or the engine default)
-	// is kept, which is exactly GMod's rule.
 	const int nSoundLevelArg = luaL_optint(L, 3, -1);
 	const int nPitchArg      = luaL_optint(L, 4, -1);
 	const float flVolumeArg  = (float)luaL_optnumber(L, 5, -1.0f);
 	const int nChannelArg    = luaL_optint(L, 6, -1);
-	const float flSoundTime  = 0.0f;
+	const int nFlags         = luaL_optint(L, 7, 0);
+	const int nDSP           = luaL_optint(L, 8, 0);
+	const bool bHasFilter = luaL_testudata( L, 9, "CRecipientFilter" ) ||
+	                        luaL_testudata( L, 9, "CPASFilter" );
+	lua_CRecipientFilter soundFilter;
+	if ( bHasFilter )
+		soundFilter.CopyFrom( luaL_checkrecipientfilter( L, 9 ) );
 
 #ifndef CLIENT_DLL
 	if ( pszSoundName[0] != '!' && pszSoundName[0] != '?' &&
@@ -1023,25 +1016,7 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 	}
 #endif
 
-	// HL2SB GMod compat #2: emit exactly the way CBaseCombatWeapon::WeaponSound
-	// does.  A Lua SWEP runs its attack on the client during prediction *and* on
-	// the server, so plain EmitSound played every shot twice at the same
-	// timestamp (measured: identical t=6.780 for CLIENT and SERVER) and the
-	// second copy restarted the first -- rapid fire sounded like it kept losing
-	// shots.  Valve's own weapons attach prediction rules to the filter, which is
-	// what stops the networked copy from cutting off the predicted one.
-	//
-	// HL2SB GMod compat #3 -- the actual channel.  EmitSound() resolves a raw
-	// wave through the overload that builds a default EmitSound_t, whose
-	// m_nChannel is CHAN_AUTO (0).  CHAN_AUTO allocates a NEW channel for every
-	// call, so a Lua SWEP firing at its Delay (weapon_pist_weagon: 0.05s, i.e.
-	// 20 shots/second on both realms) piles up concurrent instances of the same
-	// wave until the client's sound limit starts refusing them -- that is the
-	// "rapid fire sometimes goes silent" symptom, and it is why the log shows
-	// sounds being dropped rather than mis-played.  Valve's weapons put a shot on
-	// CHAN_WEAPON, where a new shot REPLACES the previous one, so at most one
-	// instance of the shot exists.  Scripts that name their own channel keep it;
-	// anything that would fall back to CHAN_AUTO is pinned to CHAN_WEAPON.
+	// A predicted weapon uses prediction rules for its default recipient filter.
 	CSoundParameters params;
 	if ( CBaseEntity::GetParametersForSound( pszSoundName, params, NULL ) )
 	{
@@ -1050,27 +1025,22 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		emit.m_flVolume        = params.volume;
 		emit.m_SoundLevel      = params.soundlevel;
 		emit.m_nPitch          = params.pitch;
-		emit.m_nChannel        = ( params.channel != CHAN_AUTO ) ? params.channel : CHAN_WEAPON;
-		emit.m_flSoundTime     = flSoundTime;
+		emit.m_nChannel        = ( params.channel != CHAN_AUTO || !pWeapon ) ? params.channel : CHAN_WEAPON;
+		emit.m_nFlags          = nFlags;
+		emit.m_nSpecialDSP     = nDSP;
 
-		// HL2SB: GMod's explicit arguments win over the sound script's.
-		// HL2SB GMod parity (2026-09-29): levels 256-511 are GMod's
-		// "goldsrc compatibility attenuation" space (public/soundflags.h:99 -
-		// the wire format encodes them here, but this tree has no goldsrc
-		// attenuation curve), and a whole era of GMod scripts uses them as
-		// "just play it with normal falloff" (the Minecraft SWEP: EmitSound
-		// with level 510/511 for every block place AND break).  An unmappable
-		// explicit level behaves as if it were not supplied: script level or
-		// the NONE default - the observable GMod result (audible, normal
-		// falloff) without pretending to implement the goldsrc curves.
+		// Leave the default attenuation for unsupported compatibility levels.
 		if ( nSoundLevelArg >= 0 && nSoundLevelArg < 256 ) emit.m_SoundLevel = (soundlevel_t)nSoundLevelArg;
 		if ( nPitchArg >= 0 )      emit.m_nPitch = nPitchArg;
 		if ( flVolumeArg >= 0.0f ) emit.m_flVolume = flVolumeArg;
 		if ( nChannelArg >= 0 )    emit.m_nChannel = nChannelArg;
 
-		CPASAttenuationFilter soundFilter( pSoundSource, emit.m_SoundLevel );
-		if ( bUsePredictionRules )
-			soundFilter.UsePredictionRules();
+		if ( !bHasFilter )
+		{
+			soundFilter.CopyFrom( CPASAttenuationFilter( pSoundSource, emit.m_SoundLevel ) );
+			if ( bUsePredictionRules )
+				soundFilter.UsePredictionRules();
+		}
 		if ( hl2sb_dev_msgs.GetBool() && !Q_stricmp( pSoundEnt->GetClassname(), "gmod_tool" ) )
 		{
 			static int soundDiagnostics = 0;
@@ -1091,6 +1061,9 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		// line per distinct name makes that visible; a name with neither a
 		// slash nor a .wav extension has no business being a raw wave.
 		if ( pszSoundName[0] != '!' && pszSoundName[0] != '?' &&
+#ifdef CLIENT_DLL
+		     !OPGM_IsGeneratedSound( pszSoundName ) &&
+#endif
 		     V_stristr( pszSoundName, ".wav" ) == NULL &&
 		     V_stristr( pszSoundName, "/" ) == NULL &&
 		     V_stristr( pszSoundName, "\\" ) == NULL )
@@ -1109,9 +1082,10 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		// exactly as that overload had it, so only the channel changes.
 		EmitSound_t emit;
 		emit.m_pSoundName      = pszSoundName;
-		emit.m_flSoundTime     = flSoundTime;
 		emit.m_bWarnOnDirectWaveReference = true;
-		emit.m_nChannel        = CHAN_WEAPON;
+		emit.m_nChannel        = pWeapon ? CHAN_WEAPON : CHAN_AUTO;
+		emit.m_nFlags          = nFlags;
+		emit.m_nSpecialDSP     = nDSP;
 
 		// HL2SB: GMod's explicit arguments (see the top of this function).
 		// Same goldsrc-space rule as the script branch above: >=256 is ignored.
@@ -1120,14 +1094,17 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 		if ( flVolumeArg >= 0.0f ) emit.m_flVolume = flVolumeArg;
 		if ( nChannelArg >= 0 )    emit.m_nChannel = nChannelArg;
 
-		CPASAttenuationFilter soundFilter( pSoundSource, pszSoundName );
-		if ( bUsePredictionRules )
-			soundFilter.UsePredictionRules();
+		if ( !bHasFilter )
+		{
+			soundFilter.CopyFrom( CPASAttenuationFilter( pSoundSource, emit.m_SoundLevel ) );
+			if ( bUsePredictionRules )
+				soundFilter.UsePredictionRules();
+		}
 		pSoundSource->EmitSound( soundFilter, nSoundSource, emit );
 	}
 	// GMod Entity:EmitSound does not return the duration. Avoid a redundant sound query.
 	return 0;
-  } else if (lua_isuserdata(L, 1) && dynamic_cast<CRecipientFilter *>((CRecipientFilter *)lua_touserdata(L, 1))) {
+  } else if (luaL_testudata(L, 1, "CRecipientFilter") || luaL_testudata(L, 1, "CPASFilter")) {
     switch(lua_type(L, 3)) {
       case LUA_TSTRING:
         {
@@ -2805,6 +2782,9 @@ static int CBaseEntity_StopSound (lua_State *L) {
     CBaseEntity::StopSound( pSoundSource->GetSoundSourceIndex(), CHAN_WEAPON, pszSound );
   }
   else if ( Q_stristr( pszSound, ".wav" ) || Q_stristr( pszSound, ".mp3" ) ||
+#ifdef CLIENT_DLL
+    OPGM_IsGeneratedSound( pszSound ) ||
+#endif
     Q_stristr( pszSound, ".ogg" ) || pszSound[0] == '!' )
   {
     // Raw sounds have no script entry to identify the channel they played on.
