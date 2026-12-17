@@ -499,12 +499,17 @@ void CInput::ApplyMouse( QAngle& viewangles, CUserCmd *cmd, float mouse_x, float
 #ifdef LUA_SDK
 	if ( L && C_BasePlayer::GetLocalPlayer() )
 	{
-		extern void HL2SB_PushUserCmdTable( lua_State *, const CUserCmd * );
+		extern void OPGM_PushUserCmd( lua_State *, const CUserCmd * );
+		extern void HL2SB_BeginUserCmdScope( lua_State *, CUserCmd *, int, bool );
+		extern void HL2SB_EndUserCmdScope( lua_State * );
 		extern bool HL2SB_PushNativeGamemodeHook( lua_State *, const char * );
 		const int stackTop = lua_gettop( L );
 		lua_checkstack( L, 32 );
 		cmd->viewangles = viewangles;
-		HL2SB_PushUserCmdTable( L, cmd );
+		const short mouseX = cmd->mousedx;
+		const short mouseY = cmd->mousedy;
+		OPGM_PushUserCmd( L, cmd );
+		HL2SB_BeginUserCmdScope( L, cmd, -1, true );
 		const int command = lua_gettop( L );
 		bool handled = false;
 		if ( HL2SB_PushNativeGamemodeHook( L, "InputMouseApply" ) )
@@ -516,18 +521,16 @@ void CInput::ApplyMouse( QAngle& viewangles, CUserCmd *cmd, float mouse_x, float
 			if ( luasrc_pcall_named( L, 6, 1, 0, "GM", "InputMouseApply" ) == 0 )
 			{
 				handled = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
-				lua_pushliteral( L, "viewangles" );
-				lua_rawget( L, command );
-				const QAngle *updated = static_cast<const QAngle *>( luaL_testudata( L, -1, "Angle" ) );
-				if ( updated && updated->IsValid() )
-					viewangles = *updated;
+				if ( cmd->viewangles.IsValid() )
+					viewangles = cmd->viewangles;
 			}
 		}
+		HL2SB_EndUserCmdScope( L );
 		lua_settop( L, stackTop );
 		if ( handled )
 		{
-			cmd->mousedx = (int)mouse_x;
-			cmd->mousedy = (int)mouse_y;
+			if ( cmd->mousedx == mouseX ) cmd->mousedx = (int)mouse_x;
+			if ( cmd->mousedy == mouseY ) cmd->mousedy = (int)mouse_y;
 			return;
 		}
 	}

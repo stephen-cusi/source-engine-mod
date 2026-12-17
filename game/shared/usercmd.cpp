@@ -242,6 +242,7 @@ void ReadUsercmd( bf_read *buf, CUserCmd *move, CUserCmd *from )
 {
 	// Assume no change
 	*move = *from;
+	move->m_bOPGMForced = false;
 
 	if ( buf->ReadOneBit() )
 	{

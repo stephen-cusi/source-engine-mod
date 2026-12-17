@@ -58,6 +58,7 @@ public:
 		m_vecOPGMWorldClickDirection.Init();
 
 		hasbeenpredicted = false;
+		m_bOPGMForced = false;
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
 		entitygroundcontact.RemoveAll();
 #endif
@@ -85,6 +86,7 @@ public:
 		m_vecOPGMWorldClickDirection = src.m_vecOPGMWorldClickDirection;
 
 		hasbeenpredicted	= src.hasbeenpredicted;
+		m_bOPGMForced = src.m_bOPGMForced;
 
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
 		entitygroundcontact			= src.entitygroundcontact;
@@ -174,6 +176,7 @@ public:
 
 	// Client only, tracks whether we've predicted this command at least once
 	bool	hasbeenpredicted;
+	bool	m_bOPGMForced; // Server-generated repeat of the last command for a missing input.
 
 	// Back channel to communicate IK state
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )

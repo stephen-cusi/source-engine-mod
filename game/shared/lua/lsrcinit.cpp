@@ -1400,7 +1400,7 @@ static const LuaMetatableAlias_t s_LuaMetatableAliases[] = {
   { "CMoveData",         "MoveData" },          // GMod spelling used by FindMetaTable
   // GMod's name for the user command metatable, confirmed by dumping its registry:
   // "CUserCmd", with MetaID 19 (TYPE_USERCMD).
-  { "CUserCmd",          "CUserCmd" },          // TODO(port): lusercmd
+  { "CUserCmd",          "CUserCmd" },
   { "MessageReader",     "MessageReader" },     // TODO(port): needs bf_read
   { "MessageWriter",     "MessageWriter" },     // TODO(port): needs bf_write
   { "Label",             "Label" },             // TODO(port): scripted_controls
@@ -1638,6 +1638,8 @@ static const LuaTypeInfo_t s_LuaTypeInfo[] = {
   // LUA_FILEHANDLEMETANAME is the *library* name, not the metatable name.
   { "FileHandle_t",             "File",            LUA_TYPE_FILE,       NULL },
   { LUA_MOVEHELPERLIBNAME,      "MoveHelper",      LUA_TYPE_MOVEDATA,   NULL },
+  { "MoveData",                 "CMoveData",       LUA_TYPE_MOVEDATA,   NULL },
+  { "CUserCmd",                 "CUserCmd",        LUA_TYPE_USERCMD,    NULL },
 
   // All vgui controls report "Panel" in GMod, with the class chain in
   // MetaBaseClass -- this is what derma's panels all rely on.

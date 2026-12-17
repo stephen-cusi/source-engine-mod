@@ -211,185 +211,190 @@ static int CBasePlayer_CurrentCommandNumber (lua_State *L) {
 // valid while that player's command is being processed), so this hands back a
 // snapshot table with GMod's field names and the method spellings scripts use.
 //-----------------------------------------------------------------------------
+struct OPGM_UserCmdHandle {
+  CUserCmd *command;
+  bool writable;
+};
+
 struct HL2SB_UserCmdScope {
   lua_State *state;
-  CUserCmd *command;
-  int tableRef;
+  OPGM_UserCmdHandle *handle;
+  int ref;
+  bool previousWritable;
 };
 
 static CUtlVector<HL2SB_UserCmdScope> s_UserCmdScopes;
 
-void HL2SB_BeginUserCmdScope(lua_State *L, CUserCmd *command, int tableIndex) {
-  lua_pushvalue(L, tableIndex);
-  HL2SB_UserCmdScope scope = { L, command, luaL_ref(L, LUA_REGISTRYINDEX) };
+void HL2SB_BeginUserCmdScope(lua_State *L, CUserCmd *command, int index, bool writable) {
+  OPGM_UserCmdHandle *handle = static_cast<OPGM_UserCmdHandle *>(lua_touserdata(L, index));
+  lua_pushvalue(L, index);
+  HL2SB_UserCmdScope scope = { L, handle, luaL_ref(L, LUA_REGISTRYINDEX), handle->writable };
   s_UserCmdScopes.AddToTail(scope);
+  handle->command = command;
+  handle->writable = writable;
 }
 
 void HL2SB_EndUserCmdScope(lua_State *L) {
-  const int index = s_UserCmdScopes.Count() - 1;
-  Assert(index >= 0 && s_UserCmdScopes[index].state == L);
-  if (index < 0 || s_UserCmdScopes[index].state != L) return;
-  luaL_unref(L, LUA_REGISTRYINDEX, s_UserCmdScopes[index].tableRef);
-  s_UserCmdScopes.Remove(index);
-}
-
-static CUserCmd *HL2SB_GetScopedUserCmd(lua_State *L, int tableIndex) {
-  if (tableIndex < 0) tableIndex = lua_gettop(L) + tableIndex + 1;
-  for (int i = s_UserCmdScopes.Count() - 1; i >= 0; --i) {
-    const HL2SB_UserCmdScope &scope = s_UserCmdScopes[i];
-    if (scope.state != L) continue;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, scope.tableRef);
-    const bool match = lua_rawequal(L, tableIndex, -1) != 0;
-    lua_pop(L, 1);
-    if (match) return scope.command;
+  const int i = s_UserCmdScopes.Count() - 1;
+  Assert(i >= 0 && s_UserCmdScopes[i].state == L);
+  if (i < 0 || s_UserCmdScopes[i].state != L) return;
+  const HL2SB_UserCmdScope scope = s_UserCmdScopes[i];
+  s_UserCmdScopes.Remove(i);
+  scope.handle->writable = scope.previousWritable;
+  bool retained = false;
+  for (int j = i - 1; j >= 0; --j) {
+    if (s_UserCmdScopes[j].handle == scope.handle) {
+      retained = true;
+      break;
+    }
   }
-  return NULL;
+  if (!retained) scope.handle->command = NULL;
+  luaL_unref(L, LUA_REGISTRYINDEX, scope.ref);
 }
 
-static int CBasePlayer_CmdKeyDown (lua_State *L) {
-  lua_getfield(L, 1, "buttons");
-  const int nButtons = lua_tointeger(L, -1);
-  lua_pop(L, 1);
+static CUserCmd *OPGM_GetScopedUserCmd(lua_State *L, bool write = false) {
+  const OPGM_UserCmdHandle *handle = static_cast<const OPGM_UserCmdHandle *>(
+      luaL_checkudata(L, 1, "CUserCmd"));
+  if (lua_objlen(L, 1) != sizeof(OPGM_UserCmdHandle))
+    return NULL;
+  return write && !handle->writable ? NULL : handle->command;
+}
 
-  lua_pushboolean(L, (nButtons & (int)luaL_checknumber(L, 2)) != 0);
+// Match the native truncation without an out-of-range floating-point cast.
+static int OPGM_CheckUserCmdInt(lua_State *L, int index) {
+  const double number = luaL_checknumber(L, index);
+  return number > -2147483649.0 && number < 2147483648.0 ? static_cast<int>(number) : INT_MIN;
+}
+
+#define OPGM_USERCMD_GET(Name, field) \
+  static int CBasePlayer_Cmd##Name(lua_State *L) { \
+    const CUserCmd *command = OPGM_GetScopedUserCmd(L); \
+    if (!command) return 0; \
+    lua_pushnumber(L, command->field); \
+    return 1; \
+  }
+
+OPGM_USERCMD_GET(GetMouseX, mousedx)
+OPGM_USERCMD_GET(GetMouseY, mousedy)
+OPGM_USERCMD_GET(GetButtons, buttons)
+OPGM_USERCMD_GET(GetImpulse, impulse)
+OPGM_USERCMD_GET(GetForwardMove, forwardmove)
+OPGM_USERCMD_GET(GetSideMove, sidemove)
+OPGM_USERCMD_GET(GetUpMove, upmove)
+OPGM_USERCMD_GET(CommandNumber, command_number)
+OPGM_USERCMD_GET(TickCount, tick_count)
+#undef OPGM_USERCMD_GET
+
+#define OPGM_USERCMD_SET(Name, field, type, check) \
+  static int CBasePlayer_Cmd##Name(lua_State *L) { \
+    CUserCmd *command = OPGM_GetScopedUserCmd(L, true); \
+    if (!command) return 0; \
+    command->field = static_cast<type>(check(L, 2)); \
+    return 0; \
+  }
+
+OPGM_USERCMD_SET(SetMouseX, mousedx, short, OPGM_CheckUserCmdInt)
+OPGM_USERCMD_SET(SetMouseY, mousedy, short, OPGM_CheckUserCmdInt)
+OPGM_USERCMD_SET(SetButtons, buttons, int, OPGM_CheckUserCmdInt)
+OPGM_USERCMD_SET(SetImpulse, impulse, byte, OPGM_CheckUserCmdInt)
+OPGM_USERCMD_SET(SetForwardMove, forwardmove, float, luaL_checknumber)
+OPGM_USERCMD_SET(SetSideMove, sidemove, float, luaL_checknumber)
+OPGM_USERCMD_SET(SetUpMove, upmove, float, luaL_checknumber)
+#undef OPGM_USERCMD_SET
+
+static int CBasePlayer_CmdSetMouseWheel(lua_State *L) {
+  CUserCmd *command = OPGM_GetScopedUserCmd(L, true);
+  if (!command) return 0;
+  command->m_mouseWheel = static_cast<signed char>(OPGM_CheckUserCmdInt(L, 2));
+  return 0;
+}
+
+static int CBasePlayer_CmdGetMouseWheel(lua_State *L) {
+  const CUserCmd *command = OPGM_GetScopedUserCmd(L);
+  if (!command) return 0;
+  lua_pushinteger(L, static_cast<signed char>(command->m_mouseWheel));
   return 1;
 }
 
-// HL2SB (2026-10-16) GMod compat: CUserCmd:GetMouseWheel().
-//
-// Reference behavior (GMod win64): both realms answer the command's
-// signed mouse-wheel step.  The drive camera zoom reads it every frame
-// (lua/drive/drive_sandbox.lua:61 `cmd:GetMouseWheel() * -0.5`).  This engine's
-// CUserCmd carries m_mouseWheel (usercmd.h:159, a short), which the packet
-// already ships; the table snapshot just publishes the field here.
-static int CBasePlayer_CmdGetMouseWheel (lua_State *L) {
-  lua_getfield(L, 1, "mousewheel");
+static int CBasePlayer_CmdGetViewAngles(lua_State *L) {
+  const CUserCmd *command = OPGM_GetScopedUserCmd(L);
+  if (!command) return 0;
+  lua_pushangle(L, command->viewangles);
   return 1;
 }
 
-static int CBasePlayer_CmdGetMouseX (lua_State *L) { lua_getfield(L, 1, "mousedx"); return 1; }
-static int CBasePlayer_CmdGetMouseY (lua_State *L) { lua_getfield(L, 1, "mousedy"); return 1; }
-static int CBasePlayer_CmdGetButtons (lua_State *L) { lua_getfield(L, 1, "buttons"); return 1; }
-static int CBasePlayer_CmdGetImpulse (lua_State *L) { lua_getfield(L, 1, "impulse"); return 1; }
-static int CBasePlayer_CmdGetViewAngles (lua_State *L) {
-  lua_getfield(L, 1, "viewangles");
-  const QAngle angles = luaL_checkangle(L, -1);
-  lua_pop(L, 1);
-  lua_pushangle(L, angles);
+static int CBasePlayer_CmdSetViewAngles(lua_State *L) {
+  CUserCmd *command = OPGM_GetScopedUserCmd(L, true);
+  if (!command) return 0;
+  command->viewangles = luaL_checkangle(L, 2);
+  return 0;
+}
+
+static int CBasePlayer_CmdClearButtons(lua_State *L) {
+  if (CUserCmd *command = OPGM_GetScopedUserCmd(L, true)) {
+    command->buttons = 0;
+  }
+  return 0;
+}
+
+static int CBasePlayer_CmdClearMovement(lua_State *L) {
+  if (CUserCmd *command = OPGM_GetScopedUserCmd(L, true)) {
+    command->forwardmove = command->sidemove = command->upmove = 0;
+  }
+  return 0;
+}
+
+static int CBasePlayer_CmdKeyDown(lua_State *L) {
+  const CUserCmd *command = OPGM_GetScopedUserCmd(L);
+  if (!command) return 0;
+  lua_pushboolean(L, (command->buttons & OPGM_CheckUserCmdInt(L, 2)) != 0);
   return 1;
 }
-static int CBasePlayer_CmdGetForwardMove (lua_State *L) { lua_getfield(L, 1, "forwardmove"); return 1; }
-static int CBasePlayer_CmdGetSideMove (lua_State *L) { lua_getfield(L, 1, "sidemove"); return 1; }
-static int CBasePlayer_CmdGetUpMove (lua_State *L) { lua_getfield(L, 1, "upmove"); return 1; }
 
-static int CBasePlayer_CmdSetViewAngles (lua_State *L) {
-  const QAngle angles = luaL_checkangle(L, 2);
-  lua_pushangle(L, angles);
-  lua_setfield(L, 1, "viewangles");
+static int CBasePlayer_CmdAddKey(lua_State *L) {
+  if (CUserCmd *command = OPGM_GetScopedUserCmd(L, true)) {
+    command->buttons |= OPGM_CheckUserCmdInt(L, 2);
+  }
   return 0;
 }
 
-// HL2SB (2026-09-27): the write-side GMod methods the taunt camera needs
-// (taunt_camera.lua's CAM.CreateMove calls cmd:ClearButtons/ClearMovement) plus
-// the symmetric Set* family.
-static int CBasePlayer_CmdClearButtons (lua_State *L) {
-  lua_pushinteger(L, 0); lua_setfield(L, 1, "buttons");
+static int CBasePlayer_CmdRemoveKey(lua_State *L) {
+  if (CUserCmd *command = OPGM_GetScopedUserCmd(L, true)) {
+    command->buttons &= ~OPGM_CheckUserCmdInt(L, 2);
+  }
   return 0;
 }
 
-static int CBasePlayer_CmdClearMovement (lua_State *L) {
-  lua_pushnumber(L, 0); lua_setfield(L, 1, "forwardmove");
-  lua_pushnumber(L, 0); lua_setfield(L, 1, "sidemove");
-  lua_pushnumber(L, 0); lua_setfield(L, 1, "upmove");
-  return 0;
-}
-
-static int CBasePlayer_CmdSetButtons (lua_State *L) {
-  lua_setfield(L, 1, "buttons");		// command table, bitfield
-  return 0;
-}
-
-static int CBasePlayer_CmdSetImpulse (lua_State *L) {
-  const byte impulse = static_cast<byte>(luaL_checkint(L, 2));
-  lua_pushinteger(L, impulse);
-  lua_setfield(L, 1, "impulse");
-  CUserCmd *command = HL2SB_GetScopedUserCmd(L, 1);
-  if (command) command->impulse = impulse;
-  return 0;
-}
-
-static int CBasePlayer_CmdSetForwardMove (lua_State *L) {
-  lua_setfield(L, 1, "forwardmove");
-  return 0;
-}
-
-static int CBasePlayer_CmdSetSideMove (lua_State *L) {
-  lua_setfield(L, 1, "sidemove");
-  return 0;
-}
-
-static int CBasePlayer_CmdSetUpMove (lua_State *L) {
-  lua_setfield(L, 1, "upmove");
-  return 0;
-}
-
-static int CBasePlayer_CmdAddKey (lua_State *L) {
-  lua_getfield(L, 1, "buttons");
-  const int nButtons = lua_tointeger(L, -1);
-  lua_pop(L, 1);
-  lua_pushinteger(L, nButtons | (int)luaL_checknumber(L, 2));
-  lua_setfield(L, 1, "buttons");
-  return 0;
-}
-
-static int CBasePlayer_CmdRemoveKey (lua_State *L) {
-  const int key = (int)luaL_checknumber(L, 2);
-  lua_getfield(L, 1, "buttons");
-  const int buttons = (int)lua_tointeger(L, -1);
-  lua_pop(L, 1);
-  lua_pushinteger(L, buttons & ~key);
-  lua_setfield(L, 1, "buttons");
-  CUserCmd *command = HL2SB_GetScopedUserCmd(L, 1);
-  if (command) command->buttons = buttons & ~key;
-  return 0;
-}
-
-static int CBasePlayer_CmdSelectWeapon (lua_State *L) {
-  CUserCmd *command = HL2SB_GetScopedUserCmd(L, 1);
-  if (!command) return luaL_argerror(L, 1, "expected an active CUserCmd");
+static int CBasePlayer_CmdSelectWeapon(lua_State *L) {
+  CUserCmd *command = OPGM_GetScopedUserCmd(L, true);
+  if (!command) return 0;
   CBaseCombatWeapon *weapon = luaL_checkweapon(L, 2);
   command->weaponselect = weapon->entindex();
   command->weaponsubtype = weapon->GetSubType();
-  lua_pushinteger(L, command->weaponselect);
-  lua_setfield(L, 1, "weaponselect");
   return 0;
 }
 
-static int CBasePlayer_CmdSetMouseX (lua_State *L) {
-  const short mouseX = (short)luaL_checkint(L, 2);
-  lua_pushinteger(L, mouseX);
-  lua_setfield(L, 1, "mousedx");
-  CUserCmd *command = HL2SB_GetScopedUserCmd(L, 1);
-  if (command) command->mousedx = mouseX;
-  return 0;
-}
-
-static int CBasePlayer_CmdSetMouseY (lua_State *L) {
-  const short mouseY = (short)(int)luaL_checknumber(L, 2);
-  lua_pushinteger(L, mouseY);
-  lua_setfield(L, 1, "mousedy");
-  CUserCmd *command = HL2SB_GetScopedUserCmd(L, 1);
-  if (command) command->mousedy = mouseY;
-  return 0;
-}
-
-static int CBasePlayer_CmdCommandNumber (lua_State *L) {
-  lua_getfield(L, 1, "command_number");
+static int CBasePlayer_CmdIsValid(lua_State *L) {
+  lua_pushboolean(L, OPGM_GetScopedUserCmd(L) != NULL);
   return 1;
 }
 
-static int CBasePlayer_CmdTickCount (lua_State *L) {
-  lua_getfield(L, 1, "tick_count");
+static int CBasePlayer_CmdIsForced(lua_State *L) {
+  const CUserCmd *command = OPGM_GetScopedUserCmd(L);
+  if (!command) return 0;
+#ifdef CLIENT_DLL
+  lua_pushboolean(L, false);
+#else
+  lua_pushboolean(L, command->m_bOPGMForced);
+#endif
+  return 1;
+}
+
+static int CBasePlayer_CmdToString(lua_State *L) {
+  if (const CUserCmd *command = OPGM_GetScopedUserCmd(L))
+    lua_pushfstring(L, "CUserCmd [%d]", command->command_number);
+  else
+    lua_pushliteral(L, "CUserCmd [NULL]");
   return 1;
 }
 
@@ -399,6 +404,7 @@ static const luaL_Reg HL2SB_UserCmdMeta[] = {
   {"SelectWeapon",       CBasePlayer_CmdSelectWeapon},
   {"SetMouseX",          CBasePlayer_CmdSetMouseX},
   {"SetMouseY",          CBasePlayer_CmdSetMouseY},
+  {"SetMouseWheel",      CBasePlayer_CmdSetMouseWheel},
   {"CommandNumber",      CBasePlayer_CmdCommandNumber},
   {"TickCount",          CBasePlayer_CmdTickCount},
   {"KeyDown",            CBasePlayer_CmdKeyDown},
@@ -419,6 +425,9 @@ static const luaL_Reg HL2SB_UserCmdMeta[] = {
   {"SetForwardMove",     CBasePlayer_CmdSetForwardMove},
   {"SetSideMove",        CBasePlayer_CmdSetSideMove},
   {"SetUpMove",          CBasePlayer_CmdSetUpMove},
+  {"IsValid",            CBasePlayer_CmdIsValid},
+  {"IsForced",           CBasePlayer_CmdIsForced},
+  {"__tostring",         CBasePlayer_CmdToString},
   {NULL, NULL}
 };
 
@@ -430,67 +439,43 @@ static void HL2SB_EnsureUserCmdMeta (lua_State *L) {
     luaL_register(L, NULL, HL2SB_UserCmdMeta);
     lua_pushvalue(L, -1);
     lua_setfield(L, -2, "__index");
-    lua_pushstring(L, "usercmd");
+    lua_pushliteral(L, "CUserCmd");
     lua_setfield(L, -2, "__type");
   }
   /* leave the metatable on top: lua_setmetatable() consumes it */
 }
 
-// HL2SB (2026-09-27): build the GMod-shaped CUserCmd Lua table.  Shared by
-// Player:GetCurrentCommand() and the GM:CreateMove dispatch (in_main.cpp).
-// The table is a SNAPSHOT of the command -- callers that hand it to Lua copy
-// the writable fields (viewangles/buttons/forwardmove/sidemove/upmove) back
-// into the real CUserCmd afterwards; ClearButtons/ClearMovement/Set* only
-// mutate the table, so they work through that same copy-back.
-void HL2SB_PushUserCmdTable (lua_State *L, const CUserCmd *pCmd) {
+void OPGM_PushUserCmd(lua_State *L, const CUserCmd *command) {
   for (int i = s_UserCmdScopes.Count() - 1; i >= 0; --i) {
-    if (s_UserCmdScopes[i].state == L && s_UserCmdScopes[i].command == pCmd) {
-      lua_rawgeti(L, LUA_REGISTRYINDEX, s_UserCmdScopes[i].tableRef);
+    const HL2SB_UserCmdScope &scope = s_UserCmdScopes[i];
+    if (scope.handle->command == command &&
+        lua_topointer(scope.state, LUA_REGISTRYINDEX) == lua_topointer(L, LUA_REGISTRYINDEX)) {
+      lua_rawgeti(L, LUA_REGISTRYINDEX, scope.ref);
       return;
     }
   }
-  lua_newtable(L);
 
-  lua_pushinteger(L, pCmd->command_number); lua_setfield(L, -2, "command_number");
-  lua_pushinteger(L, pCmd->tick_count);     lua_setfield(L, -2, "tick_count");
-  lua_pushinteger(L, pCmd->buttons);        lua_setfield(L, -2, "buttons");
-  lua_pushinteger(L, pCmd->impulse);        lua_setfield(L, -2, "impulse");
-  lua_pushinteger(L, pCmd->weaponselect);   lua_setfield(L, -2, "weaponselect");
-  lua_pushinteger(L, pCmd->mousedx);        lua_setfield(L, -2, "mousedx");
-  lua_pushinteger(L, pCmd->mousedy);        lua_setfield(L, -2, "mousedy");
-  lua_pushinteger(L, pCmd->m_mouseWheel);   lua_setfield(L, -2, "mousewheel");
-  lua_pushnumber(L, pCmd->forwardmove);     lua_setfield(L, -2, "forwardmove");
-  lua_pushnumber(L, pCmd->sidemove);        lua_setfield(L, -2, "sidemove");
-  lua_pushnumber(L, pCmd->upmove);          lua_setfield(L, -2, "upmove");
-  lua_pushangle(L, pCmd->viewangles);       lua_setfield(L, -2, "viewangles");
-
-  lua_pushcfunction(L, CBasePlayer_CmdKeyDown);        lua_setfield(L, -2, "KeyDown");
-  lua_pushcfunction(L, CBasePlayer_CmdGetMouseX);      lua_setfield(L, -2, "GetMouseX");
-  lua_pushcfunction(L, CBasePlayer_CmdGetMouseY);      lua_setfield(L, -2, "GetMouseY");
-  lua_pushcfunction(L, CBasePlayer_CmdGetMouseWheel);  lua_setfield(L, -2, "GetMouseWheel");
-  lua_pushcfunction(L, CBasePlayer_CmdGetButtons);     lua_setfield(L, -2, "GetButtons");
-  lua_pushcfunction(L, CBasePlayer_CmdGetImpulse);     lua_setfield(L, -2, "GetImpulse");
-  lua_pushcfunction(L, CBasePlayer_CmdGetViewAngles);  lua_setfield(L, -2, "GetViewAngles");
-  lua_pushcfunction(L, CBasePlayer_CmdSetViewAngles);  lua_setfield(L, -2, "SetViewAngles");
-  lua_pushcfunction(L, CBasePlayer_CmdGetForwardMove); lua_setfield(L, -2, "GetForwardMove");
-  lua_pushcfunction(L, CBasePlayer_CmdGetSideMove);    lua_setfield(L, -2, "GetSideMove");
-  lua_pushcfunction(L, CBasePlayer_CmdGetUpMove);      lua_setfield(L, -2, "GetUpMove");
-  lua_pushcfunction(L, CBasePlayer_CmdClearButtons);   lua_setfield(L, -2, "ClearButtons");
-  lua_pushcfunction(L, CBasePlayer_CmdClearMovement);  lua_setfield(L, -2, "ClearMovement");
-  lua_pushcfunction(L, CBasePlayer_CmdSetButtons);     lua_setfield(L, -2, "SetButtons");
-  lua_pushcfunction(L, CBasePlayer_CmdSetImpulse);     lua_setfield(L, -2, "SetImpulse");
-  lua_pushcfunction(L, CBasePlayer_CmdSetForwardMove); lua_setfield(L, -2, "SetForwardMove");
-  lua_pushcfunction(L, CBasePlayer_CmdSetSideMove);    lua_setfield(L, -2, "SetSideMove");
-  lua_pushcfunction(L, CBasePlayer_CmdSetUpMove);      lua_setfield(L, -2, "SetUpMove");
-  lua_pushcfunction(L, CBasePlayer_CmdAddKey);         lua_setfield(L, -2, "AddKey");
-  lua_pushcfunction(L, CBasePlayer_CmdRemoveKey);      lua_setfield(L, -2, "RemoveKey");
-  lua_pushcfunction(L, CBasePlayer_CmdSelectWeapon);   lua_setfield(L, -2, "SelectWeapon");
-  lua_pushcfunction(L, CBasePlayer_CmdSetMouseX);      lua_setfield(L, -2, "SetMouseX");
-  lua_pushcfunction(L, CBasePlayer_CmdSetMouseY);      lua_setfield(L, -2, "SetMouseY");
-  lua_pushcfunction(L, CBasePlayer_CmdCommandNumber);  lua_setfield(L, -2, "CommandNumber");
-
+  OPGM_UserCmdHandle *handle = static_cast<OPGM_UserCmdHandle *>(
+      lua_newuserdata(L, sizeof(OPGM_UserCmdHandle)));
+  handle->command = NULL;
+  handle->writable = false;
   HL2SB_EnsureUserCmdMeta(L);
   lua_setmetatable(L, -2);
+}
+
+void OPGM_BeginPlayerUserCmd(CUserCmd *command) {
+  if (L && command) {
+    OPGM_PushUserCmd(L, command);
+    HL2SB_BeginUserCmdScope(L, command, -1, false);
+    lua_pop(L, 1);
+  }
+}
+
+void OPGM_EndPlayerUserCmd(CUserCmd *command) {
+  if (!L || !command || !s_UserCmdScopes.Count()) return;
+  const HL2SB_UserCmdScope &scope = s_UserCmdScopes.Tail();
+  if (scope.state == L && scope.handle->command == command)
+    HL2SB_EndUserCmdScope(L);
 }
 
 static int CBasePlayer_GetCurrentCommand (lua_State *L) {
@@ -499,7 +484,7 @@ static int CBasePlayer_GetCurrentCommand (lua_State *L) {
   const CUserCmd *activeCommand = pPlayer->m_pCurrentCommand;
   if ( activeCommand != NULL )
   {
-    HL2SB_PushUserCmdTable(L, activeCommand);
+    OPGM_PushUserCmd(L, activeCommand);
     return 1;
   }
   luasrc_LuaErrorMsgF( "Player:GetCurrentCommand called outside of command/prediction\n" );
@@ -512,7 +497,7 @@ static int CBasePlayer_GetCurrentCommand (lua_State *L) {
     lua_pushnil(L);
     return 1;
   }
-  HL2SB_PushUserCmdTable(L, pCmd);
+  OPGM_PushUserCmd(L, pCmd);
   return 1;
 #endif
 }
@@ -4147,21 +4132,33 @@ LUALIB_API int luaopen_CBasePlayer_shared (lua_State *L) {
 }
 
 
-// ===== HL2SB GMod compat (2026-09-24): GM:SetupMove / GM:FinishMove ==========
-// GMod fires the predicted movement hooks around the engine's move processing:
-//   hook.Run( "SetupMove",  ply, mv, cmd )  before movement,
-//   hook.Run( "FinishMove", ply, mv, cmd )  after it.
-// The First Person Body addon reads mv:GetButtons()/GetOldButtons() there to
-// time its jump/duck state.  CMoveData is pushed as a POINTER userdata (its
-// lifetime is the ProcessMovement call, no copy needed) with the getters and
-// setters GMod addons actually use.  The cmd argument has no binding in this
-// fork, so nil is pushed in its slot.
-
+// Movement hooks borrow the engine data for the duration of the callback.
 #include "igamemovement.h"
 
+static CMoveData **OPGM_GetMoveDataHandle (lua_State *L, int narg) {
+  return static_cast<CMoveData **>(luaL_testudata(L, narg, "MoveData"));
+}
+
 static CMoveData *HL2SB_CheckMoveData (lua_State *L, int narg) {
-  CMoveData **ppMove = (CMoveData **)luaL_checkudata(L, narg, "MoveData");
+  CMoveData **ppMove = OPGM_GetMoveDataHandle(L, narg);
+  if (!ppMove || !*ppMove)
+    luaL_argerror(L, narg, "invalid CMoveData");
   return *ppMove;
+}
+
+static int OPGM_MoveDataIsValid (lua_State *L) {
+  CMoveData **ppMove = OPGM_GetMoveDataHandle(L, 1);
+  lua_pushboolean(L, ppMove && *ppMove);
+  return 1;
+}
+
+static int OPGM_MoveDataToString (lua_State *L) {
+  CMoveData **ppMove = OPGM_GetMoveDataHandle(L, 1);
+  if (ppMove && *ppMove)
+    lua_pushfstring(L, "CMoveData [%d]", (*ppMove)->m_nPlayerHandle.GetEntryIndex());
+  else
+    lua_pushliteral(L, "CMoveData [NULL]");
+  return 1;
 }
 
 #define HL2SB_MOVEDATA_INT_GETSET( name, field )                     \
@@ -4215,6 +4212,27 @@ HL2SB_MOVEDATA_NUM_GETSET( ClientMaxSpeed, m_flClientMaxSpeed )
 HL2SB_MOVEDATA_VEC_GETSET( Origin, GetAbsOrigin, SetAbsOrigin )
 HL2SB_MOVEDATA_ANG_GETSET( ViewAngles, m_vecViewAngles )
 HL2SB_MOVEDATA_ANG_GETSET( Angles, m_vecAngles )
+HL2SB_MOVEDATA_ANG_GETSET( AbsMoveAngles, m_vecAbsViewAngles )
+HL2SB_MOVEDATA_ANG_GETSET( OldAngles, m_vecOldAngles )
+HL2SB_MOVEDATA_NUM_GETSET( ConstraintRadius, m_flConstraintRadius )
+HL2SB_MOVEDATA_NUM_GETSET( ConstraintWidth, m_flConstraintWidth )
+HL2SB_MOVEDATA_NUM_GETSET( ConstraintSpeedScale, m_flConstraintSpeedFactor )
+HL2SB_MOVEDATA_NUM_GETSET( FinalStepHeight, m_outStepHeight )
+
+#define OPGM_MOVEDATA_VECTOR_FIELD( name, field )                    \
+  static int MoveData_Get##name (lua_State *L) {                    \
+    lua_pushvector(L, HL2SB_CheckMoveData(L, 1)->field);              \
+    return 1;                                                       \
+  }                                                                 \
+  static int MoveData_Set##name (lua_State *L) {                    \
+    HL2SB_CheckMoveData(L, 1)->field = luaL_checkvector(L, 2);        \
+    return 0;                                                       \
+  }
+
+OPGM_MOVEDATA_VECTOR_FIELD( ConstraintCenter, m_vecConstraintCenter )
+OPGM_MOVEDATA_VECTOR_FIELD( FinalIdealVelocity, m_outWishVel )
+OPGM_MOVEDATA_VECTOR_FIELD( FinalJumpVelocity, m_outJumpVel )
+#undef OPGM_MOVEDATA_VECTOR_FIELD
 
 static int MoveData_GetVelocity (lua_State *L) {
   lua_pushvector(L, HL2SB_CheckMoveData(L, 1)->m_vecVelocity);
@@ -4225,26 +4243,6 @@ static int MoveData_SetVelocity (lua_State *L) {
   return 0;
 }
 
-// GMod's CMoveData surface: the wish-speed trio plus KeyDown and the
-// GetMoveAngles spelling.  This engine's CMoveData predates GMod's added
-// m_flForwardSpeed/SideSpeed/UpSpeed fields, so the speeds answer the cmd
-// move values, which are the wish speeds in u/s by the time movement runs
-// (cl_forwardspeed is driven to maxspeed) - the same quantity the wiki
-// documents, and what the portalgun's in-portal movement feeds its wishdir
-// from: mv:GetMoveAngles() + GetForwardSpeed()/GetSideSpeed(), jump gated
-// by mv:KeyDown( IN_JUMP ).
-static int MoveData_GetForwardSpeed (lua_State *L) {
-  lua_pushnumber(L, HL2SB_CheckMoveData(L, 1)->m_flForwardMove);
-  return 1;
-}
-static int MoveData_GetSideSpeed (lua_State *L) {
-  lua_pushnumber(L, HL2SB_CheckMoveData(L, 1)->m_flSideMove);
-  return 1;
-}
-static int MoveData_GetUpSpeed (lua_State *L) {
-  lua_pushnumber(L, HL2SB_CheckMoveData(L, 1)->m_flUpMove);
-  return 1;
-}
 static int MoveData_GetMoveAngles (lua_State *L) {
   lua_pushangle(L, HL2SB_CheckMoveData(L, 1)->m_vecViewAngles);
   return 1;
@@ -4259,19 +4257,6 @@ static int MoveData_KeyWasDown (lua_State *L) {
   return 1;
 }
 
-// HL2SB (2026-10-16) GMod compat: CMoveData:KeyReleased / SetMoveAngles /
-// SetUpSpeed.
-//
-// Reference behavior (GMod win64): KeyReleased answers
-// `(buttons & b) == 0 && (oldButtons & b) != 0`; SetMoveAngles writes the
-// angle argument into the move-angles triplet (this engine keeps m_vecAngles
-// there); SetUpSpeed writes the up wish-speed field.
-// This CMoveData predates GMod's extra m_flUpSpeed member and stores the up
-// wish speed in m_flUpMove, which is the slot that actually feeds movement,
-// so SetUpSpeed maps onto it (the same field GetUpSpeed already answers).
-// The drive system consumes all three from its move hooks
-// (lua/drive/drive_sandbox.lua: mv:KeyReleased at :82/:99, mv:SetMoveAngles
-// at :91, mv:SetUpSpeed at :138).
 static int MoveData_KeyPressed (lua_State *L) {
   CMoveData *pMove = HL2SB_CheckMoveData(L, 1);
   const int bit = luaL_checkint(L, 2);
@@ -4289,17 +4274,40 @@ static int MoveData_SetMoveAngles (lua_State *L) {
   HL2SB_CheckMoveData(L, 1)->m_vecViewAngles = luaL_checkangle(L, 2);
   return 0;
 }
-static int MoveData_SetUpSpeed (lua_State *L) {
-  HL2SB_CheckMoveData(L, 1)->m_flUpMove = luaL_checknumber(L, 2);
-  return 0;
-}
-
 static int MoveData_AddKey (lua_State *L) {
   HL2SB_CheckMoveData(L, 1)->m_nButtons |= luaL_checkint(L, 2);
   return 0;
 }
 
+static int OPGM_MoveDataRemoveKey (lua_State *L) {
+  HL2SB_CheckMoveData(L, 1)->m_nButtons &= ~luaL_checkint(L, 2);
+  return 0;
+}
+
 static const luaL_Reg HL2SB_MoveDatameta[] = {
+  {"GetAbsMoveAngles",    MoveData_GetAbsMoveAngles},
+  {"SetAbsMoveAngles",    MoveData_SetAbsMoveAngles},
+  {"GetOldAngles",        MoveData_GetOldAngles},
+  {"SetOldAngles",        MoveData_SetOldAngles},
+  {"SetForwardSpeed",     MoveData_SetForwardMove},
+  {"SetSideSpeed",        MoveData_SetSideMove},
+  {"GetConstraintRadius", MoveData_GetConstraintRadius},
+  {"SetConstraintRadius", MoveData_SetConstraintRadius},
+  {"GetConstraintWidth",  MoveData_GetConstraintWidth},
+  {"SetConstraintWidth",  MoveData_SetConstraintWidth},
+  {"GetConstraintCenter", MoveData_GetConstraintCenter},
+  {"SetConstraintCenter", MoveData_SetConstraintCenter},
+  {"GetConstraintSpeedScale", MoveData_GetConstraintSpeedScale},
+  {"SetConstraintSpeedScale", MoveData_SetConstraintSpeedScale},
+  {"GetFinalIdealVelocity", MoveData_GetFinalIdealVelocity},
+  {"SetFinalIdealVelocity", MoveData_SetFinalIdealVelocity},
+  {"GetFinalJumpVelocity", MoveData_GetFinalJumpVelocity},
+  {"SetFinalJumpVelocity", MoveData_SetFinalJumpVelocity},
+  {"GetFinalStepHeight",  MoveData_GetFinalStepHeight},
+  {"SetFinalStepHeight",  MoveData_SetFinalStepHeight},
+  {"IsValid",             OPGM_MoveDataIsValid},
+  {"__tostring",          OPGM_MoveDataToString},
+  {"RemoveKey",           OPGM_MoveDataRemoveKey},
   {"GetButtons",          MoveData_GetButtons},
   {"SetButtons",          MoveData_SetButtons},
   {"GetOldButtons",       MoveData_GetOldButtons},
@@ -4326,12 +4334,12 @@ static const luaL_Reg HL2SB_MoveDatameta[] = {
   {"SetViewAngles",       MoveData_SetViewAngles},
   {"GetAngles",           MoveData_GetAngles},
   {"SetAngles",           MoveData_SetAngles},
-  {"GetForwardSpeed",     MoveData_GetForwardSpeed},
-  {"GetSideSpeed",        MoveData_GetSideSpeed},
-  {"GetUpSpeed",          MoveData_GetUpSpeed},
+  {"GetForwardSpeed",     MoveData_GetForwardMove},
+  {"GetSideSpeed",        MoveData_GetSideMove},
+  {"GetUpSpeed",          MoveData_GetUpMove},
   {"GetMoveAngles",       MoveData_GetMoveAngles},
   {"SetMoveAngles",       MoveData_SetMoveAngles},
-  {"SetUpSpeed",          MoveData_SetUpSpeed},
+  {"SetUpSpeed",          MoveData_SetUpMove},
   {"KeyDown",             MoveData_KeyDown},
   {"KeyWasDown",          MoveData_KeyWasDown},
   {"AddKey",              MoveData_AddKey},
@@ -4359,12 +4367,36 @@ static void HL2SB_EnsureMoveDataMeta (lua_State *L) {
   /* leave the metatable on top: lua_setmetatable() consumes it */
 }
 
-static void HL2SB_PushMoveData_Internal (lua_State *L, CMoveData *pMove) {
-  CMoveData **ppMove = (CMoveData **)lua_newuserdata(L, sizeof(CMoveData *));
-  *ppMove = pMove;
-  HL2SB_EnsureMoveDataMeta(L);
-  lua_setmetatable(L, -2);
-}
+class OPGM_MoveDataScope
+{
+public:
+  explicit OPGM_MoveDataScope(lua_State *state)
+    : m_State(state), m_Handle(NULL), m_Reference(LUA_NOREF) {}
+
+  ~OPGM_MoveDataScope()
+  {
+    if (m_Handle)
+    {
+      *m_Handle = NULL;
+      luaL_unref(m_State, LUA_REGISTRYINDEX, m_Reference);
+    }
+  }
+
+  void Push(CMoveData *move)
+  {
+    m_Handle = static_cast<CMoveData **>(lua_newuserdata(m_State, sizeof(CMoveData *)));
+    *m_Handle = move;
+    HL2SB_EnsureMoveDataMeta(m_State);
+    lua_setmetatable(m_State, -2);
+    lua_pushvalue(m_State, -1);
+    m_Reference = luaL_ref(m_State, LUA_REGISTRYINDEX);
+  }
+
+private:
+  lua_State *m_State;
+  CMoveData **m_Handle;
+  int m_Reference;
+};
 
 // Dispatched from CGameMovement::ProcessMovement via a local extern
 // declaration there (AGENTS.md: keep headers untouched, waf will not
@@ -4373,10 +4405,11 @@ void HL2SB_LuaVehicleMove( CBasePlayer *player, CBaseEntity *vehicle, CMoveData 
 {
     if ( L == NULL || player == NULL || vehicle == NULL || move == NULL )
         return;
+    OPGM_MoveDataScope scope(L);
     BEGIN_LUA_CALL_HOOK( "VehicleMove" );
         lua_pushplayer( L, player );
         CBaseEntity::PushLuaInstanceSafe( L, vehicle );
-        HL2SB_PushMoveData_Internal( L, move );
+        scope.Push(move);
     END_LUA_CALL_HOOK( 3, 0 );
 }
 
@@ -4390,11 +4423,12 @@ int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszH
 	if ( L == NULL || pPlayer == NULL || pMove == NULL )
 		return 0;
 
+	OPGM_MoveDataScope scope(L);
 	if (Q_strcmp(pszHook, "SetupMove") != 0)
 	{
 		BEGIN_LUA_CALL_HOOK( pszHook );
 			lua_pushplayer( L, pPlayer );
-			HL2SB_PushMoveData_Internal( L, pMove );
+			scope.Push(pMove);
 		END_LUA_CALL_HOOK( 2, 1 );
 		const int handled = lua_toboolean( L, -1 ) != 0 ? 1 : 0;
 		lua_pop( L, 1 );
@@ -4417,155 +4451,37 @@ int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszH
 		pCmd = &fallbackCmd;
 	}
 
-	int iTableRef = LUA_NOREF;
-	int iTakesOver = 0;
-	const byte originalCmdImpulse = pCmd->impulse;
-	const int originalMoveImpulse = pMove->m_nImpulseCommand;
-
+	bool bCommandScope = false;
 	BEGIN_LUA_CALL_HOOK( pszHook );
 		lua_pushplayer( L, pPlayer );
-		HL2SB_PushMoveData_Internal( L, pMove );
-		HL2SB_PushUserCmdTable( L, pCmd );
-		HL2SB_BeginUserCmdScope( L, const_cast<CUserCmd *>( pCmd ), -1 );
-		lua_pushvalue( L, -1 );
-		iTableRef = luaL_ref( L, LUA_REGISTRYINDEX );
+		scope.Push(pMove);
+		OPGM_PushUserCmd( L, pCmd );
+		HL2SB_BeginUserCmdScope( L, const_cast<CUserCmd *>( pCmd ), -1, false );
+		bCommandScope = true;
 	END_LUA_CALL_HOOK( 3, 1 );
-	// SetupMove already copied the impulse into CMoveData. Keep an explicit
-	// CMoveData override, otherwise use any change made through CUserCmd.
-	if ( pCmd->impulse != originalCmdImpulse && pMove->m_nImpulseCommand == originalMoveImpulse )
-		pMove->m_nImpulseCommand = pCmd->impulse;
-	iTakesOver = lua_toboolean( L, -1 ) != 0 ? 1 : 0;
+	const int handled = lua_toboolean( L, -1 ) ? 1 : 0;
 	lua_pop( L, 1 );
-
-	if ( iTableRef != LUA_NOREF )
-	{
-		lua_rawgeti( L, LUA_REGISTRYINDEX, iTableRef );
-		if ( lua_istable( L, -1 ) )
-		{
-			CUserCmd *pMutCmd = ( pCmd != &fallbackCmd ) ? const_cast< CUserCmd * >( pCmd ) : NULL;
-
-			lua_getfield( L, -1, "viewangles" );
-			if ( lua_isuserdata( L, -1 ) && luaL_checkudata( L, -1, "Angle" ) )
-			{
-				const QAngle ang = luaL_checkangle( L, -1 );
-				if ( pMutCmd != NULL )
-				{
-					pMutCmd->viewangles[0] = ang[0];
-					pMutCmd->viewangles[1] = ang[1];
-					// Preserve roll (viewangles[2]) in the command buffer so predicted command replays keep their encoded state
-				}
-			}
-			lua_pop( L, 1 );
-
-			lua_getfield( L, -1, "buttons" );
-			if ( lua_isnumber( L, -1 ) )
-			{
-				const int btns = (int)lua_tointeger( L, -1 );
-				if ( pMutCmd != NULL )
-					pMutCmd->buttons = btns;
-			}
-			lua_pop( L, 1 );
-
-			lua_getfield( L, -1, "mousedx" );
-			if ( pMutCmd != NULL && lua_isnumber( L, -1 ) )
-				pMutCmd->mousedx = (short)lua_tointeger( L, -1 );
-			lua_pop( L, 1 );
-			lua_getfield( L, -1, "mousedy" );
-			if ( pMutCmd != NULL && lua_isnumber( L, -1 ) )
-				pMutCmd->mousedy = (short)lua_tointeger( L, -1 );
-			lua_pop( L, 1 );
-
-			lua_getfield( L, -1, "forwardmove" );
-			if ( lua_isnumber( L, -1 ) )
-			{
-				const float fmove = (float)lua_tonumber( L, -1 );
-				if ( pMutCmd != NULL )
-					pMutCmd->forwardmove = fmove;
-			}
-			lua_pop( L, 1 );
-
-			lua_getfield( L, -1, "sidemove" );
-			if ( lua_isnumber( L, -1 ) )
-			{
-				const float smove = (float)lua_tonumber( L, -1 );
-				if ( pMutCmd != NULL )
-					pMutCmd->sidemove = smove;
-			}
-			lua_pop( L, 1 );
-
-			lua_getfield( L, -1, "upmove" );
-			if ( lua_isnumber( L, -1 ) )
-			{
-				const float umove = (float)lua_tonumber( L, -1 );
-				if ( pMutCmd != NULL )
-					pMutCmd->upmove = umove;
-			}
-			lua_pop( L, 1 );
-		}
-		lua_pop( L, 1 );
-		luaL_unref( L, LUA_REGISTRYINDEX, iTableRef );
+	if ( bCommandScope )
 		HL2SB_EndUserCmdScope( L );
-	}
-
-	return iTakesOver;
+	return handled;
 }
 
-// HL2SB (2026-10-19): GM:StartCommand( ply, cmd ) shared hook helper with
-// full snapshot copy-back for buttons, viewangles, and directional moves.
-void HL2SB_LuaStartCommand( CBasePlayer *pPlayer, CUserCmd *pCmd )
+void HL2SB_LuaStartCommand(CBasePlayer *player, CUserCmd *command)
 {
-	if ( L == NULL || pPlayer == NULL || pCmd == NULL )
+	if (!L || !player || !command)
 		return;
 
-	HL2SB_PushUserCmdTable( L, pCmd );
-	HL2SB_BeginUserCmdScope( L, pCmd, -1 );
-	const int iTableRef = luaL_ref( L, LUA_REGISTRYINDEX );
+	OPGM_PushUserCmd(L, command);
+	HL2SB_BeginUserCmdScope(L, command, -1, true);
+	const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
 
-	BEGIN_LUA_CALL_HOOK( "StartCommand" );
-		lua_pushplayer( L, pPlayer );
-		lua_rawgeti( L, LUA_REGISTRYINDEX, iTableRef );
-		END_LUA_CALL_HOOK( 2, 0 );
+	BEGIN_LUA_CALL_HOOK("StartCommand");
+		lua_pushplayer(L, player);
+		lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+	END_LUA_CALL_HOOK(2, 0);
 
-	lua_rawgeti( L, LUA_REGISTRYINDEX, iTableRef );
-	if ( lua_istable( L, -1 ) )
-	{
-		lua_getfield( L, -1, "buttons" );
-		if ( lua_isnumber( L, -1 ) )
-			pCmd->buttons = (int)lua_tointeger( L, -1 );
-		lua_pop( L, 1 );
-
-		lua_getfield( L, -1, "mousedx" );
-		if ( lua_isnumber( L, -1 ) )
-			pCmd->mousedx = (short)lua_tointeger( L, -1 );
-		lua_pop( L, 1 );
-		lua_getfield( L, -1, "mousedy" );
-		if ( lua_isnumber( L, -1 ) )
-			pCmd->mousedy = (short)lua_tointeger( L, -1 );
-		lua_pop( L, 1 );
-
-		lua_getfield( L, -1, "viewangles" );
-		if ( lua_isuserdata( L, -1 ) && luaL_checkudata( L, -1, "Angle" ) )
-			pCmd->viewangles = luaL_checkangle( L, -1 );
-		lua_pop( L, 1 );
-
-		lua_getfield( L, -1, "forwardmove" );
-		if ( lua_isnumber( L, -1 ) )
-			pCmd->forwardmove = (float)lua_tonumber( L, -1 );
-		lua_pop( L, 1 );
-
-		lua_getfield( L, -1, "sidemove" );
-		if ( lua_isnumber( L, -1 ) )
-			pCmd->sidemove = (float)lua_tonumber( L, -1 );
-		lua_pop( L, 1 );
-
-		lua_getfield( L, -1, "upmove" );
-		if ( lua_isnumber( L, -1 ) )
-			pCmd->upmove = (float)lua_tonumber( L, -1 );
-		lua_pop( L, 1 );
-	}
-	lua_pop( L, 1 );
-	luaL_unref( L, LUA_REGISTRYINDEX, iTableRef );
-	HL2SB_EndUserCmdScope( L );
+	luaL_unref(L, LUA_REGISTRYINDEX, ref);
+	HL2SB_EndUserCmdScope(L);
 }
 
 // HL2SB (2026-10-08): the two landing/jump gamemode hooks.  gamemovement.cpp

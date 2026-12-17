@@ -3639,7 +3639,7 @@ void CBasePlayer::PhysicsSimulate( void )
 			while ( droppedcmds > numbackup )
 			{
 				m_LastCmd.tick_count++;
-				vecAvailCommands.AddToTail( m_LastCmd );
+				vecAvailCommands[vecAvailCommands.AddToTail( m_LastCmd )].m_bOPGMForced = true;
 				droppedcmds--;
 			}
 

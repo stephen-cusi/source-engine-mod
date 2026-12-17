@@ -805,6 +805,8 @@ void CPrediction::StartCommand( C_BasePlayer *player, CUserCmd *cmd )
 	C_BaseEntity::SetPredictionPlayer( player );
 
 #if defined( LUA_SDK )
+	extern void OPGM_BeginPlayerUserCmd( CUserCmd * );
+	OPGM_BeginPlayerUserCmd( cmd );
 	if ( cmd != NULL )
 	{
 		extern void HL2SB_LuaStartCommand( C_BasePlayer *pPlayer, CUserCmd *pCmd );
@@ -823,6 +825,10 @@ void CPrediction::FinishCommand( C_BasePlayer *player )
 #if !defined( NO_ENTITY_PREDICTION )
 	VPROF( "CPrediction::FinishCommand" );
 
+#if defined( LUA_SDK )
+	extern void OPGM_EndPlayerUserCmd( CUserCmd * );
+	OPGM_EndPlayerUserCmd( player->m_pCurrentCommand );
+#endif
 	player->m_pCurrentCommand = NULL;
 	C_BaseEntity::SetPredictionRandomSeed( NULL );
 	C_BaseEntity::SetPredictionPlayer( NULL );

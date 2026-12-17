@@ -52,6 +52,8 @@ void CPlayerMove::StartCommand( CBasePlayer *player, CUserCmd *cmd )
 
 	player->m_pCurrentCommand = cmd;
 #if defined( LUA_SDK )
+	extern void OPGM_BeginPlayerUserCmd( CUserCmd * );
+	OPGM_BeginPlayerUserCmd( cmd );
 	// Input hooks run for every command, including players whose PreThink
 	// implementation does not call the base player.
 	extern void HL2SB_LuaStartCommand( CBasePlayer *, CUserCmd * );
@@ -94,6 +96,10 @@ void CPlayerMove::FinishCommand( CBasePlayer *player )
 {
 	VPROF( "CPlayerMove::FinishCommand" );
 
+#if defined( LUA_SDK )
+	extern void OPGM_EndPlayerUserCmd( CUserCmd * );
+	OPGM_EndPlayerUserCmd( player->m_pCurrentCommand );
+#endif
 	player->m_pCurrentCommand = NULL;
 	CBaseEntity::SetPredictionRandomSeed( NULL );
 	CBaseEntity::SetPredictionPlayer( NULL );
