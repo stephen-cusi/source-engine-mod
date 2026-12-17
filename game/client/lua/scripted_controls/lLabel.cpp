@@ -239,13 +239,13 @@ LUA_BINDING_BEGIN( Label, SetFont, "class", "Sets the font of the label" )
 }
 LUA_BINDING_END()
 
-LUA_BINDING_BEGIN( Label, GetFont, "class", "Gets the font of the label" )
+extern int OPGM_LuaPanelGetFont(lua_State *L);
+
+LUA_BINDING_BEGIN( Label, GetFont, "class", "Gets the name of the font of the label" )
 {
-    lua_Label *label = LUA_BINDING_ARGUMENT( luaL_checklabel, 1, "label" );
-    lua_pushfont( L, label->GetFont() );
-    return 1;
+    return OPGM_LuaPanelGetFont(L);
 }
-LUA_BINDING_END( "font", "The font of the label" )
+LUA_BINDING_END( "string", "The name of the font of the label" )
 
 LUA_BINDING_BEGIN( Label, GetText, "class", "Gets the text of the label" )
 {

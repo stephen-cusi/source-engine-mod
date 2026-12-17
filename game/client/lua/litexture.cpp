@@ -352,6 +352,35 @@ static int HL2SB_IMaterial_IsError( lua_State *L )
 #define STBI_NO_PNM
 #include "../thirdparty/stb/stb_image.h"
 
+bool OPGM_UploadTGAToTexture(int texture, const char *path)
+{
+    constexpr unsigned maxFileSize = 32 * 1024 * 1024;
+    const unsigned size = g_pFullFileSystem->Size(path, "GAME");
+    if (size < 18 || size > maxFileSize)
+        return false;
+
+    CUtlBuffer encoded;
+    if (!g_pFullFileSystem->ReadFile(path, "GAME", encoded, size) ||
+        static_cast<unsigned>(encoded.TellPut()) != size)
+        return false;
+
+    const stbi_uc *bytes = static_cast<const stbi_uc *>(encoded.Base());
+    stbi__context context;
+    stbi__start_mem(&context, bytes, encoded.TellPut());
+    int wide, tall, channels;
+    if (!stbi__tga_info(&context, &wide, &tall, &channels) ||
+        wide <= 0 || tall <= 0 || wide > IMAGE_MAX_DIM || tall > IMAGE_MAX_DIM)
+        return false;
+
+    unsigned char *rgba = stbi_load_from_memory(bytes, encoded.TellPut(), &wide, &tall, &channels, 4);
+    if (!rgba)
+        return false;
+
+    vgui::surface()->DrawSetTextureRGBA(texture, rgba, wide, tall, false, true);
+    stbi_image_free(rgba);
+    return true;
+}
+
 bool HL2SB_UploadSteamBrowserAvatar( int texture, const char *path )
 {
     constexpr int kMaxAvatarBytes = 128 * 1024;

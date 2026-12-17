@@ -147,6 +147,7 @@ RichText::RichText(Panel *parent, const char *panelName) : BaseClass(parent, pan
 	m_hFontUnderline = INVALID_FONT;
 
 	m_bRecalcLineBreaks = true;
+	m_nOPGMLineHeight = -1;
 	m_pszInitialText = NULL;
 	_cursorPos = 0;
 	_mouseSelection = false;
@@ -1480,7 +1481,7 @@ void RichText::LayoutVerticalScrollBarSlider()
 	_vertScrollBar->SetSize( _vertScrollBar->GetWide(), tall );
 	
 	// calculate how many lines we can fully display
-	int displayLines = tall / (GetLineHeight() + _drawOffsetY);
+	int displayLines = tall / MAX( 1, GetLineHeight() + _drawOffsetY );
 	int numLines = m_LineBreaks.Count();
 	
 	if (numLines <= displayLines)
@@ -2747,9 +2748,16 @@ bool RichText::HasText() const
 //-----------------------------------------------------------------------------
 // Purpose: Returns the height of the base font
 //-----------------------------------------------------------------------------
+void RichText::OPGM_SetLineHeight(short nHeight)
+{
+	m_nOPGMLineHeight = nHeight;
+	InvalidateLayout();
+	Repaint();
+}
+
 int RichText::GetLineHeight()
 {
-	return surface()->GetFontTall( _font );
+	return m_nOPGMLineHeight >= 0 ? m_nOPGMLineHeight : surface()->GetFontTall( _font );
 }
 
 

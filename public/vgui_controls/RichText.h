@@ -90,6 +90,11 @@ public:
 	// used by tooltips
 	void SetToFullHeight();
 	int GetNumLines();
+	int GetLineHeight();
+	void OPGM_SetLineHeight(short nHeight);
+	HFont OPGM_GetFont() const { return _font; }
+	int OPGM_GetMaximumCharCount() const { return _maxCharCount; }
+	void OPGM_GetSelectedRange(int &start, int &end) { GetSelectedRange(start, end); }
 
 	/* CUSTOM MESSAGE HANDLING
 		"SetText"
@@ -167,7 +172,6 @@ protected:
 	ScrollBar			*_vertScrollBar;	// the scroll bar used in the window
 
 private:
-	int GetLineHeight();
 	HFont GetDefaultFont();
 
 	const wchar_t *ResolveLocalizedTextAndVariables( char const *pchLookup, OUT_Z_BYTECAP(outbufsizeinbytes) wchar_t *outbuf, size_t outbufsizeinbytes );
@@ -233,6 +237,7 @@ private:
 	CUtlVector<TFormatStream> m_FormatStream;	// list of format changes
 
 	bool m_bRecalcLineBreaks;
+	short m_nOPGMLineHeight;
 
 	int	_recalculateBreaksIndex;			// tells next linebreakindex index to Start recalculating line breaks	
 	bool			   _invalidateVerticalScrollbarSlider;

@@ -57,27 +57,10 @@ class LLabel : public Label
         m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
     }
 
-    /*
-    ** HL2SB's vgui::Label has no GetContentAlignment -- Experiment's does -- so the
-    ** value is remembered here.  The Lua binding calls SetContentAlignment, which
-    ** resolves to this overload and forwards to the base.
-    */
-    void SetContentAlignment( Label::Alignment alignment )
-    {
-        m_iContentAlignment = alignment;
-        BaseClass::SetContentAlignment( alignment );
-    }
-
-    Label::Alignment GetContentAlignment() const
-    {
-        return m_iContentAlignment;
-    }
-
     public:
 #if defined( LUA_SDK )
     lua_State          *m_lua_State;
     int                 m_nTableReference;
-    Label::Alignment    m_iContentAlignment = Label::a_center;
 #endif
 
     protected:

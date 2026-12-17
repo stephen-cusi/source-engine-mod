@@ -134,6 +134,7 @@ public:
 	virtual void Undo();
 	virtual void SaveUndoState();
 	virtual void SetFont(HFont font);
+	HFont OPGM_GetFont() const { return _font; }
 	virtual void SetTextHidden(bool bHideText);
 	virtual void SetEditable(bool state);
 	virtual bool IsEditable();
@@ -203,6 +204,12 @@ public:
 	// Selects all the text in the text entry.
 	void SelectAllText(bool bResetCursorPos);
 	void SelectNoText();
+	void OPGM_GetSelectedRange(int &start, int &end) { GetSelectedRange(start, end); }
+	void OPGM_GetScrollStartIndexes(int &line, int &index) const
+	{
+		line = _currentStartLine;
+		index = _currentStartIndex;
+	}
 
 	// HL2SB: the text caret as an index into the entry's text.  GMod exposes
 	// these on every panel and its DTextEntry positions the caret after

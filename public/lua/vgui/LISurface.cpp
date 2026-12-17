@@ -128,10 +128,24 @@ static HFont LuaFont_Find (lua_State *L, const char *szName) {
   return hFont;
 }
 
+bool OPGM_LuaPushFontName(lua_State *L, HFont hFont) {
+  LuaFonts_Push(L);
+  lua_pushinteger(L, static_cast<lua_Integer>(hFont));
+  lua_rawget(L, -2);
+  lua_remove(L, -2);
+  if (lua_type(L, -1) == LUA_TSTRING)
+    return true;
+  lua_pop(L, 1);
+  return false;
+}
+
 static void LuaFont_Store (lua_State *L, const char *szName, HFont hFont) {
   LuaFonts_Push( L );
   lua_pushinteger( L, (lua_Integer)hFont );
   lua_setfield( L, -2, szName );
+  lua_pushinteger(L, static_cast<lua_Integer>(hFont));
+  lua_pushstring(L, szName);
+  lua_rawset(L, -3);
   lua_pop( L, 1 );
 }
 

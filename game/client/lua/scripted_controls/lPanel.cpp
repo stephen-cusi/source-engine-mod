@@ -671,6 +671,14 @@ void LPanel::OnTick()
 void LPanel::OnMessage(const KeyValues *params, VPANEL ifromPanel)
 {
 #ifdef LUA_SDK
+	if (params && !Q_stricmp(params->GetName(), "OPGMPanelChildRemoved"))
+	{
+		BEGIN_LUA_CALL_PANEL_METHOD( "OnChildRemoved" );
+			lua_pushpanel( m_lua_State, ifromPanel );
+		END_LUA_CALL_PANEL_METHOD( 1, 0 );
+		return;
+	}
+
 	BEGIN_LUA_CALL_PANEL_METHOD( "OnMessage" );
 		lua_pushpanel( m_lua_State, ifromPanel );
 	END_LUA_CALL_PANEL_METHOD( 1, 1 );

@@ -910,6 +910,8 @@ void luasrc_init_gameui (void) {
   // editor. ITexture installs the constructors and extends the material metatable.
   luaopen_IMaterial(LGameUI);
   luaopen_ITexture(LGameUI);
+  luaopen_Label(LGameUI);
+  luaopen_TextEntry(LGameUI);
   luaopen_vgui(LGameUI);
 
   /*
@@ -971,13 +973,6 @@ void luasrc_init_gameui (void) {
   // so before this, contentsubgames.lua's own `if ( not file ) then return end`
   // guard fired and the Content dialog came up empty with nothing in the log.
   luasrc_install_gmod_lib_aliases(LGameUI);
-
-  // The scripted control factories, normally opened by lsrcinit for the in-game
-  // state (see the .vpc entries for scripted_controls/*).
-  luaopen_vgui_Panel(LGameUI);  luaopen_vgui_Frame(LGameUI);
-  luaopen_vgui_Button(LGameUI);
-  luaopen_Label(LGameUI);
-  luaopen_TextEntry(LGameUI);
 
   // HL2SB: the main-menu Addons dialog talks straight to the mount layer
   // (mountaddons.cpp) instead of going through a console command -- it needs

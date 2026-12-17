@@ -1,6 +1,6 @@
 //====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =======
 //
-// Purpose: 
+// Purpose: VGUI Lua library and native panel factories.
 //
 //=============================================================================
 #define lvgui_controls_cpp
@@ -16,205 +16,182 @@
 #include "vgui_int.h"
 #include "vgui/IInput.h"
 #include "vgui/IPanel.h"
+#include "vgui/IVGui.h"
 #include "vgui/IScheme.h"
 #include "vgui/ISurface.h"
 #include "scripted_controls/lPanel.h"
 #include "vgui_controls/Panel.h"
 #include "vgui_controls/RichText.h"
+#include "vgui_controls/URLLabel.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
 
-/*
-** ===========================================================================
-** HL2SB: vgui.Create( className, parent, name )
-**
-** Garry's Mod implements this in C++ and its own
-** lua/includes/extensions/client/panel/scriptedpanels.lua wraps it:
-**
-**     vgui.CreateX = vgui.Create                     -- captures the C++ one
-**     function vgui.Create( classname, parent, name ) -- the class registry
-**       ... return vgui.CreateX( classname, parent, name or classname )
-**     end
-**
-** HL2SB's vgui table only ever had per-class factories (vgui.Panel,
-** vgui.Label, vgui.Frame, ...), so `vgui.CreateX = vgui.Create` captured nil
-** and GMod's scriptedpanels.lua could not run.  This is the dispatch it needs.
-**
-** The trailing argument differs per factory, so it is spelled out:
-**
-**     Panel (parent, name)                 ModelPanel      (parent, name)
-**     TextEntry (parent, name)             Label           (parent, name, text)
-**     Frame (parent, name, bShowClose)     CheckButton     (parent, name, text)
-**     Button (parent, name, text, ...)     EditablePanel   (parent, name)
-**
-** Only Button hard-requires argument 3 (luaL_checkstring(L, 3) in
-** luasrc_Button); the others take it optionally or ignore it, so passing "" or
-** true is safe for every one of them.
-** ===========================================================================
-*/
-static void lua_vgui_RememberPanel (lua_State *L, int nIndex);
+static const char *s_pOPGMVguiPanelRegistry = "opgm_vgui_created_panels";
+static const char *const s_OPGMVguiFactories[] = {
+  "Panel", "EditablePanel", "Button", "CheckButton", "Label", "TextEntry",
+  "Frame", "PropertyDialog", "PropertyPage", "ModelPanel", "ModelImage",
+  "AvatarImage", "RichText", "URLLabel", "TGAImage", "AchievementIcon",
+  "HTML", "Chromium", "Awesomium"
+};
 
-static int lua_vgui_Create (lua_State *L) {
-  const char *pszClass = luaL_checkstring(L, 1);
-  const int nTop = lua_gettop(L);
-
-  lua_getglobal(L, "vgui");
-  if (!lua_istable(L, -1)) { lua_pop(L, 1); lua_pushnil(L); return 1; }
-
-  lua_getfield(L, -1, pszClass);
-  lua_remove(L, -2);
-  if (!lua_isfunction(L, -1)) { lua_pop(L, 1); lua_pushnil(L); return 1; }
-
-  const int nBase = lua_gettop(L);                       // [factory]
-  for (int i = 2; i <= nTop && i <= 3; ++i)
-    lua_pushvalue(L, i);                                 // parent, name
-  while (lua_gettop(L) < nBase + 2)
-    lua_pushnil(L);                                      // pad a missing parent/name
-
-  if (!Q_stricmp(pszClass, "Frame"))                        lua_pushboolean(L, 1);
-  else if (!Q_stricmp(pszClass, "Button"))                  lua_pushstring(L, "");
-  else if (!Q_stricmp(pszClass, "Label"))                   lua_pushstring(L, "");
-  else if (!Q_stricmp(pszClass, "CheckButton"))             lua_pushstring(L, "");
-
-  lua_call(L, lua_gettop(L) - nBase, 1);
-  lua_vgui_RememberPanel(L, -1);
-  if (lua_isuserdata(L, -1)) {
-    // Hover notifications are native; do not wrap a partially built base class.
-    lua_pushboolean(L, true);
-    lua_setfield(L, -2, "HL2SBTooltipWired");
-  }
-  return 1;
+static Panel *OPGM_VguiWorldPanel(lua_State *L)
+{
+  return L == LGameUI ? VGui_GetGameUIPanel() : VGui_GetClientLuaRootPanel();
 }
 
-/*
-** ===========================================================================
-** HL2SB: vgui.GetAll()
-**
-** Garry's Mod's engine returns a table of every panel created through
-** vgui.Create / vgui.CreateX.  Its own Lua layer needs it in derma.lua's
-** FindPanelsByClass() -- the "this control definition is being reloaded, so
-** re-apply the new methods to every live instance" path -- and addons use it to
-** find and close their own windows.
-**
-** This engine had no panel registry at all (no CUtlVector of Lua panels exists
-** in public/lua/vgui_controls), so one is kept here: a weak-VALUED table in the
-** Lua registry, appended to by the vgui.Create dispatch above.  Weak values mean
-** a panel that was closed and collected drops out by itself, which is exactly
-** what GMod's list does -- it only ever holds live panels.
-** ===========================================================================
-*/
-static const char *s_pVguiPanelRegistry = "hl2sb_vgui_panels";
+static void OPGM_PushCreatedPanels(lua_State *L)
+{
+  lua_getfield(L, LUA_REGISTRYINDEX, s_pOPGMVguiPanelRegistry);
+}
 
-static void lua_vgui_RememberPanel (lua_State *L, int nIndex) {
-  if (nIndex < 0) nIndex = lua_gettop(L) + nIndex + 1;
-  if (!lua_istable(L, nIndex) && !lua_isuserdata(L, nIndex))
-    return;                                     // Create returned nil (bad class name)
+static void OPGM_CollectCreatedPanels(lua_State *L, int result)
+{
+  OPGM_PushCreatedPanels(L);
+  const int panels = lua_gettop(L);
+  const VPANEL root = result ? surface()->GetEmbeddedPanel() : NULL;
+  int count = 0;
 
-  lua_pushstring(L, s_pVguiPanelRegistry);
-  lua_rawget(L, LUA_REGISTRYINDEX);
-  if (!lua_istable(L, -1)) { lua_pop(L, 1); return; }
-
-  lua_pushvalue(L, nIndex);
-  lua_rawseti(L, -2, (int)lua_objlen(L, -2) + 1);
+  lua_pushnil(L);
+  while (lua_next(L, panels))
+  {
+    lua_pop(L, 1);
+    const HPanel handle = static_cast<uint32>(lua_tointeger(L, -1));
+    const VPANEL vpanel = ivgui()->HandleToPanel(handle);
+    Panel *panel = vpanel ? ipanel()->GetPanel(vpanel, GetControlsModuleName()) : NULL;
+    if (!panel)
+    {
+      lua_pushvalue(L, -1);
+      lua_pushnil(L);
+      lua_rawset(L, panels);
+    }
+    else if (root && !panel->IsMarkedForDeletion() && ipanel()->HasParent(vpanel, root))
+    {
+      lua_pushpanel(L, panel);
+      lua_rawseti(L, result, ++count);
+    }
+  }
   lua_pop(L, 1);
 }
 
-/*
-** HL2SB: build the registry table (with a weak-value metatable) once, when the
-** vgui library is opened.  Stack balanced: everything pushed here is popped.
-*/
-static void lua_vgui_CreatePanelRegistry (lua_State *L) {
-  lua_newtable(L);                              // [panels]
-  lua_newtable(L);                              // [panels metatable]
-  lua_pushstring(L, "v");
-  lua_setfield(L, -2, "__mode");                // metatable.__mode = "v"
-  lua_setmetatable(L, -2);                      // [panels]
-  lua_pushstring(L, s_pVguiPanelRegistry);
-  lua_pushvalue(L, -2);                         // [panels panels]
-  lua_rawset(L, LUA_REGISTRYINDEX);             // registry[name] = panels, [panels]
-  lua_pop(L, 1);                                // []
-}
-
-static int lua_vgui_GetAll (lua_State *L) {
-  lua_pushstring(L, s_pVguiPanelRegistry);
-  lua_rawget(L, LUA_REGISTRYINDEX);
-  if (!lua_istable(L, -1)) {
-    lua_pop(L, 1);
-    lua_newtable(L);                            // never nil: derma.lua pairs() it
+static int lua_vgui_Create(lua_State *L)
+{
+  const char *className = luaL_checkstring(L, 1);
+  Panel *parent = luaL_optpanel(L, 2, NULL);
+  const char *name = luaL_optstring(L, 3, className);
+  const char *factoryName = !Q_stricmp(className, "Divider") ? "Panel" : NULL;
+  for (const char *candidate : s_OPGMVguiFactories)
+  {
+    if (!Q_stricmp(className, candidate))
+    {
+      factoryName = candidate;
+      break;
+    }
   }
-  return 1;
-}
-
-/*
-** HL2SB: vgui.FocusedHasParent( panel )
-**
-** GMod's DFrame:IsActive() (lua/vgui/DFrame.lua:115) asks whether the keyboard
-** focus currently sits on the frame or on one of its children; without this
-** every DFrame reports itself inactive and its title bar renders with the
-** "inactive" colours.  Walk up the focus chain instead of adding anything to
-** ISurface.
-*/
-static int lua_vgui_FocusedHasParent (lua_State *L) {
-  Panel *pPanel = luaL_checkpanel(L, 1);
-
-  if (!pPanel || !vgui::input() || !vgui::ipanel()) {
-    lua_pushboolean(L, 0);
-    return 1;
-  }
-
-  VPANEL hTarget = pPanel->GetVPanel();
-  VPANEL hFocused = vgui::input()->GetFocus();
-  bool bFound = false;
-
-  while (hFocused != 0) {
-    if (hFocused == hTarget) { bFound = true; break; }
-    hFocused = vgui::ipanel()->GetParent(hFocused);
-  }
-
-  lua_pushboolean(L, bFound ? 1 : 0);
-  return 1;
-}
-
-static int lua_vgui_CursorVisible (lua_State *L) {
-  lua_pushboolean(L, vgui::surface() && vgui::surface()->IsCursorVisible());
-  return 1;
-}
-
-static int lua_vgui_GetKeyboardFocus (lua_State *L) {
-  VPANEL focused = vgui::input()->GetFocus();
-  if (!focused) return 0;
-  lua_pushpanel(L, focused);
-  if (!lua_topanel(L, -1)) {
-    lua_pop(L, 1);
+  if (!factoryName)
     return 0;
-  }
+
+  lua_getfield(L, lua_upvalueindex(1), factoryName);
+  if (!lua_iscfunction(L, -1))
+    return 0;
+
+  const int function = lua_gettop(L);
+  lua_pushpanel(L, parent ? parent : OPGM_VguiWorldPanel(L));
+  lua_pushstring(L, name);
+  if (!Q_strcmp(factoryName, "Frame"))
+    lua_pushboolean(L, true);
+  else if (!Q_strcmp(factoryName, "Button") || !Q_strcmp(factoryName, "Label") || !Q_strcmp(factoryName, "CheckButton"))
+    lua_pushliteral(L, "");
+
+  lua_call(L, lua_gettop(L) - function, 1);
+  Panel *panel = lua_topanel(L, -1);
+  if (!panel)
+    return 0;
+
+  panel->SetAutoDelete(true);
+  OPGM_PushCreatedPanels(L);
+  lua_pushboolean(L, true);
+  const HPanel handle = ivgui()->PanelToHandle(panel->GetVPanel());
+  lua_rawseti(L, -2, static_cast<int>(handle));
+  lua_pop(L, 1);
+
+  // Discard retired handles periodically even if scripts never ask for the list.
+  static unsigned int creations = 0;
+  if (++creations % 128 == 0)
+    OPGM_CollectCreatedPanels(L, 0);
+
+  lua_pushboolean(L, true);
+  lua_setfield(L, -2, "HL2SBTooltipWired");
   return 1;
 }
 
-static int lua_vgui_GetWorldPanel (lua_State *L) {
-  Panel *root = lua_toboolean(L, lua_upvalueindex(1))
-    ? VGui_GetGameUIPanel() : VGui_GetClientLuaRootPanel();
-  lua_pushpanel(L, root);
+static int lua_vgui_GetAll(lua_State *L)
+{
+  lua_newtable(L);
+  OPGM_CollectCreatedPanels(L, lua_gettop(L));
   return 1;
 }
 
-static int lua_vgui_GetHoveredPanel (lua_State *L) {
-  if (!vgui::input() || !vgui::ipanel()) return 0;
-  VPANEL hovered = vgui::input()->GetMouseOver();
-  if (!hovered) return 0;
-  Panel *panel = vgui::ipanel()->GetPanel(hovered, vgui::GetControlsModuleName());
-  if (!panel) return 0;
+static int lua_vgui_FocusedHasParent(lua_State *L)
+{
+  Panel *panel = luaL_checkpanel(L, 1);
+  const VPANEL focused = vgui::input()->GetFocus();
+  lua_pushboolean(L, focused && ipanel()->HasParent(focused, panel->GetVPanel()));
+  return 1;
+}
+
+static int lua_vgui_CursorVisible(lua_State *L)
+{
+  lua_pushboolean(L, surface()->IsCursorVisible());
+  return 1;
+}
+
+static int lua_vgui_GetKeyboardFocus(lua_State *L)
+{
+  const VPANEL focused = vgui::input()->GetFocus();
+  Panel *panel = focused ? ipanel()->GetPanel(focused, GetControlsModuleName()) : NULL;
+  if (!panel)
+    return 0;
   lua_pushpanel(L, panel);
   return 1;
 }
 
+static int lua_vgui_GetWorldPanel(lua_State *L)
+{
+  lua_pushpanel(L, OPGM_VguiWorldPanel(L));
+  return 1;
+}
+
+static int lua_vgui_IsHoveringWorld(lua_State *L)
+{
+  Panel *world = surface()->IsCursorVisible() ? OPGM_VguiWorldPanel(L) : NULL;
+  lua_pushboolean(L, world && vgui::input()->GetMouseOver() == world->GetVPanel());
+  return 1;
+}
+
+static int lua_vgui_GetHoveredPanel(lua_State *L)
+{
+  const VPANEL hovered = vgui::input()->GetMouseOver();
+  Panel *panel = hovered ? ipanel()->GetPanel(hovered, GetControlsModuleName()) : NULL;
+  if (!panel)
+    return 0;
+  lua_pushpanel(L, panel);
+  return 1;
+}
 static int lua_vgui_CreateRichText (lua_State *L) {
   Panel *root = L == LGameUI ? VGui_GetGameUIPanel() : VGui_GetClientLuaRootPanel();
   Panel *parent = luaL_optpanel(L, 1, root);
   const char *name = luaL_optstring(L, 2, "RichText");
   lua_pushpanel(L, new vgui::RichText(parent, name));
+  return 1;
+}
+
+static int lua_vgui_CreateURLLabel(lua_State *L)
+{
+  Panel *parent = luaL_optpanel(L, 1, OPGM_VguiWorldPanel(L));
+  const char *name = luaL_optstring(L, 2, "URLLabel");
+  lua_pushpanel(L, new vgui::URLLabel(parent, name, "", ""));
   return 1;
 }
 
@@ -296,12 +273,14 @@ static int lua_vgui_CreateAvatarImage(lua_State *L) {
 }
 
 static const luaL_Reg vgui_funcs[] = {
-  {"Create", lua_vgui_Create},
   {"AvatarImage", lua_vgui_CreateAvatarImage},
   {"RichText", lua_vgui_CreateRichText},
+  {"URLLabel", lua_vgui_CreateURLLabel},
   {"GetAll", lua_vgui_GetAll},
   {"FocusedHasParent", lua_vgui_FocusedHasParent},
   {"GetKeyboardFocus", lua_vgui_GetKeyboardFocus},
+  {"GetWorldPanel", lua_vgui_GetWorldPanel},
+  {"IsHoveringWorld", lua_vgui_IsHoveringWorld},
   {"GetHoveredPanel", lua_vgui_GetHoveredPanel},
   {"CursorVisible", lua_vgui_CursorVisible},
   {NULL, NULL}
@@ -310,12 +289,15 @@ static const luaL_Reg vgui_funcs[] = {
 extern int HL2SB_LuaCreateHTML(lua_State *L);
 extern int HL2SB_LuaCreateChromium(lua_State *L);
 extern int HL2SB_LuaCreateEditablePanel(lua_State *L);
+extern int OPGM_LuaCreateTGAImage(lua_State *L);
+extern int OPGM_LuaCreateAchievementIcon(lua_State *L);
 
 /*
 ** Open vgui library
 */
 LUALIB_API int luaopen_vgui (lua_State *L) {
-  lua_vgui_CreatePanelRegistry(L);
+  lua_newtable(L);
+  lua_setfield(L, LUA_REGISTRYINDEX, s_pOPGMVguiPanelRegistry);
 
   luaopen_vgui_Button(L);
   luaopen_vgui_EditablePanel(L);
@@ -332,9 +314,6 @@ LUALIB_API int luaopen_vgui (lua_State *L) {
   // EditablePanel retains scripted callbacks and owns its keyboard subfocus.
   lua_getglobal(L, "vgui");
   if (lua_istable(L, -1)) {
-    lua_pushboolean(L, L == LGameUI);
-    lua_pushcclosure(L, lua_vgui_GetWorldPanel, 1);
-    lua_setfield(L, -2, "GetWorldPanel");
     lua_pushcfunction(L, HL2SB_LuaCreateHTML);
     lua_setfield(L, -2, "HTML");
     lua_pushcfunction(L, HL2SB_LuaCreateChromium);
@@ -343,6 +322,19 @@ LUALIB_API int luaopen_vgui (lua_State *L) {
     lua_setfield(L, -2, "Awesomium");
     lua_pushcfunction(L, HL2SB_LuaCreateEditablePanel);
     lua_setfield(L, -2, "EditablePanel");
+    lua_pushcfunction(L, OPGM_LuaCreateTGAImage);
+    lua_setfield(L, -2, "TGAImage");
+    lua_pushcfunction(L, OPGM_LuaCreateAchievementIcon);
+    lua_setfield(L, -2, "AchievementIcon");
+
+    lua_newtable(L);
+    for (const char *name : s_OPGMVguiFactories)
+    {
+      lua_getfield(L, -2, name);
+      lua_setfield(L, -2, name);
+    }
+    lua_pushcclosure(L, lua_vgui_Create, 1);
+    lua_setfield(L, -2, "Create");
   }
   lua_pop(L, 1);
 

@@ -84,6 +84,7 @@ TextEntry::TextEntry(Panel *parent, const char *panelName) : BaseClass(parent, p
 	_verticalScrollbar = false;
 	_cursorPos = 0;
 	_currentStartIndex = 0;
+	_currentStartLine = 0;
 	_horizScrollingAllowed = true;
 	_cursorIsAtEnd = false;
 	_putCursorAtEnd = false;

@@ -9,6 +9,9 @@
 
 #include "cbase.h"
 #include "icvar.h"
+#include "iachievementmgr.h"
+#include "steam/steam_api.h"
+#include "bitmap/imageformat.h"
 #include <vgui_controls/Panel.h>
 #include "c_vguiscreen.h"
 #include "clientmode_shared.h"
@@ -22,6 +25,7 @@
 #include <Color.h>
 #include <vgui/Cursor.h>
 #include <vgui_controls/Label.h>
+#include <vgui_controls/URLLabel.h>
 #include <vgui_controls/TextImage.h>
 #include <vgui_controls/TextEntry.h>
 #include <vgui_controls/RichText.h>
@@ -30,6 +34,8 @@
 #include "panelmetaclassmgr.h"
 #include <vgui_controls/PHandle.h>
 #include "luamanager.h"
+#include "hl2sb_lua_errors.h"
+#include <vgui/IScheme.h>
 #include "vgui_int.h"
 #include "lPanel.h"
 #include <scripted_controls/lPanel.h>
@@ -45,6 +51,9 @@
 #include "vgui/LVGUI.h"
 #include "vgui_controls/HTML.h"
 #include "VGuiMatSurface/IMatSystemSurface.h"
+#include "cdll_client_int.h"
+#include "materialsystem/imaterial.h"
+#include "materialsystem/limaterial.h"
 #include "vgui/ILocalize.h"
 #include "tier3/tier3.h"
 #include "filesystem.h"
@@ -100,10 +109,27 @@ static std::vector<PHandle> s_htmlAddressCallbacks;
 
 
 LUA_API lua_Panel *lua_topanel (lua_State *L, int idx) {
-  PHandle *phPanel = dynamic_cast<PHandle *>((PHandle *)lua_touserdata(L, idx));
-  if (phPanel == NULL)
+  if (lua_type(L, idx) != LUA_TUSERDATA || lua_objlen(L, idx) != sizeof(PHandle))
     return NULL;
-  return (lua_Panel *)phPanel->Get();
+
+  static const char *const metatables[] = {
+    "Panel", "Label", "TextEntry", "Button", "CheckButton", "Frame",
+    "ModelPanel", "PropertyPage", "PropertyDialog"
+  };
+  if (!lua_getmetatable(L, idx))
+    return NULL;
+
+  for (const char *name : metatables) {
+    luaL_getmetatable(L, name);
+    const bool matches = lua_rawequal(L, -1, -2) != 0;
+    lua_pop(L, 1);
+    if (matches) {
+      lua_pop(L, 1);
+      return static_cast<PHandle *>(lua_touserdata(L, idx))->Get();
+    }
+  }
+  lua_pop(L, 1);
+  return NULL;
 }
 
 
@@ -4479,6 +4505,55 @@ static int Panel_HTMLForward(lua_State *L) {
   if (HTML *p = dynamic_cast<HTML *>(luaL_checkpanel(L, 1))) p->GoForward();
   return 0;
 }
+static int OPGM_HTMLMaterialReferenceGC(lua_State *L) {
+  IMaterial **ref = static_cast<IMaterial **>(luaL_testudata(L, 1, "OPGM_HTMLMaterialRef"));
+  if (ref && *ref) {
+    (*ref)->DecrementReferenceCount();
+    *ref = NULL;
+  }
+  return 0;
+}
+
+static int Panel_HTMLGetMaterial(lua_State *L) {
+  CHL2SBLuaHTML *html = dynamic_cast<CHL2SBLuaHTML *>(luaL_checkpanel(L, 1));
+  if (!html || !html->m_servoTexture || !g_pMatSystemSurface)
+    return 0;
+
+  IMaterial *material = g_pMatSystemSurface->DrawGetTextureMaterial(html->m_servoTexture);
+  if (!material)
+    return 0;
+
+  // A queued frame or panel removal may replace the procedural texture. Keep
+  // the returned material alive for as long as its Lua wrapper is reachable.
+  lua_pushmaterial(L, material);
+  const int wrapper = lua_gettop(L);
+  lua_getfield(L, LUA_REGISTRYINDEX, "OPGM_HTMLMaterialRefs");
+  if (!lua_istable(L, -1)) {
+    lua_pop(L, 1);
+    lua_newtable(L);
+    lua_newtable(L);
+    lua_pushliteral(L, "k");
+    lua_setfield(L, -2, "__mode");
+    lua_setmetatable(L, -2);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, "OPGM_HTMLMaterialRefs");
+  }
+
+  lua_pushvalue(L, wrapper);
+  IMaterial **ref = static_cast<IMaterial **>(lua_newuserdata(L, sizeof(IMaterial *)));
+  *ref = NULL;
+  if (luaL_newmetatable(L, "OPGM_HTMLMaterialRef")) {
+    lua_pushcfunction(L, OPGM_HTMLMaterialReferenceGC);
+    lua_setfield(L, -2, "__gc");
+  }
+  lua_setmetatable(L, -2);
+  material->IncrementReferenceCount();
+  *ref = material;
+  lua_rawset(L, -3);
+  lua_pop(L, 1);
+  return 1;
+}
+
 static int Panel_HTMLUpdate(lua_State *L) {
   if (HTML *p = dynamic_cast<HTML *>(luaL_checkpanel(L, 1))) p->Repaint();
   return 0;
@@ -4507,17 +4582,502 @@ static int Panel_SelectAll(lua_State *L) {
   return 0;
 }
 
+
+extern bool OPGM_LuaPushFontName(lua_State *L, HFont hFont);
+
+int OPGM_LuaPanelGetFont(lua_State *L) {
+  Panel *panel = luaL_checkpanel(L, 1);
+  HFont font = INVALID_FONT;
+  if (Label *label = dynamic_cast<Label *>(panel))
+    font = label->GetFont();
+  else if (TextEntry *entry = dynamic_cast<TextEntry *>(panel))
+    font = entry->OPGM_GetFont();
+  else if (RichText *rich = dynamic_cast<RichText *>(panel))
+    font = rich->OPGM_GetFont();
+
+  if (font == INVALID_FONT)
+    return 0;
+  if (OPGM_LuaPushFontName(L, font))
+    return 1;
+
+  vgui::IScheme *pScheme = scheme()->GetIScheme(panel->GetScheme());
+  lua_pushstring(L, pScheme ? pScheme->GetFontName(font) : NULL);
+  return 1;
+}
+
+static int Panel_GetContentAlignment(lua_State *L) {
+  Label *label = dynamic_cast<Label *>(luaL_checkpanel(L, 1));
+  if (!label) return 0;
+  lua_pushinteger(L, HL2SB_LuaLabelAlignment(label->GetContentAlignment(), false));
+  return 1;
+}
+
+static int Panel_SetWrap(lua_State *L) {
+  if (Label *label = dynamic_cast<Label *>(luaL_checkpanel(L, 1)))
+    label->SetWrap(lua_toboolean(L, 2) != 0);
+  return 0;
+}
+
+static int Panel_SetURL(lua_State *L) {
+  if (URLLabel *label = dynamic_cast<URLLabel *>(luaL_checkpanel(L, 1)))
+    label->SetURL(luaL_checkstring(L, 2));
+  return 0;
+}
+
+static int Panel_InsertClickableTextStart(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1)))
+    rich->InsertClickableTextStart(luaL_checkstring(L, 2));
+  return 0;
+}
+
+static int Panel_InsertClickableTextEnd(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1)))
+    rich->InsertClickableTextEnd();
+  return 0;
+}
+
+static int Panel_InsertFade(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1))) {
+    const float flSustain = static_cast<float>(luaL_checknumber(L, 2));
+    const float flLength = static_cast<float>(luaL_checknumber(L, 3));
+    rich->InsertFade(flSustain, flLength);
+  }
+  return 0;
+}
+
+static int Panel_ResetAllFades(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1))) {
+    const bool bHold = lua_toboolean(L, 2) != 0;
+    const bool bOnlyExpired = lua_toboolean(L, 3) != 0;
+    const float flSustain = static_cast<float>(luaL_checknumber(L, 4));
+    rich->ResetAllFades(bHold, bOnlyExpired, flSustain);
+  }
+  return 0;
+}
+
+static int Panel_AppendTextWithURLs(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1))) {
+    const char *pszText = luaL_checkstring(L, 2);
+    const Color link = lua_istable(L, 3) ? luaL_checkcolor(L, 3) : Color(255, 255, 255, 255);
+    const Color normal = lua_istable(L, 4) ? luaL_checkcolor(L, 4) : Color(255, 255, 255, 255);
+    rich->InsertPossibleURLString(pszText, link, normal);
+  }
+  return 0;
+}
+
+static int Panel_SetToFullHeight(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1)))
+    rich->SetToFullHeight();
+  return 0;
+}
+
+static int Panel_GotoTextStart(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1)))
+    rich->GotoTextStart();
+  return 0;
+}
+
+static int Panel_GotoTextEnd(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1)))
+    rich->GotoTextEnd();
+  return 0;
+}
+
+static int Panel_GetNumLines(lua_State *L) {
+  Panel *panel = luaL_checkpanel(L, 1);
+  int lines = 0;
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(panel))
+    lines = entry->GetNumLines();
+  else if (RichText *rich = dynamic_cast<RichText *>(panel))
+    lines = rich->GetNumLines();
+  lua_pushinteger(L, lines);
+  return 1;
+}
+
+static int Panel_GetLineHeight(lua_State *L) {
+  RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1));
+  lua_pushinteger(L, rich ? rich->GetLineHeight() : -1);
+  return 1;
+}
+
+static int OPGM_PanelCheckNumericInt(lua_State *L, int arg) {
+  const double value = luaL_checknumber(L, arg);
+  if (!(value > static_cast<double>(INT_MIN) - 1.0 &&
+        value < static_cast<double>(INT_MAX) + 1.0))
+    return INT_MIN;
+  return static_cast<int>(value);
+}
+
+static int Panel_SetLineHeight(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1)))
+    rich->OPGM_SetLineHeight(static_cast<short>(OPGM_PanelCheckNumericInt(L, 2)));
+  return 0;
+}
+
+static int Panel_SetUnderlineFont(lua_State *L) {
+  if (RichText *rich = dynamic_cast<RichText *>(luaL_checkpanel(L, 1)))
+    rich->SetUnderlineFont(luaL_checkfont(L, 2));
+  return 0;
+}
+
+static int Panel_GetMaximumCharCount(lua_State *L) {
+  Panel *panel = luaL_checkpanel(L, 1);
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(panel)) {
+    lua_pushinteger(L, entry->GetMaximumCharCount());
+    return 1;
+  }
+  if (RichText *rich = dynamic_cast<RichText *>(panel)) {
+    lua_pushinteger(L, rich->OPGM_GetMaximumCharCount());
+    return 1;
+  }
+  return 0;
+}
+
+static int Panel_SetMaximumCharCount(lua_State *L) {
+  Panel *panel = luaL_checkpanel(L, 1);
+  const int count = OPGM_PanelCheckNumericInt(L, 2);
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(panel))
+    entry->SetMaximumCharCount(count);
+  else if (RichText *rich = dynamic_cast<RichText *>(panel))
+    rich->SetMaximumCharCount(count);
+  return 0;
+}
+
+static int Panel_GetSelectedTextRange(lua_State *L) {
+  Panel *panel = luaL_checkpanel(L, 1);
+  int start = 0, end = 0;
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(panel))
+    entry->OPGM_GetSelectedRange(start, end);
+  else if (RichText *rich = dynamic_cast<RichText *>(panel))
+    rich->OPGM_GetSelectedRange(start, end);
+  else
+    return 0;
+  lua_pushinteger(L, start);
+  lua_pushinteger(L, end);
+  return 2;
+}
+
+static int Panel_SelectNone(lua_State *L) {
+  Panel *panel = luaL_checkpanel(L, 1);
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(panel))
+    entry->SelectNone();
+  else if (RichText *rich = dynamic_cast<RichText *>(panel))
+    rich->SelectNoText();
+  return 0;
+}
+
+static int Panel_CutSelected(lua_State *L) {
+  Panel *panel = luaL_checkpanel(L, 1);
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(panel))
+    entry->CutSelected();
+  else if (RichText *rich = dynamic_cast<RichText *>(panel))
+    rich->CutSelected();
+  return 0;
+}
+
+static int Panel_Paste(lua_State *L) {
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(luaL_checkpanel(L, 1)))
+    entry->Paste();
+  return 0;
+}
+
+static int Panel_Undo(lua_State *L) {
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(luaL_checkpanel(L, 1)))
+    entry->Undo();
+  return 0;
+}
+
+static int Panel_SaveUndoState(lua_State *L) {
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(luaL_checkpanel(L, 1)))
+    entry->SaveUndoState();
+  return 0;
+}
+
+static int Panel_SetTextHidden(lua_State *L) {
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(luaL_checkpanel(L, 1)))
+    entry->SetTextHidden(lua_toboolean(L, 2) != 0);
+  return 0;
+}
+
+static int Panel_SetDrawLanguageIDAtLeft(lua_State *L) {
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(luaL_checkpanel(L, 1)))
+    entry->SetDrawLanguageIDAtLeft(lua_toboolean(L, 2) != 0);
+  return 0;
+}
+
+static int Panel_SelectAllOnFocus(lua_State *L) {
+  if (TextEntry *entry = dynamic_cast<TextEntry *>(luaL_checkpanel(L, 1)))
+    entry->SelectAllOnFirstFocus(true);
+  return 0;
+}
+
+static int Panel_GetScrollStartIndexes(lua_State *L) {
+  TextEntry *entry = dynamic_cast<TextEntry *>(luaL_checkpanel(L, 1));
+  if (!entry) return 0;
+  int line, index;
+  entry->OPGM_GetScrollStartIndexes(line, index);
+  lua_pushinteger(L, line);
+  lua_pushinteger(L, index);
+  return 2;
+}
+
+static int Panel_AddText(lua_State *L) {
+  return 0;
+}
+
+// The deprecated operations still report a Lua error, then return normally.
+static int OPGM_ReportDeprecatedPanelMethod(lua_State *L, const char *message) {
+  luaL_traceback(L, L, message, 1);
+  const char *report = lua_tostring(L, -1);
+  luasrc_LuaErrorMsg(report);
+  HL2SB_DispatchLuaErrorHooks(L, message, report);
+  lua_pop(L, 1);
+  return 0;
+}
+
+static int Panel_LoadControlsFromFile(lua_State *L) {
+  return OPGM_ReportDeprecatedPanelMethod(L, "Panel:LoadControlsFromFile is deprecated. Do not use it.");
+}
+
+static int Panel_LoadControlsFromString(lua_State *L) {
+  return OPGM_ReportDeprecatedPanelMethod(L, "Panel:LoadControlsFromString is deprecated. Do not use it.");
+}
+
+static int Panel_HTMLGoToHistoryOffset(lua_State *L) {
+  if (dynamic_cast<CHL2SBLuaHTML *>(luaL_checkpanel(L, 1)))
+    Warning("TODO: HTMLPanel.GoToHistoryOffset is NYI.\n");
+  return 0;
+}
+
+
+extern bool OPGM_UploadTGAToTexture(int texture, const char *path);
+
+class OPGM_ImageControl : public LPanel
+{
+public:
+  OPGM_ImageControl(Panel *parent, const char *name, lua_State *state)
+    : LPanel(parent, name, state), m_nTexture(-1)
+  {
+    SetPaintBackgroundEnabled(false);
+  }
+
+  ~OPGM_ImageControl() override
+  {
+    ReleaseImage();
+  }
+
+protected:
+  void ReleaseImage()
+  {
+    if (m_nTexture >= 0 && surface()) {
+      surface()->DeleteTextureByID(m_nTexture);
+      m_nTexture = -1;
+    }
+  }
+
+  void Paint() override
+  {
+    if (m_nTexture >= 0 && surface()->IsTextureIDValid(m_nTexture)) {
+      surface()->DrawSetColor(255, 255, 255, 255);
+      surface()->DrawSetTexture(m_nTexture);
+      surface()->DrawTexturedRect(0, 0, GetWide(), GetTall());
+    }
+    LPanel::Paint();
+  }
+
+  int m_nTexture;
+};
+
+class OPGM_TGAImage : public OPGM_ImageControl
+{
+public:
+  OPGM_TGAImage(Panel *parent, const char *name, lua_State *state)
+    : OPGM_ImageControl(parent, name, state) {}
+
+  void Load(const char *path)
+  {
+    const int texture = surface()->CreateNewTextureID(true);
+    if (texture < 0) return;
+    if (!OPGM_UploadTGAToTexture(texture, path)) {
+      surface()->DeleteTextureByID(texture);
+      return;
+    }
+    ReleaseImage();
+    m_nTexture = texture;
+    Repaint();
+  }
+};
+
+class OPGM_AchievementIcon : public OPGM_ImageControl
+{
+public:
+  OPGM_AchievementIcon(Panel *parent, const char *name, lua_State *state)
+    : OPGM_ImageControl(parent, name, state),
+      m_IconFetched(this, &OPGM_AchievementIcon::OnIconFetched) {}
+
+  void SetAchievement(const char *name)
+  {
+    if (m_Name == name) {
+      if (!m_bLoaded) TryLoadIcon();
+      return;
+    }
+    ReleaseImage();
+    m_Name = name;
+    m_bLoaded = false;
+    TryLoadIcon();
+    if (!m_bLoaded) {
+      m_nTexture = surface()->CreateNewTextureID();
+      if (m_nTexture >= 0)
+        surface()->DrawSetTextureFile(m_nTexture, "vgui/spawnmenu/generating", true, false);
+      Repaint();
+    }
+  }
+
+private:
+  void TryLoadIcon()
+  {
+    if (steamapicontext && steamapicontext->SteamUserStats())
+      LoadIcon(steamapicontext->SteamUserStats()->GetAchievementIcon(m_Name.c_str()));
+  }
+
+  void LoadIcon(int icon)
+  {
+    if (icon <= 0 || !steamapicontext || !steamapicontext->SteamUtils())
+      return;
+    ISteamUtils *utils = steamapicontext->SteamUtils();
+    uint32 wide = 0, tall = 0;
+    if (!utils->GetImageSize(icon, &wide, &tall) || !wide || !tall ||
+        wide > IMAGE_MAX_DIM || tall > IMAGE_MAX_DIM)
+      return;
+
+    CUtlVector<unsigned char> rgba;
+    rgba.SetCount(wide * tall * 4);
+    if (!utils->GetImageRGBA(icon, rgba.Base(), rgba.Count()))
+      return;
+    const int texture = surface()->CreateNewTextureID(true);
+    if (texture < 0) return;
+    surface()->DrawSetTextureRGBA(texture, rgba.Base(), wide, tall, true, true);
+    ReleaseImage();
+    m_nTexture = texture;
+    m_bLoaded = true;
+    Repaint();
+  }
+
+  void OnIconFetched(UserAchievementIconFetched_t *result)
+  {
+    if (!m_Name.empty() && m_Name == result->m_rgchAchievementName &&
+        steamapicontext && steamapicontext->SteamUtils() &&
+        result->m_nGameID.AppID() == steamapicontext->SteamUtils()->GetAppID())
+      LoadIcon(result->m_nIconHandle);
+  }
+
+  std::string m_Name;
+  bool m_bLoaded = false;
+  CCallback<OPGM_AchievementIcon, UserAchievementIconFetched_t> m_IconFetched;
+};
+
+int OPGM_LuaCreateTGAImage(lua_State *L)
+{
+  Panel *root = L == LGameUI ? VGui_GetGameUIPanel() : VGui_GetClientLuaRootPanel();
+  Panel *parent = luaL_optpanel(L, 1, root);
+  const char *name = luaL_optstring(L, 2, "TGAImage");
+  lua_pushpanel(L, new OPGM_TGAImage(parent, name, L));
+  return 1;
+}
+
+int OPGM_LuaCreateAchievementIcon(lua_State *L)
+{
+  Panel *root = L == LGameUI ? VGui_GetGameUIPanel() : VGui_GetClientLuaRootPanel();
+  Panel *parent = luaL_optpanel(L, 1, root);
+  const char *name = luaL_optstring(L, 2, "AchievementIcon");
+  lua_pushpanel(L, new OPGM_AchievementIcon(parent, name, L));
+  return 1;
+}
+
+static int Panel_LoadTGAImage(lua_State *L)
+{
+  OPGM_TGAImage *panel = dynamic_cast<OPGM_TGAImage *>(luaL_checkpanel(L, 1));
+  if (!panel) return 0;
+
+  size_t len;
+  const char *path = luaL_checklstring(L, 2, &len);
+  if (!len || len >= MAX_PATH || V_strlen(path) != len ||
+      path[0] == '/' || path[0] == '\\' || V_IsAbsolutePath(path) || strchr(path, ':'))
+    return 0;
+
+  char relativePath[MAX_PATH];
+  V_strncpy(relativePath, path, sizeof(relativePath));
+  V_FixSlashes(relativePath, '/');
+  if (!V_RemoveDotSlashes(relativePath, '/') ||
+      !filesystem || !filesystem->FileExists(relativePath, "GAME"))
+    return 0;
+
+  if (len < 4 || V_stricmp(path + len - 4, ".tga"))
+    return OPGM_ReportDeprecatedPanelMethod(L, "LoadTGAImage should be given a file path ending in .tga");
+
+  // The second string is accepted for compatibility. The native loader uses GAME.
+  luaL_optstring(L, 3, "GAME");
+  panel->Load(relativePath);
+  return 0;
+}
+
+static int Panel_SetAchievement(lua_State *L)
+{
+  OPGM_AchievementIcon *panel = dynamic_cast<OPGM_AchievementIcon *>(luaL_checkpanel(L, 1));
+  if (!panel) return 0;
+  IAchievementMgr *manager = engine->GetAchievementMgr();
+  if (!manager) return 0;
+  const int index = OPGM_PanelCheckNumericInt(L, 2);
+  if (index >= 0 && index < manager->GetAchievementCount()) {
+    if (IAchievement *achievement = manager->GetAchievementByIndex(index))
+      panel->SetAchievement(achievement->GetName());
+  }
+  return 0;
+}
+
 extern int HL2SB_LuaAvatarSetPlayer(lua_State *L);
 extern int HL2SB_LuaAvatarSetSteamID(lua_State *L);
 
 static const luaL_Reg Panelmeta[] = {
-  {"SetPlayer", HL2SB_LuaAvatarSetPlayer},
-  {"SetSteamID", HL2SB_LuaAvatarSetSteamID},
+  {"LoadTGAImage", Panel_LoadTGAImage},
+  {"SetAchievement", Panel_SetAchievement},
+  {"GetContentAlignment", Panel_GetContentAlignment},
+  {"GetFont", OPGM_LuaPanelGetFont},
+  {"GoToHistoryOffset", Panel_HTMLGoToHistoryOffset},
+  {"SetWrap", Panel_SetWrap},
+  {"SetURL", Panel_SetURL},
+  {"InsertClickableTextStart", Panel_InsertClickableTextStart},
+  {"InsertClickableTextEnd", Panel_InsertClickableTextEnd},
+  {"InsertFade", Panel_InsertFade},
+  {"ResetAllFades", Panel_ResetAllFades},
+  {"AppendTextWithURLs", Panel_AppendTextWithURLs},
+  {"SetToFullHeight", Panel_SetToFullHeight},
+  {"GotoTextStart", Panel_GotoTextStart},
+  {"GotoTextEnd", Panel_GotoTextEnd},
+  {"GetNumLines", Panel_GetNumLines},
+  {"GetLineHeight", Panel_GetLineHeight},
+  {"SetLineHeight", Panel_SetLineHeight},
+  {"SetUnderlineFont", Panel_SetUnderlineFont},
+  {"GetMaximumCharCount", Panel_GetMaximumCharCount},
+  {"SetMaximumCharCount", Panel_SetMaximumCharCount},
+  {"GetSelectedTextRange", Panel_GetSelectedTextRange},
+  {"SelectNone", Panel_SelectNone},
+  {"CutSelected", Panel_CutSelected},
+  {"Paste", Panel_Paste},
+  {"Undo", Panel_Undo},
+  {"SaveUndoState", Panel_SaveUndoState},
+  {"SetTextHidden", Panel_SetTextHidden},
+  {"SetDrawLanguageIDAtLeft", Panel_SetDrawLanguageIDAtLeft},
+  {"SelectAllOnFocus", Panel_SelectAllOnFocus},
+  {"GetScrollStartIndexes", Panel_GetScrollStartIndexes},
+  {"AddText", Panel_AddText},
+  {"LoadControlsFromFile", Panel_LoadControlsFromFile},
+  {"LoadControlsFromString", Panel_LoadControlsFromString},
+  {"Exec", Panel_HTMLJavascript},
   {"CopySelected", Panel_CopySelected},
   {"SelectAll", Panel_SelectAll},
   {"SetDrawLanguageID", Panel_SetDrawLanguageID},
   {"OpenURL", Panel_HTMLOpenURL},
-  {"SetOpenLinksExternally", Panel_HTMLSetOpenLinksExternally},
   {"RunJavascript", Panel_HTMLJavascript},
   {"IsLoading", Panel_HTMLIsLoading},
   {"NewObject", Panel_HTMLNewObject},
@@ -4528,7 +5088,6 @@ static const luaL_Reg Panelmeta[] = {
   {"Refresh", Panel_HTMLRefresh},
   {"GoBack", Panel_HTMLBack},
   {"GoForward", Panel_HTMLForward},
-  {"UpdateHTMLTexture", Panel_HTMLUpdate},
   // HL2SB: text family on the shared table (see the block above).
   {"GetContentSize", Panel_GetContentSize},
   {"GetTextSize", Panel_GetTextSize},
@@ -4566,7 +5125,6 @@ static const luaL_Reg Panelmeta[] = {
   {"IsKeyboardInputEnabled", Panel_IsKeyBoardInputEnabled},
   {"IsModal", Panel_IsModal},
   {"Add", Panel_Add},
-  {"ParentToHUD", Panel_ParentToHUD},
   {"SetPaintBackground", Panel_SetPaintBackground},
   {"SetExpensiveShadow", Panel_SetExpensiveShadow},
   {"SetBGColor", Panel_SetBGColor},
@@ -4852,6 +5410,19 @@ LUALIB_API int luaopen_Panel (lua_State *L) {
   VGUI_SetLayoutDebugCallback( Panel_VisualizeLayout );
   luaL_newmetatable(L, "Panel");
   luaL_register(L, NULL, Panelmeta);
+  static const luaL_Reg menuMethods[] = {
+    {"SetOpenLinksExternally", Panel_HTMLSetOpenLinksExternally},
+    {NULL, NULL},
+  };
+  static const luaL_Reg clientMethods[] = {
+    {"GetHTMLMaterial", Panel_HTMLGetMaterial},
+    {"ParentToHUD", Panel_ParentToHUD},
+    {"SetPlayer", HL2SB_LuaAvatarSetPlayer},
+    {"SetSteamID", HL2SB_LuaAvatarSetSteamID},
+    {"UpdateHTMLTexture", Panel_HTMLUpdate},
+    {NULL, NULL},
+  };
+  luaL_register(L, NULL, L == LGameUI ? menuMethods : clientMethods);
   lua_pushstring(L, "panel");
   lua_setfield(L, -2, "__type");  /* metatable.__type = "panel" */
   luaL_register(L, "_G", Panel_funcs);
