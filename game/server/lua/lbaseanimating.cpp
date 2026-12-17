@@ -862,75 +862,51 @@ static int CBaseAnimating_FrameAdvance (lua_State *L) {
   return 0;
 }
 
-// HL2SB GMod compat: Entity:BecomeRagdoll( dmginfo, forceVector ).
-//
-// GMod's base_nextbot ends ENT:OnKilled() with `self:BecomeRagdoll( dmginfo )`
-// (gamemodes/base/entities/entities/base_nextbot/sv_nextbot.lua:162), and a
-// nextbot addon does the same, so the call has to exist on the SERVER.  In this
-// fork only BecomeRagdollOnClient() was bound (and that is a client method);
-// what a server entity has is
-//
-//     CBaseCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector )
-//     (game/server/basecombatcharacter.h:302)
-//
-// which NextBotCombatCharacter overrides to add the ragdoll-magnet force
-// (NextBot.cpp:444).  Hence the dynamic_cast: every nextbot is a combat
-// character, an entity that is not one simply has nothing to ragdoll.
-static int CBaseAnimating_BecomeRagdoll (lua_State *L) {
-  CBaseAnimating *pEntity = luaL_checkanimating(L, 1);
-  CBaseCombatCharacter *pCharacter = dynamic_cast< CBaseCombatCharacter * >( pEntity );
+extern CBaseEntity *OPGM_CreateServerRagdollForConversion( CBaseAnimating *pAnimating, int forceBone, const CTakeDamageInfo &info, int collisionGroup, bool bUseLRURetirement );
 
+int OPGM_LuaNPCBecomeRagdoll (lua_State *L) {
+  CBaseCombatCharacter *pCharacter = luaL_checkanimating(L, 1)->MyCombatCharacterPointer();
+  if ( pCharacter == NULL || !pCharacter->IsNPC() )
+    return luaL_argerror(L, 1, "NPC expected");
+
+  const CTakeDamageInfo &info = luaL_checkdamageinfo(L, 2);
+  const Vector vecForce = pCharacter->CalcDamageForceVector( info );
+  EHANDLE hRagdoll;
+  pCharacter->BecomeRagdoll( info, vecForce, &hRagdoll );
+  lua_pushentity( L, hRagdoll.Get() );
+  return 1;
+}
+
+static int CBaseAnimating_BecomeRagdoll (lua_State *L) {
+  CBaseCombatCharacter *pCharacter = luaL_checkanimating(L, 1)->MyCombatCharacterPointer();
   if ( pCharacter == NULL )
     return 0;
+  if ( pCharacter->IsNPC() )
+    return OPGM_LuaNPCBecomeRagdoll(L);
 
   CTakeDamageInfo info;
-
-  if ( lua_gettop(L) >= 2 && !lua_isnil(L, 2) )
+  if ( !lua_isnoneornil(L, 2) )
     info = luaL_checkdamageinfo(L, 2);
 
-  Vector forceVector = ( lua_gettop(L) >= 3 ) ? luaL_checkvector(L, 3 ) : vec3_origin;
+  const Vector vecForce = lua_isnoneornil(L, 3) ? pCharacter->CalcDamageForceVector( info ) : luaL_checkvector(L, 3);
+  info.SetDamageForce( vecForce );
 
-  // GMod's ENTITY:BecomeRagdoll creates a SERVER-side ragdoll and removes the
-  // bot.  The engine default (CBaseCombatCharacter::BecomeRagdoll) falls
-  // through to BecomeRagdollOnClient() for anything that is not an HL2 NPC --
-  // that path relies on the networked death flag being acted on by the CLIENT
-  // entity, which C_NextBotCombatCharacter never does.  A killed Lua nextbot
-  // therefore left NO corpse: the bot was removed and it simply vanished
-  // (2026-09-20: SCP-096 shot with the admin gun).  Build the server ragdoll
-  // here directly, the way the NPC death path does.
-  CTakeDamageInfo info2 = info;
-  info2.SetDamageForce( forceVector );
-
-  CBaseEntity *pRagdoll = CreateServerRagdoll( pCharacter, 0, info2, COLLISION_GROUP_INTERACTIVE_DEBRIS, true );
-  if ( pRagdoll != NULL )
+  // Scripted NextBots rely on a server ragdoll because their client entity
+  // does not handle the ordinary replicated ragdoll transition.
+  const EHANDLE hCharacter = pCharacter;
+  EHANDLE hRagdoll = OPGM_CreateServerRagdollForConversion( pCharacter, 0, info, COLLISION_GROUP_INTERACTIVE_DEBRIS, true );
+  CBaseEntity *pRagdoll = hRagdoll.Get();
+  if ( hCharacter.Get() != NULL && pRagdoll != NULL && pRagdoll->VPhysicsGetObject() != NULL )
   {
-    // carry the death momentum over; the ragdoll spawns at rest.  A ragdoll
-    // from a custom model can be MOVETYPE_VPHYSICS with NO vphysics object
-    // (admin gun on a verify NPC, 2026-09-20): ApplyAbsVelocityImpulse
-    // dereferences VPhysicsGetObject() unguarded on that path, so only go
-    // through it when the physics object actually exists.
-    Vector vecImpulse = pCharacter->GetAbsVelocity();
-    IPhysicsObject *pRagdollPhys = pRagdoll->VPhysicsGetObject();
-    if ( pRagdollPhys != NULL )
-      pRagdollPhys->AddVelocity( &vecImpulse, NULL );
-    else
-      luasrc_LuaWarnMsgF( "[HL2SB] BecomeRagdoll: ragdoll for '%s' has no vphysics object, skipping momentum\n", pCharacter->GetClassname() );
+    const Vector vecVelocity = pCharacter->GetAbsVelocity();
+    pRagdoll->VPhysicsGetObject()->AddVelocity( &vecVelocity, NULL );
   }
 
-  // HL2SB GMod compat: the wiki's contract for NPC:BecomeRagdoll is
-  // "Become a ragdoll AND REMOVE THE ENTITY", and internally it "handles
-  // serverside/clientside ragdoll creation, momentum calculation, ...".
-  //
-  // The engine's CBaseAnimating::BecomeRagdoll() only does the first half: it
-  // creates the ragdoll and hides the entity (EF_NODRAW) but leaves it in the
-  // world.  A killed Lua nextbot therefore stayed behind as an INVISIBLE entity
-  // that could not be removed afterwards -- exactly the "several invisible SCP-096
-  // that cannot be undone" report.  Players are the exception: their entity
-  // survives death and respawns, so it is left alone.
-  if ( !pCharacter->IsPlayer() )
+  if ( hCharacter.Get() != NULL && !pCharacter->IsPlayer() )
     UTIL_Remove( pCharacter );
 
-  return 0;
+  lua_pushentity( L, hRagdoll.Get() );
+  return 1;
 }
 
 static int CBaseAnimating_TransferDissolveFrom (lua_State *L) {

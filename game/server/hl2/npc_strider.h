@@ -222,7 +222,7 @@ public:
 	int				TakeDamageFromCombineBall( const CTakeDamageInfo &info );
 	void			Event_Killed( const CTakeDamageInfo &info );
 	void			RagdollDeathEffect( CRagdollProp *pRagdoll, float flDuration );
-	bool			BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector );
+	bool			BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector, EHANDLE *pRagdollResult = NULL );
 	void			StartSmoking();
 	void			StopSmoking( float flDelay = 0.1 );
 	bool			IsSmoking() { return m_hSmoke != NULL; }

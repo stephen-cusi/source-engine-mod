@@ -595,7 +595,7 @@ void CAI_BaseNPC::Event_Killed( const CTakeDamageInfo &info )
 	}
 
 #if defined ( LUA_SDK )
-	// HL2SB (2026-10-08): GM:OnNPCKilled( npc, attacker, inflictor ) - asked
+	// GM:OnNPCKilled( npc, attacker, inflictor ) - asked
 	// right after the freeze gate, before the death bookkeeping, which is
 	// where reference behavior asks it.  lua_pushentity answers an invalid
 	// attacker/inflictor with the NULL entity (same as reference).  No result
@@ -604,11 +604,14 @@ void CAI_BaseNPC::Event_Killed( const CTakeDamageInfo &info )
 	// this hook is for the gamemode method and hook.Add consumers.
 	if ( L != NULL )
 	{
+		const EHANDLE hNPC = this;
 		BEGIN_LUA_CALL_HOOK( "OnNPCKilled" );
 			lua_pushentity( L, this );
 			lua_pushentity( L, info.GetAttacker() );
 			lua_pushentity( L, info.GetInflictor() );
 		END_LUA_CALL_HOOK( 3, 0 );
+		if ( !hNPC.Get() )
+			return;
 	}
 #endif
 
@@ -1188,44 +1191,24 @@ void CAI_BaseNPC::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir
 	Assert( m_nForceBone > -255 && m_nForceBone < 256 );
 
 #if defined ( LUA_SDK )
-	// HL2SB (2026-10-08): GM:ScaleNPCDamage( npc, hitgroup, dmginfo ).  The
-	// hitgroup scaling is a Lua gamemode concern now, exactly like the
-	// player's ScalePlayerDamage in CBasePlayer::TraceAttack (which dropped
-	// its convar switch the same way): the C++ GetHitgroupDamageMultiplier
-	// switch that used to sit here multiplied every headshot on top of the
-	// gamemode scale (base gamemode: head x2, arms/legs/gear x0.25) and ran
-	// NPC damage away from reference numbers.  lua_pushdamageinfo copies, so
-	// the hook's damage info is anchored in the registry for the call and
-	// read back into subInfo afterwards - the same idiom as the player path.
-	// The hook results are discarded: reference behavior reads none here (the
-	// base body only scales; unlike ScalePlayerDamage there is no veto).
-	if ( L != NULL )
+	// Lua owns hitgroup scaling. Keep the mutable DamageInfo on this call's
+	// stack so a nested ScaleNPCDamage dispatch cannot replace it.
+	if ( L != NULL && lua_checkstack( L, 32 ) )
 	{
-		static const char s_szScaleAnchor[] = "HL2SB_ScaleNPCDamageAnchor";
-
-		lua_pushlightuserdata( L, (void *)s_szScaleAnchor );
+		const EHANDLE hNPC = this;
 		lua_pushdamageinfo( L, subInfo );
-		lua_rawset( L, LUA_REGISTRYINDEX );
+		const int iDamageInfo = lua_gettop( L );
 
 		BEGIN_LUA_CALL_HOOK( "ScaleNPCDamage" );
 			lua_pushentity( L, this );
 			lua_pushinteger( L, ptr->hitgroup );
-			lua_pushlightuserdata( L, (void *)s_szScaleAnchor );
-			lua_rawget( L, LUA_REGISTRYINDEX );
+			lua_pushvalue( L, iDamageInfo );
 		END_LUA_CALL_HOOK( 3, 0 );
 
-		lua_pushlightuserdata( L, (void *)s_szScaleAnchor );
-		lua_rawget( L, LUA_REGISTRYINDEX );
-		if ( lua_isuserdata( L, -1 ) )
-		{
-			CTakeDamageInfo &hookInfo = luaL_checkdamageinfo( L, -1 );
-			subInfo = hookInfo;
-		}
+		subInfo = luaL_checkdamageinfo( L, iDamageInfo );
 		lua_pop( L, 1 );
-
-		lua_pushlightuserdata( L, (void *)s_szScaleAnchor );
-		lua_pushnil( L );
-		lua_rawset( L, LUA_REGISTRYINDEX );
+		if ( !hNPC.Get() )
+			return;
 	}
 #endif
 

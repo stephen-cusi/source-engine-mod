@@ -161,7 +161,7 @@ public:
 	void PrescheduleThink( void );
 
 	virtual void Event_Killed( const CTakeDamageInfo &info );
-	virtual bool BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector );
+	virtual bool BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector, EHANDLE *pRagdollResult = NULL );
 	void StopLoopingSounds();
 	virtual void OnScheduleChange( void );
 

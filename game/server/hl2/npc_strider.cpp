@@ -3343,8 +3343,11 @@ bool CNPC_Strider::ShouldExplodeFromDamage( const CTakeDamageInfo &info )
 
 //---------------------------------------------------------
 //---------------------------------------------------------
-bool CNPC_Strider::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector ) 
-{ 
+extern CBaseEntity *OPGM_CreateServerRagdollForConversion( CBaseAnimating *pAnimating, int forceBone, const CTakeDamageInfo &info, int collisionGroup, bool bUseLRURetirement );
+
+bool CNPC_Strider::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector, EHANDLE *pRagdollResult )
+{
+	const EHANDLE hSource = this;
 	static ConVarRef mat_dxlevel( "mat_dxlevel" );
 	// Combine balls make us explode
 	if ( m_bExploding )
@@ -3398,28 +3401,35 @@ bool CNPC_Strider::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &for
 				}
 			}
 
-			pRagdoll = assert_cast<CRagdollProp *>( CreateServerRagdoll( this, m_nForceBone, info, HL2COLLISION_GROUP_STRIDER ) );
-			pRagdoll->DisableAutoFade();
+			pRagdoll = assert_cast<CRagdollProp *>( OPGM_CreateServerRagdollForConversion( this, m_nForceBone, info, HL2COLLISION_GROUP_STRIDER, false ) );
+			if ( pRagdoll && hSource.Get() )
+			{
+				pRagdoll->DisableAutoFade();
 
-			if ( maxRagdolls == 0 )
-			{
-				pRagdoll->FadeOut( 6.0, .75 );
-				RagdollDeathEffect( pRagdoll, 6.0f );
-			}
-			else
-			{
-				RagdollDeathEffect( pRagdoll, 600.0f );
+				if ( maxRagdolls == 0 )
+				{
+					pRagdoll->FadeOut( 6.0, .75 );
+					RagdollDeathEffect( pRagdoll, 6.0f );
+				}
+				else
+				{
+					RagdollDeathEffect( pRagdoll, 600.0f );
+				}
 			}
 		}
 		else
 		{
 			// Otherwise just keel over
-			pRagdoll = assert_cast<CRagdollProp *>( CreateServerRagdoll( this, m_nForceBone, info, HL2COLLISION_GROUP_STRIDER ) );
-			pRagdoll->DisableAutoFade();
+			pRagdoll = assert_cast<CRagdollProp *>( OPGM_CreateServerRagdollForConversion( this, m_nForceBone, info, HL2COLLISION_GROUP_STRIDER, false ) );
+			if ( pRagdoll )
+				pRagdoll->DisableAutoFade();
 		}
+		if ( pRagdollResult )
+			*pRagdollResult = pRagdoll;
 	}
 	
-	UTIL_Remove(this);
+	if ( hSource.Get() )
+		UTIL_Remove(this);
 
 	return true; 
 }

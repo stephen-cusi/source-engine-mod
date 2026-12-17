@@ -445,7 +445,7 @@ void NextBotCombatCharacter::PerformCustomPhysics( Vector *pNewPosition, Vector 
 
 
 //----------------------------------------------------------------------------------------------------------
-bool NextBotCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector )
+bool NextBotCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector, EHANDLE *pRagdollResult )
 {
 	// See if there's a ragdoll magnet that should influence our force.
 	Vector adjustedForceVector = forceVector;
@@ -458,7 +458,7 @@ bool NextBotCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const V
 	// clear the deceased's sound channels.(may have been firing or reloading when killed)
 	EmitSound( "BaseCombatCharacter.StopWeaponSounds" );
 
-	return BaseClass::BecomeRagdoll( info, adjustedForceVector );
+	return BaseClass::BecomeRagdoll( info, adjustedForceVector, pRagdollResult );
 }
 
 

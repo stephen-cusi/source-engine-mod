@@ -118,6 +118,7 @@
 #include "ai_senses.h"
 #include "hl2sb_lua_errors.h"
 #include "ai_navigator.h"		// CAI_Navigator: goals, arrivals, waypoints
+#include "ai_route.h"
 #include "ai_moveprobe.h"		// CAI_MoveProbe: blocking entity
 #include "ai_squad.h"			// CAI_Squad / g_AI_SquadManager
 #include "ai_memory.h"			// CAI_Enemies / AI_EnemyInfo_t
@@ -445,8 +446,10 @@ static int NPC_HasEnemyEluded (lua_State *L) {
 
 static int NPC_ClearEnemyMemory (lua_State *L) {
   lua_NPC *pNPC = ToNPC(L, 1);
-  if (pNPC != NULL)
-    pNPC->ClearEnemyMemory();
+  if (pNPC != NULL && pNPC->GetEnemies() != NULL) {
+    CBaseEntity *pEnemy = lua_isnoneornil(L, 2) ? pNPC->GetEnemy() : luaL_checkentity(L, 2);
+    pNPC->GetEnemies()->ClearMemory(pEnemy);
+  }
   return 0;
 }
 
@@ -1610,7 +1613,7 @@ static int NPC_AdvancePath (lua_State *L) {
     return 0;
 
   CAI_Navigator *pNavigator = pNPC->GetNavigator();
-  if (pNavigator != NULL)
+  if (pNavigator != NULL && pNavigator->GetPath() != NULL && pNavigator->GetPath()->GetCurWaypoint() != NULL)
     pNavigator->AdvancePath();
   return 0;
 }
@@ -2211,11 +2214,6 @@ static int NPC_UseLeadBehavior (lua_State *L) {
 ** self-reference fields, the scripted-class table and the engine field
 ** reads) -- delegating instead of copying keeps that behaviour in one place.
 **
-** That chain is also how the remaining GMod entries stay reachable without a
-** second binding: BecomeRagdoll / AddRelationship-shaped helpers that live on
-** the shared Entity / Animating metatables resolve through it (the NPC table
-** itself carries its own AddRelationship above, because GMod documents it
-** with the NPC-specific single-string form).
 ** ===========================================================================
 */
 
@@ -2316,6 +2314,8 @@ static const luaL_Reg NPCmeta[] = {
   {NULL, NULL}
 };
 #else
+extern int OPGM_LuaNPCBecomeRagdoll( lua_State *L );
+
 static const luaL_Reg NPCmeta[] = {
   {"AddClassRelationship", NPC_AddClassRelationship},
   {"AddEntityRelationship", NPC_AddEntityRelationship},
@@ -2323,6 +2323,7 @@ static const luaL_Reg NPCmeta[] = {
   {"AdvancePath", NPC_AdvancePath},
   {"AlertSound", NPC_AlertSound},
   {"AutoMovement", NPC_AutoMovement},
+  {"BecomeRagdoll", OPGM_LuaNPCBecomeRagdoll},
   {"CapabilitiesAdd", NPC_CapabilitiesAdd},
   {"CapabilitiesClear", NPC_CapabilitiesClear},
   {"CapabilitiesGet", NPC_CapabilitiesGet},

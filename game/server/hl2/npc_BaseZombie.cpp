@@ -2302,12 +2302,12 @@ void CNPC_BaseZombie::Event_Killed( const CTakeDamageInfo &info )
 
 //---------------------------------------------------------
 //---------------------------------------------------------
-bool CNPC_BaseZombie::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector )
+bool CNPC_BaseZombie::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector, EHANDLE *pRagdollResult )
 {
 	bool bKilledByVehicle = ( ( info.GetDamageType() & DMG_VEHICLE ) != 0 );
 	if( m_fIsTorso || (!IsChopped(info) && !IsSquashed(info)) || bKilledByVehicle )
 	{
-		return BaseClass::BecomeRagdoll( info, forceVector );
+		return BaseClass::BecomeRagdoll( info, forceVector, pRagdollResult );
 	}
 
 	if( !(GetFlags()&FL_TRANSRAGDOLL) )

@@ -1437,14 +1437,14 @@ Vector CBaseCombatCharacter::CalcDamageForceVector( const CTakeDamageInfo &info 
 					{
 						pPhysics = pForce->VPhysicsGetObject();
 					}
-					pPhysics->GetVelocity( &forceVector, NULL );
-					forceScale = pPhysics->GetMass();
+					if ( pPhysics )
+					{
+						pPhysics->GetVelocity( &forceVector, NULL );
+						return forceVector * pPhysics->GetMass();
+					}
 				}
-				else
-				{
-					forceVector = GetLocalOrigin() - pForce->GetLocalOrigin();
-					VectorNormalize(forceVector);
-				}
+				forceVector = GetLocalOrigin() - pForce->GetLocalOrigin();
+				VectorNormalize(forceVector);
 			}
 		}
 		return forceVector * forceScale;
@@ -1504,8 +1504,12 @@ bool CBaseCombatCharacter::BecomeRagdollBoogie( CBaseEntity *pKiller, const Vect
 //-----------------------------------------------------------------------------
 extern bool HL2SB_NPCShouldKeepCorpse( const CBaseEntity *entity );
 
-bool CBaseCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector )
+extern CBaseEntity *OPGM_CreateServerRagdollForConversion( CBaseAnimating *pAnimating, int forceBone, const CTakeDamageInfo &info, int collisionGroup, bool bUseLRURetirement );
+
+bool CBaseCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vector &forceVector, EHANDLE *pRagdollResult )
 {
+	const EHANDLE hSource = this;
+
 	if ( (info.GetDamageType() & DMG_VEHICLE) && !g_pGameRules->IsMultiplayer() )
 	{
 		CTakeDamageInfo info2 = info;
@@ -1535,9 +1539,15 @@ bool CBaseCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vec
 #endif
 		// in single player create ragdolls on the server when the player hits someone
 		// with their vehicle - for more dramatic death/collisions
-		CBaseEntity *pRagdoll = CreateServerRagdoll( this, m_nForceBone, info2, COLLISION_GROUP_INTERACTIVE_DEBRIS, true );
-		FixupBurningServerRagdoll( pRagdoll );
-		RemoveDeferred();
+		CBaseEntity *pRagdoll = OPGM_CreateServerRagdollForConversion( this, m_nForceBone, info2, COLLISION_GROUP_INTERACTIVE_DEBRIS, true );
+		if ( pRagdollResult )
+			*pRagdollResult = pRagdoll;
+		if ( !hSource.Get() )
+			return true;
+		if ( pRagdoll )
+			FixupBurningServerRagdoll( pRagdoll );
+		if ( hSource.Get() )
+			RemoveDeferred();
 		return true;
 	}
 
@@ -1553,9 +1563,15 @@ bool CBaseCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vec
 	if ( IsOnFire() && HL2MPRules()->IsAlyxInDarknessMode() )
 #endif
 	{
-		CBaseEntity *pRagdoll = CreateServerRagdoll( this, m_nForceBone, newinfo, COLLISION_GROUP_DEBRIS );
-		FixupBurningServerRagdoll( pRagdoll );
-		RemoveDeferred();
+		CBaseEntity *pRagdoll = OPGM_CreateServerRagdollForConversion( this, m_nForceBone, newinfo, COLLISION_GROUP_DEBRIS, false );
+		if ( pRagdollResult )
+			*pRagdollResult = pRagdoll;
+		if ( !hSource.Get() )
+			return true;
+		if ( pRagdoll )
+			FixupBurningServerRagdoll( pRagdoll );
+		if ( hSource.Get() )
+			RemoveDeferred();
 		return true;
 	}
 #endif
@@ -1582,8 +1598,11 @@ bool CBaseCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vec
 	{
 		if ( !CanBecomeServerRagdoll() )
 			return false;
-		CreateServerRagdoll( this, m_nForceBone, newinfo, COLLISION_GROUP_NONE, false );
-		RemoveDeferred();
+		CBaseEntity *pRagdoll = OPGM_CreateServerRagdollForConversion( this, m_nForceBone, newinfo, COLLISION_GROUP_NONE, false );
+		if ( pRagdollResult )
+			*pRagdollResult = pRagdoll;
+		if ( hSource.Get() )
+			RemoveDeferred();
 		return true;
 	}
 
@@ -1594,18 +1613,28 @@ bool CBaseCombatCharacter::BecomeRagdoll( const CTakeDamageInfo &info, const Vec
 			return false;
 
 		//FIXME: This is fairly leafy to be here, but time is short!
-		CBaseEntity *pRagdoll = CreateServerRagdoll( this, m_nForceBone, newinfo, COLLISION_GROUP_INTERACTIVE_DEBRIS, true );
-		FixupBurningServerRagdoll( pRagdoll );
-		PhysSetEntityGameFlags( pRagdoll, FVPHYSICS_NO_SELF_COLLISIONS );
-		RemoveDeferred();
+		CBaseEntity *pRagdoll = OPGM_CreateServerRagdollForConversion( this, m_nForceBone, newinfo, COLLISION_GROUP_INTERACTIVE_DEBRIS, true );
+		if ( pRagdollResult )
+			*pRagdollResult = pRagdoll;
+		if ( !hSource.Get() )
+			return true;
+		if ( pRagdoll )
+			FixupBurningServerRagdoll( pRagdoll );
+		if ( pRagdoll )
+			PhysSetEntityGameFlags( pRagdoll, FVPHYSICS_NO_SELF_COLLISIONS );
+		if ( hSource.Get() )
+			RemoveDeferred();
 
 		return true;
 	}
 
 	if( hl2_episodic.GetBool() && Classify() == CLASS_PLAYER_ALLY_VITAL )
 	{
-		CreateServerRagdoll( this, m_nForceBone, newinfo, COLLISION_GROUP_INTERACTIVE_DEBRIS, true );
-		RemoveDeferred();
+		CBaseEntity *pRagdoll = OPGM_CreateServerRagdollForConversion( this, m_nForceBone, newinfo, COLLISION_GROUP_INTERACTIVE_DEBRIS, true );
+		if ( pRagdollResult )
+			*pRagdollResult = pRagdoll;
+		if ( hSource.Get() )
+			RemoveDeferred();
 		return true;
 	}
 #endif //HL2_DLL

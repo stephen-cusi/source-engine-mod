@@ -1546,7 +1546,7 @@ CBaseAnimating *CreateServerRagdollSubmodel( CBaseAnimating *pOwner, const char 
 }
 
 
-CBaseEntity *CreateServerRagdoll( CBaseAnimating *pAnimating, int forceBone, const CTakeDamageInfo &info, int collisionGroup, bool bUseLRURetirement )
+static CBaseEntity *OPGM_CreateServerRagdollInternal( CBaseAnimating *pAnimating, int forceBone, const CTakeDamageInfo &info, int collisionGroup, bool bUseLRURetirement, EHANDLE *pRagdollResult )
 {
 	if ( info.GetDamageType() & (DMG_VEHICLE|DMG_CRUSH) )
 	{
@@ -1704,6 +1704,9 @@ CBaseEntity *CreateServerRagdoll( CBaseAnimating *pAnimating, int forceBone, con
 	maxs = pAnimating->CollisionProp()->OBBMaxs();
 	pRagdoll->CollisionProp()->SetCollisionBounds( mins, maxs );
 
+	if ( pRagdollResult )
+		*pRagdollResult = pRagdoll;
+
 #ifdef LUA_SDK
 	if ( L != NULL )
 	{
@@ -1717,6 +1720,19 @@ CBaseEntity *CreateServerRagdoll( CBaseAnimating *pAnimating, int forceBone, con
 #endif
 
 	return pRagdoll;
+}
+
+CBaseEntity *CreateServerRagdoll( CBaseAnimating *pAnimating, int forceBone, const CTakeDamageInfo &info, int collisionGroup, bool bUseLRURetirement )
+{
+	return OPGM_CreateServerRagdollInternal( pAnimating, forceBone, info, collisionGroup, bUseLRURetirement, NULL );
+}
+
+CBaseEntity *OPGM_CreateServerRagdollForConversion( CBaseAnimating *pAnimating, int forceBone, const CTakeDamageInfo &info, int collisionGroup, bool bUseLRURetirement )
+{
+	EHANDLE hRagdoll;
+	// The Lua ragdoll hook may remove the new corpse before the factory returns.
+	OPGM_CreateServerRagdollInternal( pAnimating, forceBone, info, collisionGroup, bUseLRURetirement, &hRagdoll );
+	return hRagdoll.Get();
 }
 
 void CRagdollPropAttached::DetachOnNextUpdate()
