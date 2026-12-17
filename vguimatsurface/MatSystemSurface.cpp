@@ -40,6 +40,7 @@ ILauncherMgr *g_pLauncherMgr = NULL;
 #include "vgui_surfacelib/FontManager.h"
 #include "FontTextureCache.h"
 #include "MatSystemSurface.h"
+#include "VGuiMatSurface/IOPGMSurfaceLuaState.h"
 #include "inputsystem/iinputsystem.h"
 #include <vgui_controls/Controls.h>
 #include <vgui/ISystem.h>
@@ -205,6 +206,17 @@ public:
 };
 
 CCameraSurfacePaint g_CameraSurfacePaint;
+
+class COPGMSurfaceLuaState : public IOPGMSurfaceLuaState
+{
+public:
+	Color GetDrawColor() const OVERRIDE { return g_MatSystemSurface.GetLuaDrawColor(); }
+	Color GetTextColor() const OVERRIDE { return g_MatSystemSurface.GetLuaTextColor(); }
+	void GetPaintTranslation( int &x, int &y ) const OVERRIDE { g_MatSystemSurface.GetLuaPaintTranslation( x, y ); }
+	void DrawLineFloat( float x0, float y0, float x1, float y1 ) OVERRIDE { g_MatSystemSurface.DrawLineFloat( x0, y0, x1, y1 ); }
+};
+
+COPGMSurfaceLuaState g_OPGMSurfaceLuaState;
 }
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CMatSystemSurface, ISurface, 
 						VGUI_SURFACE_INTERFACE_VERSION, g_MatSystemSurface );
@@ -353,6 +365,8 @@ void CMatSystemSurface::Disconnect()
 //-----------------------------------------------------------------------------
 void *CMatSystemSurface::QueryInterface( const char *pInterfaceName )
 {
+	if ( !Q_strcmp( pInterfaceName, OPGM_SURFACE_LUA_STATE_VERSION ) )
+		return static_cast<IOPGMSurfaceLuaState *>( &g_OPGMSurfaceLuaState );
 	if ( !Q_strcmp( pInterfaceName, HL2SB_CAMERA_SURFACE_PAINT_VERSION ) )
 		return static_cast<IHL2SBCameraSurfacePaint *>( &g_CameraSurfacePaint );
 
@@ -997,7 +1011,8 @@ void CMatSystemSurface::InternalSetMaterial( IMaterial *pMaterial )
 //-----------------------------------------------------------------------------
 void CMatSystemSurface::InitVertex( vgui::Vertex_t &vertex, int x, int y, float u, float v )
 {
-	vertex.m_Position.Init( x + m_nTranslateX, y + m_nTranslateY );
+	vertex.m_Position.Init( static_cast<float>( x ) + m_nTranslateX,
+		static_cast<float>( y ) + m_nTranslateY );
 	vertex.m_TexCoord.Init( u, v );
 }
 
@@ -1045,6 +1060,12 @@ void CMatSystemSurface::DrawTexturedLineInternal( const Vertex_t &a, const Verte
 }
 
 void CMatSystemSurface::DrawLine( int x0, int y0, int x1, int y1 )
+{
+	DrawLineFloat( static_cast<float>( x0 ), static_cast<float>( y0 ),
+		static_cast<float>( x1 ), static_cast<float>( y1 ) );
+}
+
+void CMatSystemSurface::DrawLineFloat( float x0, float y0, float x1, float y1 )
 {
 	MAT_FUNC;
 
@@ -1508,7 +1529,9 @@ void CMatSystemSurface::DrawOutlinedCircle(int x, int y, int radius, int segment
 
 	vgui::Vertex_t renderVertex[2];
 	vgui::Vertex_t vertex[2];
-	vertex[0].m_Position.Init( m_nTranslateX + x + radius, m_nTranslateY + y );
+	const float centerX = static_cast<float>( x ) + m_nTranslateX;
+	const float centerY = static_cast<float>( y ) + m_nTranslateY;
+	vertex[0].m_Position.Init( centerX + radius, centerY );
 	vertex[0].m_TexCoord.Init( 1.0f, 0.5f );
 
 	float invDelta = 2.0f * M_PI / segments;
@@ -1519,8 +1542,8 @@ void CMatSystemSurface::DrawOutlinedCircle(int x, int y, int radius, int segment
 		float sa = sin( flRadians );
 					 
 		// Rotate it around the circle
-		vertex[1].m_Position.x = m_nTranslateX + x + (radius * ca);
-		vertex[1].m_Position.y = m_nTranslateY + y + (radius * sa);
+		vertex[1].m_Position.x = centerX + (radius * ca);
+		vertex[1].m_Position.y = centerY + (radius * sa);
 		vertex[1].m_TexCoord.x = 0.5f * (ca + 1.0f);
 		vertex[1].m_TexCoord.y = 0.5f * (sa + 1.0f);
 

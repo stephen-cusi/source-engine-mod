@@ -91,8 +91,12 @@ public:
 	// rendering functions
 	virtual void DrawSetColor(int r,int g,int b,int a);
 	virtual void DrawSetColor(Color col);
+	Color GetLuaDrawColor() const { return Color( m_DrawColor[0], m_DrawColor[1], m_DrawColor[2], m_DrawColor[3] ); }
+	Color GetLuaTextColor() const { return Color( m_DrawTextColor[0], m_DrawTextColor[1], m_DrawTextColor[2], m_DrawTextColor[3] ); }
+	void GetLuaPaintTranslation( int &x, int &y ) const { x = m_nTranslateX; y = m_nTranslateY; }
 	
 	virtual void DrawLine( int x0, int y0, int x1, int y1 );
+	void DrawLineFloat( float x0, float y0, float x1, float y1 );
 	virtual void DrawTexturedLine( const vgui::Vertex_t &a, const vgui::Vertex_t &b );
 	virtual void DrawPolyLine(int *px, int *py, int numPoints);
 	virtual void DrawTexturedPolyLine( const vgui::Vertex_t *p, int n );

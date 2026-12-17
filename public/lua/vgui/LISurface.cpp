@@ -10,6 +10,7 @@
 #include "cbase.h"
 #include "vgui/ISurface.h"
 #include "VGuiMatSurface/IMatSystemSurface.h"
+#include "VGuiMatSurface/IOPGMSurfaceLuaState.h"
 #include "vgui/ISystem.h"   // HL2SB: gui.OpenURL -> ISystem::ShellExecute
 #include "vgui/ILocalize.h"
 #include "vgui_controls/Controls.h"
@@ -19,6 +20,7 @@
 #include "vgui_controls/lPanel.h"
 #include "materialsystem/imaterial.h"
 #include "lua/materialsystem/limaterial.h"
+#include "lua/lColor.h"
 #include "vgui/IInput.h"
 #include "ienginevgui.h"
 #include "iviewrender.h"       // HL2SB: gui.ScreenToVector -> view->GetViewSetup()
@@ -44,6 +46,11 @@ extern vgui::IInputInternal *g_InputInternal;
 extern ConVar hl2sb_dev_msgs;
 
 using namespace vgui;
+
+static IOPGMSurfaceLuaState *OPGM_GetSurfaceLuaState()
+{
+  return static_cast<IOPGMSurfaceLuaState *>( surface()->QueryInterface( OPGM_SURFACE_LUA_STATE_VERSION ) );
+}
 
 static bool OPGM_TrySurfacePixel( double value, int &pixel )
 {
@@ -82,12 +89,21 @@ static int SurfaceEndPixel( int position, int size )
   return static_cast<int>( clamp( end, static_cast<int64>( INT_MIN ), static_cast<int64>( INT_MAX ) ) );
 }
 
-static float SurfaceCheckFloat( lua_State *L, int arg )
+static bool OPGM_TrySurfaceFloat( double value, float &output )
 {
-  const double value = luaL_checknumber( L, arg );
   if ( !( value >= -FLT_MAX && value <= FLT_MAX ) )
-    luaL_argerror( L, arg, "drawing value out of range" );
-  return static_cast<float>( value );
+    return false;
+  output = static_cast<float>( value );
+  return true;
+}
+
+template <size_t N>
+static bool OPGM_ReadSurfaceFloats( lua_State *L, int first, float (&values)[N] )
+{
+  bool valid = true;
+  for ( size_t i = 0; i < N; ++i )
+    valid = OPGM_TrySurfaceFloat( luaL_checknumber( L, first + static_cast<int>( i ) ), values[i] ) && valid;
+  return valid;
 }
 
 static int SurfaceChannel( double value )
@@ -313,7 +329,9 @@ static int surface_CreateFont (lua_State *L) {
 
   const char *szName = luaL_checkstring( L, 1 );
 
-  lua_getfield( L, 2, "font" );       const char *szFace  = luaL_optstring( L, -1, "Arial" ); lua_pop( L, 1 );
+  // Keep dynamically supplied font names alive while reading other fields.
+  lua_getfield( L, 2, "font" );
+  const char *szFace = luaL_optstring( L, -1, "Arial" );
   lua_getfield( L, 2, "size" );       int iTall          = SurfaceFontNumber( L, -1, 13, 4, 255 );       lua_pop( L, 1 );
   lua_getfield( L, 2, "weight" );     int iWeight        = SurfaceFontNumber( L, -1, 500, 0, INT_MAX );   lua_pop( L, 1 );
   lua_getfield( L, 2, "blursize" );   int iBlur          = SurfaceFontNumber( L, -1, 0, 0, 80 );         lua_pop( L, 1 );
@@ -442,7 +460,7 @@ static int surface_DrawGetAlphaMultiplier (lua_State *L) {
 }
 
 static int surface_DrawGetTextPos (lua_State *L) {
-  int x, y;
+  int x = 0, y = 0;
   surface()->DrawGetTextPos(x, y);
   lua_pushinteger(L, x);
   lua_pushinteger(L, y);
@@ -471,7 +489,19 @@ static int surface_DrawGetTextureSize (lua_State *L) {
 }
 
 static int surface_DrawLine (lua_State *L) {
-  surface()->DrawLine(SurfaceCheckPixel(L, 1), SurfaceCheckPixel(L, 2), SurfaceCheckPixel(L, 3), SurfaceCheckPixel(L, 4));
+  float points[4];
+  if ( !OPGM_ReadSurfaceFloats( L, 1, points ) )
+    return 0;
+  IOPGMSurfaceLuaState *pState = OPGM_GetSurfaceLuaState();
+  if ( pState )
+    pState->DrawLineFloat( points[0], points[1], points[2], points[3] );
+  else
+  {
+    int x0, y0, x1, y1;
+    if ( OPGM_TrySurfacePixel( points[0], x0 ) && OPGM_TrySurfacePixel( points[1], y0 ) &&
+         OPGM_TrySurfacePixel( points[2], x1 ) && OPGM_TrySurfacePixel( points[3], y1 ) )
+      surface()->DrawLine( x0, y0, x1, y1 );
+  }
   return 0;
 }
 
@@ -538,13 +568,12 @@ static int surface_DrawOutlinedRect (lua_State *L) {
   return 0;
 }
 
-static const char *SurfaceCheckText( lua_State *L, int arg, size_t &bytes )
+static size_t OPGM_SurfaceTextLength( lua_State *L, int arg, const char *text )
 {
-  const char *text = luaL_checkstring( L, arg );
-  bytes = strlen( text );
+  const size_t bytes = strlen( text );
   if ( bytes >= INT_MAX / sizeof( wchar_t ) )
     luaL_argerror( L, arg, "text is too long" );
-  return text;
+  return bytes;
 }
 
 static const wchar_t *SurfaceWideText( const char *text, size_t bytes, CUtlVectorFixedGrowable<wchar_t, 256> &buffer )
@@ -562,28 +591,30 @@ static const wchar_t *SurfaceWideText( const char *text, size_t bytes, CUtlVecto
   return buffer.Base();
 }
 
-static int SurfacePrintText( lua_State *L, FontDrawType_t drawType )
+static void SurfacePrintText( lua_State *L, const char *utf8, FontDrawType_t drawType )
 {
-  size_t bytes;
-  const char *utf8 = SurfaceCheckText( L, 1, bytes );
+  const size_t bytes = OPGM_SurfaceTextLength( L, 1, utf8 );
   HL2SB_FrameStats_AddSurfaceDraw();
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_SURF_TEXTPRINT );
   CUtlVectorFixedGrowable<wchar_t, 256> buffer;
   const wchar_t *text = SurfaceWideText( utf8, bytes, buffer );
   surface()->DrawPrintText( text, static_cast<int>( wcslen( text ) ), drawType );
-  return 0;
 }
 
 static int surface_DrawPrintText( lua_State *L )
 {
-  return SurfacePrintText( L, static_cast<FontDrawType_t>( luaL_optint( L, 3, FONT_DRAW_DEFAULT ) ) );
+  SurfacePrintText( L, luaL_checkstring( L, 1 ), static_cast<FontDrawType_t>( luaL_optint( L, 3, FONT_DRAW_DEFAULT ) ) );
+  return 0;
 }
 
 static int surface_DrawText( lua_State *L )
 {
+  const char *text = lua_tolstring( L, 1, NULL );
+  if ( !text )
+    return 0;
   const FontDrawType_t drawType = lua_isnoneornil( L, 2 ) ? FONT_DRAW_DEFAULT :
     ( lua_toboolean( L, 2 ) ? FONT_DRAW_ADDITIVE : FONT_DRAW_NONADDITIVE );
-  SurfacePrintText( L, drawType );
+  SurfacePrintText( L, text, drawType );
   surface()->DrawFlushText();
   return 0;
 }
@@ -639,6 +670,24 @@ static int surface_SetTextColor( lua_State *L )
   return 0;
 }
 
+static int surface_GetDrawColor( lua_State *L )
+{
+  IOPGMSurfaceLuaState *state = OPGM_GetSurfaceLuaState();
+  if ( !state )
+    return luaL_error( L, "surface color state unavailable" );
+  lua_pushcolor( L, state->GetDrawColor() );
+  return 1;
+}
+
+static int surface_GetTextColor( lua_State *L )
+{
+  IOPGMSurfaceLuaState *state = OPGM_GetSurfaceLuaState();
+  if ( !state )
+    return luaL_error( L, "surface text color state unavailable" );
+  lua_pushcolor( L, state->GetTextColor() );
+  return 1;
+}
+
 static int surface_DrawSetTextFont (lua_State *L) {
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_SURF_SETFONT );
   surface()->DrawSetTextFont(luaL_checkfont(L, 1));
@@ -646,7 +695,11 @@ static int surface_DrawSetTextFont (lua_State *L) {
 }
 
 static int surface_DrawSetTextPos (lua_State *L) {
-  surface()->DrawSetTextPos(SurfaceCheckPixel(L, 1), SurfaceCheckPixel(L, 2));
+  const double x = luaL_checknumber( L, 1 );
+  const double y = luaL_checknumber( L, 2 );
+  int pixelX, pixelY;
+  if ( OPGM_TrySurfacePixel( x, pixelX ) && OPGM_TrySurfacePixel( y, pixelY ) )
+    surface()->DrawSetTextPos( pixelX, pixelY );
   return 0;
 }
 
@@ -684,6 +737,29 @@ static int surface_DrawSetTexture (lua_State *L) {
   return 0;
 }
 
+static int OPGM_SurfaceTextureID( lua_State *L )
+{
+  int textureID;
+  if ( !OPGM_TrySurfacePixel( luaL_checknumber( L, 1 ), textureID ) )
+    return -1;
+  return textureID;
+}
+
+static int surface_SetTexture( lua_State *L )
+{
+  surface()->DrawSetTexture( OPGM_SurfaceTextureID( L ) );
+  return 0;
+}
+
+static int surface_GetTextureSize( lua_State *L )
+{
+  int wide = 0, tall = 0;
+  surface()->DrawGetTextureSize( OPGM_SurfaceTextureID( L ), wide, tall );
+  lua_pushinteger( L, wide );
+  lua_pushinteger( L, tall );
+  return 2;
+}
+
 // GMod: surface.SetMaterial( material ) -- use a real IMaterial for the
 // following DrawTexturedRect* calls.  That is how the Derma skin
 // (lua/derma/derma_gwen.lua -> GWEN.CreateTextureBorder) and killicon.lua draw.
@@ -697,52 +773,27 @@ static int surface_DrawSetTexture (lua_State *L) {
 // build faults.  The fallback below only covers "library open did not run".
 static int s_nMaterialDrawTextureID = -1;
 
-// HL2SB (2026-10-03): DrawSetTextureFile resolves its name through the
-// texture system (path search + dictionary) on EVERY call -- measured at
-// ~2.3ms per call on the ARM64-emulated test machine, with tarkov_hud
-// calling SetMaterial ~33x per frame (950ms/s, the single largest cost of
-// the whole session).  A material's texture-file resolution result never
-// changes, so the resolution runs ONCE per material name and the bound
-// texture id is cached; every later SetMaterial for the same material pays
-// only the cheap DrawSetTexture.  The one shared s_nMaterialDrawTextureID
-// stays for the uncached fallback path.
-struct HL2SB_MaterialTextureCacheEntry_t
-{
-	IMaterial *m_pMaterial;
-	int  m_nTextureID;
-};
-static CUtlVector< HL2SB_MaterialTextureCacheEntry_t > s_MaterialTextureCache;
-
-static int HL2SB_CachedMaterialTexture( IMaterial *pMaterial )
-{
-	FOR_EACH_VEC( s_MaterialTextureCache, i )
-	{
-		if ( s_MaterialTextureCache[ i ].m_pMaterial == pMaterial )
-			return s_MaterialTextureCache[ i ].m_nTextureID;
-	}
-
-	int nTextureID = surface()->CreateNewTextureID();
-	if (IMatSystemSurface *materialSurface = dynamic_cast<IMatSystemSurface *>(surface()))
-		materialSurface->DrawSetTextureMaterial(nTextureID, pMaterial);
-	else
-		surface()->DrawSetTextureFile(nTextureID, pMaterial->GetName(), true, false);
-
-	HL2SB_MaterialTextureCacheEntry_t &entry = s_MaterialTextureCache[ s_MaterialTextureCache.AddToTail() ];
-	entry.m_pMaterial = pMaterial;
-	entry.m_nTextureID = nTextureID;
-	return nTextureID;
-}
-
 static int surface_SetMaterial (lua_State *L) {
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_SURF_SETMATERIAL );
 
-  IMaterial *pMaterial = luaL_checkmaterial(L, 1);
+  IMaterial *material = luaL_checkmaterial( L, 1 );
+  ISurface *vguiSurface = surface();
+  if ( s_nMaterialDrawTextureID == -1 )
+    s_nMaterialDrawTextureID = vguiSurface->CreateNewTextureID( false );
 
-  int nMaterialDrawTextureID = HL2SB_CachedMaterialTexture( pMaterial );
-  if ( nMaterialDrawTextureID == -1 )
-    return 0;
+  // Reuse one texture slot for Lua's current material. The texture dictionary
+  // releases the previous slot reference when the material changes.
+  if ( IMatSystemSurface *materialSurface = dynamic_cast<IMatSystemSurface *>( vguiSurface ) )
+  {
+    if ( materialSurface->DrawGetTextureMaterial( s_nMaterialDrawTextureID ) != material )
+      materialSurface->DrawSetTextureMaterial( s_nMaterialDrawTextureID, material );
+  }
+  else
+  {
+    vguiSurface->DrawSetTextureFile( s_nMaterialDrawTextureID, material->GetName(), true, false );
+  }
 
-  surface()->DrawSetTexture( nMaterialDrawTextureID );
+  vguiSurface->DrawSetTexture( s_nMaterialDrawTextureID );
   return 0;
 }
 
@@ -777,6 +828,28 @@ static int surface_GetScissorRect(lua_State *L) {
   lua_pushinteger(L, left); lua_pushinteger(L, top);
   lua_pushinteger(L, right); lua_pushinteger(L, bottom);
   return 5;
+}
+
+static int surface_GetPanelPaintState( lua_State *L )
+{
+  IOPGMSurfaceLuaState *state = OPGM_GetSurfaceLuaState();
+  IMatSystemSurface *materialSurface = dynamic_cast<IMatSystemSurface *>( surface() );
+  if ( !state || !materialSurface )
+    return luaL_error( L, "surface panel paint state unavailable" );
+
+  int x, y, left, top, right, bottom;
+  bool disabled;
+  state->GetPaintTranslation( x, y );
+  materialSurface->GetClippingRect( left, top, right, bottom, disabled );
+  lua_createtable( L, 0, 7 );
+  lua_pushinteger( L, x ); lua_setfield( L, -2, "translate_x" );
+  lua_pushinteger( L, y ); lua_setfield( L, -2, "translate_y" );
+  lua_pushinteger( L, left ); lua_setfield( L, -2, "scissor_left" );
+  lua_pushinteger( L, top ); lua_setfield( L, -2, "scissor_top" );
+  lua_pushinteger( L, right ); lua_setfield( L, -2, "scissor_right" );
+  lua_pushinteger( L, bottom ); lua_setfield( L, -2, "scissor_bottom" );
+  lua_pushboolean( L, !disabled ); lua_setfield( L, -2, "scissor_enabled" );
+  return 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -998,10 +1071,9 @@ static int surface_DrawTexturedRectCorners (lua_State *L) {
 
 static int surface_DrawTexturedRect( lua_State *L )
 {
-  const int x = SurfaceCheckPixel( L, 1 );
-  const int y = SurfaceCheckPixel( L, 2 );
-  const int width = SurfaceCheckPixel( L, 3 );
-  const int height = SurfaceCheckPixel( L, 4 );
+  int x, y, width, height;
+  if ( !OPGM_ReadSurfaceRect( L, x, y, width, height ) )
+    return 0;
   HL2SB_FrameStats_AddSurfaceDraw();
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_SURF_TEXRECT );
   surface()->DrawTexturedRect( x, y, SurfaceEndPixel( x, width ), SurfaceEndPixel( y, height ) );
@@ -1025,17 +1097,14 @@ static int surface_DrawTexturedSubRect (lua_State *L) {
 // argument-shape translation.  draw.RoundedBox() builds its corners with it.
 // ---------------------------------------------------------------------------
 static int surface_DrawTexturedRectUV (lua_State *L) {
-  const int x = SurfaceCheckPixel(L, 1);
-  const int y = SurfaceCheckPixel(L, 2);
-  const int w = SurfaceCheckPixel(L, 3);
-  const int h = SurfaceCheckPixel(L, 4);
-  const float u0 = SurfaceCheckFloat(L, 5);
-  const float v0 = SurfaceCheckFloat(L, 6);
-  const float u1 = SurfaceCheckFloat(L, 7);
-  const float v1 = SurfaceCheckFloat(L, 8);
+  int x, y, w, h;
+  const bool validRect = OPGM_ReadSurfaceRect( L, x, y, w, h );
+  float uv[4];
+  if ( !OPGM_ReadSurfaceFloats( L, 5, uv ) || !validRect )
+    return 0;
   HL2SB_FrameStats_AddSurfaceDraw();
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_SURF_TEXRECT );
-  surface()->DrawTexturedSubRect(x, y, SurfaceEndPixel(x, w), SurfaceEndPixel(y, h), u0, v0, u1, v1);
+  surface()->DrawTexturedSubRect(x, y, SurfaceEndPixel(x, w), SurfaceEndPixel(y, h), uv[0], uv[1], uv[2], uv[3]);
   return 0;
 }
 
@@ -1064,18 +1133,18 @@ static int surface_DrawTexturedRectUV (lua_State *L) {
 // fonts, which live in a shared page and are never drawn through this path.
 // ---------------------------------------------------------------------------
 static int surface_DrawTexturedRectRotated (lua_State *L) {
-  const float flX = SurfaceCheckFloat(L, 1);
-  const float flY = SurfaceCheckFloat(L, 2);
-  const float flW = SurfaceCheckFloat(L, 3);
-  const float flH = SurfaceCheckFloat(L, 4);
-  const float flRot = SurfaceCheckFloat(L, 5);
+  int x, y, w, h;
+  const bool validRect = OPGM_ReadSurfaceRect( L, x, y, w, h );
+  float flRot;
+  if ( !OPGM_TrySurfaceFloat( luaL_checknumber( L, 5 ), flRot ) || !validRect )
+    return 0;
 
   const float flRad = flRot * 0.017453292519943295f;   // degrees -> radians
   const float flCos = cosf(flRad);
   const float flSin = sinf(flRad);
 
-  const float flHW = flW * 0.5f;
-  const float flHH = flH * 0.5f;
+  const float flHW = w * 0.5f;
+  const float flHH = h * 0.5f;
 
   // Local corner offsets and their texture coordinates, clockwise from top-left.
   static const float pflCX[4] = { -1.0f,  1.0f,  1.0f, -1.0f };
@@ -1089,8 +1158,8 @@ static int surface_DrawTexturedRectRotated (lua_State *L) {
     const float flPX = pflCX[i] * flHW;
     const float flPY = pflCY[i] * flHH;
 
-    verts[i].m_Position.x = flX + ( flPX * flCos + flPY * flSin );
-    verts[i].m_Position.y = flY + ( -flPX * flSin + flPY * flCos );
+    verts[i].m_Position.x = x + ( flPX * flCos + flPY * flSin );
+    verts[i].m_Position.y = y + ( -flPX * flSin + flPY * flCos );
     if ( !IsFinite( verts[i].m_Position.x ) || !IsFinite( verts[i].m_Position.y ) )
       return 0;
     verts[i].m_TexCoord.x = pflCU[i];
@@ -1103,12 +1172,12 @@ static int surface_DrawTexturedRectRotated (lua_State *L) {
   return 0;
 }
 
-static float surface_PolyNumber( lua_State *L, const char *name )
+static bool OPGM_ReadSurfacePolyNumber( lua_State *L, const char *name, float &value )
 {
   lua_getfield( L, -1, name );
-  const float value = lua_type( L, -1 ) == LUA_TNUMBER ? (float)lua_tonumber( L, -1 ) : 0.0f;
+  const double number = lua_type( L, -1 ) == LUA_TNUMBER ? lua_tonumber( L, -1 ) : 0.0;
   lua_pop( L, 1 );
-  return value;
+  return OPGM_TrySurfaceFloat( number, value );
 }
 
 static int surface_DrawPoly( lua_State *L )
@@ -1123,17 +1192,21 @@ static int surface_DrawPoly( lua_State *L )
     if ( !lua_istable( L, -1 ) )
     {
       lua_pop( L, 1 );
+      if ( index == 1 )
+        return luaL_argerror( L, 1, "first vertex must be a table" );
       break;
     }
     Vertex_t &vertex = vertices[count++];
-    vertex.m_Position.x = surface_PolyNumber( L, "x" );
-    vertex.m_Position.y = surface_PolyNumber( L, "y" );
-    vertex.m_TexCoord.x = surface_PolyNumber( L, "u" );
-    vertex.m_TexCoord.y = surface_PolyNumber( L, "v" );
+    const bool valid = OPGM_ReadSurfacePolyNumber( L, "x", vertex.m_Position.x ) &&
+                       OPGM_ReadSurfacePolyNumber( L, "y", vertex.m_Position.y ) &&
+                       OPGM_ReadSurfacePolyNumber( L, "u", vertex.m_TexCoord.x ) &&
+                       OPGM_ReadSurfacePolyNumber( L, "v", vertex.m_TexCoord.y );
     lua_pop( L, 1 );
+    if ( !valid )
+      return 0;
   }
   if ( count < 3 )
-    return luaL_argerror( L, 1, "table must contain at least three vertices" );
+    return 0;
 
   HL2SB_FrameStats_AddSurfaceDraw();
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_SURF_TEXRECT );
@@ -1241,37 +1314,33 @@ static int surface_GetScreenSize (lua_State *L) {
 // HL2SB GMod compat (2026-09-25): GMod's surface.GetTextSize( text )
 // measures with the font last set via surface.SetFont (wiki).  Track it
 // here; GetTextSize falls back to it for the single-argument form.
-static HFont s_hLastSetTextFont = 0;
+// The client owns two Lua realms, each with its own current font for measurement.
+static const char *const OPGM_LAST_SURFACE_TEXT_FONT = "opgm_last_surface_text_font";
 static int surface_GetTextSize (lua_State *L) {
-  // HL2SB (2026-10-12): single-argument contract verified against the
-  // reference engine's binding, four points:
-  //   1. ONE argument = the text, measured with the font last set by
-  //      surface.SetFont.
-  //   2. The argument is read with luaL_checkstring semantics -- numbers are
-  //      coerced to their string form (lua_tolstring converts numbers), so
-  //      surface.GetTextSize( math.Round( x ) ) measures "x" like it does in
-  //      the reference engine; non-convertible values raise the usual
-  //      "bad argument #1 to 'GetTextSize'".  The old gate
-  //      (gettop==1 AND lua_type==LUA_TSTRING) bounced every NUMBER into the
-  //      two-argument path, where the absent second argument died each frame
-  //      with "bad argument #2 to 'GetTextSize' (string expected, got nil)" --
-  //      the NVG addon's HUD aborted 1621 times per session because
-  //      cl_vrnvgs.lua:581 measures a math.Round result.
-  //   3. If surface.SetFont has never resolved a font the binding returns NO
-  //      values at all (checked BEFORE the argument, same as the reference).
-  //   4. A leading '#' is a localization token: resolve the phrase first and
-  //      measure the localized text, falling back to the raw '#'-prefixed
-  //      text when there is no phrase (reference resolves via its localize
-  //      tables; we use the engine's ILocalize, same result).
-  // Two arguments keep the legacy Experiment:Source spelling
-  // GetTextSize( font, text ).
+  // Keep the legacy explicit HFont overload. The public form uses this realm's
+  // current font and accepts arguments that can be converted to a string.
   const bool hasExplicitFont = lua_gettop( L ) > 1 && luaL_testudata( L, 1, "HFont" );
-  const HFont font = hasExplicitFont ? luaL_checkfont( L, 1 ) : s_hLastSetTextFont;
-  if ( !hasExplicitFont && font == 0 )
-    return 0;
+  HFont font;
+  if ( hasExplicitFont )
+    font = luaL_checkfont( L, 1 );
+  else
+  {
+    lua_getfield( L, LUA_REGISTRYINDEX, OPGM_LAST_SURFACE_TEXT_FONT );
+    font = static_cast<HFont>( lua_tointeger( L, -1 ) );
+    lua_pop( L, 1 );
+    if ( font == 0 )
+      return 0;
+  }
 
-  size_t bytes;
-  const char *utf8 = SurfaceCheckText( L, hasExplicitFont ? 2 : 1, bytes );
+  const int arg = hasExplicitFont ? 2 : 1;
+  const char *utf8 = hasExplicitFont ? luaL_checkstring( L, arg ) : lua_tolstring( L, arg, NULL );
+  if ( !utf8 )
+  {
+    lua_pushinteger( L, 0 );
+    lua_pushinteger( L, 0 );
+    return 2;
+  }
+  const size_t bytes = OPGM_SurfaceTextLength( L, arg, utf8 );
   HL2SB_FrameStatsCatScope fcScope( HL2SB_FCAT_SURF_TEXTMEASURE );
   CUtlVectorFixedGrowable<wchar_t, 256> buffer;
   const wchar_t *text = SurfaceWideText( utf8, bytes, buffer );
@@ -1429,7 +1498,8 @@ static int surface_SetFont (lua_State *L) {
   // (fonts made at runtime with the GMod form of surface.CreateFont must win
   // over the scheme, which cannot know about them), then the scheme.
   HFont hFont = LuaFont_ResolveByNameInternal( L, szName, false );
-  s_hLastSetTextFont = hFont;
+  lua_pushinteger( L, hFont );
+  lua_setfield( L, LUA_REGISTRYINDEX, OPGM_LAST_SURFACE_TEXT_FONT );
 
   if ( hFont == 0 )
   {
@@ -1520,7 +1590,7 @@ static const luaL_Reg surfacelib[] = {
   {"SetAlphaMultiplier",   surface_SetAlphaMultiplier},
   {"GetAlphaMultiplier",   surface_GetAlphaMultiplier},
   {"GetTextureID",     surface_GetTextureID},
-  {"SetTexture",       surface_DrawSetTexture},
+  {"SetTexture",       surface_SetTexture},
   {"DrawSetTexture",   surface_DrawSetTexture},
   {"DrawSetTextureFile",   surface_DrawSetTextureFile},
   {"DrawSetTexturePNG",    surface_DrawSetTexturePNG},
@@ -1550,7 +1620,8 @@ static const luaL_Reg surfacelib[] = {
   {"GetResolutionKey",   surface_GetResolutionKey},
   {"GetScreenSize",   surface_GetScreenSize},
   {"GetTextSize",   surface_GetTextSize},
-  {"GetTextureSize",   surface_DrawGetTextureSize},
+  {"GetTextPos",   surface_DrawGetTextPos},
+  {"GetTextureSize",   surface_GetTextureSize},
   {"GetTitle",   surface_GetTitle},
   {"GetTopmostPopup",   surface_GetTopmostPopup},
   {"GetWorkspaceBounds",   surface_GetWorkspaceBounds},
@@ -1573,6 +1644,8 @@ static const luaL_Reg surfacelib[] = {
   {"PaintTraverseEx",   surface_PaintTraverseEx},
   {"PlaySound",   surface_PlaySound},
   {"GetScissorRect", surface_GetScissorRect},
+  {"GetPanelPaintState", surface_GetPanelPaintState},
+  {"DisableClipping", HL2SB_DisableClipping},
   {"PopMakeCurrent",   surface_PopMakeCurrent},
   {"RunFrame",   surface_RunFrame},
   {"SetAllowHTMLJavaScript",   surface_SetAllowHTMLJavaScript},
@@ -1581,8 +1654,10 @@ static const luaL_Reg surfacelib[] = {
   {"SetEmbeddedPanel",   surface_SetEmbeddedPanel},
   {"SetFontGlyphSet",   surface_SetFontGlyphSet},
   {"SetDrawColor",   surface_SetDrawColor},
+  {"GetDrawColor",   surface_GetDrawColor},
   {"SetMaterial",   surface_SetMaterial},
   {"SetTextColor",   surface_SetTextColor},
+  {"GetTextColor",   surface_GetTextColor},
   {"SetTextPos",   surface_DrawSetTextPos},
   {"SetTranslateExtendedKeys",   surface_SetTranslateExtendedKeys},
   {"SetWorkspaceInsets",   surface_SetWorkspaceInsets},
