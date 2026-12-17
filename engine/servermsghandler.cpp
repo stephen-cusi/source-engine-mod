@@ -791,7 +791,8 @@ bool CClientState::ProcessUserMessage(SVC_UserMessage *msg)
 	ALIGN4 byte userdata[ MAX_USER_MSG_DATA ] ALIGN4_POST = { 0 };
 	bf_read userMsg( "UserMessage(read)", userdata, sizeof( userdata ) );
 	int bitsRead = msg->m_DataIn.ReadBitsClamped( userdata, msg->m_nLength );
-	userMsg.StartReading( userdata, Bits2Bytes( bitsRead ) );
+	// The last byte can include padding. Expose only the bits on the wire.
+	userMsg.StartReading( userdata, Bits2Bytes( bitsRead ), 0, bitsRead );
 
 	// dispatch message to client.dll
 	if ( !g_ClientDLL->DispatchUserMessage( msg->m_nMsgType, userMsg ) )

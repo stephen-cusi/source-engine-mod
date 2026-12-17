@@ -44,7 +44,6 @@
 #include "mathlib/lvector.h"
 #include "mathlib/vmatrix.h"
 #include "mathlib/lvmatrix.h"
-#include <lColor.h>
 #include "usermessages.h"
 #include "tier1/bitbuf.h"
 #include "inetchannelinfo.h"
@@ -71,13 +70,6 @@ static void HL2SB_RegisterNetConstants( lua_State *L )
     lua_setglobal( L, "MAX_PLAYER_BITS" );
 }
 
-// HL2SB GMod compat: color support for net.WriteColor
-// HL2SB GMod compat (2026-09-25): net.WriteTable / net.ReadTable reuse the
-// util.TableToJSON / util.JSONToTable implementations (local extern per the
-// "don't touch headers for one consumer" rule).
-int luasrc_UTIL_TableToJSON( lua_State *L );
-int luasrc_UTIL_JSONToTable( lua_State *L );
-
 // HL2SB (2026-12-09): entity userdata test shared with the entity bindings
 // (local extern per the "don't touch headers for one consumer" rule) - the
 // recipient dispatch below has to tell a NULL / stale entity from a real one
@@ -103,11 +95,11 @@ bool HL2SB_IsEntityUserdata( lua_State *L, int index );
 extern lua_State *L;
 extern ConVar hl2sb_dev_msgs;
 
-// Reference behavior: GMod allocates a 64 kB buffer for every net message and
-// caps net.WriteData at 65536 / net.ReadData at 65535 bytes.
+// GMod allocates a 64 KiB buffer for the type, pooled ID and payload.
 #define HL2SB_NET_MAX_SIZE		65536
 // Bits on the wire taken by the pooled name id.
 #define HL2SB_NET_HEADER_BITS	16
+static const int OPGM_NET_PACKET_TYPE_BITS = 8;
 
 // The pooled id zero is reserved. Use it to carry the native LuaCmd envelope
 // over our existing reliable, ordered LuaNet transport on the local host.
@@ -190,9 +182,6 @@ unsigned short HL2SB_AddNetworkString( const char *pszName )
 #endif
 }
 
-// net.ReadHeader() -> the 16-bit id the message leads with
-static int net_ReadHeader( lua_State *L );
-
 // bf_read of the message currently being dispatched (NULL outside dispatch)
 #ifdef CLIENT_DLL
 static bf_read *g_pNetRead = NULL;
@@ -227,33 +216,59 @@ static void Net_SetRead( bf_read *pRead )
 #endif
 }
 
+// Lua sees one reader for the current dispatch in either realm.
 static int net_ReadHeader( lua_State *L )
 {
 	bf_read *pRead = Net_GetRead( L, HL2SB_NET_HEADER_BITS );
 	if ( !pRead )
-	{
-		lua_pushinteger( L, 0 );
-		return 1;
-	}
-
-	// reference behavior: the header is the 16-bit pooled name id
-	lua_pushinteger( L, (lua_Integer)pRead->ReadUBitLong( HL2SB_NET_HEADER_BITS ) );
+		return 0;
+	lua_pushinteger( L, pRead->ReadUBitLong( HL2SB_NET_HEADER_BITS ) );
 	return 1;
 }
 
-static int Net_UIntBitCount( lua_State *L, int arg )
+static int OPGM_NetBitCount( lua_State *L, int arg )
 {
-	const lua_Integer bits = luaL_optinteger( L, arg, 32 );
-	luaL_argcheck( L, bits >= 0 && bits <= 32, arg, "bit count must be between 0 and 32" );
-	return static_cast<int>( bits );
+	const lua_Number width = luaL_checknumber( L, arg );
+	return width >= 1 && width < 33 ? static_cast<int>( width ) : 0;
+}
+
+static int net_ReadInt( lua_State *L )
+{
+	if ( !Net_GetRead() )
+		return 0;
+	const int bits = OPGM_NetBitCount( L, 1 );
+	if ( !bits )
+		return 0;
+	lua_pushinteger( L, Net_GetRead( L, bits )->ReadSBitLong( bits ) );
+	return 1;
 }
 
 static int net_ReadUInt( lua_State *L )
 {
-	const int bits = Net_UIntBitCount( L, 1 );
-	bf_read *pRead = Net_GetRead( L, bits );
-	// ARC9 can calculate a zero-bit width for an empty attachment registry.
-	lua_pushinteger( L, pRead && bits ? static_cast<lua_Integer>( pRead->ReadUBitLong( bits ) ) : 0 );
+	if ( !Net_GetRead() )
+		return 0;
+	const int bits = OPGM_NetBitCount( L, 1 );
+	if ( !bits )
+		return 0;
+	lua_pushnumber( L, Net_GetRead( L, bits )->ReadUBitLong( bits ) );
+	return 1;
+}
+
+static int net_ReadBit( lua_State *L )
+{
+	bf_read *pRead = Net_GetRead( L, 1 );
+	if ( !pRead )
+		return 0;
+	lua_pushinteger( L, pRead->ReadOneBit() );
+	return 1;
+}
+
+static int net_ReadFloat( lua_State *L )
+{
+	bf_read *pRead = Net_GetRead( L, 32 );
+	if ( !pRead )
+		return 0;
+	lua_pushnumber( L, pRead->ReadFloat() );
 	return 1;
 }
 
@@ -261,17 +276,103 @@ static int net_ReadString( lua_State *L )
 {
 	bf_read *pRead = Net_GetRead( L, 8 );
 	if ( !pRead )
-	{
-		lua_pushliteral( L, "" );
-		return 1;
-	}
+		return 0;
 
-	// ReadString consumes the zero terminator, even when the field starts at
-	// a bit offset. A message-sized scratch buffer avoids truncating presets.
+	// ReadString consumes the zero terminator even at an unaligned bit offset.
 	static char buffer[ HL2SB_NET_MAX_SIZE ];
 	int length = 0;
 	pRead->ReadString( buffer, sizeof( buffer ), false, &length );
 	lua_pushlstring( L, buffer, length );
+	return 1;
+}
+
+static int net_ReadVector( lua_State *L )
+{
+	bf_read *pRead = Net_GetRead( L, 3 );
+	if ( !pRead )
+		return 0;
+	Vector value = vec3_origin;
+	pRead->ReadBitVec3Coord( value );
+	lua_pushvector( L, value );
+	return 1;
+}
+
+static int net_ReadAngle( lua_State *L )
+{
+	bf_read *pRead = Net_GetRead( L, 3 );
+	if ( !pRead )
+		return 0;
+	QAngle value = vec3_angle;
+	pRead->ReadBitAngles( value );
+	lua_pushangle( L, value );
+	return 1;
+}
+
+static int net_ReadData( lua_State *L )
+{
+	bf_read *pRead = Net_GetRead();
+	if ( !pRead )
+		return 0;
+
+	const lua_Number requested = luaL_checknumber( L, 1 );
+	const int available = pRead->GetNumBitsLeft() / 8;
+	const lua_Number count = requested > available ? available : requested;
+	if ( !( count > -1 && count < HL2SB_NET_MAX_SIZE + 1 ) )
+		return luaL_error( L, "net.ReadData: Invalid length!" );
+
+	const int bytes = static_cast<int>( count );
+	static char buffer[ HL2SB_NET_MAX_SIZE ];
+	if ( bytes )
+		pRead->ReadBytes( buffer, bytes );
+	lua_pushlstring( L, buffer, bytes );
+	return 1;
+}
+
+static int OPGM_NetPushSize( lua_State *L, int bits )
+{
+	lua_pushinteger( L, ( bits + 7 ) / 8 );
+	lua_pushinteger( L, bits );
+	return 2;
+}
+
+static int net_BytesLeft( lua_State *L )
+{
+	bf_read *pRead = Net_GetRead();
+	return pRead ? OPGM_NetPushSize( L, pRead->GetNumBitsLeft() ) : 0;
+}
+
+static int net_ReadDouble( lua_State *L )
+{
+	bf_read *pRead = Net_GetRead( L, 64 );
+	if ( !pRead )
+		return 0;
+	double value = 0.0;
+	pRead->ReadBits( &value, 64 );
+	lua_pushnumber( L, value );
+	return 1;
+}
+
+static int net_ReadMatrix( lua_State *L )
+{
+	bf_read *pRead = Net_GetRead( L, 512 );
+	if ( !pRead )
+		return 0;
+	VMatrix matrix;
+	for ( int row = 0; row < 4; ++row )
+		for ( int col = 0; col < 4; ++col )
+			matrix[row][col] = pRead->ReadFloat();
+	lua_pushvmatrix( L, matrix );
+	return 1;
+}
+
+static int net_ReadNormal( lua_State *L )
+{
+	bf_read *pRead = Net_GetRead( L, 3 );
+	if ( !pRead )
+		return 0;
+	Vector value = vec3_origin;
+	pRead->ReadBitVec3Normal( value );
+	lua_pushvector( L, value );
 	return 1;
 }
 
@@ -544,181 +645,10 @@ static void EnsureLuaNetHook()
 	bHooked = true;
 }
 
-// net.Receive( name, func ) lives in Lua (net.lua); nothing to do here.
-
-// net.ReadBit() -> int (0/1)
-static int net_ReadBit( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead( L, 1 );
-	lua_pushinteger( L, pRead ? pRead->ReadOneBit() : 0 );
-	return 1;
-}
-
-// net.ReadInt( bits ) - signed N-bit read
-static int net_ReadInt( lua_State *L )
-{
-	int bits = luaL_optint( L, 1, 32 );
-	bf_read *pRead = Net_GetRead( L, bits );
-	lua_pushinteger( L, pRead ? pRead->ReadSBitLong( bits ) : 0 );
-	return 1;
-}
-
-// net.ReadFloat() -> number
-static int net_ReadFloat( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead( L, 32 );
-	lua_pushnumber( L, pRead ? pRead->ReadFloat() : 0.0f );
-	return 1;
-}
-
-// net.ReadDouble() -> number
-static int net_ReadDouble( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead( L, 64 );
-	if ( !pRead ) return 0;
-	double value = 0.0;
-	pRead->ReadBits( &value, 64 );
-	lua_pushnumber( L, value );
-	return 1;
-}
-
-// net.ReadVector() -> Vector
-static int net_ReadMatrix( lua_State *L )
-{
-    bf_read *reader = Net_GetRead( L, 512 );
-    if ( !reader ) return 0;
-    VMatrix matrix;
-    for ( int row = 0; row < 4; ++row )
-        for ( int col = 0; col < 4; ++col )
-            matrix[row][col] = reader->ReadFloat();
-    lua_pushvmatrix( L, matrix );
-    return 1;
-}
-
-static int net_ReadVector( lua_State *L )
-{
-	Vector v;
-	bf_read *pRead = Net_GetRead( L, 3 );
-	if ( pRead )
-		pRead->ReadBitVec3Coord( v );
-	else
-		v = vec3_origin;
-	lua_pushvector( L, v );
-	return 1;
-}
-
-// net.ReadAngle() -> Angle
-static int net_ReadNormal( lua_State *L )
-{
-    bf_read *reader = Net_GetRead( L, 3 );
-    if (!reader) return 0;
-    Vector value = vec3_origin;
-    reader->ReadBitVec3Normal(value);
-    lua_pushvector(L, value);
-    return 1;
-}
-
-static int net_ReadAngle( lua_State *L )
-{
-	QAngle a;
-	bf_read *pRead = Net_GetRead( L, 3 );
-	if ( pRead )
-		pRead->ReadBitAngles( a );
-	else
-		a = vec3_angle;
-	lua_pushangle( L, a );
-	return 1;
-}
-
-// net.ReadEntity() -> entity
-static int net_ReadEntity( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead();
-	int idx = pRead ? pRead->ReadShort() : 0;
-	C_BaseEntity *pEnt = idx ? C_BaseEntity::Instance( idx ) : NULL;
-	lua_pushentity( L, pEnt );
-	return 1;
-}
-
-// --- HL2SB GMod compat: wiki-checked members (client realm) ---
-
-static int net_ReadBool( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead( L, 1 );
-	lua_pushboolean( L, pRead ? pRead->ReadOneBit() != 0 : false );
-	return 1;
-}
-
-static int net_ReadData( lua_State *L )
-{
-	int nBytes = luaL_checkint( L, 1 );
-
-	// reference behavior: lengths above 65535 raise a Lua error
-	if ( nBytes <= 0 )
-	{
-		lua_pushstring( L, "" );
-		return 1;
-	}
-	if ( nBytes > 0xffff )
-		return luaL_error( L, "net.ReadData: Invalid length %i!", nBytes );
-
-	bf_read *pRead = Net_GetRead();
-	if ( !pRead )
-	{
-		lua_pushstring( L, "" );
-		return 1;
-	}
-
-	static char s_pBuf[ 0xffff ];
-	pRead->ReadBytes( s_pBuf, nBytes );
-	lua_pushlstring( L, s_pBuf, nBytes );
-	return 1;
-}
-
-static int net_ReadColor( lua_State *L )
-{
-	if ( !Net_GetRead() )
-	{
-		lua_pushnil( L );
-		return 1;
-	}
-	int r = Net_GetRead()->ReadByte();
-	int g = Net_GetRead()->ReadByte();
-	int b = Net_GetRead()->ReadByte();
-	int a = Net_GetRead()->ReadByte();
-	lua_pushcolor( L, Color( r, g, b, a ) );
-	return 1;
-}
-
-static int net_ReadTable( lua_State *L )
-{
-	char szBuf[ 4096 ];
-	int iLen = sizeof( szBuf ) - 1;
-	if ( Net_GetRead() )
-	{
-		Net_GetRead()->ReadString( szBuf, iLen );
-		szBuf[ iLen ] = '\0';
-	}
-	else
-	{
-		szBuf[ 0 ] = '\0';
-	}
-	while ( lua_gettop( L ) < 1 ) lua_pushnil( L );
-	lua_pushstring( L, szBuf );
-	lua_replace( L, 1 );
-	return luasrc_UTIL_JSONToTable( L );
-}
-
-static int net_BytesLeft( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead();
-	lua_pushinteger( L, pRead ? pRead->GetNumBytesLeft() : 0 );
-	return 1;
-}
-
 static int net_Abort( lua_State *L )
 {
 	g_cnetActive = false;
+	g_cnetReliable = true;
 	return 0;
 }
 
@@ -757,6 +687,7 @@ static int net_Start( lua_State *L )
 	// reference behavior: messages are reliable unless the caller marks them
 	g_cnetReliable = ( lua_toboolean( L, 2 ) == 0 );
 
+	lua_pushboolean( L, true );
 	return 1;
 }
 
@@ -766,16 +697,9 @@ static int net_WriteBit( lua_State *L )
 {
 	if ( !g_cnetActive )
 		return 0;
-
-	// GMod wiki: net.WriteBit( boolean ) - addons pass true/false here,
-	// stock code passes 0/1 numbers.  luaL_checkint rejects booleans,
-	// which killed the hitnumbers handlers mid-message.
-	int val;
-	if ( lua_type( L, 1 ) == LUA_TBOOLEAN )
-		val = lua_toboolean( L, 1 ) ? 1 : 0;
-	else
-		val = luaL_checkint( L, 1 );
-	g_cnetWrite.WriteOneBit( val ? 1 : 0 );
+	const lua_Number value = lua_type( L, 1 ) == LUA_TNUMBER
+		? lua_tonumber( L, 1 ) : lua_toboolean( L, 1 );
+	g_cnetWrite.WriteOneBit( value < 0 || value > 0 );
 	return 0;
 }
 
@@ -783,9 +707,10 @@ static int net_WriteInt( lua_State *L )
 {
 	if ( !g_cnetActive )
 		return 0;
-	int val = luaL_checkint( L, 1 );
-	int bits = luaL_optint( L, 2, 32 );
-	g_cnetWrite.WriteSBitLong( val, bits );
+	const int bits = OPGM_NetBitCount( L, 2 );
+	if ( !bits )
+		return 0;
+	g_cnetWrite.WriteSBitLong( luaL_checkint( L, 1 ), bits );
 	return 0;
 }
 
@@ -793,10 +718,10 @@ static int net_WriteUInt( lua_State *L )
 {
 	if ( !g_cnetActive )
 		return 0;
-	unsigned int val = static_cast<unsigned int>( luaL_checkinteger( L, 1 ) );
-	const int bits = Net_UIntBitCount( L, 2 );
-	if ( bits )
-		g_cnetWrite.WriteUBitLong( val, bits );
+	const int bits = OPGM_NetBitCount( L, 2 );
+	if ( !bits )
+		return 0;
+	g_cnetWrite.WriteUBitLong( static_cast<unsigned int>( luaL_checkinteger( L, 1 ) ), bits, false );
 	return 0;
 }
 
@@ -862,23 +787,6 @@ static int net_WriteAngle( lua_State *L )
 	return 0;
 }
 
-static int net_WriteEntity( lua_State *L )
-{
-	if ( !g_cnetActive )
-		return 0;
-	CBaseEntity *pEnt = luaL_checkentity( L, 1 );
-	g_cnetWrite.WriteShort( pEnt ? pEnt->entindex() : 0 );
-	return 0;
-}
-
-static int net_WriteBool( lua_State *L )
-{
-	if ( !g_cnetActive )
-		return 0;
-	g_cnetWrite.WriteOneBit( lua_toboolean( L, 1 ) ? 1 : 0 );
-	return 0;
-}
-
 static int net_WriteData( lua_State *L )
 {
 	if ( !g_cnetActive )
@@ -907,34 +815,9 @@ static int net_WriteData( lua_State *L )
 	return 0;
 }
 
-static int net_WriteColor( lua_State *L )
-{
-	if ( !g_cnetActive )
-		return 0;
-	Color clr = luaL_checkcolor( L, 1 );
-	bool bWriteAlpha = lua_isnone( L, 2 ) ? true : ( lua_toboolean( L, 2 ) != 0 );
-	g_cnetWrite.WriteByte( clr.r() );
-	g_cnetWrite.WriteByte( clr.g() );
-	g_cnetWrite.WriteByte( clr.b() );
-	if ( bWriteAlpha ) g_cnetWrite.WriteByte( clr.a() );
-	return 0;
-}
-
-static int net_WriteTable( lua_State *L )
-{
-	if ( !g_cnetActive )
-		return 0;
-	luasrc_UTIL_TableToJSON( L );	// reads stack slot 1 (the table), pushes JSON
-	const char *pszJson = lua_tostring( L, -1 );
-	g_cnetWrite.WriteString( pszJson ? pszJson : "" );
-	lua_pop( L, 1 );
-	return 0;
-}
-
 static int net_BytesWritten( lua_State *L )
 {
-	lua_pushinteger( L, g_cnetActive ? g_cnetWrite.GetNumBytesWritten() : 0 );
-	return 1;
+	return g_cnetActive ? OPGM_NetPushSize( L, g_cnetWrite.GetNumBitsWritten() ) : 0;
 }
 
 // net.SendToServer()
@@ -977,15 +860,8 @@ static const luaL_Reg net_funcs[] = {
 	{ "WriteVector",  net_WriteVector },
 	{ "WriteNormal",  net_WriteNormal },
 	{ "WriteAngle",   net_WriteAngle },
-	{ "WriteEntity",  net_WriteEntity },
-	{ "WriteBool",    net_WriteBool },
-	{ "ReadBool",     net_ReadBool },
 	{ "WriteData",    net_WriteData },
 	{ "ReadData",     net_ReadData },
-	{ "WriteColor",   net_WriteColor },
-	{ "ReadColor",    net_ReadColor },
-	{ "WriteTable",   net_WriteTable },
-	{ "ReadTable",    net_ReadTable },
 	{ "BytesWritten", net_BytesWritten },
 	{ "BytesLeft",    net_BytesLeft },
 	{ "Abort",        net_Abort },
@@ -1000,7 +876,6 @@ static const luaL_Reg net_funcs[] = {
 	{ "ReadVector",   net_ReadVector },
 	{ "ReadNormal",   net_ReadNormal },
 	{ "ReadAngle",    net_ReadAngle },
-	{ "ReadEntity",   net_ReadEntity },
 	{ NULL, NULL }
 };
 
@@ -1211,11 +1086,13 @@ static int net_Start( lua_State *L )
 
 	g_netName = pszName;
 	g_netID = nID;
-	g_netWrite.StartWriting( g_netBuf, sizeof( g_netBuf ) );
+	g_netWrite.StartWriting( g_netBuf, sizeof( g_netBuf ), 0,
+		sizeof( g_netBuf ) * 8 - OPGM_NET_PACKET_TYPE_BITS );
 	g_netWrite.WriteUBitLong( nID, HL2SB_NET_HEADER_BITS );
 	g_netActive = true;
 	g_netUnreliable = ( lua_toboolean( L, 2 ) != 0 );
 
+	lua_pushboolean( L, true );
 	return 1;
 }
 
@@ -1223,16 +1100,9 @@ static int net_WriteBit( lua_State *L )
 {
 	if ( !g_netActive )
 		return 0;
-
-	// GMod wiki: net.WriteBit( boolean ) - addons pass true/false here,
-	// stock code passes 0/1 numbers.  luaL_checkint rejects booleans,
-	// which killed the hitnumbers handlers mid-message.
-	int val;
-	if ( lua_type( L, 1 ) == LUA_TBOOLEAN )
-		val = lua_toboolean( L, 1 ) ? 1 : 0;
-	else
-		val = luaL_checkint( L, 1 );
-	g_netWrite.WriteOneBit( val ? 1 : 0 );
+	const lua_Number value = lua_type( L, 1 ) == LUA_TNUMBER
+		? lua_tonumber( L, 1 ) : lua_toboolean( L, 1 );
+	g_netWrite.WriteOneBit( value < 0 || value > 0 );
 	return 0;
 }
 
@@ -1240,9 +1110,10 @@ static int net_WriteInt( lua_State *L )
 {
 	if ( !g_netActive )
 		return 0;
-	int val = luaL_checkint( L, 1 );
-	int bits = luaL_optint( L, 2, 32 );
-	g_netWrite.WriteSBitLong( val, bits );
+	const int bits = OPGM_NetBitCount( L, 2 );
+	if ( !bits )
+		return 0;
+	g_netWrite.WriteSBitLong( luaL_checkint( L, 1 ), bits );
 	return 0;
 }
 
@@ -1250,10 +1121,10 @@ static int net_WriteUInt( lua_State *L )
 {
 	if ( !g_netActive )
 		return 0;
-	unsigned int val = static_cast<unsigned int>( luaL_checkinteger( L, 1 ) );
-	const int bits = Net_UIntBitCount( L, 2 );
-	if ( bits )
-		g_netWrite.WriteUBitLong( val, bits );
+	const int bits = OPGM_NetBitCount( L, 2 );
+	if ( !bits )
+		return 0;
+	g_netWrite.WriteUBitLong( static_cast<unsigned int>( luaL_checkinteger( L, 1 ) ), bits, false );
 	return 0;
 }
 
@@ -1319,23 +1190,6 @@ static int net_WriteAngle( lua_State *L )
 	return 0;
 }
 
-static int net_WriteEntity( lua_State *L )
-{
-	if ( !g_netActive )
-		return 0;
-	CBaseEntity *pEnt = luaL_checkentity( L, 1 );
-	g_netWrite.WriteShort( pEnt ? pEnt->entindex() : 0 );
-	return 0;
-}
-
-static int net_WriteBool( lua_State *L )
-{
-	if ( !g_netActive )
-		return 0;
-	g_netWrite.WriteOneBit( lua_toboolean( L, 1 ) ? 1 : 0 );
-	return 0;
-}
-
 static int net_WriteData( lua_State *L )
 {
 	if ( !g_netActive )
@@ -1364,43 +1218,10 @@ static int net_WriteData( lua_State *L )
 	return 0;
 }
 
-static int net_WriteColor( lua_State *L )
-{
-	if ( !g_netActive )
-		return 0;
-	Color clr = luaL_checkcolor( L, 1 );
-	bool bWriteAlpha = lua_isnone( L, 2 ) ? true : ( lua_toboolean( L, 2 ) != 0 );
-	g_netWrite.WriteByte( clr.r() );
-	g_netWrite.WriteByte( clr.g() );
-	g_netWrite.WriteByte( clr.b() );
-	if ( bWriteAlpha ) g_netWrite.WriteByte( clr.a() );
-	return 0;
-}
-
-static int net_WriteTable( lua_State *L )
-{
-	if ( !g_netActive )
-		return 0;
-	luasrc_UTIL_TableToJSON( L );	// reads stack slot 1 (the table), pushes JSON
-	const char *pszJson = lua_tostring( L, -1 );
-	g_netWrite.WriteString( pszJson ? pszJson : "" );
-	lua_pop( L, 1 );
-	return 0;
-}
-
-static int net_WritePlayer( lua_State *L )
-{
-	if ( !g_netActive )
-		return 0;
-	CBasePlayer *pPlayer = luaL_checkplayer( L, 1 );
-	g_netWrite.WriteShort( pPlayer ? pPlayer->entindex() : 0 );
-	return 0;
-}
-
 static int net_BytesWritten( lua_State *L )
 {
-	lua_pushinteger( L, g_netActive ? g_netWrite.GetNumBytesWritten() : 0 );
-	return 1;
+	// Include the GMod packet type omitted by our server usermessage transport.
+	return g_netActive ? OPGM_NetPushSize( L, g_netWrite.GetNumBitsWritten() + OPGM_NET_PACKET_TYPE_BITS ) : 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -1593,40 +1414,55 @@ static int net_Broadcast( lua_State *L )
 	return 0;
 }
 
-// net.SendOmit( ply|entity|table ) - GMod: send to everyone EXCEPT the given
-// recipient(s).  One filter, one send: g_netActive is consumed by
-// SendNetMessage, so a Lua-side loop over net.Send would drop every message
-// after the first.  Non-player entities are accepted and simply ignored when
-// omitting (addons pass NPCs/props here - hitnumbers omits the damage target
-// unconditionally).
+// net.SendOmit uses a broadcast filter with the specified players removed.
 static int net_SendOmit( lua_State *L )
 {
-	CRecipientFilter filter;
+	if ( !g_netActive )
+		return 0;
 
-	for ( int i = 1; i <= gpGlobals->maxClients; i++ )
+	CBroadcastRecipientFilter filter;
+	if ( filter.GetRecipientCount() == 0 )
 	{
-		CBasePlayer *pPlayer = UTIL_PlayerByIndex( i );
-		if ( pPlayer )
-			filter.AddRecipient( pPlayer );
+		DevWarning( "Warning! Trying to net.SendOmit a message '%s' with no players on server!\n", g_netName.Get() );
+		g_netActive = false;
+		g_netUnreliable = false;
+		return 0;
 	}
 
-	bool bIsTable = lua_istable( L, 1 ) != 0;
-	int nCount = bIsTable ? (int)luaL_len( L, 1 ) : 1;
-
-	for ( int i = 1; i <= nCount; i++ )
+	if ( lua_istable( L, 1 ) )
 	{
-		if ( bIsTable )
-			lua_rawgeti( L, 1, i );
-
-		if ( !lua_isnil( L, -1 ) )
+		for ( int i = 1; ; ++i )
 		{
-			CBaseEntity *pEnt = luaL_checkentity( L, -1 );
+			lua_rawgeti( L, 1, i );
+			if ( lua_isnil( L, -1 ) )
+			{
+				lua_pop( L, 1 );
+				break;
+			}
+			CBaseEntity *pEnt = HL2SB_IsEntityUserdata( L, -1 ) ? lua_toentity( L, -1 ) : NULL;
+			lua_pop( L, 1 );
 			if ( pEnt && pEnt->IsPlayer() )
 				filter.RemoveRecipient( static_cast<CBasePlayer *>( pEnt ) );
 		}
-
-		if ( bIsTable )
-			lua_pop( L, 1 );
+	}
+	else if ( HL2SB_IsEntityUserdata( L, 1 ) )
+	{
+		CBaseEntity *pEnt = lua_toentity( L, 1 );
+		if ( pEnt && !pEnt->IsPlayer() )
+		{
+			luasrc_LuaWarnMsgF( "Warning! Trying to net.SendOmit a message '%s' to a non-player!\n", g_netName.Get() );
+			g_netActive = false;
+			g_netUnreliable = false;
+			return 0;
+		}
+		if ( pEnt )
+			filter.RemoveRecipient( static_cast<CBasePlayer *>( pEnt ) );
+	}
+	else
+	{
+		g_netActive = false;
+		g_netUnreliable = false;
+		return luaL_typerror( L, 1, "Entity" );
 	}
 
 	SendNetMessage( filter );
@@ -1687,182 +1523,6 @@ void HL2SB_LuaNetMessageReceived( edict_t *pEdict, bf_read &msg )
 	Net_SetRead( NULL );
 }
 
-// net.Receive( name, func ) lives in Lua (net.lua); nothing to do here.
-
-// net.ReadBit() -> int (0/1)
-static int net_ReadBit( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead( L, 1 );
-	lua_pushinteger( L, pRead ? pRead->ReadOneBit() : 0 );
-	return 1;
-}
-
-static int net_ReadInt( lua_State *L )
-{
-	int bits = luaL_optint( L, 1, 32 );
-	bf_read *pRead = Net_GetRead( L, bits );
-	lua_pushinteger( L, pRead ? pRead->ReadSBitLong( bits ) : 0 );
-	return 1;
-}
-
-static int net_ReadFloat( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead( L, 32 );
-	lua_pushnumber( L, pRead ? pRead->ReadFloat() : 0.0f );
-	return 1;
-}
-
-static int net_ReadDouble( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead( L, 64 );
-	if ( !pRead ) return 0;
-	double value = 0.0;
-	pRead->ReadBits( &value, 64 );
-	lua_pushnumber( L, value );
-	return 1;
-}
-
-static int net_ReadMatrix( lua_State *L )
-{
-    bf_read *reader = Net_GetRead( L, 512 );
-    if ( !reader ) return 0;
-    VMatrix matrix;
-    for ( int row = 0; row < 4; ++row )
-        for ( int col = 0; col < 4; ++col )
-            matrix[row][col] = reader->ReadFloat();
-    lua_pushvmatrix( L, matrix );
-    return 1;
-}
-
-static int net_ReadVector( lua_State *L )
-{
-	Vector v = vec3_origin;
-	bf_read *pRead = Net_GetRead( L, 3 );
-	if ( pRead )
-		pRead->ReadBitVec3Coord( v );
-	lua_pushvector( L, v );
-	return 1;
-}
-
-static int net_ReadNormal( lua_State *L )
-{
-    bf_read *reader = Net_GetRead( L, 3 );
-    if (!reader) return 0;
-    Vector value = vec3_origin;
-    reader->ReadBitVec3Normal(value);
-    lua_pushvector(L, value);
-    return 1;
-}
-
-static int net_ReadAngle( lua_State *L )
-{
-	QAngle a = vec3_angle;
-	bf_read *pRead = Net_GetRead( L, 3 );
-	if ( pRead )
-		pRead->ReadBitAngles( a );
-	lua_pushangle( L, a );
-	return 1;
-}
-
-static int net_ReadEntity( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead();
-	int idx = pRead ? pRead->ReadShort() : 0;
-	CBaseEntity *pEnt = idx ? UTIL_EntityByIndex( idx ) : NULL;
-	lua_pushentity( L, pEnt );
-	return 1;
-}
-
-// --- HL2SB GMod compat: wiki-checked members ---
-
-static int net_ReadBool( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead( L, 1 );
-	lua_pushboolean( L, pRead ? pRead->ReadOneBit() != 0 : false );
-	return 1;
-}
-
-// net.ReadData( length )
-static int net_ReadData( lua_State *L )
-{
-	int nBytes = luaL_checkint( L, 1 );
-
-	// reference behavior: lengths above 65535 raise a Lua error
-	if ( nBytes <= 0 )
-	{
-		lua_pushstring( L, "" );
-		return 1;
-	}
-	if ( nBytes > 0xffff )
-		return luaL_error( L, "net.ReadData: Invalid length %i!", nBytes );
-
-	bf_read *pRead = Net_GetRead();
-	if ( !pRead )
-	{
-		lua_pushstring( L, "" );
-		return 1;
-	}
-
-	static char s_pBuf[ 0xffff ];
-	pRead->ReadBytes( s_pBuf, nBytes );
-	lua_pushlstring( L, s_pBuf, nBytes );
-	return 1;
-}
-
-static int net_ReadColor( lua_State *L )
-{
-	if ( !Net_GetRead() )
-	{
-		lua_pushnil( L );
-		return 1;
-	}
-	int r = Net_GetRead()->ReadByte();
-	int g = Net_GetRead()->ReadByte();
-	int b = Net_GetRead()->ReadByte();
-	int a = Net_GetRead()->ReadByte();
-	lua_pushcolor( L, Color( r, g, b, a ) );
-	return 1;
-}
-
-static int net_ReadTable( lua_State *L )
-{
-	char szBuf[ 4096 ];
-	int iLen = sizeof( szBuf ) - 1;
-	if ( Net_GetRead() )
-	{
-		Net_GetRead()->ReadString( szBuf, iLen );
-		szBuf[ iLen ] = '\0';
-	}
-	else
-	{
-		szBuf[ 0 ] = '\0';
-	}
-	// reuse util.JSONToTable's decoder: it reads the JSON string from slot 1
-	while ( lua_gettop( L ) < 1 ) lua_pushnil( L );
-	lua_pushstring( L, szBuf );
-	lua_replace( L, 1 );
-	return luasrc_UTIL_JSONToTable( L );
-}
-
-static int net_ReadPlayer( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead();
-	int idx = pRead ? pRead->ReadShort() : 0;
-	CBasePlayer *pPlayer = idx ? UTIL_PlayerByIndex( idx ) : NULL;
-	if ( pPlayer )
-		lua_pushplayer( L, pPlayer );
-	else
-		lua_pushnil( L );
-	return 1;
-}
-
-static int net_BytesLeft( lua_State *L )
-{
-	bf_read *pRead = Net_GetRead();
-	lua_pushinteger( L, pRead ? pRead->GetNumBytesLeft() : 0 );
-	return 1;
-}
-
 // net.Abort() - discard the in-progress message
 static int net_Abort( lua_State *L )
 {
@@ -1883,17 +1543,8 @@ static const luaL_Reg net_funcs[] = {
 	{ "WriteVector",  net_WriteVector },
 	{ "WriteNormal",  net_WriteNormal },
 	{ "WriteAngle",   net_WriteAngle },
-	{ "WriteEntity",  net_WriteEntity },
-	{ "WriteBool",    net_WriteBool },
-	{ "ReadBool",     net_ReadBool },
 	{ "WriteData",    net_WriteData },
 	{ "ReadData",     net_ReadData },
-	{ "WriteColor",   net_WriteColor },
-	{ "ReadColor",    net_ReadColor },
-	{ "WriteTable",   net_WriteTable },
-	{ "ReadTable",    net_ReadTable },
-	{ "WritePlayer",  net_WritePlayer },
-	{ "ReadPlayer",   net_ReadPlayer },
 	{ "BytesWritten", net_BytesWritten },
 	{ "BytesLeft",    net_BytesLeft },
 	{ "Abort",        net_Abort },
@@ -1913,7 +1564,6 @@ static const luaL_Reg net_funcs[] = {
 	{ "ReadVector",   net_ReadVector },
 	{ "ReadNormal",   net_ReadNormal },
 	{ "ReadAngle",    net_ReadAngle },
-	{ "ReadEntity",   net_ReadEntity },
 	{ NULL, NULL }
 };
 
