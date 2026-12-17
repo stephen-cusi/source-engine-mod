@@ -42,6 +42,22 @@ using namespace vgui;
 // per-entry override outside the class layout shared by VGUI modules.
 static CUtlVector<TextEntry *> s_HiddenLanguageIndicators;
 
+static HFont OPGM_GetCompactIMEFont( HScheme currentScheme, const char *alias, const char *fallback )
+{
+	const HScheme clientScheme = scheme()->GetScheme( "ClientScheme" );
+	IScheme *current = scheme()->GetIScheme( currentScheme );
+	IScheme *client = clientScheme ? scheme()->GetIScheme( clientScheme ) : current;
+
+	HFont font = current->GetFont( alias, false );
+	if ( font == INVALID_FONT )
+		font = client->GetFont( alias, false );
+	if ( font == INVALID_FONT )
+		font = current->GetFont( fallback, false );
+	if ( font == INVALID_FONT )
+		font = client->GetFont( fallback, false );
+	return font;
+}
+
 static bool IsLanguageIndicatorVisible(TextEntry *entry)
 {
 	return s_HiddenLanguageIndicators.Find(entry) == s_HiddenLanguageIndicators.InvalidIndex();
@@ -714,20 +730,9 @@ void TextEntry::PaintText(bool drawLanguageID, const Color *languageTextColor)
 		if ( shortcode[ 0 ] != L'\0' &&
 			 wcsicmp( shortcode, L"EN" ) )
 		{
-			if ( languageTextColor )
-			{
-				const char *alias = "TextEntry.IMEIndicatorFont";
-				HFont compactFont = scheme()->GetIScheme( GetScheme() )->GetFont( alias, false );
-				if ( compactFont == INVALID_FONT )
-				{
-					// The client Lua root can inherit the engine's Tracker scheme.
-					const HScheme clientScheme = scheme()->GetScheme( "ClientScheme" );
-					if ( clientScheme )
-						compactFont = scheme()->GetIScheme( clientScheme )->GetFont( alias, false );
-				}
-				if ( compactFont != INVALID_FONT )
-					languageFont = compactFont;
-			}
+			const HFont compactFont = OPGM_GetCompactIMEFont( GetScheme(), "TextEntry.IMEIndicatorFont", "DefaultVerySmall" );
+			if ( compactFont != INVALID_FONT )
+				languageFont = compactFont;
 
 			m_nLangInset = 0;
 			langlen = wcslen( shortcode );
@@ -4106,6 +4111,9 @@ void TextEntry::ShowIMECandidates()
 	}
 
 	m_pIMECandidates = new Menu( this, "IMECandidatesMenu" );
+	const HFont candidateFont = OPGM_GetCompactIMEFont( GetScheme(), "TextEntry.IMECandidateFont", "DefaultSmall" );
+	if ( candidateFont != INVALID_FONT )
+		m_pIMECandidates->SetFont( candidateFont );
 	
 	int pageStart = input()->GetCandidateListPageStart();
 	int pageSize = input()->GetCandidateListPageSize();
