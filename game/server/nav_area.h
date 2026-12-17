@@ -148,6 +148,7 @@ public:
 
 private:
 	friend class CNavMesh;
+	friend struct OPGM_NavAreaLuaAccess;
 	friend void ClassifySniperSpot( HidingSpot *spot );
 
 	HidingSpot( void );										// must use factory to create
@@ -424,6 +425,7 @@ public:
 
 	//- A* pathfinding algorithm ------------------------------------------------------------------------
 	static void MakeNewMarker( void )	{ ++m_masterMarker; if (m_masterMarker == 0) m_masterMarker = 1; }
+	static unsigned int OPGM_GetSearchMarker( void ) { return m_masterMarker; }
 	void Mark( void )					{ m_marker = m_masterMarker; }
 	BOOL IsMarked( void ) const			{ return (m_marker == m_masterMarker) ? true : false; }
 	
@@ -642,6 +644,7 @@ public:
 private:
 	friend class CNavMesh;
 	friend class CNavLadder;
+	friend struct OPGM_NavAreaLuaAccess;
 	friend class CCSNavArea;									// allow CS load code to complete replace our default load behavior
 
 	static bool m_isReset;										// if true, don't bother cleaning up in destructor since everything is going away

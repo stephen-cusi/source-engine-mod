@@ -17,6 +17,10 @@
 #include "nav_area.h"
 
 extern int g_DebugPathfindCounter;
+#ifdef LUA_SDK
+bool OPGM_NavSearchInLuaCallback();
+bool OPGM_NavSearchAborted();
+#endif
 
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -103,6 +107,15 @@ bool NavAreaBuildPath( CNavArea *startArea, CNavArea *goalArea, const Vector *go
 {
 	VPROF_BUDGET( "NavAreaBuildPath", "NextBotSpiky" );
 
+#ifdef LUA_SDK
+	if ( OPGM_NavSearchInLuaCallback() )
+	{
+		if ( closestArea )
+			*closestArea = NULL;
+		return false;
+	}
+#endif
+
 	if ( closestArea )
 	{
 		*closestArea = startArea;
@@ -137,7 +150,15 @@ bool NavAreaBuildPath( CNavArea *startArea, CNavArea *goalArea, const Vector *go
 	/// @todo Cost might work as "manhattan distance"
 	startArea->SetTotalCost( (startArea->GetCenter() - actualGoalPos).Length() );
 
-	float initCost = costFunc( startArea, NULL, NULL, NULL, -1.0f );	
+	float initCost = costFunc( startArea, NULL, NULL, NULL, -1.0f );
+#ifdef LUA_SDK
+	if ( OPGM_NavSearchAborted() )
+	{
+		if ( closestArea )
+			*closestArea = NULL;
+		return false;
+	}
+#endif
 	if (initCost < 0.0f)
 		return false;
 	startArea->SetCostSoFar( initCost );
@@ -339,6 +360,14 @@ bool NavAreaBuildPath( CNavArea *startArea, CNavArea *goalArea, const Vector *go
 				continue;
 
 			float newCostSoFar = costFunc( newArea, area, ladder, elevator, length );
+#ifdef LUA_SDK
+			if ( OPGM_NavSearchAborted() )
+			{
+				if ( closestArea )
+					*closestArea = NULL;
+				return false;
+			}
+#endif
 			
 			// check if cost functor says this area is a dead-end
 			if ( newCostSoFar < 0.0f )

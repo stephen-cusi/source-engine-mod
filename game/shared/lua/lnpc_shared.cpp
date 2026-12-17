@@ -131,6 +131,7 @@
 #include "NextBotInterface.h"		// INextBot: range, vision, body
 #include "NextBotBodyInterface.h"	// IBody::GetSolidMask
 #include "NextBotVisionInterface.h"	// IVision: FOV, IsAbleToSee, GetMaxVisionRange
+#include "luanextbot.h"
 #endif
 
 // HL2SB: GMod's typed-metatable creation, exported from lua_shared.  Declared
@@ -2569,10 +2570,8 @@ LUALIB_API int luaopen_NPC_shared (lua_State *L) {
 */
 
 #ifndef CLIENT_DLL
-/* Per-entity storage for the two values whose interfaces have no setters in
-** this fork (IBody::GetSolidMask / IVision::GetMaxVisionRange are reads). */
-static const char *const s_pszKeyNBVisionRange = "hl2sb_nb_visionrange";
-static const char *const s_pszKeyNBSolidMask   = "hl2sb_nb_solidmask";
+int OPGM_LuaAnimatingBecomeRagdoll( lua_State *L );
+int OPGM_LuaNextBotBodyMoveXY( lua_State *L );
 
 static INextBot *ToNextBot (lua_State *L, int nArg) {
   CBaseEntity *pEntity = luaL_checkentity(L, nArg);
@@ -2650,66 +2649,52 @@ static int NextBot_SetFOV (lua_State *L) {
 
 static int NextBot_GetMaxVisionRange (lua_State *L) {
   INextBot *pBot = ToNextBot(L, 1);
-  CBaseEntity *pEntity = lua_toentity(L, 1);
-
-  float flStored = 0.0f;
-  if (pEntity != NULL && NPC_GetExtraNumber(L, pEntity, s_pszKeyNBVisionRange, &flStored)) {
-    lua_pushnumber(L, flStored);
-    return 1;
-  }
-
   IVision *pVision = (pBot != NULL) ? pBot->GetVisionInterface() : NULL;
   lua_pushnumber(L, pVision != NULL ? pVision->GetMaxVisionRange() : 0.0f);
   return 1;
 }
 
 static int NextBot_SetMaxVisionRange (lua_State *L) {
-  CBaseEntity *pEntity = lua_toentity(L, 1);
-  float flRange = (float)luaL_checknumber(L, 2);
-  if (pEntity != NULL) {
-    /* APPROXIMATE: IVision::GetMaxVisionRange is virtual read-only in this
-    ** fork; the value is kept per entity and answered back by
-    ** GetMaxVisionRange but does not change the vision component. */
-    lua_pushnumber(L, flRange);
-    NPC_SetExtraField(L, pEntity, s_pszKeyNBVisionRange);
-  }
+  CLuaNextBot *pBot = dynamic_cast<CLuaNextBot *>(luaL_checkentity(L, 1));
+  const float flRange = (float)luaL_checknumber(L, 2);
+  if (pBot != NULL)
+    pBot->OPGM_SetMaxVisionRange(flRange);
   return 0;
 }
 
 static int NextBot_GetSolidMask (lua_State *L) {
   INextBot *pBot = ToNextBot(L, 1);
-  CBaseEntity *pEntity = lua_toentity(L, 1);
-
-  /* Read through lua_tointeger, NOT the float helper: a collision mask is a
-  ** 32-bit bitfield (e.g. 0x0200400B > 2^24) and a float round-trip drops
-  ** the low bits.  Lua 5.4 integers keep it exact. */
-  if (pEntity != NULL) {
-    NPC_PushExtraField(L, pEntity, s_pszKeyNBSolidMask);
-    if (lua_isnumber(L, -1)) {
-      lua_Integer iStored = lua_tointeger(L, -1);
-      lua_pop(L, 1);
-      lua_pushinteger(L, iStored);
-      return 1;
-    }
-    lua_pop(L, 1);
-  }
-
   IBody *pBody = (pBot != NULL) ? pBot->GetBodyInterface() : NULL;
   lua_pushinteger(L, (lua_Integer)(pBody != NULL ? pBody->GetSolidMask() : 0));
   return 1;
 }
 
 static int NextBot_SetSolidMask (lua_State *L) {
-  CBaseEntity *pEntity = lua_toentity(L, 1);
-  int iMask = luaL_checkint(L, 2);
-  if (pEntity != NULL) {
-    /* APPROXIMATE: IBody::GetSolidMask is virtual read-only in this fork; the
-    ** value is kept per entity and answered back by GetSolidMask but does not
-    ** change the bot's collision filtering. */
-    lua_pushinteger(L, iMask);
-    NPC_SetExtraField(L, pEntity, s_pszKeyNBSolidMask);
-  }
+  CLuaNextBot *pBot = dynamic_cast<CLuaNextBot *>(luaL_checkentity(L, 1));
+  const unsigned int nMask = (unsigned int)luaL_checkinteger(L, 2);
+  if (pBot != NULL)
+    pBot->OPGM_SetSolidMask(nMask);
   return 0;
+}
+
+static int OPGM_NextBotBecomeRagdoll (lua_State *L) {
+  if (ToNextBot(L, 1) == NULL)
+    return luaL_argerror(L, 1, "NextBot expected");
+  return OPGM_LuaAnimatingBecomeRagdoll(L);
+}
+
+static int OPGM_NextBotStartActivity (lua_State *L) {
+  INextBot *pBot = ToNextBot(L, 1);
+  const Activity activity = (Activity)luaL_checkinteger(L, 2);
+  if (pBot != NULL)
+    pBot->GetBodyInterface()->StartActivity(activity);
+  return 0;
+}
+
+static int OPGM_NextBotGetActivity (lua_State *L) {
+  INextBot *pBot = ToNextBot(L, 1);
+  lua_pushinteger(L, pBot != NULL ? pBot->GetBodyInterface()->GetActivity() : ACT_INVALID);
+  return 1;
 }
 
 static int NextBot_GetLastKnownArea (lua_State *L) {
@@ -2816,7 +2801,10 @@ static const luaL_Reg NextBotmeta[] = {
 #ifdef CLIENT_DLL
   {"IsNextBot", NextBot_IsNextBot},
 #else
+  {"BecomeRagdoll", OPGM_NextBotBecomeRagdoll},
+  {"BodyMoveXY", OPGM_LuaNextBotBodyMoveXY},
   {"ClearLastKnownArea", NextBot_ClearLastKnownArea},
+  {"GetActivity", OPGM_NextBotGetActivity},
   {"GetFOV", NextBot_GetFOV},
   {"GetLastKnownArea", NextBot_GetLastKnownArea},
   {"GetMaxVisionRange", NextBot_GetMaxVisionRange},
@@ -2828,6 +2816,7 @@ static const luaL_Reg NextBotmeta[] = {
   {"SetFOV", NextBot_SetFOV},
   {"SetMaxVisionRange", NextBot_SetMaxVisionRange},
   {"SetSolidMask", NextBot_SetSolidMask},
+  {"StartActivity", OPGM_NextBotStartActivity},
 #endif
   {"__index", NextBot___index},
   {"__newindex", NextBot___newindex},

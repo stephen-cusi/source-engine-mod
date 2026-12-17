@@ -7,6 +7,8 @@
 #ifdef CLIENT_DLL
 #include "physpropclientside.h"
 extern C_PhysPropClientside *HL2SB_CreateClientPhysicsProp( const char *modelName );
+#else
+#include "lua/luanextbot.h"
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -123,11 +125,38 @@ LUA_BINDING_BEGIN( Entities, Find, "library", "Finds the entity by its entity in
 LUA_BINDING_END( "Entity", "The found entity or NULL entity" )
 
 #ifndef CLIENT_DLL
+bool OPGM_RegisterRuntimeNextBot( lua_State *L, const char *pszClassName )
+{
+    if ( EntityFactoryDictionary()->FindFactory( pszClassName ) )
+        return false;
+
+    const int nTop = lua_gettop( L );
+    lua_getglobal( L, "scripted_ents" );
+    bool bNextBot = false;
+    if ( lua_istable( L, -1 ) && luasrc_PushScriptField( L, -1, "Get" ) )
+    {
+        lua_pushstring( L, pszClassName );
+        if ( luasrc_pcall( L, 1, 1, 0 ) == 0 && lua_istable( L, -1 ) )
+        {
+            // Get returns a copy with the base's inherited fields merged in.
+            lua_pushliteral( L, "Type" );
+            lua_rawget( L, -2 );
+            bNextBot = lua_type( L, -1 ) == LUA_TSTRING && !Q_stricmp( lua_tostring( L, -1 ), "nextbot" );
+        }
+    }
+    lua_settop( L, nTop );
+
+    if ( bNextBot )
+        RegisterLuaNextBot( pszClassName );
+    return bNextBot;
+}
+
 LUA_BINDING_BEGIN( Entities, CreateByName, "library", "Creates an entity by the given class name", "server" )
 {
     const char *pszClassName = LUA_BINDING_ARGUMENT( luaL_checkstring, 1, "className" );
 
     LUA_EXPECTED_SCRIPTED_LIBRARY_BEGIN( LUA_SCRIPTEDENTITIESLIBNAME );
+    OPGM_RegisterRuntimeNextBot( L, pszClassName );
     CBaseEntity *pEntity = CreateEntityByName( pszClassName );
     LUA_EXPECTED_SCRIPTED_LIBRARY_END( LUA_SCRIPTEDENTITIESLIBNAME );
 

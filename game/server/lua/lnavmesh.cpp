@@ -19,9 +19,6 @@
 //   (CSNavMesh, subversion 1) is a different class and is not involved.
 //
 //   Deviations, all deliberate and documented at the point they happen:
-//     * Path( ... ) understands "Follow" only.  That is the only type GMod's
-//       base_nextbot ever builds (sv_nextbot.lua:214 and :303), and "Chase"
-//       needs a leader entity the Lua API never hands over.
 //     * navmesh.Find() filters the areas inside the radius by the step up/down
 //       the caller asked for, which is what the name means for base_nextbot's
 //       FindSpots(); it is not the engine's own (editor-only) area search.
@@ -33,12 +30,14 @@
 #include "luasrclib.h"
 #include "lbaseentity_shared.h"
 #include "mathlib/lvector.h"
+#include "worldsize.h"
 
 #include "nav_mesh.h"
 #include "nav_area.h"
 #include "nav_pathfind.h"
 #include "NextBotInterface.h"
 #include "Path/NextBotPathFollow.h"
+#include "Path/NextBotChasePath.h"
 
 // HL2SB: the NextBot movement diagnostics gate (defined in luanextbot.cpp).
 extern ConVar hl2sb_nextbot_debug;
@@ -48,6 +47,48 @@ extern ConVar hl2sb_nextbot_debug;
 extern ConVar hl2sb_dev_msgs;
 
 #ifdef LUA_SDK
+extern unsigned int g_nOPGMNavMeshEpoch;
+extern unsigned int g_nOPGMNavObjectRevision;
+extern bool OPGM_IsLuaEntityPendingRemoval( CBaseEntity * );
+
+static void PushNavArea( lua_State *, CNavArea * );
+void OPGM_PushLuaNavLadder( lua_State *, const CNavLadder * );
+
+struct OPGMLuaPathSearch
+{
+	lua_State *state;
+	int generator;
+	EHANDLE bot;
+	EHANDLE subject;
+	bool hasSubject;
+	bool inCallback;
+	bool aborted;
+	bool luaError;
+};
+
+static OPGMLuaPathSearch *s_pOPGMLuaPathSearch = NULL;
+
+bool OPGM_NavSearchInLuaCallback()
+{
+	return s_pOPGMLuaPathSearch && s_pOPGMLuaPathSearch->inCallback;
+}
+
+bool OPGM_NavSearchAborted()
+{
+	return s_pOPGMLuaPathSearch && s_pOPGMLuaPathSearch->aborted;
+}
+
+void OPGM_RejectLuaNavMutation( lua_State *L )
+{
+	if ( OPGM_NavSearchInLuaCallback() )
+		luaL_error( L, "cannot change navigation state from a path cost generator" );
+}
+
+static bool OPGM_IsLivePathEntity( const EHANDLE &handle )
+{
+	CBaseEntity *pEntity = handle.Get();
+	return pEntity && !pEntity->IsMarkedForDeletion() && !OPGM_IsLuaEntityPendingRemoval( pEntity );
+}
 
 //-----------------------------------------------------------------------------
 // The cost functor the path builder needs.
@@ -62,13 +103,52 @@ extern ConVar hl2sb_dev_msgs;
 class CLuaPathCost : public IPathCost
 {
 public:
-	CLuaPathCost( INextBot *me )
+	CLuaPathCost( INextBot *me, OPGMLuaPathSearch *pSearch = NULL )
+		: m_me( me ), m_pSearch( pSearch )
 	{
-		m_me = me;
 	}
 
 	virtual float operator()( CNavArea *area, CNavArea *fromArea, const CNavLadder *ladder, const CFuncElevator *elevator, float length ) const
 	{
+		OPGMLuaPathSearch *pSearch = m_pSearch;
+		if ( pSearch )
+		{
+			if ( pSearch->aborted )
+				return -1.0f;
+
+			lua_State *L = pSearch->state;
+			const unsigned int nEpoch = g_nOPGMNavMeshEpoch;
+			const unsigned int nRevision = g_nOPGMNavObjectRevision;
+			const unsigned int nSearchMarker = CNavArea::OPGM_GetSearchMarker();
+
+			lua_pushvalue( L, pSearch->generator );
+			PushNavArea( L, area );
+			PushNavArea( L, fromArea );
+			OPGM_PushLuaNavLadder( L, ladder );
+			// This engine branch has no concrete navigation elevator entity.
+			lua_pushentity( L, NULL );
+			lua_pushnumber( L, length );
+
+			pSearch->inCallback = true;
+			const int status = lua_pcall( L, 5, 1, 0 );
+			pSearch->inCallback = false;
+			if ( status )
+			{
+				pSearch->aborted = true;
+				pSearch->luaError = true;
+				return -1.0f;
+			}
+
+			const float flCost = lua_isnumber( L, -1 ) ? (float)lua_tonumber( L, -1 ) : -1.0f;
+			lua_pop( L, 1 );
+			pSearch->aborted = nEpoch != g_nOPGMNavMeshEpoch ||
+				nRevision != g_nOPGMNavObjectRevision ||
+				nSearchMarker != CNavArea::OPGM_GetSearchMarker() ||
+				!OPGM_IsLivePathEntity( pSearch->bot ) ||
+				( pSearch->hasSubject && !OPGM_IsLivePathEntity( pSearch->subject ) );
+			return pSearch->aborted || !IsFinite( flCost ) ? -1.0f : flCost;
+		}
+
 		if ( fromArea == NULL )
 		{
 			// first area in the path: no cost
@@ -123,15 +203,32 @@ public:
 	}
 
 	INextBot *m_me;
+	OPGMLuaPathSearch *m_pSearch;
 };
 
 //-----------------------------------------------------------------------------
 // CNavArea - the "CNavArea" userdata.
 //-----------------------------------------------------------------------------
+struct OPGMNavAreaHandle
+{
+	CNavArea *area;
+	unsigned int id;
+	unsigned int epoch;
+};
+
+static CNavArea *OPGM_ResolveNavArea( const OPGMNavAreaHandle *pHandle )
+{
+	if ( !pHandle || !pHandle->area || !TheNavMesh || pHandle->epoch != g_nOPGMNavMeshEpoch )
+		return NULL;
+
+	CNavArea *pArea = TheNavMesh->GetNavAreaByID( pHandle->id );
+	return pArea == pHandle->area ? pArea : NULL;
+}
+
 static CNavArea *CheckNavArea( lua_State *L )
 {
-	CNavArea **ppArea = (CNavArea **)luaL_checkudata( L, 1, "CNavArea" );
-	return ppArea ? *ppArea : NULL;
+	const OPGMNavAreaHandle *pHandle = static_cast<const OPGMNavAreaHandle *>( luaL_checkudata( L, 1, "CNavArea" ) );
+	return OPGM_ResolveNavArea( pHandle );
 }
 
 // The same, for an area handed in as an argument (nil is a legal answer).
@@ -140,8 +237,8 @@ static CNavArea *CheckNavAreaAt( lua_State *L, int nArg )
 	if ( lua_isnoneornil( L, nArg ) )
 		return NULL;
 
-	CNavArea **ppArea = (CNavArea **)luaL_testudata( L, nArg, "CNavArea" );
-	return ppArea ? *ppArea : NULL;
+	const OPGMNavAreaHandle *pHandle = static_cast<const OPGMNavAreaHandle *>( luaL_testudata( L, nArg, "CNavArea" ) );
+	return OPGM_ResolveNavArea( pHandle );
 }
 
 static void PushNavArea( lua_State *L, CNavArea *pArea )
@@ -152,8 +249,10 @@ static void PushNavArea( lua_State *L, CNavArea *pArea )
 		return;
 	}
 
-	CNavArea **ppArea = (CNavArea **)lua_newuserdata( L, sizeof( CNavArea * ) );
-	*ppArea = pArea;
+	OPGMNavAreaHandle *pHandle = static_cast<OPGMNavAreaHandle *>( lua_newuserdata( L, sizeof( OPGMNavAreaHandle ) ) );
+	pHandle->area = pArea;
+	pHandle->id = pArea->GetID();
+	pHandle->epoch = g_nOPGMNavMeshEpoch;
 
 	luaL_getmetatable( L, "CNavArea" );
 	lua_setmetatable( L, -2 );
@@ -167,6 +266,215 @@ void LuaPushNavArea( lua_State *L, CNavArea *pArea )
 	PushNavArea( L, pArea );
 }
 
+CNavArea *OPGM_CheckLuaNavArea( lua_State *L, int nArg )
+{
+	const OPGMNavAreaHandle *pHandle = static_cast<const OPGMNavAreaHandle *>( luaL_checkudata( L, nArg, "CNavArea" ) );
+	return OPGM_ResolveNavArea( pHandle );
+}
+
+struct OPGMNavLadderHandle
+{
+	const CNavLadder *ladder;
+	unsigned int id;
+	unsigned int epoch;
+};
+
+static CNavLadder *OPGM_ResolveNavLadder( const OPGMNavLadderHandle *pHandle )
+{
+	if ( !pHandle || !pHandle->ladder || !TheNavMesh || pHandle->epoch != g_nOPGMNavMeshEpoch )
+		return NULL;
+
+	CNavLadder *pLadder = TheNavMesh->GetLadderByID( pHandle->id );
+	return pLadder == pHandle->ladder ? pLadder : NULL;
+}
+
+CNavLadder *OPGM_CheckLuaNavLadder( lua_State *L, int nArg )
+{
+	if ( lua_isnoneornil( L, nArg ) )
+		return NULL;
+	return OPGM_ResolveNavLadder( static_cast<const OPGMNavLadderHandle *>( luaL_checkudata( L, nArg, "CNavLadder" ) ) );
+}
+
+void OPGM_PushLuaNavLadder( lua_State *L, const CNavLadder *pLadder )
+{
+	if ( !pLadder || !TheNavMesh || !TheNavMesh->GetLadders().HasElement( const_cast<CNavLadder *>( pLadder ) ) )
+	{
+		lua_pushnil( L );
+		return;
+	}
+
+	OPGMNavLadderHandle *pHandle = static_cast<OPGMNavLadderHandle *>( lua_newuserdata( L, sizeof( OPGMNavLadderHandle ) ) );
+	pHandle->ladder = pLadder;
+	pHandle->id = pLadder->GetID();
+	pHandle->epoch = g_nOPGMNavMeshEpoch;
+	luaL_getmetatable( L, "CNavLadder" );
+	lua_setmetatable( L, -2 );
+}
+
+static int OPGM_NavLadderIsValid( lua_State *L )
+{
+	lua_pushboolean( L, OPGM_ResolveNavLadder( static_cast<const OPGMNavLadderHandle *>( luaL_testudata( L, 1, "CNavLadder" ) ) ) != NULL );
+	return 1;
+}
+
+static int OPGM_NavLadderToString( lua_State *L )
+{
+	const CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	if ( pLadder )
+		lua_pushfstring( L, "CNavLadder [%d]", (int)pLadder->GetID() );
+	else
+		lua_pushliteral( L, "[NULL CNavLadder]" );
+	return 1;
+}
+
+static int OPGM_NavLadderGC( lua_State *L )
+{
+	// The mesh owns ladders. Collection only discards this Lua handle.
+	return 0;
+}
+
+static int OPGM_NavLadderRemove( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	if ( pLadder )
+	{
+		if ( TheNavMesh->GetMarkedLadder() == pLadder )
+			TheNavMesh->SetMarkedLadder( NULL );
+		TheNavMesh->OnEditDestroyNotify( pLadder );
+		TheNavMesh->GetLadders().FindAndRemove( pLadder );
+		delete pLadder;
+	}
+	return 0;
+}
+
+static int OPGM_NavLadderConnectTo( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	CNavArea *pArea = OPGM_CheckLuaNavArea( L, 2 );
+	if ( pLadder && pArea )
+		pLadder->ConnectTo( pArea );
+	return 0;
+}
+
+static int OPGM_NavLadderDisconnect( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	CNavArea *pArea = OPGM_CheckLuaNavArea( L, 2 );
+	if ( pLadder && pArea )
+		pLadder->Disconnect( pArea );
+	return 0;
+}
+
+static int OPGM_NavLadderIsConnectedAtSide( lua_State *L )
+{
+	const CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	CNavArea *pArea = OPGM_CheckLuaNavArea( L, 2 );
+	const int nSide = (int)luaL_checkinteger( L, 3 );
+	if ( !pLadder || !pArea || nSide < 0 || nSide >= CNavLadder::NUM_LADDER_DIRECTIONS )
+		return 0;
+	lua_pushboolean( L, pLadder->IsConnected( pArea, (CNavLadder::LadderDirectionType)nSide ) );
+	return 1;
+}
+
+static int OPGM_NavLadderGetPosAtHeight( lua_State *L )
+{
+	const CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	const float flHeight = (float)luaL_checknumber( L, 2 );
+	if ( !pLadder || !IsFinite( flHeight ) )
+		return 0;
+	lua_pushvector( L, pLadder->GetPosAtHeight( flHeight ) );
+	return 1;
+}
+
+static int OPGM_NavLadderGetID( lua_State *L )
+{
+	const CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	if ( !pLadder )
+		return 0;
+	lua_pushinteger( L, pLadder->GetID() );
+	return 1;
+}
+
+static int OPGM_NavLadderGetNormal( lua_State *L )
+{
+	const CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	if ( !pLadder )
+		return 0;
+	lua_pushvector( L, pLadder->GetNormal() );
+	return 1;
+}
+
+template < Vector CNavLadder::*member >
+static int OPGM_NavLadderGetVector( lua_State *L )
+{
+	const CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	if ( !pLadder )
+		return 0;
+	lua_pushvector( L, pLadder->*member );
+	return 1;
+}
+
+template < float CNavLadder::*member >
+static int OPGM_NavLadderGetNumber( lua_State *L )
+{
+	const CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	if ( !pLadder )
+		return 0;
+	lua_pushnumber( L, pLadder->*member );
+	return 1;
+}
+
+template < CNavArea *CNavLadder::*member >
+static int OPGM_NavLadderGetArea( lua_State *L )
+{
+	const CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	PushNavArea( L, pLadder ? pLadder->*member : NULL );
+	return 1;
+}
+
+template < CNavArea *CNavLadder::*member >
+static int OPGM_NavLadderSetArea( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	CNavArea *pArea = OPGM_CheckLuaNavArea( L, 2 );
+	if ( pLadder && pArea )
+		pLadder->*member = pArea;
+	return 0;
+}
+
+static const luaL_Reg s_OPGMNavLadderMethods[] =
+{
+	{ "__tostring", OPGM_NavLadderToString },
+	{ "__gc", OPGM_NavLadderGC },
+	{ "Remove", OPGM_NavLadderRemove },
+	{ "ConnectTo", OPGM_NavLadderConnectTo },
+	{ "Disconnect", OPGM_NavLadderDisconnect },
+	{ "IsValid", OPGM_NavLadderIsValid },
+	{ "GetPosAtHeight", OPGM_NavLadderGetPosAtHeight },
+	{ "IsConnectedAtSide", OPGM_NavLadderIsConnectedAtSide },
+	{ "SetBottomArea", OPGM_NavLadderSetArea<&CNavLadder::m_bottomArea> },
+	{ "SetTopBehindArea", OPGM_NavLadderSetArea<&CNavLadder::m_topBehindArea> },
+	{ "SetTopForwardArea", OPGM_NavLadderSetArea<&CNavLadder::m_topForwardArea> },
+	{ "SetTopLeftArea", OPGM_NavLadderSetArea<&CNavLadder::m_topLeftArea> },
+	{ "SetTopRightArea", OPGM_NavLadderSetArea<&CNavLadder::m_topRightArea> },
+	{ "GetTopForwardArea", OPGM_NavLadderGetArea<&CNavLadder::m_topForwardArea> },
+	{ "GetTopBehindArea", OPGM_NavLadderGetArea<&CNavLadder::m_topBehindArea> },
+	{ "GetTopRightArea", OPGM_NavLadderGetArea<&CNavLadder::m_topRightArea> },
+	{ "GetTopLeftArea", OPGM_NavLadderGetArea<&CNavLadder::m_topLeftArea> },
+	{ "GetBottomArea", OPGM_NavLadderGetArea<&CNavLadder::m_bottomArea> },
+	{ "GetID", OPGM_NavLadderGetID },
+	{ "GetTop", OPGM_NavLadderGetVector<&CNavLadder::m_top> },
+	{ "GetBottom", OPGM_NavLadderGetVector<&CNavLadder::m_bottom> },
+	{ "GetNormal", OPGM_NavLadderGetNormal },
+	{ "GetWidth", OPGM_NavLadderGetNumber<&CNavLadder::m_width> },
+	{ "GetLength", OPGM_NavLadderGetNumber<&CNavLadder::m_length> },
+	{ NULL, NULL }
+};
+
 static int CNavArea_GetID( lua_State *L )
 {
 	CNavArea *pArea = CheckNavArea( L );
@@ -175,17 +483,11 @@ static int CNavArea_GetID( lua_State *L )
 }
 
 //-----------------------------------------------------------------------------
-// HL2SB GMod compat: CNavArea:IsValid() -- GMod's CNavArea answers it, and GMod
-// addons gate navmesh.GetNearestNavArea() results through the GLOBAL IsValid()
-// (scp0492base's SpawnIn).  Without the method the global's `object.IsValid`
-// lookup yielded nil and IsValid() answered FALSE for a perfectly live area,
-// so every spawned nextbot removed itself the instant it appeared
-// ("spawned too far away from a navmesh!", 2026-09-20).
+// An area can disappear when the mesh is edited or reloaded.
 //-----------------------------------------------------------------------------
 static int CNavArea_IsValid( lua_State *L )
 {
-	CNavArea **ppArea = (CNavArea **)luaL_testudata( L, 1, "CNavArea" );
-	lua_pushboolean( L, ppArea != NULL && *ppArea != NULL );
+	lua_pushboolean( L, CheckNavAreaAt( L, 1 ) != NULL );
 	return 1;
 }
 
@@ -299,8 +601,41 @@ static int CNavArea_IsCrouch( lua_State *L )
 static int CNavArea_IsBlocked( lua_State *L )
 {
 	CNavArea *pArea = CheckNavArea( L );
-	lua_pushboolean( L, pArea ? pArea->IsBlocked( TEAM_ANY ) : false );
+	int nTeam = (int)luaL_optinteger( L, 2, TEAM_ANY );
+	if ( nTeam < 0 && nTeam != TEAM_ANY )
+		return luaL_argerror( L, 2, "invalid navigation team" );
+	lua_pushboolean( L, pArea && pArea->IsBlocked( nTeam, lua_toboolean( L, 3 ) ) );
 	return 1;
+}
+
+static int OPGM_NavAreaEqual( lua_State *L )
+{
+	CNavArea *pArea = CheckNavAreaAt( L, 1 );
+	lua_pushboolean( L, pArea && pArea == CheckNavAreaAt( L, 2 ) );
+	return 1;
+}
+
+static int OPGM_NavAreaGetCostSoFar( lua_State *L )
+{
+	CNavArea *pArea = CheckNavArea( L );
+	lua_pushnumber( L, pArea ? pArea->GetCostSoFar() : 0.0f );
+	return 1;
+}
+
+static int OPGM_NavAreaGetTotalCost( lua_State *L )
+{
+	CNavArea *pArea = CheckNavArea( L );
+	lua_pushnumber( L, pArea ? pArea->GetTotalCost() : 0.0f );
+	return 1;
+}
+
+static int OPGM_NavAreaSetAttributes( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	CNavArea *pArea = CheckNavArea( L );
+	if ( pArea )
+		pArea->SetAttributes( (int)luaL_checkinteger( L, 2 ) );
+	return 0;
 }
 
 static int CNavArea_GetAttributes( lua_State *L )
@@ -323,6 +658,7 @@ static int CNavArea_HasAttribute( lua_State *L )
 
 static int CNavArea_SetAttribute( lua_State *L )
 {
+	OPGM_RejectLuaNavMutation( L );
 	CNavArea *pArea = CheckNavArea( L );
 
 	if ( pArea )
@@ -333,6 +669,7 @@ static int CNavArea_SetAttribute( lua_State *L )
 
 static int CNavArea_ClearAttribute( lua_State *L )
 {
+	OPGM_RejectLuaNavMutation( L );
 	CNavArea *pArea = CheckNavArea( L );
 
 	if ( pArea )
@@ -374,6 +711,7 @@ struct CLuaHidingSpotCollector
 static int CNavArea_GetHidingSpots( lua_State *L )
 {
 	CNavArea *pArea = CheckNavArea( L );
+	const int nFlags = (int)luaL_optinteger( L, 2, HidingSpot::IN_COVER );
 
 	lua_newtable( L );
 
@@ -390,7 +728,7 @@ static int CNavArea_GetHidingSpots( lua_State *L )
 	{
 		const HidingSpot *pSpot = ( *pSpots )[ i ];
 
-		if ( pSpot )
+		if ( pSpot && ( pSpot->GetFlags() & nFlags ) )
 		{
 			lua_pushvector( L, pSpot->GetPosition() );
 			lua_rawseti( L, -2, ++n );
@@ -507,6 +845,35 @@ static int CNavArea_ComputeAdjacentConnectionHeightChange( lua_State *L )
 	return 1;
 }
 
+#include "lnavarea_methods.inc"
+
+static int OPGM_NavAreaGetAdjacentAreasAtSide( lua_State *L )
+{
+	CNavArea *pArea = CheckNavArea( L );
+	const int nDirection = (int)luaL_checkinteger( L, 2 );
+	const NavConnectVector *pConnections = pArea && nDirection >= 0 && nDirection < NUM_DIRECTIONS
+		? pArea->GetAdjacentAreas( (NavDirType)nDirection ) : NULL;
+	lua_createtable( L, pConnections ? pConnections->Count() : 0, 0 );
+	if ( pConnections )
+	{
+		for ( int i = 0; i < pConnections->Count(); ++i )
+		{
+			PushNavArea( L, (*pConnections)[i].area );
+			lua_rawseti( L, -2, i + 1 );
+		}
+	}
+	return 1;
+}
+
+static int OPGM_NavAreaGetAdjacentCountAtSide( lua_State *L )
+{
+	CNavArea *pArea = CheckNavArea( L );
+	const int nDirection = (int)luaL_checkinteger( L, 2 );
+	lua_pushinteger( L, pArea && nDirection >= 0 && nDirection < NUM_DIRECTIONS
+		? pArea->GetAdjacentCount( (NavDirType)nDirection ) : 0 );
+	return 1;
+}
+
 //-----------------------------------------------------------------------------
 // navmesh.GetNavAreasInRadius / GetAllNavAreas / Find all collect areas, so they
 // share one collector and one "push a table of areas" tail.
@@ -560,7 +927,7 @@ static void PushNavAreaTable( lua_State *L, const CUtlVector< CNavArea * > &area
 }
 
 #define LUA_NAVMESH_CHECK_LOADED() \
-	if ( TheNavMesh == NULL || !TheNavMesh->IsLoaded() ) { lua_pushnil( L ); return 1; }
+	if ( TheNavMesh == NULL ) { lua_pushnil( L ); return 1; }
 
 static int navmesh_GetNavArea( lua_State *L )
 {
@@ -578,12 +945,17 @@ static int navmesh_GetNearestNavArea( lua_State *L )
 	LUA_NAVMESH_CHECK_LOADED();
 
 	const Vector &pos = luaL_checkvector( L, 1 );
-	const float flMaxDist = (float)luaL_optnumber( L, 2, 10000.0f );
-	const bool bCheckLOS = lua_toboolean( L, 3 ) != 0;
-	const bool bCheckGround = lua_gettop( L ) >= 4 ? ( lua_toboolean( L, 4 ) != 0 ) : true;
-	const int nTeam = (int)luaL_optnumber( L, 5, TEAM_ANY );
+	// Earlier OpenGMod versions accepted maxDist directly after pos.
+	const bool bLegacy = lua_isnumber( L, 2 ) && !lua_isboolean( L, 2 );
+	const bool bAnyZ = !bLegacy && lua_toboolean( L, 2 ) != 0;
+	const int nDistanceArg = bLegacy ? 2 : 3;
+	const float flMaxDist = (float)luaL_optnumber( L, nDistanceArg, 10000.0f );
+	const bool bCheckLOS = lua_toboolean( L, nDistanceArg + 1 ) != 0;
+	const bool bCheckGround = lua_isnoneornil( L, nDistanceArg + 2 ) || lua_toboolean( L, nDistanceArg + 2 ) != 0;
+	const int nTeam = (int)luaL_optinteger( L, nDistanceArg + 3, TEAM_ANY );
 
-	PushNavArea( L, TheNavMesh->GetNearestNavArea( pos, false, flMaxDist, bCheckLOS, bCheckGround, nTeam ) );
+	PushNavArea( L, pos.IsValid() && IsFinite( flMaxDist ) && flMaxDist >= 0.0f ?
+		TheNavMesh->GetNearestNavArea( pos, bAnyZ, flMaxDist, bCheckLOS, bCheckGround, nTeam ) : NULL );
 	return 1;
 }
 
@@ -597,7 +969,7 @@ static int navmesh_GetNavAreaByID( lua_State *L )
 
 static int navmesh_GetNavAreaCount( lua_State *L )
 {
-	lua_pushinteger( L, ( TheNavMesh && TheNavMesh->IsLoaded() ) ? (int)TheNavMesh->GetNavAreaCount() : 0 );
+	lua_pushinteger( L, TheNavMesh ? (int)TheNavMesh->GetNavAreaCount() : 0 );
 	return 1;
 }
 
@@ -656,8 +1028,8 @@ static int navmesh_GetMarkedArea( lua_State *L )
 
 static int navmesh_SetMarkedArea( lua_State *L )
 {
-	CNavArea **ppArea = static_cast<CNavArea **>( luaL_checkudata( L, 1, "CNavArea" ) );
-	CNavArea *pArea = ppArea ? *ppArea : NULL;
+	OPGM_RejectLuaNavMutation( L );
+	CNavArea *pArea = CheckNavArea( L );
 	if ( TheNavMesh )
 		TheNavMesh->SetMarkedArea( pArea && TheNavAreas.HasElement( pArea ) ? pArea : NULL );
 	return 0;
@@ -706,6 +1078,7 @@ static int navmesh_IsGenerating( lua_State *L )
 // over CNavMesh, whose generation pass already drives this fork's progress window.
 static int navmesh_BeginGeneration( lua_State *L )
 {
+	OPGM_RejectLuaNavMutation( L );
 	if ( TheNavMesh != NULL )
 		TheNavMesh->BeginGeneration( false );
 
@@ -714,6 +1087,7 @@ static int navmesh_BeginGeneration( lua_State *L )
 
 static int navmesh_SetPlayerSpawnName( lua_State *L )
 {
+	OPGM_RejectLuaNavMutation( L );
 	const char *pszName = luaL_checkstring( L, 1 );
 
 	if ( TheNavMesh != NULL )
@@ -740,6 +1114,7 @@ static int navmesh_GetPlayerSpawnName( lua_State *L )
 // console commands make (nav_mesh.cpp:2696/2709).
 static int navmesh_AddWalkableSeed( lua_State *L )
 {
+	OPGM_RejectLuaNavMutation( L );
 	if ( TheNavMesh != NULL )
 	{
 		Vector pos = luaL_checkvector( L, 1 );
@@ -753,14 +1128,135 @@ static int navmesh_AddWalkableSeed( lua_State *L )
 
 static int navmesh_ClearWalkableSeeds( lua_State *L )
 {
+	OPGM_RejectLuaNavMutation( L );
 	if ( TheNavMesh != NULL )
 		TheNavMesh->ClearWalkableSeeds();
 
 	return 0;
 }
 
+static bool OPGM_IsNavCoordinate( const Vector &vec )
+{
+	return vec.IsValid() && fabsf( vec.x ) <= MAX_COORD_FLOAT &&
+		fabsf( vec.y ) <= MAX_COORD_FLOAT && fabsf( vec.z ) <= MAX_COORD_FLOAT;
+}
+
+static int OPGM_NavMeshCreateArea( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	const Vector &vecStart = luaL_checkvector( L, 1 );
+	const Vector &vecEnd = luaL_checkvector( L, 2 );
+	CNavArea *pArea = NULL;
+	if ( TheNavMesh && !TheNavMesh->IsGenerating() && OPGM_IsNavCoordinate( vecStart ) && OPGM_IsNavCoordinate( vecEnd ) &&
+		vecStart.x != vecEnd.x && vecStart.y != vecEnd.y )
+		pArea = TheNavMesh->OPGM_CreateNavArea( vecStart, vecEnd );
+	PushNavArea( L, pArea );
+	return 1;
+}
+
+static int OPGM_NavMeshCreateLadder( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	const Vector &vecTop = luaL_checkvector( L, 1 );
+	const Vector &vecBottom = luaL_checkvector( L, 2 );
+	const float flWidth = (float)luaL_checknumber( L, 3 );
+	const Vector &vecDirection = luaL_checkvector( L, 4 );
+	const float flMaxHeight = (float)luaL_optnumber( L, 5, 0.0f );
+	CNavLadder *pLadder = NULL;
+	if ( TheNavMesh && !TheNavMesh->IsGenerating() && OPGM_IsNavCoordinate( vecTop ) && OPGM_IsNavCoordinate( vecBottom ) &&
+		vecTop.z > vecBottom.z && IsFinite( flWidth ) && flWidth > 0.0f && flWidth <= 2.0f * MAX_COORD_FLOAT &&
+		vecDirection.IsValid() && IsFinite( flMaxHeight ) )
+	{
+		NavLadderVector &ladders = TheNavMesh->GetLadders();
+		const int nPreviousCount = ladders.Count();
+		TheNavMesh->CreateLadder( vecTop, vecBottom, flWidth, Vector2D( vecDirection.x, vecDirection.y ), flMaxHeight );
+		if ( ladders.Count() > nPreviousCount )
+			pLadder = ladders.Tail();
+	}
+	OPGM_PushLuaNavLadder( L, pLadder );
+	return 1;
+}
+
+static int OPGM_NavMeshGetBlockedAreas( lua_State *L )
+{
+	if ( TheNavMesh )
+		PushNavAreaTable( L, TheNavMesh->OPGM_GetBlockedAreas() );
+	else
+		lua_newtable( L );
+	return 1;
+}
+
+static int OPGM_NavMeshGetGroundHeight( lua_State *L )
+{
+	const Vector &vecPosition = luaL_checkvector( L, 1 );
+	float flHeight;
+	Vector vecNormal;
+	if ( !TheNavMesh || !OPGM_IsNavCoordinate( vecPosition ) || !TheNavMesh->GetGroundHeight( vecPosition, &flHeight, &vecNormal ) )
+		return 0;
+	lua_pushnumber( L, flHeight );
+	lua_pushvector( L, vecNormal );
+	return 2;
+}
+
+static int OPGM_NavMeshGetLadderByID( lua_State *L )
+{
+	const lua_Integer nID = luaL_checkinteger( L, 1 );
+	OPGM_PushLuaNavLadder( L, TheNavMesh && nID >= 0 && (unsigned long long)nID <= UINT_MAX ?
+		TheNavMesh->GetLadderByID( (unsigned int)nID ) : NULL );
+	return 1;
+}
+
+static int OPGM_NavMeshGetMarkedLadder( lua_State *L )
+{
+	OPGM_PushLuaNavLadder( L, TheNavMesh ? TheNavMesh->GetMarkedLadder() : NULL );
+	return 1;
+}
+
+static int OPGM_NavMeshSetMarkedLadder( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	CNavLadder *pLadder = OPGM_CheckLuaNavLadder( L, 1 );
+	if ( TheNavMesh )
+		TheNavMesh->SetMarkedLadder( pLadder );
+	return 0;
+}
+
+static int OPGM_NavMeshLoad( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	if ( TheNavMesh && GameRules() && !TheNavMesh->IsGenerating() && gpGlobals->mapname != NULL_STRING )
+		TheNavMesh->Load();
+	return 0;
+}
+
+static int OPGM_NavMeshReset( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	if ( TheNavMesh )
+		TheNavMesh->Reset();
+	return 0;
+}
+
+static int OPGM_NavMeshSave( lua_State *L )
+{
+	OPGM_RejectLuaNavMutation( L );
+	if ( TheNavMesh && gpGlobals->mapname != NULL_STRING && !TheNavMesh->IsGenerating() )
+		TheNavMesh->Save();
+	return 0;
+}
+
 static const luaL_Reg s_LuaNavMeshFunctions[] =
 {
+	{ "CreateNavArea", OPGM_NavMeshCreateArea },
+	{ "CreateNavLadder", OPGM_NavMeshCreateLadder },
+	{ "GetBlockedAreas", OPGM_NavMeshGetBlockedAreas },
+	{ "GetGroundHeight", OPGM_NavMeshGetGroundHeight },
+	{ "GetNavLadderByID", OPGM_NavMeshGetLadderByID },
+	{ "GetMarkedLadder", OPGM_NavMeshGetMarkedLadder },
+	{ "SetMarkedLadder", OPGM_NavMeshSetMarkedLadder },
+	{ "Load", OPGM_NavMeshLoad },
+	{ "Reset", OPGM_NavMeshReset },
+	{ "Save", OPGM_NavMeshSave },
 	{ "FindInBox",				navmesh_FindInBox },
 	{ "GetEditCursorPosition",	navmesh_GetEditCursorPosition },
 	{ "GetMarkedArea",			navmesh_GetMarkedArea },
@@ -786,10 +1282,30 @@ static const luaL_Reg s_LuaNavMeshFunctions[] =
 //=============================================================================
 // Path( "Follow" ) - the path follower, GMod's PathFollower.
 //=============================================================================
+struct OPGMPathHandle
+{
+	PathFollower *path;
+	ChasePath *chase;
+	unsigned int epoch;
+	unsigned int objectRevision;
+};
+
+static OPGMPathHandle *OPGM_CheckPathHandle( lua_State *L )
+{
+	OPGMPathHandle *pHandle = static_cast<OPGMPathHandle *>( luaL_checkudata( L, 1, "PathFollower" ) );
+	if ( pHandle->path && ( pHandle->epoch != g_nOPGMNavMeshEpoch ||
+		pHandle->objectRevision != g_nOPGMNavObjectRevision ) )
+	{
+		pHandle->path->Invalidate();
+		pHandle->epoch = g_nOPGMNavMeshEpoch;
+		pHandle->objectRevision = g_nOPGMNavObjectRevision;
+	}
+	return pHandle;
+}
+
 static PathFollower *CheckPathFollower( lua_State *L )
 {
-	PathFollower **ppPath = (PathFollower **)luaL_checkudata( L, 1, "PathFollower" );
-	return ppPath ? *ppPath : NULL;
+	return OPGM_CheckPathHandle( L )->path;
 }
 
 static INextBot *CheckBotArg( lua_State *L, int nArg )
@@ -821,76 +1337,91 @@ static int PathFollower_SetGoalTolerance( lua_State *L )
 
 static int PathFollower_Compute( lua_State *L )
 {
-	PathFollower *pPath = CheckPathFollower( L );
+	if ( s_pOPGMLuaPathSearch )
+		return luaL_error( L, "cannot start another Lua path search inside an active search" );
+
+	OPGMPathHandle *pHandle = OPGM_CheckPathHandle( L );
+	PathFollower *pPath = pHandle->path;
 	INextBot *pBot = CheckBotArg( L, 2 );
+	if ( !pPath || pHandle->chase || !pBot )
+	{
+		lua_pushboolean( L, false );
+		return 1;
+	}
 
-	if ( pPath == NULL || pBot == NULL )
-		return 0;
-
-	// GMod: path:Compute( ent, goalVector ).  The second argument is a Vector,
-	// and an ENTITY is accepted too (aim at its origin) - CBaseEntity is tested
-	// first because a Vector's Lua representation is not guaranteed to be a
-	// table, so lua_type() is not the right question here.
-	//
-	// HL2SB fix (2026-09-20, npc_scp_049): the addon passes
-	// self:GetEnemy():GetPos() straight in.  GetEnemy() can answer a NULL
-	// entity, whose GetPos() is the NULL-entity convention's `false` -- and
-	// luaL_argerror on a method call reports the GOAL slot as "#2" (lauxlib
-	// subtracts the self argument), which pointed the traceback away from the
-	// real cause.  A boolean/nil goal is now reported AS that, once per bot
-	// per second, and the path simply stays invalid -- a hard throw here
-	// killed the whole behaviour coroutine and the bot froze mid-chase.
 	Vector vecGoal;
 	CBaseEntity *pSubject = lua_toentity( L, 3 );
-
-	if ( pSubject != NULL )
+	if ( pSubject )
 	{
 		vecGoal = pSubject->GetAbsOrigin();
 	}
 	else if ( lua_isnoneornil( L, 3 ) || lua_isboolean( L, 3 ) )
 	{
-		static float s_flNextBadGoal = 0.0f;
-		float flNow = (float)gpGlobals->curtime;
-		if ( flNow >= s_flNextBadGoal )
-		{
-			s_flNextBadGoal = flNow + 1.0f;
-			luasrc_LuaInfoMsgF(
-				"[HL2SB] Path:Compute goal is %s, not a Vector -- ENT:GetEnemy() "
-				"answered an invalid entity (bot '%s')\n",
-				lua_typename( L, lua_type( L, 3 ) ),
-				( pBot->GetEntity() != NULL ) ? pBot->GetEntity()->GetClassname() : "?" );
-		}
-		return 0;
+		// Retain the local allowance for addons whose target disappeared.
+		pPath->Invalidate();
+		lua_pushboolean( L, false );
+		return 1;
 	}
 	else
 	{
 		vecGoal = luaL_checkvector( L, 3 );
 	}
 
-	CLuaPathCost cost( pBot );
-	pPath->Compute( pBot, vecGoal, cost );
-
-	// HL2SB diagnostic: whether the script's path actually came out valid, and how
-	// long it is.  "The bot does not move" with no error is a path that fails to
-	// compute -- ChaseEnemy()/MoveToPos() then return "failed" silently.  Throttled
-	// to one line per second per path; gated behind hl2sb_nextbot_debug (defined
-	// in luanextbot.cpp) now that the movement chain is verified end to end.
+	if ( !vecGoal.IsValid() )
 	{
-		static float s_flNextPathReport = 0.0f;
-		float flNow = (float)gpGlobals->curtime;
-
-		if ( hl2sb_nextbot_debug.GetBool() && flNow >= s_flNextPathReport )
-		{
-			s_flNextPathReport = flNow + 1.0f;
-
-			Msg( "[HL2SB] Path: Compute from '%s' origin=(%.0f %.0f %.0f) goal=(%.0f %.0f %.0f) -> valid=%d length=%.0f\n",
-				( pBot->GetEntity() != NULL ) ? pBot->GetEntity()->GetClassname() : "?",
-				pBot->GetPosition().x, pBot->GetPosition().y, pBot->GetPosition().z,
-				vecGoal.x, vecGoal.y, vecGoal.z,
-				(int)pPath->IsValid(), pPath->GetLength() );
-		}
+		pPath->Invalidate();
+		lua_pushboolean( L, false );
+		return 1;
 	}
 
+	const bool bHasGenerator = !lua_isnoneornil( L, 4 );
+	if ( bHasGenerator )
+		luaL_checktype( L, 4, LUA_TFUNCTION );
+
+	OPGMLuaPathSearch search = { L, 4, pBot->GetEntity(), pSubject, pSubject != NULL, false, false, false };
+	s_pOPGMLuaPathSearch = bHasGenerator ? &search : NULL;
+	CLuaPathCost cost( pBot, s_pOPGMLuaPathSearch );
+	const bool bComplete = pPath->Compute( pBot, vecGoal, cost );
+	s_pOPGMLuaPathSearch = NULL;
+	if ( search.aborted )
+	{
+		CNavArea::ClearSearchLists();
+		if ( search.luaError )
+			return lua_error( L );
+	}
+	lua_pushboolean( L, bComplete && pPath->IsValid() );
+	return 1;
+}
+
+static int OPGM_PathChase( lua_State *L )
+{
+	if ( s_pOPGMLuaPathSearch )
+		return luaL_error( L, "cannot start another Lua path search inside an active search" );
+
+	ChasePath *pChase = OPGM_CheckPathHandle( L )->chase;
+	if ( !pChase )
+		return 0;
+
+	INextBot *pBot = CheckBotArg( L, 2 );
+	CBaseEntity *pTarget = luaL_checkentity( L, 3 );
+	if ( pBot && pTarget )
+	{
+		const bool bHasGenerator = !lua_isnoneornil( L, 4 );
+		if ( bHasGenerator )
+			luaL_checktype( L, 4, LUA_TFUNCTION );
+
+		OPGMLuaPathSearch search = { L, 4, pBot->GetEntity(), pTarget, true, false, false, false };
+		s_pOPGMLuaPathSearch = bHasGenerator ? &search : NULL;
+		CLuaPathCost cost( pBot, s_pOPGMLuaPathSearch );
+		pChase->Update( pBot, pTarget, cost );
+		s_pOPGMLuaPathSearch = NULL;
+		if ( search.aborted )
+		{
+			CNavArea::ClearSearchLists();
+			if ( search.luaError )
+				return lua_error( L );
+		}
+	}
 	return 0;
 }
 
@@ -903,6 +1434,7 @@ static int PathFollower_IsValid( lua_State *L )
 
 static int PathFollower_Invalidate( lua_State *L )
 {
+	OPGM_RejectLuaNavMutation( L );
 	PathFollower *pPath = CheckPathFollower( L );
 
 	if ( pPath )
@@ -913,6 +1445,7 @@ static int PathFollower_Invalidate( lua_State *L )
 
 static int PathFollower_Update( lua_State *L )
 {
+	OPGM_RejectLuaNavMutation( L );
 	PathFollower *pPath = CheckPathFollower( L );
 	INextBot *pBot = CheckBotArg( L, 2 );
 
@@ -1040,16 +1573,162 @@ static int PathFollower_MoveCursorToClosestPosition( lua_State *L )
 	return 0;
 }
 
+static int OPGM_PushPathSegment( lua_State *L, const Path *pPath, const Path::Segment *pSegment )
+{
+	if ( !pSegment )
+		return 0;
+
+	lua_createtable( L, 0, 11 );
+	CNavArea *pArea = TheNavAreas.HasElement( pSegment->area ) ? pSegment->area : NULL;
+	PushNavArea( L, pArea );
+	lua_setfield( L, -2, "area" );
+	OPGM_PushLuaNavLadder( L, pSegment->ladder );
+	lua_setfield( L, -2, "ladder" );
+	lua_pushvector( L, pSegment->pos );
+	lua_setfield( L, -2, "pos" );
+	lua_pushvector( L, pSegment->forward );
+	lua_setfield( L, -2, "forward" );
+	// The engine only fills stored portal fields for cardinal transitions.
+	Vector vecPortal = vec3_origin;
+	float flPortalHalfWidth = 0.0f;
+	const Path::Segment *pPrior = pPath->PriorSegment( pSegment );
+	if ( pArea && pPrior && pPrior->area && pPrior->area != pArea && pSegment->how >= GO_NORTH &&
+	     pSegment->how <= GO_WEST && TheNavAreas.HasElement( pPrior->area ) )
+		pPrior->area->ComputePortal( pArea, (NavDirType)pSegment->how, &vecPortal, &flPortalHalfWidth );
+	lua_pushvector( L, vecPortal );
+	lua_setfield( L, -2, "m_portalCenter" );
+	lua_pushinteger( L, pSegment->type );
+	lua_setfield( L, -2, "type" );
+	lua_pushinteger( L, pSegment->how );
+	lua_setfield( L, -2, "how" );
+	lua_pushnumber( L, pSegment->length );
+	lua_setfield( L, -2, "length" );
+	lua_pushnumber( L, pSegment->distanceFromStart );
+	lua_setfield( L, -2, "distanceFromStart" );
+	lua_pushnumber( L, pSegment->curvature );
+	lua_setfield( L, -2, "curvature" );
+	lua_pushnumber( L, flPortalHalfWidth );
+	lua_setfield( L, -2, "m_portalHalfWidth" );
+	return 1;
+}
+
 static int PathFollower_GetCurrentGoal( lua_State *L )
 {
 	PathFollower *pPath = CheckPathFollower( L );
-	const Path::Segment *pSegment = pPath ? pPath->GetCurrentGoal() : NULL;
+	return OPGM_PushPathSegment( L, pPath, pPath ? pPath->GetCurrentGoal() : NULL );
+}
 
-	if ( pSegment )
-		lua_pushvector( L, pSegment->pos );
-	else
-		lua_pushvector( L, vec3_origin );
+static int OPGM_PathFirstSegment( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	return OPGM_PushPathSegment( L, pPath, pPath ? pPath->FirstSegment() : NULL );
+}
 
+static int OPGM_PathLastSegment( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	return OPGM_PushPathSegment( L, pPath, pPath ? pPath->LastSegment() : NULL );
+}
+
+static int OPGM_PathNextSegment( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	const Path::Segment *pCurrent = pPath ? pPath->GetCurrentGoal() : NULL;
+	return OPGM_PushPathSegment( L, pPath, pCurrent ? pPath->NextSegment( pCurrent ) : NULL );
+}
+
+static int OPGM_PathPriorSegment( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	const Path::Segment *pCurrent = pPath ? pPath->GetCurrentGoal() : NULL;
+	return OPGM_PushPathSegment( L, pPath, pCurrent ? pPath->PriorSegment( pCurrent ) : NULL );
+}
+
+static int OPGM_PathGetAllSegments( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	lua_newtable( L );
+	if ( pPath )
+	{
+		int i = 1;
+		for ( const Path::Segment *pSegment = pPath->FirstSegment(); pSegment; pSegment = pPath->NextSegment( pSegment ) )
+		{
+			OPGM_PushPathSegment( L, pPath, pSegment );
+			lua_rawseti( L, -2, i++ );
+		}
+	}
+	return 1;
+}
+
+static int OPGM_PathGetClosestPosition( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	const Vector &vecPosition = luaL_checkvector( L, 2 );
+	lua_pushvector( L, pPath ? pPath->GetClosestPosition( vecPosition ) : vec3_origin );
+	return 1;
+}
+
+static int OPGM_PathGetCursorData( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	if ( !pPath || !pPath->IsValid() )
+		return 0;
+
+	const Path::Data &data = pPath->GetCursorData();
+	lua_createtable( L, 0, 3 );
+	lua_pushnumber( L, data.curvature );
+	lua_setfield( L, -2, "curvature" );
+	lua_pushvector( L, data.forward );
+	lua_setfield( L, -2, "forward" );
+	lua_pushvector( L, data.pos );
+	lua_setfield( L, -2, "pos" );
+	return 1;
+}
+
+static int OPGM_PathMoveCursor( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	const float flDistance = (float)luaL_checknumber( L, 2 );
+	if ( pPath && pPath->IsValid() && IsFinite( flDistance ) )
+		pPath->MoveCursor( flDistance, Path::PATH_RELATIVE_DISTANCE );
+	return 0;
+}
+
+static int OPGM_PathMoveCursorTo( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	const float flDistance = (float)luaL_checknumber( L, 2 );
+	if ( pPath && pPath->IsValid() && IsFinite( flDistance ) )
+		pPath->MoveCursor( flDistance );
+	return 0;
+}
+
+static int OPGM_PathResetAge( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	if ( pPath )
+		pPath->OPGM_ResetAge();
+	return 0;
+}
+
+static int OPGM_PathGetGoalTolerance( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	lua_pushnumber( L, pPath ? pPath->OPGM_GetGoalTolerance() : 0.0f );
+	return 1;
+}
+
+static int OPGM_PathGetMinLookAheadDistance( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	lua_pushnumber( L, pPath ? pPath->OPGM_GetMinLookAheadDistance() : 0.0f );
+	return 1;
+}
+
+static int OPGM_PathToString( lua_State *L )
+{
+	PathFollower *pPath = CheckPathFollower( L );
+	lua_pushfstring( L, "PathFollower [%s]", pPath && pPath->IsValid() ? "valid" : "invalid" );
 	return 1;
 }
 
@@ -1067,14 +1746,11 @@ static int PathFollower_GetHindrance( lua_State *L )
 // the path owns its C++ object: free it when Lua collects the userdata
 static int PathFollower_gc( lua_State *L )
 {
-	PathFollower **ppPath = (PathFollower **)luaL_checkudata( L, 1, "PathFollower" );
-
-	if ( ppPath && *ppPath )
-	{
-		delete *ppPath;
-		*ppPath = NULL;
-	}
-
+	OPGM_RejectLuaNavMutation( L );
+	OPGMPathHandle *pHandle = static_cast<OPGMPathHandle *>( luaL_checkudata( L, 1, "PathFollower" ) );
+	delete pHandle->path;
+	pHandle->path = NULL;
+	pHandle->chase = NULL;
 	return 0;
 }
 
@@ -1098,31 +1774,44 @@ static const luaL_Reg s_LuaPathFollowerMethods[] =
 	{ "MoveCursorToClosestPosition",	PathFollower_MoveCursorToClosestPosition },
 	{ "GetCurrentGoal",					PathFollower_GetCurrentGoal },
 	{ "GetHindrance",					PathFollower_GetHindrance },
+	{ "__tostring", OPGM_PathToString },
+	{ "Chase", OPGM_PathChase },
+	{ "GetStart", PathFollower_GetStartPosition },
+	{ "GetEnd", PathFollower_GetEndPosition },
+	{ "GetMinLookAheadDistance", OPGM_PathGetMinLookAheadDistance },
+	{ "GetGoalTolerance", OPGM_PathGetGoalTolerance },
+	{ "GetClosestPosition", OPGM_PathGetClosestPosition },
+	{ "GetCursorData", OPGM_PathGetCursorData },
+	{ "MoveCursor", OPGM_PathMoveCursor },
+	{ "MoveCursorTo", OPGM_PathMoveCursorTo },
+	{ "ResetAge", OPGM_PathResetAge },
+	{ "FirstSegment", OPGM_PathFirstSegment },
+	{ "LastSegment", OPGM_PathLastSegment },
+	{ "NextSegment", OPGM_PathNextSegment },
+	{ "PriorSegment", OPGM_PathPriorSegment },
+	{ "GetAllSegments", OPGM_PathGetAllSegments },
 	{ NULL,								NULL }
 };
 
 //-----------------------------------------------------------------------------
 // Path( name ) - GMod's factory for the two path types.
 //
-// ⚠️ Only "Follow" is implemented.  base_nextbot builds nothing else
-// (sv_nextbot.lua:214 MoveToPos and :303 FindSpots both say Path( "Follow" )),
-// and "Chase" (Source's ChasePath) is driven by a LEADER entity its
-// Update( bot, subject, cost ) requires - a piece of state the GMod Lua API
-// never hands the path object.
 //-----------------------------------------------------------------------------
 static int lua_Path( lua_State *L )
 {
 	const char *pszType = luaL_checkstring( L, 1 );
-
-	if ( Q_stricmp( pszType, "Follow" ) != 0 )
+	const bool bChase = Q_stricmp( pszType, "Chase" ) == 0;
+	if ( !bChase && Q_stricmp( pszType, "Follow" ) != 0 )
 	{
-		Warning( "[HL2SB] Path( \"%s\" ) is not supported: only \"Follow\" is (base_nextbot builds nothing else)\n", pszType );
 		lua_pushnil( L );
 		return 1;
 	}
 
-	PathFollower **ppPath = (PathFollower **)lua_newuserdata( L, sizeof( PathFollower * ) );
-	*ppPath = new PathFollower();
+	OPGMPathHandle *pHandle = static_cast<OPGMPathHandle *>( lua_newuserdata( L, sizeof( OPGMPathHandle ) ) );
+	pHandle->chase = bChase ? new ChasePath() : NULL;
+	pHandle->path = pHandle->chase ? pHandle->chase : new PathFollower();
+	pHandle->epoch = g_nOPGMNavMeshEpoch;
+	pHandle->objectRevision = g_nOPGMNavObjectRevision;
 
 	luaL_getmetatable( L, "PathFollower" );
 	lua_setmetatable( L, -2 );
@@ -1169,6 +1858,75 @@ void LuaNavMesh_Install( void )
 
 	// CNavArea
 	luaL_newmetatable( L, "CNavArea" );
+	const luaL_Reg opgmNavAreaMethods[] =
+	{
+		{ "__eq", OPGM_NavAreaEqual },
+		{ "HasAttributes", CNavArea_HasAttribute },
+		{ "AddAttributes", CNavArea_SetAttribute },
+		{ "RemoveAttributes", CNavArea_ClearAttribute },
+		{ "SetAttributes", OPGM_NavAreaSetAttributes },
+		{ "GetAdjacentCount", CNavArea_GetAdjacentAreaCount },
+		{ "GetAdjacentAreasAtSide", OPGM_NavAreaGetAdjacentAreasAtSide },
+		{ "GetAdjacentCountAtSide", OPGM_NavAreaGetAdjacentCountAtSide },
+		{ "GetCostSoFar", OPGM_NavAreaGetCostSoFar },
+		{ "GetTotalCost", OPGM_NavAreaGetTotalCost },
+		{ "IsRoughlySquare", OPGM_NavAreaIsRoughlySquare },
+		{ "IsDamaging", OPGM_NavAreaIsDamaging },
+		{ "IsOpen", OPGM_NavAreaIsOpen },
+		{ "IsClosed", OPGM_NavAreaIsClosed },
+		{ "IsOverlappingArea", OPGM_NavAreaIsOverlappingArea },
+		{ "IsCoplanar", OPGM_NavAreaIsCoplanar },
+		{ "IsCompletelyVisible", OPGM_NavAreaIsCompletelyVisible },
+		{ "IsPotentiallyVisible", OPGM_NavAreaIsPotentiallyVisible },
+		{ "Draw", OPGM_NavAreaDraw },
+		{ "DrawSpots", OPGM_NavAreaDrawSpots },
+		{ "AddToOpenList", OPGM_NavAreaAddToOpenList },
+		{ "UpdateOnOpenList", OPGM_NavAreaUpdateOnOpenList },
+		{ "AddToClosedList", OPGM_NavAreaAddToClosedList },
+		{ "RemoveFromClosedList", OPGM_NavAreaRemoveFromClosedList },
+		{ "SetCostSoFar", OPGM_NavAreaSetCostSoFar },
+		{ "SetTotalCost", OPGM_NavAreaSetTotalCost },
+		{ "IsOpenListEmpty", OPGM_NavAreaIsOpenListEmpty },
+		{ "ClearSearchLists", OPGM_NavAreaClearSearchLists },
+		{ "PopOpenList", OPGM_NavAreaPopOpenList },
+		{ "GetParent", OPGM_NavAreaGetParent },
+		{ "GetParentHow", OPGM_NavAreaGetParentHow },
+		{ "SetParent", OPGM_NavAreaSetParent },
+		{ "ComputeGroundHeightChange", OPGM_NavAreaComputeGroundHeightChange },
+		{ "ComputeDirection", OPGM_NavAreaComputeDirection },
+		{ "IsOverlapping", OPGM_NavAreaIsOverlapping },
+		{ "IsConnected", OPGM_NavAreaIsConnected },
+		{ "IsConnectedAtSide", OPGM_NavAreaIsConnectedAtSide },
+		{ "IsVisible", OPGM_NavAreaIsVisible },
+		{ "IsPartiallyVisible", OPGM_NavAreaIsPartiallyVisible },
+		{ "MarkAsDamaging", OPGM_NavAreaMarkAsDamaging },
+		{ "MarkAsBlocked", OPGM_NavAreaMarkAsBlocked },
+		{ "MarkAsUnblocked", OPGM_NavAreaMarkAsUnblocked },
+		{ "SetCorner", OPGM_NavAreaSetCorner },
+		{ "PlaceOnGround", OPGM_NavAreaPlaceOnGround },
+		{ "GetLightIntensity", OPGM_NavAreaGetLightIntensity },
+		{ "GetPlace", OPGM_NavAreaGetPlace },
+		{ "SetPlace", OPGM_NavAreaSetPlace },
+		{ "GetRandomAdjacentAreaAtSide", OPGM_NavAreaGetRandomAdjacentAreaAtSide },
+		{ "Remove", OPGM_NavAreaRemove },
+		{ "__tostring", OPGM_NavArea__tostring },
+		{ "__gc", OPGM_NavArea__gc },
+		{ "GetExtentInfo", OPGM_NavAreaGetExtentInfo },
+		{ "GetAdjacentAreaDistances", OPGM_NavAreaGetAdjacentAreaDistances },
+		{ "GetIncomingConnectionDistances", OPGM_NavAreaGetIncomingConnectionDistances },
+		{ "GetIncomingConnections", OPGM_NavAreaGetIncomingConnections },
+		{ "GetIncomingConnectionsAtSide", OPGM_NavAreaGetIncomingConnectionsAtSide },
+		{ "GetLadders", OPGM_NavAreaGetLadders },
+		{ "GetLaddersAtSide", OPGM_NavAreaGetLaddersAtSide },
+		{ "GetExposedSpots", OPGM_NavAreaGetExposedSpots },
+		{ "AddHidingSpot", OPGM_NavAreaAddHidingSpot },
+		{ "GetVisibleAreas", OPGM_NavAreaGetVisibleAreas },
+		{ "GetSpotEncounters", OPGM_NavAreaGetSpotEncounters },
+		{ "ConnectTo", OPGM_NavAreaConnectTo },
+		{ "Disconnect", OPGM_NavAreaDisconnect },
+		{ NULL, NULL }
+	};
+	luaL_register( L, NULL, opgmNavAreaMethods );
 	lua_pushvalue( L, -1 );
 	lua_setfield( L, -2, "__index" );
 
@@ -1205,6 +1963,12 @@ void LuaNavMesh_Install( void )
 	lua_pop( L, 1 );
 
 	// PathFollower
+	luaL_newmetatable( L, "CNavLadder" );
+	lua_pushvalue( L, -1 );
+	lua_setfield( L, -2, "__index" );
+	luaL_register( L, NULL, s_OPGMNavLadderMethods );
+	lua_pop( L, 1 );
+
 	luaL_newmetatable( L, "PathFollower" );
 	lua_pushvalue( L, -1 );
 	lua_setfield( L, -2, "__index" );

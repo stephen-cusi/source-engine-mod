@@ -877,7 +877,7 @@ int OPGM_LuaNPCBecomeRagdoll (lua_State *L) {
   return 1;
 }
 
-static int CBaseAnimating_BecomeRagdoll (lua_State *L) {
+int OPGM_LuaAnimatingBecomeRagdoll (lua_State *L) {
   CBaseCombatCharacter *pCharacter = luaL_checkanimating(L, 1)->MyCombatCharacterPointer();
   if ( pCharacter == NULL )
     return 0;
@@ -1313,7 +1313,7 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"TranslateBoneToPhysBone", CBaseAnimating_TranslateBoneToPhysBone},
   {"StudioFrameAdvance", CBaseAnimating_StudioFrameAdvance},
   {"FrameAdvance", CBaseAnimating_FrameAdvance},
-  {"BecomeRagdoll", CBaseAnimating_BecomeRagdoll},
+  {"BecomeRagdoll", OPGM_LuaAnimatingBecomeRagdoll},
   {"TransferDissolveFrom", CBaseAnimating_TransferDissolveFrom},
   {"UseClientSideAnimation", CBaseAnimating_UseClientSideAnimation},
   {"VPhysicsUpdate", CBaseAnimating_VPhysicsUpdate},

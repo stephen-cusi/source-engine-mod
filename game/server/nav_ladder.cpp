@@ -166,6 +166,10 @@ void CNavLadder::ConnectTo( CNavArea *area )
  */
 CNavLadder::~CNavLadder()
 {
+#ifdef LUA_SDK
+	extern unsigned int g_nOPGMNavObjectRevision;
+	++g_nOPGMNavObjectRevision;
+#endif
 	// tell the other areas we are going away
 	FOR_EACH_VEC( TheNavAreas, it )
 	{

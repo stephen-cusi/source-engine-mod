@@ -525,8 +525,15 @@ public:
 /**
  * Destructor
  */
+#ifdef LUA_SDK
+unsigned int g_nOPGMNavObjectRevision;
+#endif
+
 CNavArea::~CNavArea()
 {
+#ifdef LUA_SDK
+	++g_nOPGMNavObjectRevision;
+#endif
 	// spot encounters aren't owned by anything else, so free them up here
 	m_spotEncounters.PurgeAndDeleteElements();
 
@@ -754,6 +761,19 @@ bool CNavArea::HasNodes( void ) const
  */
 void CNavArea::OnDestroyNotify( CNavArea *dead )
 {
+	if ( m_parent == dead )
+		SetParent( NULL );
+
+	for ( int i = m_spotEncounters.Count() - 1; i >= 0; --i )
+	{
+		SpotEncounter *pEncounter = m_spotEncounters[i];
+		if ( pEncounter && ( pEncounter->from.area == dead || pEncounter->to.area == dead ) )
+		{
+			m_spotEncounters.Remove( i );
+			delete pEncounter;
+		}
+	}
+
 	NavConnect con;
 	con.area = dead;
 	for( int d=0; d<NUM_DIRECTIONS; ++d )

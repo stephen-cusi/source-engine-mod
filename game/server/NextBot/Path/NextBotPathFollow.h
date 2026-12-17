@@ -39,6 +39,8 @@ public:
 	virtual bool IsDiscontinuityAhead( INextBot *bot, Path::SegmentType type, float range = -1.0f ) const;	// return true if there is a the given discontinuity ahead in the path within the given range (-1 = entire remaining path)
 
 	void SetGoalTolerance( float range );			// set tolerance within at which we're considered to be at our goal
+	float OPGM_GetGoalTolerance( void ) const { return m_goalTolerance; }
+	float OPGM_GetMinLookAheadDistance( void ) const { return m_minLookAheadRange; }
 
 private:
 	const Path::Segment *m_goal;					// our current goal along the path

@@ -122,6 +122,18 @@ public:
 	virtual IIntention *GetIntentionInterface( void ) const			{ return m_intention; }
 	virtual NextBotGroundLocomotion *GetLocomotionInterface( void ) const	{ return m_locomotor; }
 
+	IBody *GetBodyInterface( void ) const override;
+	IVision *GetVisionInterface( void ) const override;
+	void OPGM_SetSolidMask( unsigned int nMask );
+	void OPGM_SetMaxVisionRange( float flRange );
+	void OPGM_SetUseCaps( int nCaps ) { m_nUseCaps = nCaps; }
+	int ObjectCaps() override;
+	void Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value ) override;
+	bool AcceptInput( const char *pszInput, CBaseEntity *pActivator, CBaseEntity *pCaller,
+		variant_t value, int nOutputID ) override;
+	void TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *pTrace,
+		CDmgAccumulator *pAccumulator ) override;
+
 	// Entity-level events the NextBot base class already funnels; GMod's ENT:*
 	// callbacks hang off these.
 	virtual int  OnTakeDamage_Alive( const CTakeDamageInfo &info );
@@ -196,6 +208,7 @@ private:
 	CLuaNextBotIntention	*m_intention;
 	NextBotGroundLocomotion	*m_locomotor;
 	bool					 m_bScriptLoaded;
+	int m_nUseCaps;
 	CBoneFollowerManager m_BoneFollowerManager;
 };
 

@@ -169,11 +169,13 @@ private:
 	IntervalTimer m_immobileTimer;
 	void UpdateImmobileStatus( void );
 
+protected:
 	mutable ILocomotion *m_baseLocomotion;
 	mutable IBody		*m_baseBody;
 	mutable IIntention	*m_baseIntention;
 	mutable IVision		*m_baseVision;
-	//mutable IAttention	*m_baseAttention;
+
+private:
 
 	// Debugging info
 	void ResetDebugHistory( void );

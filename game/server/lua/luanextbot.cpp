@@ -15,9 +15,14 @@
 #include "lbaseanimating.h"
 #include "lbaseentity_shared.h"
 #include "ltakedamageinfo.h"
+#include "lgametrace.h"
+#include "variant_t.h"
 #include "mathlib/lvector.h"	// lua_pushvector / luaL_checkvector
 #include "npcevent.h"			// animevent_t (HandleAnimEvent)
 #include "lnavmesh.h"			// LuaNavMesh_Install
+#include "NextBotBodyInterface.h"
+#include "NextBotVisionInterface.h"
+#include <limits.h>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -170,6 +175,7 @@ bool CLuaNextBot::BeginLuaCall( const char *pszFunc )
 	if ( m_nTableReference < 0 )
 		return false;
 
+	const EHANDLE hSelf( this );
 	lua_getref( L, m_nTableReference );
 
 	if ( !lua_istable( L, -1 ) )
@@ -188,6 +194,11 @@ bool CLuaNextBot::BeginLuaCall( const char *pszFunc )
 	bool bLookupErrored = false;
 	luasrc_PushScriptField( L, -1, pszFunc, &bLookupErrored );
 	lua_remove( L, -2 );			// the script table
+	if ( hSelf.Get() == NULL )
+	{
+		lua_pop( L, 1 );
+		return false;
+	}
 
 	if ( !lua_isfunction( L, -1 ) )
 	{
@@ -219,7 +230,8 @@ void CLuaNextBot::EndLuaCall( int nArgs )
 	// nArgs does NOT count `self`, which BeginLuaCall() already pushed.
 	// luasrc_pcall() Warnings (with a traceback) and pops the message itself, so
 	// only the tally is ours to keep.
-	if ( luasrc_pcall( L, nArgs + 1, 0, 0 ) != 0 )
+	const EHANDLE hSelf( this );
+	if ( luasrc_pcall( L, nArgs + 1, 0, 0 ) != 0 && hSelf.Get() != NULL )
 		++m_nLuaErrors;
 }
 
@@ -333,13 +345,91 @@ void CLuaNextBotIntention::OnNavAreaChanged( CNavArea *enteredArea, CNavArea *le
 //-----------------------------------------------------------------------------
 BEGIN_DATADESC( CLuaNextBot )
 	DEFINE_EMBEDDED( m_BoneFollowerManager ),
+	DEFINE_FIELD( m_nUseCaps, FIELD_INTEGER ),
 END_DATADESC()
+
+namespace
+{
+class OPGM_NextBotBody : public IBody
+{
+public:
+	explicit OPGM_NextBotBody( CLuaNextBot *pBot )
+		: IBody( pBot ), m_pBot( pBot ), m_nMask( MASK_NPCSOLID ), m_nActivityFlags( 0 ) {}
+
+	unsigned int GetSolidMask() const override { return m_nMask; }
+	void SetSolidMask( unsigned int nMask ) { m_nMask = nMask; }
+
+	bool StartActivity( Activity activity, unsigned int nFlags ) override
+	{
+		if ( m_pBot->GetModelPtr() == NULL )
+			return false;
+		const int nSequence = m_pBot->SelectWeightedSequence( activity );
+		if ( nSequence < 0 )
+			return false;
+		m_pBot->SetSequence( nSequence );
+		m_pBot->ResetSequenceInfo();
+		m_pBot->SetCycle( 0.0f );
+		m_nActivityFlags = nFlags;
+		return true;
+	}
+
+	Activity GetActivity() const override
+	{
+		if ( m_pBot->GetModelPtr() == NULL )
+			return ACT_INVALID;
+		return (Activity)m_pBot->GetSequenceActivity( m_pBot->GetSequence() );
+	}
+
+	bool IsActivity( Activity activity ) const override { return GetActivity() == activity; }
+	bool HasActivityType( unsigned int nFlags ) const override { return (m_nActivityFlags & nFlags) != 0; }
+
+private:
+	CLuaNextBot *const m_pBot;
+	unsigned int m_nMask;
+	unsigned int m_nActivityFlags;
+};
+
+class OPGM_NextBotVision : public IVision
+{
+public:
+	explicit OPGM_NextBotVision( CLuaNextBot *pBot ) : IVision( pBot ), m_flRange( 2000.0f ) {}
+	float GetMaxVisionRange() const override { return m_flRange; }
+	void SetMaxVisionRange( float flRange ) { m_flRange = flRange; }
+private:
+	float m_flRange;
+};
+}
+
+IBody *CLuaNextBot::GetBodyInterface() const
+{
+	if ( m_baseBody == NULL )
+		m_baseBody = new OPGM_NextBotBody( const_cast<CLuaNextBot *>( this ) );
+	return m_baseBody;
+}
+
+IVision *CLuaNextBot::GetVisionInterface() const
+{
+	if ( m_baseVision == NULL )
+		m_baseVision = new OPGM_NextBotVision( const_cast<CLuaNextBot *>( this ) );
+	return m_baseVision;
+}
+
+void CLuaNextBot::OPGM_SetSolidMask( unsigned int nMask )
+{
+	static_cast<OPGM_NextBotBody *>( GetBodyInterface() )->SetSolidMask( nMask );
+}
+
+void CLuaNextBot::OPGM_SetMaxVisionRange( float flRange )
+{
+	static_cast<OPGM_NextBotVision *>( GetVisionInterface() )->SetMaxVisionRange( flRange );
+}
 
 CLuaNextBot::CLuaNextBot( void )
 {
 	m_intention = NULL;
 	m_locomotor = NULL;
 	m_bScriptLoaded = false;
+	m_nUseCaps = FCAP_CONTINUOUS_USE;
 
 	// GMod's defaults for the three values Source's locomotion cannot take; see
 	// the note at CLuaLocomotion_SetStepHeight below.
@@ -358,6 +448,7 @@ CLuaNextBot::CLuaNextBot( void )
 	m_nBodyUpdateCalls = 0;
 	m_nLuaErrors = 0;
 	m_nLuaCallMisses = 0;
+	m_nLookupErrors = 0;
 	m_nLocoUpdateCalls = 0;
 	m_nApproachCalls = 0;
 	m_nMoveCheckTicks = 0;
@@ -365,14 +456,6 @@ CLuaNextBot::CLuaNextBot( void )
 
 CLuaNextBot::~CLuaNextBot( void )
 {
-	// ⚠️ m_intention / m_locomotor are OWNED BY INextBot: they register themselves
-	// in INextBotComponent's constructor, and ~INextBot() deletes
-	// m_baseIntention / m_baseLocomotion / m_baseBody / m_baseVision
-	// (NextBotInterface.cpp:44-63).  Deleting them here as well is a double free;
-	// only the pointers are dropped.
-	m_intention = NULL;
-	m_locomotor = NULL;
-
 	// The m_nTableReference discipline from AGENTS.md 5.4.1: ~CBaseEntity unrefs
 	// this same reference unconditionally, so clear it here (luaL_unref() ignores
 	// negative refs) and let that one become a no-op.  The L != NULL test covers
@@ -412,12 +495,18 @@ void CLuaNextBot::Spawn( void )
 	// ever be found.  CBaseScripted does the same thing in InitScriptedEntity().
 	Q_strncpy( m_iScriptedClassname.GetForModify(), GetClassname(), 255 );
 
-	// The pieces of INextBot a Lua nextbot uses.  There is no body or vision
-	// interface on purpose: base_nextbot's scripts do their own looking (SCP-096
-	// traces and spheres for its target), and GMod's own nextbot Lua never asks
-	// NextBot for either.
-	m_locomotor = CreateLuaNextBotLocomotion( this );
-	m_intention = new CLuaNextBotIntention( this );
+	// Movement and intention start with the bot. Body and vision are created
+	// on demand by their respective accessors.
+	if ( m_locomotor == NULL )
+	{
+		m_locomotor = CreateLuaNextBotLocomotion( this );
+		m_baseLocomotion = m_locomotor;
+	}
+	if ( m_intention == NULL )
+	{
+		m_intention = new CLuaNextBotIntention( this );
+		m_baseIntention = m_intention;
+	}
 
 	// Make our think take over from the base's DoThink: the bot update still has
 	// to run (it drives the locomotion and our intention), and BodyUpdate follows
@@ -1016,8 +1105,85 @@ void CLuaNextBot::BodyMoveXY( void )
 // NextBot event responders (NextBot.cpp:361-478); GMod's base_nextbot has an
 // ENT: callback for each of them.
 //-----------------------------------------------------------------------------
+bool OPGM_SetNextBotUseCaps( CBaseEntity *pEntity, int nCaps )
+{
+	CLuaNextBot *pBot = dynamic_cast<CLuaNextBot *>( pEntity );
+	if ( pBot == NULL )
+		return false;
+	pBot->OPGM_SetUseCaps( nCaps );
+	return true;
+}
+
+int CLuaNextBot::ObjectCaps()
+{
+	return BaseClass::ObjectCaps() | m_nUseCaps;
+}
+
+void CLuaNextBot::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value )
+{
+	if ( IsMarkedForDeletion() || !BeginLuaCall( "Use" ) )
+		return;
+
+	lua_pushentity( L, pActivator );
+	lua_pushentity( L, pCaller );
+	lua_pushinteger( L, (int)useType );
+	lua_pushnumber( L, value );
+	EndLuaCall( 4 );
+}
+
+bool CLuaNextBot::AcceptInput( const char *pszInput, CBaseEntity *pActivator,
+	CBaseEntity *pCaller, variant_t value, int nOutputID )
+{
+	const EHANDLE hSelf( this );
+	if ( BeginLuaCall( "AcceptInput" ) )
+	{
+		lua_pushstring( L, pszInput );
+		lua_pushentity( L, pActivator );
+		lua_pushentity( L, pCaller );
+		switch ( value.FieldType() )
+		{
+		case FIELD_INTEGER: lua_pushinteger( L, value.Int() ); break;
+		case FIELD_STRING: lua_pushstring( L, value.String() ); break;
+		case FIELD_FLOAT: lua_pushnumber( L, value.Float() ); break;
+		case FIELD_BOOLEAN: lua_pushboolean( L, value.Bool() ); break;
+		default: lua_pushnil( L ); break;
+		}
+		const int nStatus = luasrc_pcall( L, 5, 1, 0 );
+		const bool bHandled = nStatus == 0 && lua_toboolean( L, -1 );
+		lua_pop( L, 1 );
+		if ( bHandled )
+			return true;
+	}
+	return hSelf.Get() == NULL || BaseClass::AcceptInput( pszInput, pActivator, pCaller, value, nOutputID );
+}
+
+void CLuaNextBot::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir,
+	trace_t *pTrace, CDmgAccumulator *pAccumulator )
+{
+	const EHANDLE hSelf( this );
+	CTakeDamageInfo adjustedInfo = info;
+	if ( pTrace != NULL && BeginLuaCall( "OnTraceAttack" ) )
+	{
+		// Keep the mutable copy rooted while Lua runs so ScaleNPCDamage changes
+		// survive a nested trace and reach the native damage path.
+		lua_pushdamageinfo( L, adjustedInfo );
+		lua_insert( L, -3 );
+		const int nDamage = lua_gettop( L ) - 2;
+		lua_pushvalue( L, nDamage );
+		lua_pushvector( L, vecDir );
+		lua_newtable( L );
+		lua_writetraceresult( L, lua_gettop( L ), *pTrace );
+		if ( luasrc_pcall( L, 4, 0, 0 ) == 0 )
+			adjustedInfo = luaL_checkdamageinfo( L, nDamage );
+		lua_pop( L, 1 );
+	}
+	if ( hSelf.Get() != NULL )
+		BaseClass::TraceAttack( adjustedInfo, vecDir, pTrace, pAccumulator );
+}
+
 int CLuaNextBot::OnTakeDamage_Alive( const CTakeDamageInfo &info )
 {
+	const EHANDLE hSelf( this );
 	CTakeDamageInfo lInfo = info;
 
 	// GMod calls OnTakeDamage() first, and a number it returns replaces the
@@ -1026,18 +1192,18 @@ int CLuaNextBot::OnTakeDamage_Alive( const CTakeDamageInfo &info )
 	if ( BeginLuaCall( "OnTakeDamage" ) )
 	{
 		lua_pushdamageinfo( L, lInfo );
-		luasrc_pcall( L, 2, 1, 0 );
-
-		int nResult = -1;
-
-		if ( lua_isnumber( L, -1 ) )
-			nResult = (int)lua_tonumber( L, -1 );
-
+		const int nStatus = luasrc_pcall( L, 2, 1, 0 );
+		const lua_Number nResult = lua_isnumber( L, -1 ) ? lua_tonumber( L, -1 ) : -1;
 		lua_pop( L, 1 );
 
-		if ( nResult >= 0 )
-			return nResult;
+		if ( hSelf.Get() == NULL )
+			return 0;
+		if ( nStatus == 0 && nResult > -1 && nResult <= INT_MAX )
+			return (int)nResult;
 	}
+
+	if ( hSelf.Get() == NULL )
+		return 0;
 
 	// OnInjured() is the notification-only version, and unlike OnTakeDamage it runs
 	// on every hit.
@@ -1047,11 +1213,12 @@ int CLuaNextBot::OnTakeDamage_Alive( const CTakeDamageInfo &info )
 		EndLuaCall( 1 );
 	}
 
-	return BaseClass::OnTakeDamage_Alive( info );
+	return hSelf.Get() != NULL ? BaseClass::OnTakeDamage_Alive( info ) : 0;
 }
 
 void CLuaNextBot::Event_Killed( const CTakeDamageInfo &info )
 {
+	const EHANDLE hSelf( this );
 	CTakeDamageInfo lInfo = info;
 
 	// base_nextbot's ENT:OnKilled( dmginfo ) is what makes the corpse: it ends
@@ -1064,11 +1231,13 @@ void CLuaNextBot::Event_Killed( const CTakeDamageInfo &info )
 		EndLuaCall( 1 );
 	}
 
-	BaseClass::Event_Killed( info );
+	if ( hSelf.Get() != NULL )
+		BaseClass::Event_Killed( info );
 }
 
 void CLuaNextBot::HandleAnimEvent( animevent_t *event )
 {
+	const EHANDLE hSelf( this );
 	// GMod's ENT:HandleAnimEvent( event, eventtime, cycle, type, options ).
 	if ( event && BeginLuaCall( "HandleAnimEvent" ) )
 	{
@@ -1080,7 +1249,8 @@ void CLuaNextBot::HandleAnimEvent( animevent_t *event )
 		EndLuaCall( 5 );
 	}
 
-	BaseClass::HandleAnimEvent( event );
+	if ( hSelf.Get() != NULL )
+		BaseClass::HandleAnimEvent( event );
 }
 
 void CLuaNextBot::Ignite( float flFlameLifetime, bool bNPCOnly, float flSize, bool bCalledByLevelDesigner )
@@ -1490,14 +1660,15 @@ static int CLuaLocomotion_IsAreaTraversable( lua_State *L )
 {
 	LUA_LOCO_BOT_AND_MOVER
 
-	CNavArea **ppArea = (CNavArea **)luaL_checkudata( L, 2, "CNavArea" );
-	if ( pMover == NULL || ppArea == NULL || *ppArea == NULL )
+	extern CNavArea *OPGM_CheckLuaNavArea( lua_State *, int );
+	CNavArea *pArea = OPGM_CheckLuaNavArea( L, 2 );
+	if ( pMover == NULL || pArea == NULL )
 	{
 		lua_pushboolean( L, false );
 		return 1;
 	}
 
-	lua_pushboolean( L, pMover->IsAreaTraversable( *ppArea ) );
+	lua_pushboolean( L, pMover->IsAreaTraversable( pArea ) );
 	return 1;
 }
 
@@ -1877,8 +2048,15 @@ static int CLuaLocomotion_DriveTo( lua_State *L )
 	return 0;
 }
 
+static int OPGM_LuaLocomotionToString( lua_State *L )
+{
+	lua_pushstring( L, CheckLocoBot( L ) ? "CLuaLocomotion" : "CLuaLocomotion [NULL]" );
+	return 1;
+}
+
 static const luaL_Reg s_LuaLocomotionMethods[] =
 {
+	{ "__tostring", OPGM_LuaLocomotionToString },
 	{ "SetDesiredSpeed",	CLuaLocomotion_SetDesiredSpeed },
 	{ "GetDesiredSpeed",	CLuaLocomotion_GetDesiredSpeed },
 	{ "SetSpeedLimit",		CLuaLocomotion_SetSpeedLimit },
@@ -1951,7 +2129,7 @@ void LuaNextBot_PushLocomotion( lua_State *L, CLuaNextBot *pBot )
 //
 // The NextBot metatable delegates inherited lookups to CBaseAnimating.
 //=============================================================================
-static int LUA_SDK_CLuaNextBot_BodyMoveXY( lua_State *L )
+int OPGM_LuaNextBotBodyMoveXY( lua_State *L )
 {
 	CLuaNextBot *pBot = dynamic_cast< CLuaNextBot * >( luaL_checkanimating( L, 1 ) );
 
@@ -2049,9 +2227,6 @@ static void InstallNextBotEntityMethods( void )
 
 	if ( lua_istable( L, -1 ) )
 	{
-		lua_pushcfunction( L, LUA_SDK_CLuaNextBot_BodyMoveXY );
-		lua_setfield( L, -2, "BodyMoveXY" );
-
 		lua_pushcfunction( L, LUA_SDK_CBaseEntity_BoundingRadius );
 		lua_setfield( L, -2, "BoundingRadius" );
 	}

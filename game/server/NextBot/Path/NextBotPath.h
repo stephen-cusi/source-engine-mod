@@ -17,6 +17,10 @@ class INextBot;
 class CNavArea;
 class CNavLadder;
 
+#ifdef LUA_SDK
+bool OPGM_NavSearchInLuaCallback();
+bool OPGM_NavSearchAborted();
+#endif
 
 //---------------------------------------------------------------------------------------------------------------
 /**
@@ -95,6 +99,7 @@ public:
 	virtual const Path::Segment *GetCurrentGoal( void ) const;	// return current goal along the path we are trying to reach
 
 	virtual float GetAge( void ) const;					// return "age" of this path (time since it was built)
+	void OPGM_ResetAge( void ) { m_ageTimer.Start(); }
 
 	enum SeekType
 	{
@@ -157,6 +162,10 @@ public:
 	{
 		VPROF_BUDGET( "Path::Compute(subject)", "NextBot" );
 
+#ifdef LUA_SDK
+		if ( OPGM_NavSearchInLuaCallback() )
+			return false;
+#endif
 		Invalidate();
 
 		m_subject = subject;
@@ -191,6 +200,10 @@ public:
 		//
 		CNavArea *closestArea = NULL;
 		bool pathResult = NavAreaBuildPath( startArea, subjectArea, &subjectPos, costFunc, &closestArea, maxPathLength, bot->GetEntity()->GetTeamNumber() );
+#ifdef LUA_SDK
+		if ( OPGM_NavSearchAborted() )
+			return false;
+#endif
 
 		// Failed?
 		if ( closestArea == NULL )
@@ -274,6 +287,10 @@ public:
 	{
 		VPROF_BUDGET( "Path::Compute(goal)", "NextBotSpiky" );
 
+#ifdef LUA_SDK
+		if ( OPGM_NavSearchInLuaCallback() )
+			return false;
+#endif
 		Invalidate();
 		
 		const Vector &start = bot->GetPosition();
@@ -312,6 +329,10 @@ public:
 		//
 		CNavArea *closestArea = NULL;
 		bool pathResult = NavAreaBuildPath( startArea, goalArea, &goal, costFunc, &closestArea, maxPathLength, bot->GetEntity()->GetTeamNumber() );
+#ifdef LUA_SDK
+		if ( OPGM_NavSearchAborted() )
+			return false;
+#endif
 
 		// Failed?
 		if ( closestArea == NULL )

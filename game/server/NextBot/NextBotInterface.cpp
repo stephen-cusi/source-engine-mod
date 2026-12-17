@@ -27,6 +27,10 @@ INextBot::INextBot( void ) : m_debugHistory( MAX_NEXTBOT_DEBUG_HISTORY, 0 )	// C
 	m_tickLastUpdate = -999;
 	m_id = -1;
 	m_componentList = NULL;
+	m_baseLocomotion = NULL;
+	m_baseBody = NULL;
+	m_baseIntention = NULL;
+	m_baseVision = NULL;
 	m_debugDisplayLine = 0;
 
 	m_immobileTimer.Invalidate();

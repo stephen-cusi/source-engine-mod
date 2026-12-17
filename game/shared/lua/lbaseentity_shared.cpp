@@ -508,6 +508,13 @@ static bool LuaEntityPendingRemoval( CBaseEntity *pEntity )
   return false;
 }
 
+#ifndef CLIENT_DLL
+bool OPGM_IsLuaEntityPendingRemoval( CBaseEntity *pEntity )
+{
+  return pEntity != NULL && LuaEntityPendingRemoval( pEntity );
+}
+#endif
+
 static int CBaseEntity_Activate (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   if ( !LuaEntityPendingRemoval( pEntity ) )
@@ -7573,6 +7580,7 @@ static int CBaseEntity_SetDSP (lua_State *L) {
 
 #ifndef CLIENT_DLL
 extern void HL2SB_SetScriptedUseCaps( CBaseScripted *entity, int caps );
+extern bool OPGM_SetNextBotUseCaps( CBaseEntity *entity, int caps );
 static int CBaseEntity_SetUseType (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const int type = (int)luaL_checknumber(L, 2);
@@ -7583,7 +7591,7 @@ static int CBaseEntity_SetUseType (lua_State *L) {
   else if ( type == 3 ) caps = FCAP_IMPULSE_USE;
   if ( pScripted )
     HL2SB_SetScriptedUseCaps( pScripted, caps );
-  else
+  else if ( !OPGM_SetNextBotUseCaps( pEntity, caps ) )
     LuaNPCSetUseCaps( pEntity, caps );
   return 0;
 }
@@ -9585,8 +9593,17 @@ static int luasrc_CreateEntityByName (lua_State *L) {
 // HL2SB GMod SWEP compat: expose an `ents` library with Create / GetByIndex so
 // GMod scripts calling ents.Create("class") / ents.GetByIndex(i) work.  Create
 // maps to CreateEntityByName; GetByIndex maps to CBaseEntity::Instance.
+#ifndef CLIENT_DLL
+bool OPGM_RegisterRuntimeNextBot( lua_State *L, const char *pszClassName );
+#endif
+
 static bool HL2SB_EnsureScriptedEntityFactory( lua_State *L, const char *pszClassName )
 {
+#ifndef CLIENT_DLL
+  if ( EntityFactoryDictionary()->FindFactory( pszClassName ) || OPGM_RegisterRuntimeNextBot( L, pszClassName ) )
+    return true;
+#endif
+
   const int top = lua_gettop( L );
   lua_getglobal( L, "scripted_ents" );
   if ( !lua_istable( L, -1 ) ) { lua_settop( L, top ); return false; }

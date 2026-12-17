@@ -1035,6 +1035,10 @@ public:
 
 	NavLadderVector& GetLadders( void ) { return m_ladders; }	// Returns the list of ladders
 	CNavLadder *GetLadderByID( unsigned int id ) const;
+#ifdef LUA_SDK
+	CNavArea *OPGM_CreateNavArea( const Vector &vecCorner, const Vector &vecOppositeCorner );
+	const CUtlVector< CNavArea * > &OPGM_GetBlockedAreas() const { return m_blockedAreas; }
+#endif
 
 	CUtlVector< CNavArea * >& GetTransientAreas( void ) { return m_transientAreas; }
 

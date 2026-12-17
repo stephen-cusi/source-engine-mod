@@ -155,8 +155,16 @@ CNavArea *CNavMesh::GetMarkedArea( void ) const
 /**
  * Free all resources of the mesh and reset it to empty state
  */
+#ifdef LUA_SDK
+unsigned int g_nOPGMNavMeshEpoch;
+#endif
+
 void CNavMesh::DestroyNavigationMesh( bool incremental )
 {
+#ifdef LUA_SDK
+	if ( !incremental )
+		++g_nOPGMNavMeshEpoch;
+#endif
 	m_blockedAreas.RemoveAll();
 	m_avoidanceObstacleAreas.RemoveAll();
 	m_transientAreas.RemoveAll();
@@ -511,6 +519,21 @@ void CNavMesh::AddNavArea( CNavArea *area )
 
 	++m_areaCount;
 }
+
+#ifdef LUA_SDK
+CNavArea *CNavMesh::OPGM_CreateNavArea( const Vector &vecCorner, const Vector &vecOppositeCorner )
+{
+	CNavArea *pArea = CreateArea();
+	if ( !pArea )
+		return NULL;
+
+	pArea->Build( vecCorner, vecOppositeCorner );
+	TheNavAreas.AddToTail( pArea );
+	AddNavArea( pArea );
+	OnEditCreateNotify( pArea );
+	return pArea;
+}
+#endif
 
 //--------------------------------------------------------------------------------------------------------------
 /**

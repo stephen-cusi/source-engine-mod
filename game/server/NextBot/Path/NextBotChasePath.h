@@ -100,8 +100,18 @@ inline void ChasePath::Update( INextBot *bot, CBaseEntity *subject, const IPathC
 {
 	VPROF_BUDGET( "ChasePath::Update", "NextBot" );
 
+#ifdef LUA_SDK
+	if ( OPGM_NavSearchInLuaCallback() )
+		return;
+	const EHANDLE hBot = bot->GetEntity();
+#endif
+
 	// maintain the path to the subject
 	RefreshPath( bot, subject, cost, pPredictedSubjectPos );
+#ifdef LUA_SDK
+	if ( !hBot.Get() || hBot->IsMarkedForDeletion() || OPGM_NavSearchAborted() )
+		return;
+#endif
 
 	// move along the path towards the subject
 	PathFollower::Update( bot );
@@ -218,6 +228,10 @@ inline void ChasePath::RefreshPath( INextBot *bot, CBaseEntity *subject, const I
 			isPath = Compute( bot, pathTarget, cost, GetMaxPathLength() );
 		}
 
+#ifdef LUA_SDK
+		if ( OPGM_NavSearchAborted() )
+			return;
+#endif
 		if ( isPath )
 		{
 			if ( bot->IsDebugging( NEXTBOT_PATH ) )
@@ -250,7 +264,14 @@ inline void ChasePath::RefreshPath( INextBot *bot, CBaseEntity *subject, const I
 			m_failTimer.Start( 0.005f * ( bot->GetRangeTo( subject ) ) );
 			
 			// allow bot to react to path failure
+#ifdef LUA_SDK
+			const EHANDLE hBot = bot->GetEntity();
+#endif
 			bot->OnMoveToFailure( this, FAIL_NO_PATH_EXISTS );
+#ifdef LUA_SDK
+			if ( !hBot.Get() || hBot->IsMarkedForDeletion() || OPGM_NavSearchAborted() )
+				return;
+#endif
 
 			if ( bot->IsDebugging( NEXTBOT_PATH ) )
 			{
