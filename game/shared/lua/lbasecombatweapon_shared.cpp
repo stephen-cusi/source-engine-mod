@@ -1018,7 +1018,20 @@ static int CBaseCombatWeapon___index (lua_State *L) {
     HL2SB_PushNullEntityIndex( L, lua_tostring( L, 2 ) );
     return 1;
   }
-  const char *field = luaL_checkstring(L, 2);
+  if (lua_type(L, 2) != LUA_TSTRING) {
+    if (lua_isrefvalid(L, pWeapon->m_nTableReference)) {
+      lua_getref(L, pWeapon->m_nTableReference);
+      if (lua_istable(L, -1)) {
+        lua_pushvalue(L, 2);
+        lua_gettable(L, -2);
+        return 1;
+      }
+      lua_pop(L, 1);
+    }
+    lua_pushnil(L);
+    return 1;
+  }
+  const char *field = lua_tostring(L, 2);
   /* GMod SWEP compat: stock scripts use self.Owner instead of GetOwner(). */
   if (Q_strcmp(field, "Owner") == 0) {
     /* HL2SB (2026-10-03): reads and writes must agree.  __newindex stores a
@@ -1143,7 +1156,16 @@ static int CBaseCombatWeapon___newindex (lua_State *L) {
     */
     return 0;
   }
-  const char *field = luaL_checkstring(L, 2);
+  // Native fields use string names. Lua instance keys keep their original type.
+  if (lua_type(L, 2) != LUA_TSTRING) {
+    HL2SB_PushEntityInstanceTable( L, pWeapon );
+    lua_pushvalue(L, 2);
+    lua_pushvalue(L, 3);
+    lua_settable(L, -3);
+    lua_pop(L, 1);
+    return 0;
+  }
+  const char *field = lua_tostring(L, 2);
 #ifdef CLIENT_DLL
   pWeapon->UpdateScriptedRenderTransform( L, field, 3 );
 #endif
