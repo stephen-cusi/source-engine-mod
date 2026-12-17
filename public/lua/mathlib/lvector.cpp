@@ -15,12 +15,12 @@
 #include "lvector.h"
 #include "mathlib.h"
 #include <stdio.h>
-// HL2SB: Angle:RotateAroundAxis needs MatrixBuildRotationAboutAxis( VMatrix&, ... ),
-// which is an inline in vmatrix.h (mathlib.h does not pull it in).
-#include "vmatrix.h"
-// HL2SB: Vector:ToScreen projects through the debug overlay's world->screen
-// call (client realm).
-#include "engine/ivdebugoverlay.h"
+#ifdef CLIENT_DLL
+extern lua_State *LGameUI;
+int ScreenTransform(const Vector &point, Vector &screen);
+int ScreenWidth();
+int ScreenHeight();
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -267,6 +267,24 @@ static int Vector_Distance (lua_State *L) {
   return 1;
 }
 
+static float OPGM_VectorDistance2DSqr (lua_State *L) {
+  const Vector &from = luaL_checkvector(L, 1);
+  const Vector &to = luaL_checkvector(L, 2);
+  const float x = from.x - to.x;
+  const float y = from.y - to.y;
+  return x * x + y * y;
+}
+
+static int Vector_Distance2D (lua_State *L) {
+  lua_pushnumber(L, sqrtf(OPGM_VectorDistance2DSqr(L)));
+  return 1;
+}
+
+static int Vector_Distance2DSqr (lua_State *L) {
+  lua_pushnumber(L, OPGM_VectorDistance2DSqr(L));
+  return 1;
+}
+
 static int Vector_DistTo (lua_State *L) {
   lua_pushnumber(L, luaL_checkvector(L, 1).DistTo(luaL_checkvector(L, 2)));
   return 1;
@@ -390,10 +408,17 @@ static int Vector_Mul (lua_State *L) {
 }
 
 static int Vector_Div (lua_State *L) {
-  if ( lua_type( L, 2 ) == LUA_TNUMBER )
-    luaL_checkvector(L, 1) /= luaL_checknumber(L, 2);
-  else
-    luaL_checkvector(L, 1) /= luaL_checkvector(L, 2);
+  Vector &value = luaL_checkvector(L, 1);
+  if (const Vector *divisor = static_cast<const Vector *>(luaL_testudata(L, 2, LUA_VECTORLIBNAME))) {
+    value.x /= divisor->x;
+    value.y /= divisor->y;
+    value.z /= divisor->z;
+  } else {
+    const float reciprocal = 1.0f / static_cast<float>(luaL_checknumber(L, 2));
+    value.x *= reciprocal;
+    value.y *= reciprocal;
+    value.z *= reciprocal;
+  }
   return 0;
 }
 
@@ -408,7 +433,10 @@ static int Vector_NormalizeInPlace (lua_State *L) {
 }
 
 static int Vector_Random (lua_State *L) {
-  luaL_checkvector(L, 1).Random(luaL_checknumber(L, 2), luaL_checknumber(L, 3));
+  Vector &value = luaL_checkvector(L, 1);
+  const float minimum = static_cast<float>(luaL_optnumber(L, 2, -1));
+  const float maximum = static_cast<float>(luaL_optnumber(L, 3, 1));
+  value.Random(minimum, maximum);
   return 0;
 }
 
@@ -422,76 +450,41 @@ static int Vector_Zero (lua_State *L) {
   return 0;
 }
 
-/*
-** HL2SB GMod compat: GMod's Vector component names.
-**
-** GMod's Vector accepts x/X/r/1, y/Y/g/2 and z/Z/b/3 (GMod wiki: Vector).
-** This fork only accepted x/y/z, so GMod's sent_ball -- whose GetBallColor() is
-** declared NetworkVar( "Vector", 0, "BallColor" ) and whose ENT:Draw reads
-** c.r / c.g / c.b -- got nil for all three and died on
-** "attempt to perform arithmetic on a nil value".
-**
-** Only the colour spelling is added here (what the entity needs); the same
-** trick for QAngle's p/y/r/roll spelling is QAngle_FieldToComponent below.
-*/
-static int Vector_FieldToComponent (const char *field) {
-  if (strcmp(field, "x") == 0 || strcmp(field, "r") == 0) return 0;
-  if (strcmp(field, "y") == 0 || strcmp(field, "g") == 0) return 1;
-  if (strcmp(field, "z") == 0 || strcmp(field, "b") == 0) return 2;
-  return -1;
+static int OPGM_VectorComponent (lua_State *L) {
+  if (lua_type(L, 2) == LUA_TNUMBER) {
+    const lua_Number key = lua_tonumber(L, 2);
+    return key >= 1 && key < 4 ? static_cast<int>(key) - 1 : -1;
+  }
+  const char *field = lua_tostring(L, 2);
+  if (!field)
+    return -1;
+  switch (field[0]) {
+    case 'x': case 'X': case 'r': return 0;
+    case 'y': case 'Y': case 'g': return 1;
+    case 'z': case 'Z': case 'b': return 2;
+    default: return -1;
+  }
 }
 
 static int Vector___index (lua_State *L) {
-  Vector v = luaL_checkvector(L, 1);
-  int iComponent = -1;
-  if (lua_type(L, 2) == LUA_TNUMBER) {
-    // HL2SB GMod compat: v[1] / v[2] / v[3] read x / y / z (GLua standard
-    // indexing; hl1sweps' CalcBob does velocity[1]*velocity[1] +
-    // velocity[2]*velocity[2] every frame).  Out-of-range integer keys keep
-    // falling through to the metatable below (nil for non-methods).
-    // GMod truncates the number key through (int)GetNumber -- v[1.9] also
-    // answers x -- and the out-of-range test is unsigned, so negatives miss.
-    const int iKey = (int)lua_tonumber(L, 2);
-    if (iKey >= 1 && iKey <= 3)
-      iComponent = iKey - 1;
-  }
-  else {
-    const char *field = luaL_checkstring(L, 2);
-    iComponent = Vector_FieldToComponent(field);
-  }
-  if (iComponent == 0)
-    lua_pushnumber(L, v.x);
-  else if (iComponent == 1)
-    lua_pushnumber(L, v.y);
-  else if (iComponent == 2)
-    lua_pushnumber(L, v.z);
-  else {
-    lua_getmetatable(L, 1);
-    lua_pushvalue(L, 2);
-    lua_gettable(L, -2);
-  }
+  const Vector &v = luaL_checkvector(L, 1);
+  lua_getmetatable(L, 1);
+  lua_pushvalue(L, 2);
+  lua_rawget(L, -2);
+  if (!lua_isnil(L, -1))
+    return 1;
+  const int component = OPGM_VectorComponent(L);
+  if (component < 0)
+    return 0;
+  lua_pushnumber(L, v[component]);
   return 1;
 }
 
 static int Vector___newindex (lua_State *L) {
-  int iComponent = -1;
-  if (lua_type(L, 2) == LUA_TNUMBER) {
-    // GMod truncates the number key through (int)GetNumber -- v[1.9] also
-    // answers x -- and the out-of-range test is unsigned, so negatives miss.
-    const int iKey = (int)lua_tonumber(L, 2);
-    if (iKey >= 1 && iKey <= 3)
-      iComponent = iKey - 1;
-  }
-  else {
-    const char *field = luaL_checkstring(L, 2);
-    iComponent = Vector_FieldToComponent(field);
-  }
-  if (iComponent == 0)
-    luaL_checkvector(L, 1).x = (vec_t)luaL_checknumber(L, 3);
-  else if (iComponent == 1)
-    luaL_checkvector(L, 1).y = (vec_t)luaL_checknumber(L, 3);
-  else if (iComponent == 2)
-    luaL_checkvector(L, 1).z = (vec_t)luaL_checknumber(L, 3);
+  Vector &v = luaL_checkvector(L, 1);
+  const int component = OPGM_VectorComponent(L);
+  if (component >= 0)
+    v[component] = static_cast<vec_t>(luaL_checknumber(L, 3));
   return 0;
 }
 
@@ -503,8 +496,17 @@ static int Vector___tostring (lua_State *L) {
   return 1;
 }
 
+static bool OPGM_MathEqualComponent(float lhs, float rhs) {
+  // The game treats an unordered component comparison as equal.
+  return lhs == rhs || FloatAbsBits(lhs) > 0x7f800000u || FloatAbsBits(rhs) > 0x7f800000u;
+}
+
 static int Vector___eq (lua_State *L) {
-  lua_pushboolean(L, luaL_checkvector(L, 1) == luaL_checkvector(L, 2));
+  const Vector &lhs = luaL_checkvector(L, 1);
+  const Vector &rhs = luaL_checkvector(L, 2);
+  lua_pushboolean(L, OPGM_MathEqualComponent(lhs.x, rhs.x) &&
+                     OPGM_MathEqualComponent(lhs.y, rhs.y) &&
+                     OPGM_MathEqualComponent(lhs.z, rhs.z));
   return 1;
 }
 
@@ -544,7 +546,21 @@ static int Vector___mul (lua_State *L) {
 }
 
 static int Vector___div (lua_State *L) {
-  lua_pushvector(L, luaL_checkvector(L, 1) / luaL_checknumber(L, 2));
+  const bool scalarLeft = lua_type(L, 1) == LUA_TNUMBER;
+  const Vector &value = luaL_checkvector(L, scalarLeft ? 2 : 1);
+  const int divisorIndex = scalarLeft ? 1 : 2;
+  Vector result;
+  if (const Vector *divisor = static_cast<const Vector *>(luaL_testudata(L, divisorIndex, LUA_VECTORLIBNAME))) {
+    result.x = value.x / divisor->x;
+    result.y = value.y / divisor->y;
+    result.z = value.z / divisor->z;
+  } else {
+    const float reciprocal = 1.0f / static_cast<float>(luaL_checknumber(L, divisorIndex));
+    result.x = value.x * reciprocal;
+    result.y = value.y * reciprocal;
+    result.z = value.z * reciprocal;
+  }
+  lua_pushvector(L, result);
   return 1;
 }
 
@@ -553,30 +569,13 @@ static int Vector___unm (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat: Vector:ToScreen() (GMod wiki: projects the world point
-// onto the screen; returns a table with visible / x / y).  hl1sweps' custom
-// crosshair draws through it every HUD paint.  The projection is the engine
-// debug overlay's own world->screen call -- the same one the engine's 3D text
-// and beam debug draw paths use -- with x/y in pixels, visible meaning "in
-// front of the view and on screen".  Server realm has no screen and answers
-// the invisible form, which is what every shared caller needs.
-static int Vector_ToScreen (lua_State *L) {
-  Vector v = luaL_checkvector(L, 1);
-  bool bVisible = false;
-  float x = 0.0f, y = 0.0f;
 #ifdef CLIENT_DLL
-  extern IVDebugOverlay *debugoverlay;
-  if ( debugoverlay != NULL )
-  {
-    Vector screen;
-    if ( debugoverlay->ScreenPosition( v, screen ) == 0 )
-    {
-      bVisible = true;
-      x = screen.x;
-      y = screen.y;
-    }
-  }
-#endif
+static int Vector_ToScreen (lua_State *L) {
+  const Vector &point = luaL_checkvector(L, 1);
+  Vector screen(0, 0, 0);
+  const bool bVisible = ScreenTransform(point, screen) == 0;
+  const float x = (1.0f + screen.x) * 0.5f * ScreenWidth();
+  const float y = (1.0f - screen.y) * 0.5f * ScreenHeight();
   lua_newtable(L);
   lua_pushboolean(L, bVisible);
   lua_setfield(L, -2, "visible");
@@ -586,6 +585,7 @@ static int Vector_ToScreen (lua_State *L) {
   lua_setfield(L, -2, "y");
   return 1;
 }
+#endif
 
 
 static const luaL_Reg Vectormeta[] = {
@@ -593,7 +593,6 @@ static const luaL_Reg Vectormeta[] = {
   {"Angle", Vector_Angle},
   {"AngleEx", Vector_AngleEx},
   {"ToTable", Vector_ToTable},
-  {"ToScreen", Vector_ToScreen},  // HL2SB: hl1sweps crosshair projection
   {"GetNormalized", Vector_GetNormalized},
   {"GetNegated", Vector___unm},
 // HL2SB GMod compat: GMod's documented Vector surface (see the definitions above).
@@ -604,6 +603,8 @@ static const luaL_Reg Vectormeta[] = {
   {"Normalize", Vector_Normalize},
   {"Rotate", Vector_Rotate},
   {"Distance", Vector_Distance},
+  {"Distance2D", Vector_Distance2D},
+  {"Distance2DSqr", Vector_Distance2DSqr},
   {"DistTo", Vector_DistTo},
   {"DistToSqr", Vector_DistToSqr},
   {"Dot", Vector_Dot},
@@ -697,6 +698,12 @@ static const luaL_Reg Vector_funcs[] = {
 LUALIB_API int luaopen_Vector (lua_State *L) {
   luaL_newmetatable(L, LUA_VECTORLIBNAME);
   luaL_register(L, NULL, Vectormeta);
+#ifdef CLIENT_DLL
+  if (L != LGameUI) {
+    lua_pushcfunction(L, Vector_ToScreen);
+    lua_setfield(L, -2, "ToScreen");
+  }
+#endif
   lua_pushstring(L, "vector");
   lua_setfield(L, -2, "__type");  /* metatable.__type = "vector" */
   luaL_register(L, "_G", Vector_funcs);
@@ -735,7 +742,9 @@ static int QAngle_IsEqualTol (lua_State *L) {
   const QAngle &a = luaL_checkangle(L, 1);
   const QAngle &b = luaL_checkangle(L, 2);
   const float tolerance = (float)luaL_checknumber(L, 3);
-  lua_pushboolean(L, fabsf(a.x - b.x) <= tolerance && fabsf(a.y - b.y) <= tolerance && fabsf(a.z - b.z) <= tolerance);
+  lua_pushboolean(L, !(fabsf(a.x - b.x) > tolerance) &&
+                    !(fabsf(a.y - b.y) > tolerance) &&
+                    fabsf(a.z - b.z) <= tolerance);
   return 1;
 }
 
@@ -754,7 +763,9 @@ static int QAngle_Zero (lua_State *L) {
 
 static int QAngle_IsZero (lua_State *L) {
   const QAngle &a = luaL_checkangle(L, 1);
-  lua_pushboolean(L, a.x == 0.0f && a.y == 0.0f && a.z == 0.0f);
+  lua_pushboolean(L, OPGM_MathEqualComponent(a.x, 0.0f) &&
+                     OPGM_MathEqualComponent(a.y, 0.0f) &&
+                     OPGM_MathEqualComponent(a.z, 0.0f));
   return 1;
 }
 
@@ -808,6 +819,17 @@ static bool QAngle_FieldToComponent (const char *field, int *out)
   return false;
 }
 
+static int OPGM_AngleComponent(lua_State *L) {
+  if (lua_type(L, 2) == LUA_TNUMBER) {
+    const lua_Number key = lua_tonumber(L, 2);
+    // Valid fractional indices truncate towards zero. Check the range before narrowing.
+    return key >= 1.0 && key < 4.0 ? static_cast<int>(key) - 1 : -1;
+  }
+
+  int component;
+  return QAngle_FieldToComponent(luaL_checkstring(L, 2), &component) ? component : -1;
+}
+
 static int QAngle_Forward (lua_State *L) {
   QAngle ang = luaL_checkangle(L, 1);
   Vector fwd;
@@ -843,47 +865,20 @@ static int QAngle___index (lua_State *L) {
     lua_pop(L, 2);
   }
 
-  int component = 0;
-  bool bKnown = false;
-  if (lua_type(L, 2) == LUA_TNUMBER) {
-    // HL2SB GMod compat: a[1] / a[2] / a[3] read pitch / yaw / roll
-    // (hl1sweps' punch-angle helpers do c[1] = a[1] + b[1] on Angle objects
-    // every frame through HL1_VectorAdd / HL1_VectorScale).
-    // GMod truncates through (int)GetNumber -- a[1.9] also answers pitch.
-    const int iKey = (int)lua_tonumber(L, 2);
-    if (iKey >= 1 && iKey <= 3) {
-      component = iKey - 1;
-      bKnown = true;
-    }
-  }
-  else {
-    const char *field = luaL_checkstring(L, 2);
-    bKnown = QAngle_FieldToComponent(field, &component);
-  }
-  if (bKnown)
-    lua_pushnumber(L, v[component]);
-  else
-    lua_pushnil(L);
+  const int component = OPGM_AngleComponent(L);
+  if (component < 0)
+    return 0;
+
+  lua_pushnumber(L, v[component]);
   return 1;
 }
 
 static int QAngle___newindex (lua_State *L) {
-  int component = 0;
-  bool bKnown = false;
-  if (lua_type(L, 2) == LUA_TNUMBER) {
-    // GMod truncates through (int)GetNumber -- a[1.9] also answers pitch.
-    const int iKey = (int)lua_tonumber(L, 2);
-    if (iKey >= 1 && iKey <= 3) {
-      component = iKey - 1;
-      bKnown = true;
-    }
-  }
-  else {
-    const char *field = luaL_checkstring(L, 2);
-    bKnown = QAngle_FieldToComponent(field, &component);
-  }
-  if (bKnown)
-    luaL_checkangle(L, 1)[component] = (vec_t)luaL_checknumber(L, 3);
+  QAngle &angle = luaL_checkangle(L, 1);
+  const int component = OPGM_AngleComponent(L);
+  const vec_t value = static_cast<vec_t>(luaL_checknumber(L, 3));
+  if (component >= 0)
+    angle[component] = value;
   return 0;
 }
 
@@ -896,7 +891,11 @@ static int QAngle___tostring (lua_State *L) {
 }
 
 static int QAngle___eq (lua_State *L) {
-  lua_pushboolean(L, luaL_checkangle(L, 1) == luaL_checkangle(L, 2));
+  const QAngle &lhs = luaL_checkangle(L, 1);
+  const QAngle &rhs = luaL_checkangle(L, 2);
+  lua_pushboolean(L, OPGM_MathEqualComponent(lhs.x, rhs.x) &&
+                     OPGM_MathEqualComponent(lhs.y, rhs.y) &&
+                     OPGM_MathEqualComponent(lhs.z, rhs.z));
   return 1;
 }
 
@@ -932,33 +931,21 @@ static int QAngle___unm (lua_State *L) {
 }
 
 
-/*
-** HL2SB GMod compat: Angle:RotateAroundAxis( Vector axis, number degrees ).
-**
-** Rotates the angle around a world-space axis, in place (GMod returns nothing).  Source's
-** QAngle has no such helper, so the angle's forward/up basis is rotated by a matrix built
-** for that axis and the angle is rebuilt from the result (mathlib's 3-argument
-** VectorAngles keeps the roll, which is what the callers need):
-**
-**   - cod_c4's SWEP:DrawWorldModel orients the C4 in the hand with three of these
-**     (addons/cod_c4/lua/weapons/seal6-c4/shared.lua:64-66), i.e. the world model was not
-**     drawn at all while the method was nil;
-**   - the throw (shared.lua:238) and the door knock (cod-c4/init.lua:303) use it too.
-*/
 static int QAngle_RotateAroundAxis (lua_State *L) {
   QAngle &ang = luaL_checkangle(L, 1);
-  Vector axis = luaL_checkvector(L, 2);
-  float degrees = luaL_checknumber(L, 3);
+  const Vector &worldAxis = luaL_checkvector(L, 2);
+  const float degrees = static_cast<float>(luaL_checknumber(L, 3));
 
-  Vector forward, right, up;
-
-  AngleVectors( ang, &forward, &right, &up );
-
-  VMatrix rotation;
-
-  MatrixBuildRotationAboutAxis( rotation, axis, degrees );
-
-  VectorAngles( rotation * forward, rotation * up, ang );
+  // Convert the world axis to the angle's local basis before composing rotations.
+  matrix3x4_t basis, rotation, result;
+  Vector localAxis;
+  Quaternion quaternion;
+  AngleMatrix(ang, basis);
+  VectorIRotate(worldAxis, basis, localAxis);
+  AxisAngleQuaternion(localAxis, degrees, quaternion);
+  QuaternionMatrix(quaternion, rotation);
+  ConcatTransforms(basis, rotation, result);
+  MatrixAngles(result, ang);
 
   return 0;
 }

@@ -341,7 +341,18 @@ static int VMatrix___newindex (lua_State *L) {
 }
 
 static int VMatrix___tostring (lua_State *L) {
-  lua_pushfstring(L, "VMatrix: %s", VMatToString( luaL_checkvmatrix(L, 1) ));
+  const VMatrix &m = luaL_checkvmatrix(L, 1);
+  char buffer[1024];
+  V_snprintf(buffer, sizeof(buffer),
+      "[%.5f,\t%.5f,\t%.5f,\t%.5f]\n"
+      "[%.5f,\t%.5f,\t%.5f,\t%.5f]\n"
+      "[%.5f,\t%.5f,\t%.5f,\t%.5f]\n"
+      "[%.5f,\t%.5f,\t%.5f,\t%.5f]",
+      m[0][0], m[0][1], m[0][2], m[0][3],
+      m[1][0], m[1][1], m[1][2], m[1][3],
+      m[2][0], m[2][1], m[2][2], m[2][3],
+      m[3][0], m[3][1], m[3][2], m[3][3]);
+  lua_pushstring(L, buffer);
   return 1;
 }
 
@@ -361,7 +372,11 @@ static int VMatrix___sub (lua_State *L) {
 }
 
 static int VMatrix___mul (lua_State *L) {
-  lua_pushvmatrix(L, luaL_checkvmatrix(L, 1) * luaL_checkvmatrix(L, 2));
+  const VMatrix &left = luaL_checkvmatrix(L, 1);
+  if (luaL_testudata(L, 2, "Vector"))
+    lua_pushvector(L, left * luaL_checkvector(L, 2));
+  else
+    lua_pushvmatrix(L, left * luaL_checkvmatrix(L, 2));
   return 1;
 }
 
@@ -395,7 +410,151 @@ static int VMatrix_SetAngles (lua_State *L) {
   return 0;
 }
 
+static int VMatrix_Add (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  matrix += luaL_checkvmatrix(L, 2);
+  return 0;
+}
+
+static int VMatrix_Sub (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  matrix = matrix - luaL_checkvmatrix(L, 2);
+  return 0;
+}
+
+static int VMatrix_Set (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  matrix = luaL_checkvmatrix(L, 2);
+  return 0;
+}
+
+static int VMatrix_InvertTR (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  matrix = matrix.InverseTR();
+  return 0;
+}
+
+static int VMatrix_InvertTR2 (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  MatrixInverseTR(matrix, matrix);
+  return 0;
+}
+
+static int VMatrix_GetRight (lua_State *L) {
+  lua_pushvector(L, -luaL_checkvmatrix(L, 1).GetLeft());
+  return 1;
+}
+
+static int VMatrix_SetRight (lua_State *L) {
+  luaL_checkvmatrix(L, 1).SetLeft(-luaL_checkvector(L, 2));
+  return 0;
+}
+
+static int OPGM_MatrixFieldIndex (lua_State *L, int arg) {
+  const lua_Number offset = luaL_checknumber(L, arg);
+  return offset >= 1 && offset < 5 ? static_cast<int>(offset) - 1 : -1;
+}
+
+static int VMatrix_GetField (lua_State *L) {
+  const VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  const int row = OPGM_MatrixFieldIndex(L, 2);
+  const int column = OPGM_MatrixFieldIndex(L, 3);
+  if (row < 0 || column < 0)
+    return 0;
+  lua_pushnumber(L, matrix[row][column]);
+  return 1;
+}
+
+static int VMatrix_SetField (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  const int row = OPGM_MatrixFieldIndex(L, 2);
+  const int column = OPGM_MatrixFieldIndex(L, 3);
+  const float value = luaL_checknumber(L, 4);
+  if (row >= 0 && column >= 0)
+    matrix[row][column] = value;
+  return 0;
+}
+
+static int VMatrix_ToTable (lua_State *L) {
+  const VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  lua_createtable(L, 4, 0);
+  for (int row = 0; row < 4; ++row) {
+    lua_createtable(L, 4, 0);
+    for (int column = 0; column < 4; ++column) {
+      lua_pushnumber(L, matrix[row][column]);
+      lua_rawseti(L, -2, column + 1);
+    }
+    lua_rawseti(L, -2, row + 1);
+  }
+  return 1;
+}
+
+static int VMatrix_Unpack (lua_State *L) {
+  const VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  for (int row = 0; row < 4; ++row)
+    for (int column = 0; column < 4; ++column)
+      lua_pushnumber(L, matrix[row][column]);
+  return 16;
+}
+
+static int VMatrix_SetUnpacked (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  for (int row = 0; row < 4; ++row)
+    for (int column = 0; column < 4; ++column)
+      matrix[row][column] = luaL_checknumber(L, 2 + row * 4 + column);
+  return 0;
+}
+
+static int VMatrix_Zero (lua_State *L) {
+  Q_memset(luaL_checkvmatrix(L, 1).Base(), 0, sizeof(float) * 16);
+  return 0;
+}
+
+static int VMatrix_IsZero (lua_State *L) {
+  const VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  for (int row = 0; row < 4; ++row) {
+    for (int column = 0; column < 4; ++column) {
+      const float value = matrix[row][column];
+      if (value < 0 || value > 0) {
+        lua_pushboolean(L, false);
+        return 1;
+      }
+    }
+  }
+  lua_pushboolean(L, true);
+  return 1;
+}
+
+static int VMatrix_ScaleTranslation (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  matrix.SetTranslation(matrix.GetTranslation() * static_cast<float>(luaL_checknumber(L, 2)));
+  return 0;
+}
+
+static int VMatrix_Translate (lua_State *L) {
+  VMatrix &matrix = luaL_checkvmatrix(L, 1);
+  matrix = matrix * SetupMatrixTranslation(luaL_checkvector(L, 2));
+  return 0;
+}
+
 static const luaL_Reg VMatrixmeta[] = {
+  {"Add", VMatrix_Add},
+  {"Sub", VMatrix_Sub},
+  {"Set", VMatrix_Set},
+  {"GetField", VMatrix_GetField},
+  {"SetField", VMatrix_SetField},
+  {"GetRight", VMatrix_GetRight},
+  {"SetRight", VMatrix_SetRight},
+  {"GetTransposed", VMatrix_Transpose},
+  {"GetInverseTR", VMatrix_InverseTR},
+  {"InvertTR", VMatrix_InvertTR},
+  {"InvertTR2", VMatrix_InvertTR2},
+  {"ScaleTranslation", VMatrix_ScaleTranslation},
+  {"Zero", VMatrix_Zero},
+  {"IsZero", VMatrix_IsZero},
+  {"ToTable", VMatrix_ToTable},
+  {"Unpack", VMatrix_Unpack},
+  {"SetUnpacked", VMatrix_SetUnpacked},
   {"ApplyRotation", VMatrix_ApplyRotation},
   {"As3x4", VMatrix_As3x4},
   {"Base", VMatrix_Base},
@@ -429,8 +588,7 @@ static const luaL_Reg VMatrixmeta[] = {
   {"SetLeft", VMatrix_SetLeft},
   {"SetTranslation", VMatrix_SetTranslation},
   {"SetAngles", VMatrix_SetAngles},
-  // ARC9's pivot transforms apply the displacement in the matrix's input space.
-  {"Translate", VMatrix_PreTranslate},
+  {"Translate", VMatrix_Translate},
   {"SetUp", VMatrix_SetUp},
   {"SetupMatrixOrgAngles", VMatrix_SetupMatrixOrgAngles},
   {"Transpose", VMatrix_Transpose},
@@ -471,10 +629,35 @@ static int luasrc_VMatrix (lua_State *L) {
   return 1;
 }
 
+static int luasrc_Matrix (lua_State *L) {
+  VMatrix matrix;
+  if (lua_istable(L, 1)) {
+    for (int row = 0; row < 4; ++row) {
+      lua_rawgeti(L, 1, row + 1);
+      if (!lua_istable(L, -1))
+        return luaL_error(L, "Matrix row %d must be a table", row + 1);
+      for (int column = 0; column < 4; ++column) {
+        lua_rawgeti(L, -1, column + 1);
+        if (lua_type(L, -1) != LUA_TNUMBER)
+          return luaL_error(L, "Matrix row %d column %d must be a number", row + 1, column + 1);
+        matrix[row][column] = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+      }
+      lua_pop(L, 1);
+    }
+  } else if (lua_isnoneornil(L, 1))
+    matrix.Identity();
+  else if (luaL_testudata(L, 1, "VMatrix"))
+    matrix = luaL_checkvmatrix(L, 1);
+  else
+    return luaL_argerror(L, 1, "table, VMatrix or nil expected");
+  lua_pushvmatrix(L, matrix);
+  return 1;
+}
 
 static const luaL_Reg _G_funcs[] = {
   {"VMatrix", luasrc_VMatrix},
-  {"Matrix", luasrc_VMatrix},  // HL2SB GMod compat: GMod's global Matrix() constructor
+  {"Matrix", luasrc_Matrix},
   {NULL, NULL}
 };
 
