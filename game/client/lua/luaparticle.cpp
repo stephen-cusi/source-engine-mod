@@ -29,7 +29,7 @@
 #include "luasrclib.h"
 #include "luabinding.h"
 #include "mathlib/lvector.h"
-#include "tier1/utlvector.h"
+#include "tier1/utlmap.h"
 #include "utlstring.h"	// HL2SB: CUtlString for the Add() failure diagnostics
 #include "cdll_client_int.h"   // extern IEngineTrace *enginetrace
 #include "materialsystem/limaterial.h"   // HL2SB: GetMaterial/SetMaterial
@@ -42,16 +42,12 @@ extern ConVar hl2sb_dev_msgs;
 
 // ---------------------------------------------------------------------------
 // The particle memory lives in the particle manager's pool and is recycled the
-// moment the sim iterator removes it.  So a Lua particle wrapper carries two
-// things: the pointer AND a per-particle serial number.  When the simulator
-// removes a particle it records the serial as dead; a wrapper whose serial is
-// dead goes inert (setters no-op, getters return last values), which is what
-// keeps a script that holds a particle across frames from scribbling into a
-// recycled pool slot.
+// moment the sim iterator removes it. Lua wrappers resolve a serial through
+// the emitter's live-particle map so they cannot write to recycled slots.
 // ---------------------------------------------------------------------------
 struct CLuaParticleX : public SimpleParticle
 {
-	int m_iSerial;
+	uint64 m_iSerial;
 	bool m_bRemoveRequested;   // set by CLuaParticle:Remove()
 	Vector m_vecGravity;
 	float m_flAirResistance;
@@ -91,7 +87,7 @@ static void CLuaParticle_PushWrapper( CLuaEmitter *pEmitter, CLuaParticleX *pPar
 
 static const float PARTICLE_DEFAULT_DIETIME = 0.4f;
 
-static int s_iLuaParticleSerial = 0;
+static uint64 s_iLuaParticleSerial = 0;
 
 class CLuaEmitter : public CParticleEffect
 {
@@ -108,12 +104,14 @@ public:
 		return pRet;
 	}
 
-	CLuaEmitter( const char *pDebugName ) : CParticleEffect( pDebugName )
+	CLuaEmitter( const char *pDebugName ) : CParticleEffect( pDebugName ),
+		m_LiveParticles( DefLessFunc( uint64 ) )
 	{
 		// An empty emitter must stay alive until the script calls Finish();
 		// after that the stock binding reaps it once the last particle dies.
 		SetDontRemove( true );
 		m_bFinished = false;
+		m_bDetached = false;
 		m_bNoDraw = false;
 		m_bManualDraw = false;
 		m_flNearClipMin = 0.0f;
@@ -128,25 +126,44 @@ public:
 		SetDontRemove( false );
 	}
 
-	bool IsSerialAlive( int iSerial ) const
-	{
-		for ( int i = 0; i < m_aDeadSerials.Count(); ++i )
-		{
-			if ( m_aDeadSerials[i] == iSerial )
-				return false;
-		}
-		return true;
-	}
-
 	bool m_bFinished;
+	bool m_bDetached;
 	bool m_b3D;
 	bool m_bNoDraw;   // CLuaEmitter:SetNoDraw -- RenderParticles bails out
 	bool m_bManualDraw;
-	CUtlVector< int > m_aDeadSerials;
+	CUtlMap< uint64, CLuaParticleX * > m_LiveParticles;
 	// HL2SB: CLuaEmitter:SetNearClip( min, max ) -- particles fade out between
 	// these camera distances (both 0 = disabled).
 	float m_flNearClipMin;
 	float m_flNearClipMax;
+
+	void Release()
+	{
+		CRefCountAccessor::Release( static_cast<CParticleEffect *>( this ) );
+		if ( m_bDetached && IsReleased() )
+			delete this;
+	}
+
+	void NotifyRemove() override
+	{
+		m_bDetached = true;
+		Finish();
+		GetBinding().Term();
+		if ( IsReleased() )
+			delete this;
+	}
+
+	void NotifyDestroyParticle( Particle *pParticle ) override
+	{
+		CLuaParticleX *pLuaParticle = static_cast<CLuaParticleX *>( pParticle );
+		if ( L )
+		{
+			luaL_unref( L, LUA_REGISTRYINDEX, pLuaParticle->m_nThinkRef );
+			luaL_unref( L, LUA_REGISTRYINDEX, pLuaParticle->m_nCollideRef );
+		}
+		m_LiveParticles.Remove( pLuaParticle->m_iSerial );
+		CParticleEffect::NotifyDestroyParticle( pParticle );
+	}
 
 	virtual void Update( float flTimeDelta )
 	{
@@ -164,14 +181,9 @@ public:
 		while ( pParticle )
 		{
 			pParticle->m_flLifetime += flDt;
-				if ( pParticle->m_bRemoveRequested ||
-					 pParticle->m_flLifetime >= pParticle->m_flDieTime )
-				{
-					if ( pParticle->m_nThinkRef != LUA_REFNIL )
-						luaL_unref( L, LUA_REGISTRYINDEX, pParticle->m_nThinkRef );
-					if ( pParticle->m_nCollideRef != LUA_REFNIL )
-						luaL_unref( L, LUA_REGISTRYINDEX, pParticle->m_nCollideRef );
-					m_aDeadSerials.AddToTail( pParticle->m_iSerial );
+			if ( pParticle->m_bRemoveRequested ||
+				 pParticle->m_flLifetime >= pParticle->m_flDieTime )
+			{
 				pIterator->RemoveParticle( pParticle );
 				pParticle = (CLuaParticleX *)pIterator->GetNext();
 				continue;
@@ -329,8 +341,7 @@ private:
 struct LuaParticleUD
 {
 	CSmartPtr<CLuaEmitter> m_pEmitter;
-	int m_iSerial;
-	CLuaParticleX *m_pParticle;
+	uint64 m_iSerial;
 };
 
 static int LuaEmitter_gc( lua_State *Lstate )
@@ -346,20 +357,21 @@ static LuaParticleUD *LuaEmitter_checkudata( lua_State *Lstate, int iArg )
 	LuaParticleUD *pUD = (LuaParticleUD *)luaL_checkudata( Lstate, iArg, "CSEmitter" );
 	if ( pUD == NULL )
 		luaL_argerror( Lstate, iArg, "CSEmitter expected" );
+	if ( pUD->m_pEmitter.GetObject() && pUD->m_pEmitter->m_bDetached )
+		pUD->m_pEmitter = static_cast<CLuaEmitter *>( NULL );
 	return pUD;
 }
 
-static CLuaParticleX *LuaParticle_checkalive( lua_State *Lstate, int iArg, LuaParticleUD **ppOut = NULL )
+static CLuaParticleX *LuaParticle_checkalive( lua_State *Lstate, int iArg )
 {
 	LuaParticleUD *pUD = (LuaParticleUD *)luaL_checkudata( Lstate, iArg, "CLuaParticle" );
 	if ( pUD == NULL )
 		luaL_argerror( Lstate, iArg, "CLuaParticle expected" );
-	if ( ppOut )
-		*ppOut = pUD;
-	if ( pUD->m_pEmitter.GetObject() == NULL || !pUD->m_pEmitter->IsSerialAlive( pUD->m_iSerial ) )
-		return NULL;   // dead particle: getters return what they remember,
-					   // setters no-op (below all guard this)
-	return pUD->m_pParticle;
+	CLuaEmitter *pEmitter = pUD->m_pEmitter.GetObject();
+	if ( !pEmitter )
+		return NULL;
+	const auto index = pEmitter->m_LiveParticles.Find( pUD->m_iSerial );
+	return index == pEmitter->m_LiveParticles.InvalidIndex() ? NULL : pEmitter->m_LiveParticles[index];
 }
 
 // Push a fresh wrapper for a live particle (used by Add() and by Think calls).
@@ -368,7 +380,6 @@ static void CLuaParticle_PushWrapper( CLuaEmitter *pEmitter, CLuaParticleX *pPar
 	LuaParticleUD *pUD = (LuaParticleUD *)lua_newuserdata( L, sizeof( LuaParticleUD ) );
 	new ( &pUD->m_pEmitter ) CSmartPtr<CLuaEmitter>( pEmitter );
 	pUD->m_iSerial = pParticle->m_iSerial;
-	pUD->m_pParticle = pParticle;
 	luaL_getmetatable( L, "CLuaParticle" );
 	lua_setmetatable( L, -2 );
 }
@@ -385,7 +396,6 @@ static void CLuaParticle_PushDeadWrapper( void )
 	LuaParticleUD *pUD = (LuaParticleUD *)lua_newuserdata( L, sizeof( LuaParticleUD ) );
 	new ( &pUD->m_pEmitter ) CSmartPtr<CLuaEmitter>( NULL );
 	pUD->m_iSerial = 0;                     // serials start at 1: 0 is never alive
-	pUD->m_pParticle = NULL;
 	luaL_getmetatable( L, "CLuaParticle" );
 	lua_setmetatable( L, -2 );
 }
@@ -439,6 +449,7 @@ LUA_BINDING_BEGIN( CSEmitterReg, Add, "method", "Creates a new CLuaParticle with
 	}
 
 	pParticle->m_iSerial = ++s_iLuaParticleSerial;
+	pEmitter->m_LiveParticles.Insert( pParticle->m_iSerial, pParticle );
 	pParticle->m_bRemoveRequested = false;
 	pParticle->m_Pos = vecPos;
 	pParticle->m_vecVelocity.Init();
@@ -856,10 +867,7 @@ LUA_PARTICLE_SETTER_END( 0 )
 // CLuaParticle:Remove() -- GMod lets a think function kill its particle.
 LUA_PARTICLE_SETTER_BEGIN( Remove )
 	// Marked dead by serial; the simulator reaps it on its next pass.
-	LuaParticleUD *pUD = NULL;
-	LuaParticle_checkalive( L, 1, &pUD );
-	if ( pUD && pUD->m_pEmitter.GetObject() != NULL && pUD->m_pParticle )
-		pUD->m_pParticle->m_bRemoveRequested = true;
+	pParticle->m_bRemoveRequested = true;
 LUA_PARTICLE_SETTER_END( 0 )
 
 // ---------------------------------------------------------------------------
@@ -886,7 +894,6 @@ static int LuaGlobal_ParticleEmitter( lua_State *Lstate )
 	LuaParticleUD *pUD = (LuaParticleUD *)lua_newuserdata( Lstate, sizeof( LuaParticleUD ) );
 	new ( &pUD->m_pEmitter ) CSmartPtr<CLuaEmitter>( pEmitter );
 	pUD->m_iSerial = 0;
-	pUD->m_pParticle = NULL;
 	luaL_getmetatable( Lstate, "CSEmitter" );
 	lua_setmetatable( Lstate, -2 );
 	return 1;

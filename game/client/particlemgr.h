@@ -457,6 +457,7 @@ private:
 	int				GetFlag( int flag ) const		{ return m_Flags & flag; }
 
 	void			Init( CParticleMgr *pMgr, IParticleEffect *pSim );
+	friend class CLuaEmitter;
 	void			Term();
 
 	// Get rid of the specified particle.
