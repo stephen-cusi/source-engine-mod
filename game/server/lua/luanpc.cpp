@@ -292,6 +292,7 @@ public:
 	{
 		if ( !pEvent )
 			return;
+		const EHANDLE hSelf( this );
 		if ( Begin( "HandleAnimEvent" ) )
 		{
 			lua_pushinteger( L, pEvent->event );
@@ -301,13 +302,13 @@ public:
 			lua_pushstring( L, pEvent->options ? pEvent->options : "" );
 			if ( CallNPCWithResult( 6 ) )
 			{
-				const bool handled = lua_toboolean( L, -1 ) != 0;
+				const bool handled = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
 				lua_pop( L, 1 );
 				if ( handled )
 					return;
 			}
 		}
-		if ( !IsMarkedForDeletion() )
+		if ( hSelf.Get() && !hSelf.Get()->IsMarkedForDeletion() )
 			BaseClass::HandleAnimEvent( pEvent );
 	}
 

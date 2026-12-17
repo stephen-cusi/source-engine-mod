@@ -240,28 +240,19 @@ static int CBaseAnimating_SetBodygroup (lua_State *L) {
 }
 
 static int CBaseAnimating_GetBonePosition (lua_State *L) {
-  // HL2SB (2026-10-16) GMod compat: tolerant self, like the predicate pair
-  // below.  GMod win64 server.dll 0x18018DF90 pushes nothing (falls through to
-  // `return 0`) for a non-animating self and for a bone index outside the
-  // model; the strict luaL_checkanimating here raised "CBaseAnimating
-  // expected, got NULL entity" for worldspawn, which the bone-manipulation
-  // widget reaches through the Entity metatable chain
-  // (lua/includes/extensions/gmod_globals.lua installs it).  The engine
-  // function itself leaves the out-vectors uninitialized on a bad bone, so the
-  // range check also keeps that garbage from being pushed.
-  CBaseAnimating *pEntity = lua_toanimating(L, 1);
-  if ( pEntity == NULL )
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  CBaseAnimating *pAnimating = pEntity ? pEntity->GetBaseAnimating() : NULL;
+  if ( !pAnimating || pAnimating->IsMarkedForDeletion() )
     return 0;
 
-  const int iBone = luaL_checkinteger(L, 2);
-
-  CStudioHdr *pHdr = pEntity->GetModelPtr();
-  if ( pHdr == NULL || iBone < 0 || iBone >= pHdr->numbones() )
+  const double flBone = luaL_checknumber( L, 2 );
+  const CStudioHdr *pHdr = pAnimating->GetModelPtr();
+  if ( !pHdr || !( flBone > -1.0 && flBone < pHdr->numbones() ) )
     return 0;
 
-  Vector origin;
-  QAngle angles;
-  pEntity->GetBonePosition(iBone, origin, angles);
+  Vector origin( vec3_origin );
+  QAngle angles( vec3_angle );
+  pAnimating->GetBonePosition( static_cast<int>( flBone ), origin, angles );
   lua_pushvector(L, origin);
   lua_pushangle(L, angles);
   return 2;
@@ -502,17 +493,23 @@ static int CBaseAnimating_GetSequence (lua_State *L) {
 }
 
 static int CBaseAnimating_GetSequenceActivity (lua_State *L) {
-  lua_pushinteger(L, luaL_checkanimating(L, 1)->GetSequenceActivity(luaL_checkinteger(L, 2)));
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  CBaseAnimating *pAnimating = pEntity->GetBaseAnimating();
+  lua_pushinteger(L, pAnimating && !pEntity->IsMarkedForDeletion() ? pAnimating->GetSequenceActivity(luaL_checkinteger(L, 2)) : ACT_INVALID);
   return 1;
 }
 
 static int CBaseAnimating_GetSequenceActivityName (lua_State *L) {
-  lua_pushstring(L, luaL_checkanimating(L, 1)->GetSequenceActivityName(luaL_checkinteger(L, 2)));
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  CBaseAnimating *pAnimating = pEntity->GetBaseAnimating();
+  lua_pushstring(L, pAnimating && !pEntity->IsMarkedForDeletion() ? pAnimating->GetSequenceActivityName(luaL_checkinteger(L, 2)) : "");
   return 1;
 }
 
 static int CBaseAnimating_GetSequenceGroundSpeed (lua_State *L) {
-  lua_pushnumber(L, luaL_checkanimating(L, 1)->GetSequenceGroundSpeed(luaL_checkinteger(L, 2)));
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  CBaseAnimating *pAnimating = pEntity->GetBaseAnimating();
+  lua_pushnumber(L, pAnimating && !pEntity->IsMarkedForDeletion() ? pAnimating->GetSequenceGroundSpeed(luaL_checkinteger(L, 2)) : 0);
   return 1;
 }
 
@@ -672,11 +669,6 @@ static int CBaseAnimating_SequenceDuration (lua_State *L) {
 
 static int CBaseAnimating_SequenceLoops (lua_State *L) {
   lua_pushboolean(L, luaL_checkanimating(L, 1)->SequenceLoops());
-  return 1;
-}
-
-static int CBaseAnimating_SetBoneController (lua_State *L) {
-  lua_pushnumber(L, luaL_checkanimating(L, 1)->SetBoneController(luaL_checkinteger(L, 2), luaL_checknumber(L, 3)));
   return 1;
 }
 
@@ -1301,7 +1293,6 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"SelectWeightedSequence", CBaseAnimating_SelectWeightedSequence},
   {"SequenceDuration", CBaseAnimating_SequenceDuration},
   {"SequenceLoops", CBaseAnimating_SequenceLoops},
-  {"SetBoneController", CBaseAnimating_SetBoneController},
   {"SetCycle", CBaseAnimating_SetCycle},
   {"SetHitboxSet", CBaseAnimating_SetHitboxSet},
   {"SetHitboxSetByName", CBaseAnimating_SetHitboxSetByName},

@@ -608,37 +608,11 @@ static int CBaseEntity_ApplyAbsVelocityImpulse (lua_State *L) {
   return 0;
 }
 
-/*
-** HL2SB: GMod's Entity:SetEyeTarget( pos )
-**   https://wiki.facepunch.com/gmod/Entity:SetEyeTarget
-** "Sets the position an entity's eyes look toward ... Set to 0,0,0 to disable the
-** override."  The player model editor calls it every frame
-** (garrysmod/gamemodes/sandbox/gamemode/editor_player.lua:352:
-**  mdl.Entity:SetEyeTarget( mdl:GetCamPos() )) so the preview's eyes follow the camera.
-**
-** WARNING: this engine has NO primitive behind it.  GMod added
-** CIKContext::SetEyeTarget to its own engine fork; the CIKContext this tree builds
-** against (public/bone_setup.h:268) has no such method, and the only "eye target"
-** members in the tree are the unrelated vehicle ones (m_vecLastEyeTarget in
-** c_vehicle_jeep.cpp).  A faithful version means writing the eye IK from scratch.
-**
-** So the binding exists, validates its argument like GMod does, and says once on the
-** console that it has no effect - GMod Lua keeps running instead of raising
-** "attempt to call a nil value", and developers can inspect the gap.
-*/
-static bool g_bHL2SBEyeTargetNoteShown = false;
-
 static int CBaseEntity_SetEyeTarget (lua_State *L) {
-  Vector vecTarget = luaL_checkvector(L, 2);
-
-  if ( hl2sb_dev_msgs.GetBool() && !g_bHL2SBEyeTargetNoteShown ) {
-    g_bHL2SBEyeTargetNoteShown = true;
-    Msg( "[HL2SB] Entity:SetEyeTarget( %f %f %f ) was accepted but does nothing: "
-         "CIKContext::SetEyeTarget does not exist in this engine (public/bone_setup.h), "
-         "so eyes will not follow the target.\n",
-         (float)vecTarget.x, (float)vecTarget.y, (float)vecTarget.z );
-  }
-
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  CBaseAnimating *pAnimating = pEntity->GetBaseAnimating();
+  if ( pAnimating && !LuaEntityPendingRemoval( pEntity ) )
+    pAnimating->OPGM_SetEyeTarget( luaL_checkvector( L, 2 ) );
   return 0;
 }
 
@@ -9547,18 +9521,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetNetworkedNumber", CBaseEntity_SetNetworkedNumber},
   {"SetNWVarProxy", OPGM_EntitySetNWVarProxy},
   {"SetNetworkedVarProxy", OPGM_EntitySetNWVarProxy},
-  /* HL2SB: GMod's Entity:SetEyeTarget( pos ), accepted but inert - see the long note
-  ** above CBaseEntity_SetEyeTarget().  It used to live in CBaseEntity_funcs (i.e. it was
-  ** published as a GLOBAL, which is not what GMod has), so the method every GMod script
-  ** and GMod's own player model selector call -- ent:SetEyeTarget( pos ) -- was nil:
-  **
-  **     lua/game/client/hl2sb_playermodel_gmod.lua:569:
-  **     attempt to call a nil value (method 'SetEyeTarget')
-  **
-  ** That error is inside DModelPanel's LayoutEntity, which its Paint calls BEFORE the 3D
-  ** push, so the whole preview stayed black and the console filled up once per frame
-  ** (2026-09-17).  The binding is a method (it reads its argument from index 2), so it
-  ** belongs here. */
   {"SetEyeTarget", CBaseEntity_SetEyeTarget},
   // HL2SB (2026-09-21): GMod's Entity:StopParticles -- shared realm.  On the
   // server it broadcasts the "ParticleEffectStop" TE (see particle_parse.cpp),
@@ -9811,10 +9773,6 @@ static const luaL_Reg CBaseEntity_funcs[] = {
   // connected player through the same transport as SendLua; client realm
   // is a no-op (see the function above).
   {"BroadcastLua", luasrc_BroadcastLua},
-  /* SetEyeTarget used to be here.  It is an Entity METHOD in GMod
-  ** (https://wiki.facepunch.com/gmod/Entity:SetEyeTarget), not a global, and as a global
-  ** it could never answer `ent:SetEyeTarget( pos )` - it now lives in CBaseEntitymeta
-  ** above, with the story in the comment there. */
   {NULL, NULL}
 };
 

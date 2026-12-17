@@ -28,6 +28,7 @@
 #ifndef CLIENT_DLL
 // HL2SB: gamevcollisionevent_t, for ENT:PhysicsCollide.
 #include "physics.h"
+#include "npcevent.h"
 #include "luanpc.h"
 #include "luanextbot.h"	// HL2SB: IsLuaNextBot -- nextbots bind via LoadNextBotScript, not here
 #endif
@@ -1143,6 +1144,38 @@ void CBaseScripted::Precache( void )
 }
 
 #ifndef CLIENT_DLL
+void CBaseScripted::HandleAnimEvent( animevent_t *pEvent )
+{
+	if ( !pEvent )
+		return;
+
+	const EHANDLE hSelf( this );
+#ifdef LUA_SDK
+	if ( L != NULL && lua_isrefvalid( L, m_nTableReference ) && lua_checkstack( L, 16 ) )
+	{
+		const int nTop = lua_gettop( L );
+		lua_getref( L, m_nTableReference );
+		bool bHandled = false;
+		if ( lua_istable( L, -1 ) && luasrc_PushScriptField( L, -1, "HandleAnimEvent" ) && hSelf.Get() )
+		{
+			PushLuaInstanceSafe( L, this );
+			lua_pushinteger( L, pEvent->event );
+			lua_pushnumber( L, pEvent->eventtime );
+			lua_pushnumber( L, pEvent->cycle );
+			lua_pushinteger( L, pEvent->type );
+			lua_pushstring( L, pEvent->options ? pEvent->options : "" );
+			if ( luasrc_pcall_named( L, 6, 1, 0, "Entity", "HandleAnimEvent" ) == 0 )
+				bHandled = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
+		}
+		lua_settop( L, nTop );
+		if ( bHandled )
+			return;
+	}
+#endif
+	if ( hSelf.Get() && !hSelf.Get()->IsMarkedForDeletion() )
+		BaseClass::HandleAnimEvent( pEvent );
+}
+
 //-----------------------------------------------------------------------------
 // HL2SB GMod compat (2026-10-08): the map-lifecycle dispatches.  GMod gives
 // every scripted entity ENTITY:KeyValue / ENTITY:AcceptInput /

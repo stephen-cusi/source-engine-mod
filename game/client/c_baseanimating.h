@@ -115,6 +115,9 @@ public:
 	~C_BaseAnimating();
 
 	virtual C_BaseAnimating*		GetBaseAnimating() { return this; }
+#ifdef LUA_SDK
+	void OPGM_SetEyeTarget( const Vector &target ) { m_OverrideViewTarget = target; }
+#endif
 
 	bool UsesPowerOfTwoFrameBufferTexture( void );
 
@@ -128,6 +131,7 @@ public:
 
 	// Get bone controller values.
 	virtual void	GetBoneControllers(float controllers[MAXSTUDIOBONECTRLS]);
+	float OPGM_GetEncodedBoneController( int iController ) const;
 	virtual float	SetBoneController ( int iController, float flValue );
 
 	LocalFlexController_t GetNumFlexControllers( void );
@@ -513,6 +517,9 @@ protected:
 	CIKContext						*m_pIk;
 
 	int								m_iEyeAttachment;
+#ifdef LUA_SDK
+	Vector							m_OverrideViewTarget;
+#endif
 
 	// Animation playback framerate
 	float							m_flPlaybackRate;

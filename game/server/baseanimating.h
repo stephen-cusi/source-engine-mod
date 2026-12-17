@@ -60,6 +60,9 @@ public:
 	virtual CStudioHdr *OnNewModel();
 
 	virtual CBaseAnimating*	GetBaseAnimating() { return this; }
+#ifdef LUA_SDK
+	void OPGM_SetEyeTarget( const Vector &target ) { m_OverrideViewTarget = target; }
+#endif
 
 	// Cycle access
 	void SetCycle( float flCycle );
@@ -348,6 +351,9 @@ private:
 public:
 	CNetworkVar( int, m_nForceBone );
 	CNetworkVector( m_vecForce );
+#ifdef LUA_SDK
+	CNetworkVector( m_OverrideViewTarget );
+#endif
 
 	CNetworkVar( int, m_nSkin );
 	CNetworkVar( int, m_nBody );

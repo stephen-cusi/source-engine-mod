@@ -217,6 +217,9 @@ BEGIN_DATADESC( CBaseAnimating )
 	DEFINE_INPUTFUNC( FIELD_FLOAT, "SetPlaybackRate", InputSetPlaybackRate ),
 
 	DEFINE_FIELD( m_fBoneCacheFlags, FIELD_SHORT ),
+#ifdef LUA_SDK
+	DEFINE_FIELD( m_OverrideViewTarget, FIELD_VECTOR ),
+#endif
 
 	END_DATADESC()
 
@@ -263,6 +266,9 @@ IMPLEMENT_SERVERCLASS_ST(CBaseAnimating, DT_BaseAnimating)
 	SendPropFloat( SENDINFO( m_fadeMinDist ), 0, SPROP_NOSCALE ),
 	SendPropFloat( SENDINFO( m_fadeMaxDist ), 0, SPROP_NOSCALE ),
 	SendPropFloat( SENDINFO( m_flFadeScale ), 0, SPROP_NOSCALE ),
+#ifdef LUA_SDK
+	SendPropVector( SENDINFO( m_OverrideViewTarget ), 32, SPROP_NOSCALE ),
+#endif
 
 END_SEND_TABLE()
 
@@ -271,6 +277,9 @@ CBaseAnimating::CBaseAnimating()
 {
 	m_vecForce.GetForModify().Init();
 	m_nForceBone = 0;
+#ifdef LUA_SDK
+	m_OverrideViewTarget.GetForModify().Init();
+#endif
 
 	m_bResetSequenceInfoOnLoad = false;
 	m_bClientSideAnimation = false;

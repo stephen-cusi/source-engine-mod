@@ -1237,19 +1237,27 @@ void CLuaNextBot::Event_Killed( const CTakeDamageInfo &info )
 
 void CLuaNextBot::HandleAnimEvent( animevent_t *event )
 {
+	if ( !event )
+		return;
+
 	const EHANDLE hSelf( this );
-	// GMod's ENT:HandleAnimEvent( event, eventtime, cycle, type, options ).
-	if ( event && BeginLuaCall( "HandleAnimEvent" ) )
+	if ( BeginLuaCall( "HandleAnimEvent" ) )
 	{
 		lua_pushinteger( L, event->event );
 		lua_pushnumber( L, event->eventtime );
 		lua_pushnumber( L, event->cycle );
 		lua_pushinteger( L, event->type );
 		lua_pushstring( L, event->options ? event->options : "" );
-		EndLuaCall( 5 );
+		const int nStatus = luasrc_pcall_named( L, 6, 1, 0, "Entity", "HandleAnimEvent" );
+		const bool bHandled = nStatus == 0 && lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
+		lua_pop( L, 1 );
+		if ( nStatus != 0 && hSelf.Get() )
+			++m_nLuaErrors;
+		if ( bHandled )
+			return;
 	}
 
-	if ( hSelf.Get() != NULL )
+	if ( hSelf.Get() && !hSelf.Get()->IsMarkedForDeletion() )
 		BaseClass::HandleAnimEvent( event );
 }
 

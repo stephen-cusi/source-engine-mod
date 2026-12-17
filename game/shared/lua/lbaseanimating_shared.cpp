@@ -958,15 +958,16 @@ LUA_BINDING_END( "number", "The length of the bone" )
 
 LUA_BINDING_BEGIN( CBaseAnimating, GetFlexBounds, "class", "Returns the min and max values for the target flex controller" )
 {
-    lua_CBaseAnimating *pAnimating = LUA_BINDING_ARGUMENT( luaL_checkanimating, 1, "entity" );
-    int flexControllerIndex = ( int )LUA_BINDING_ARGUMENT( luaL_checknumber, 2, "flexControllerIndex" );
-    LocalFlexController_t iFlexController = ( LocalFlexController_t )flexControllerIndex;
-    CStudioHdr *pStudioHdr = pAnimating->GetModelPtr();
-
-    if (!pStudioHdr || flexControllerIndex < 0 || flexControllerIndex >= pStudioHdr->numflexcontrollers())
+    lua_CBaseEntity *pEntity = LUA_BINDING_ARGUMENT( luaL_checkentity, 1, "entity" );
+    lua_CBaseAnimating *pAnimating = !pEntity->IsMarkedForDeletion() ? pEntity->GetBaseAnimating() : NULL;
+    CStudioHdr *pStudioHdr = pAnimating ? pAnimating->GetModelPtr() : NULL;
+    if ( !pStudioHdr )
         return 0;
-    mstudioflexcontroller_t *flex = pStudioHdr->pFlexcontroller( iFlexController );
 
+    const double index = LUA_BINDING_ARGUMENT( lua_tonumber, 2, "flexControllerIndex" );
+    if ( !( index > -1.0 && index < pStudioHdr->numflexcontrollers() ) )
+        return 0;
+    const mstudioflexcontroller_t *flex = pStudioHdr->pFlexcontroller( ( LocalFlexController_t )( int )index );
     lua_pushnumber( L, flex->min );
     lua_pushnumber( L, flex->max );
 
@@ -1210,28 +1211,40 @@ LUA_BINDING_BEGIN( CBaseAnimating, GetBoneSurfaceProp, "class", "Gets the surfac
 }
 LUA_BINDING_END( "string or number", "Bone surface name or zero" )
 
-LUA_BINDING_BEGIN( CBaseAnimating, GetBoneController, "class", "Gets a decoded bone controller value." )
+LUA_BINDING_BEGIN( CBaseAnimating, GetBoneController, "class", "Gets a bone controller value." )
 {
     lua_CBaseAnimating *pAnimating = OPGM_GetStudioEntity( L );
-    CStudioHdr *pHdr = pAnimating ? pAnimating->GetModelPtr() : NULL;
-    if ( !pHdr || !pHdr->IsValid() )
+    if ( !pAnimating )
         return 0;
     const double index = luaL_checknumber( L, 2 );
-    if ( !( index > -1 && index < MAXSTUDIOBONECTRLS ) )
+    if ( !( index > -1 && index < lua_CBaseAnimating::NUM_BONECTRLS ) )
     {
         lua_pushnumber( L, 0 );
         return 1;
     }
 #ifdef CLIENT_DLL
-    float controllers[MAXSTUDIOBONECTRLS];
-    pAnimating->GetBoneControllers( controllers );
-    lua_pushnumber( L, Studio_GetController( pHdr, (int)index, controllers[(int)index] ) );
+    lua_pushnumber( L, pAnimating->OPGM_GetEncodedBoneController( (int)index ) );
 #else
-    lua_pushnumber( L, pAnimating->GetBoneController( (int)index ) );
+    CStudioHdr *pHdr = pAnimating->GetModelPtr();
+    lua_pushnumber( L, pHdr && pHdr->IsValid() ? pAnimating->GetBoneController( (int)index ) : 0 );
 #endif
     return 1;
 }
 LUA_BINDING_END( "number", "Controller value" )
+
+LUA_BINDING_BEGIN( CBaseAnimating, SetBoneController, "class", "Sets a bone controller value." )
+{
+    lua_CBaseAnimating *pAnimating = OPGM_GetStudioEntity( L );
+    if ( !pAnimating )
+        return 0;
+    const float value = luaL_checknumber( L, 3 );
+    const double index = luaL_checknumber( L, 2 );
+    CStudioHdr *pHdr = pAnimating->GetModelPtr();
+    if ( pHdr && pHdr->IsValid() && index > -1 && index < lua_CBaseAnimating::NUM_BONECTRLS )
+        pAnimating->SetBoneController( (int)index, value );
+    return 0;
+}
+LUA_BINDING_END( "", "" )
 
 LUA_BINDING_BEGIN( CBaseAnimating, GetHitBoxGroupCount, "class", "Gets the model hitbox-set count." )
 {

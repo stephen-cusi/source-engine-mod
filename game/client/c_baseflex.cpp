@@ -555,6 +555,10 @@ Vector C_BaseFlex::SetViewTarget( CStudioHdr *pStudioHdr )
 
 	// aim the eyes
 	Vector tmp = m_viewtarget;
+#ifdef LUA_SDK
+	if ( !m_OverrideViewTarget.IsZero() )
+		tmp = m_OverrideViewTarget;
+#endif
 
 	if ( !m_bSearchedForEyeFlexes )
 	{

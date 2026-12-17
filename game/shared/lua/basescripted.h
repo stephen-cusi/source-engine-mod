@@ -94,6 +94,7 @@ public:
 	int Save( ISave &save ) OVERRIDE;
 	void BindAfterRestore();
 	void OnRestore() OVERRIDE;
+	void HandleAnimEvent( animevent_t *pEvent ) OVERRIDE;
 
 	// HL2SB GMod compat: ENT:PhysicsCollide( data, physObj ) -- the callback
 	// weapon_nyangun's bomb entity explodes from.

@@ -566,6 +566,10 @@ void C_ServerRagdoll::SetupWeights( const matrix3x4_t *pBoneToWorld, int nFlexWe
 		{
 			Vector local, tmp;
 			local.Init( 1000.0f, 0.0f, 0.0f );
+#ifdef LUA_SDK
+			if ( !m_OverrideViewTarget.IsZero() )
+				local = m_OverrideViewTarget;
+#endif
 			VectorTransform( local, attToWorld, tmp );
 			modelrender->SetViewTarget( GetModelPtr(), GetBody(), tmp );
 		}

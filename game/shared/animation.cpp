@@ -446,6 +446,8 @@ int LookupSequence( CStudioHdr *pstudiohdr, const char *label )
 
 void GetSequenceLinearMotion( CStudioHdr *pstudiohdr, int iSequence, const float poseParameter[], Vector *pVec )
 {
+	pVec->Init();
+
 	if (! pstudiohdr)
 	{
 		Msg( "Bad pstudiohdr in GetSequenceLinearMotion()!\n" );
@@ -466,7 +468,6 @@ void GetSequenceLinearMotion( CStudioHdr *pstudiohdr, int iSequence, const float
 				Msg( "Bad sequence (%i out of %i max) in GetSequenceLinearMotion() for model '%s'!\n", iSequence, pstudiohdr->GetNumSeq(), pstudiohdr->pszName() );
 			}
 		}
-		pVec->Init();
 		return;
 	}
 
