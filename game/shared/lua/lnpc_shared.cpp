@@ -121,6 +121,7 @@
 #include "ai_route.h"
 #include "ai_moveprobe.h"		// CAI_MoveProbe: blocking entity
 #include "ai_squad.h"			// CAI_Squad / g_AI_SquadManager
+#include "ai_network.h"
 #include "ai_memory.h"			// CAI_Enemies / AI_EnemyInfo_t
 #include "ai_baseactor.h"		// CAI_BaseActor: expressions
 #include "baseflex.h"			// CBaseFlex::SentenceStop
@@ -2522,11 +2523,59 @@ static int ai_GetTaskID( lua_State *L ) {
   return 1;
 }
 
+static int ai_GetScheduleID( lua_State *L ) {
+  lua_pushnumber( L, CAI_BaseNPC::GetScheduleID( luaL_checkstring( L, 1 ) ) );
+  return 1;
+}
+
+static int ai_GetNodeCount( lua_State *L ) {
+  lua_pushnumber( L, g_pBigAINet ? g_pBigAINet->NumNodes() : 0 );
+  return 1;
+}
+
 static int ai_GetSquadMemberCount( lua_State *L ) {
   CAI_Squad *squad = g_AI_SquadManager.FindSquad( AllocPooledString( luaL_checkstring( L, 1 ) ) );
   lua_pushnumber( L, squad ? squad->NumMembers( false ) : 0 );
   return 1;
 }
+
+static int ai_GetSquadLeader( lua_State *L ) {
+  CAI_Squad *squad = g_AI_SquadManager.FindSquad( AllocPooledString( luaL_checkstring( L, 1 ) ) );
+  if ( !squad )
+    return 0;
+
+  CBaseEntity::PushLuaInstanceSafe( L, squad->GetLeader() );
+  return 1;
+}
+
+static int ai_GetSquadMembers( lua_State *L ) {
+  CAI_Squad *squad = g_AI_SquadManager.FindSquad( AllocPooledString( luaL_checkstring( L, 1 ) ) );
+  if ( !squad )
+    return 0;
+
+  lua_createtable( L, squad->NumMembers( false ), 0 );
+  AISquadIter_t iterator;
+  int index = 1;
+  for ( CAI_BaseNPC *member = squad->GetFirstMember( &iterator, true ); member;
+    member = squad->GetNextMember( &iterator, true ) )
+  {
+    if ( !member->IsAlive() )
+      continue;
+    CBaseEntity::PushLuaInstanceSafe( L, member );
+    lua_rawseti( L, -2, index++ );
+  }
+  return 1;
+}
+
+static const luaL_Reg aiFunctions[] = {
+  { "GetScheduleID", ai_GetScheduleID },
+  { "GetTaskID", ai_GetTaskID },
+  { "GetSquadLeader", ai_GetSquadLeader },
+  { "GetSquadMemberCount", ai_GetSquadMemberCount },
+  { "GetSquadMembers", ai_GetSquadMembers },
+  { "GetNodeCount", ai_GetNodeCount },
+  { NULL, NULL }
+};
 #endif
 
 LUALIB_API int luaopen_NPC_shared (lua_State *L) {
@@ -2536,10 +2585,7 @@ LUALIB_API int luaopen_NPC_shared (lua_State *L) {
     lua_pop( L, 1 );
     lua_newtable( L );
   }
-  lua_pushcfunction( L, ai_GetTaskID );
-  lua_setfield( L, -2, "GetTaskID" );
-  lua_pushcfunction( L, ai_GetSquadMemberCount );
-  lua_setfield( L, -2, "GetSquadMemberCount" );
+  luaL_setfuncs( L, aiFunctions, 0 );
   lua_setglobal( L, "ai" );
 #endif
   /* HL2SB: GMod-shaped creation -- the type id (9 = TYPE_ENTITY, the same
