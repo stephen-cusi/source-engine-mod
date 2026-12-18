@@ -7,6 +7,7 @@
 #include <limits.h>
 #ifdef CLIENT_DLL
 #include "c_rope.h"
+#include "collisionutils.h"
 #include "physpropclientside.h"
 extern C_PhysPropClientside *HL2SB_CreateClientPhysicsProp( const char *modelName );
 #else
@@ -21,7 +22,10 @@ LUA_REGISTRATION_INIT( Entities );
 #ifdef CLIENT_DLL
 LUA_BINDING_BEGIN( Entities, CreateClientside, "library", "Creates an unspawned clientside scripted anim entity.", "client" )
 {
-    const char *name = luaL_checkstring( L, 1 );
+    const char *name = lua_tostring( L, 1 );
+    if ( !name )
+        return 0;
+
     const int top = lua_gettop( L );
     lua_getglobal( L, "scripted_ents" );
     bool isAnim = false;
@@ -350,10 +354,7 @@ LUA_BINDING_BEGIN( Entities, GetInSphere, "library", "Finds all entities in the 
     Vector position = LUA_BINDING_ARGUMENT( luaL_checkvector, 1, "position" );
     float radius = LUA_BINDING_ARGUMENT( luaL_checknumber, 2, "radius" );
 
-    // HL2SB: 0 means "no flag filter" -- the server reads a non-zero mask as a
-    // requirement (util.cpp:317) and this defaulted to
-    // PARTITION_CLIENT_NON_STATIC_EDICTS = 1<<7 = FL_ATCONTROLS, so on the server
-    // every call came back empty.  See the note on FindInSphere below.
+    // A zero entity flag mask leaves candidates unfiltered by flags.
     int flagMask = LUA_BINDING_ARGUMENT_WITH_DEFAULT( luaL_optinteger, 3, 0, "flagMask" );
 
 #ifdef CLIENT_DLL
@@ -902,28 +903,6 @@ LUA_BINDING_END( "boolean", "True if the entity is valid, false otherwise." )
 
 #endif  // GAME_DLL
 
-// HL2SB: GMod's ents.FindInSphere() answers a TABLE of every entity in the
-// sphere; this fork's version answered the single one gEntList happened to find
-// first.  That is not a difference a script can survive:
-//
-//     for k, v in pairs( ents.FindInSphere( self:GetPos(), 100 ) ) do
-//
-// SCP-096's FindEnemy() opens with exactly that line (init.lua:201-202) and the
-// userdata it got instead raised
-//
-//     init.lua:202: bad argument #1 to 'for iterator' (table expected, got CBaseAnimating)
-//
-// on the behaviour coroutine's FIRST frame -- which base_nextbot's BehaveUpdate
-// answers by dropping the thread, so the bot never ran a line of its AI again and
-// stood still with a clean log.  The GMod-compatible table implementation already
-// existed right above as Entities.GetInSphere() (and sh_init.lua:139 aliased one
-// to the other, but that file is not loaded); it is used here now.
-//
-// 2026-09-18: moved OUT of the GAME_DLL block below and given a client branch.
-// GMod's ents.FindInSphere is SHARED, and SWEP:Reload runs on both realms --
-// cod_c4's pickup (weapons/seal6-c4/shared.lua:317) raised "attempt to call a
-// nil value (field 'FindInSphere')" on the client because the binding did not
-// exist there at all.
 LUA_BINDING_BEGIN( Entities, FindInSphere, "library", "Finds all entities within a radius" )
 {
     Vector position = LUA_BINDING_ARGUMENT( luaL_checkvector, 1, "position" );
@@ -940,31 +919,39 @@ LUA_BINDING_BEGIN( Entities, FindInSphere, "library", "Finds all entities within
     }
     return 1;
 #else
-    CBaseEntity *pList[MAX_ENTITYARRAY];
-
-    // HL2SB: the flag mask must default to 0 ("do not filter").  The server's
-    // UTIL_EntitiesInSphere() reads a non-zero mask as a requirement --
-    //     util.cpp:317  if ( m_flagMask && !( pEntity->GetFlags() & m_flagMask ) ) continue;
-    // -- and every engine caller passes 0.  This used to default to
-    // PARTITION_CLIENT_NON_STATIC_EDICTS, which is (1 << 7) = FL_ATCONTROLS on the
-    // server: the table came back EMPTY for every query, and SCP-096's attack
-    // loop, SeeMe, SeeMe2, its prop/door scans and playernear() all iterate it --
-    // an empty table is silent, which is how "it never looks at me" and "it never
-    // hits me" survived every other fix.
-    int flagMask = LUA_BINDING_ARGUMENT_WITH_DEFAULT( luaL_optinteger, 3, 0, "flagMask" );
-
-    int partitionMask = LUA_BINDING_ARGUMENT_WITH_DEFAULT( luaL_optinteger, 4, PARTITION_CLIENT_NON_STATIC_EDICTS, "partitionMask" );
-    int count = UTIL_EntitiesInSphere( pList, MAX_ENTITYARRAY, position, radius, flagMask, partitionMask );
-
-    lua_newtable( L );
-
-    for ( int i = 0; i < count; i++ )
+    if ( !lua_isnoneornil( L, 3 ) || !lua_isnoneornil( L, 4 ) )
     {
-        lua_pushinteger( L, i + 1 );
-        CBaseEntity::PushLuaInstanceSafe( L, pList[i] );
-        lua_settable( L, -3 );
+        // Explicit masks use the existing OpenGMod spatial query extension.
+        CBaseEntity *pList[MAX_ENTITYARRAY];
+        int flagMask = LUA_BINDING_ARGUMENT_WITH_DEFAULT( luaL_optinteger, 3, 0, "flagMask" );
+        int partitionMask = LUA_BINDING_ARGUMENT_WITH_DEFAULT( luaL_optinteger, 4, PARTITION_CLIENT_NON_STATIC_EDICTS, "partitionMask" );
+        int count = UTIL_EntitiesInSphere( pList, MAX_ENTITYARRAY, position, radius, flagMask, partitionMask );
+        lua_createtable( L, count, 0 );
+        for ( int i = 0; i < count; ++i )
+        {
+            CBaseEntity::PushLuaInstanceSafe( L, pList[i] );
+            lua_rawseti( L, -2, i + 1 );
+        }
+        return 1;
     }
 
+    lua_newtable( L );
+    CBaseEntity *pEntity = NULL;
+    int index = 0;
+    while ( ( pEntity = ClientEntityList().NextBaseEntity( pEntity ) ) != NULL )
+    {
+        if ( pEntity->IsMarkedForDeletion() )
+            continue;
+
+        const CCollisionProperty *collision = pEntity->CollisionProp();
+        Vector center;
+        collision->WorldToCollisionSpace( position, &center );
+        if ( !IsBoxIntersectingSphere( collision->OBBMins(), collision->OBBMaxs(), center, radius ) )
+            continue;
+
+        CBaseEntity::PushLuaInstanceSafe( L, pEntity );
+        lua_rawseti( L, -2, ++index );
+    }
     return 1;
 #endif
 }
