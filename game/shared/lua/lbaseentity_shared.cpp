@@ -2288,16 +2288,19 @@ static int CBaseEntity_SetEntity(lua_State *L)
   return 0;
 }
 
+#ifndef CLIENT_DLL
 static int CBaseEntity_SetPhysConstraintObjects(lua_State *L)
 {
   CBaseEntity *entity = luaL_checkentity(L, 1);
-#ifndef CLIENT_DLL
+  if (entity->IsMarkedForDeletion())
+    return 0;
+
   IPhysicsObject *first = luaL_checkphysicsobject(L, 2);
   IPhysicsObject *second = luaL_checkphysicsobject(L, 3);
   HL2SB_SetPhysConstraintObjects(entity, first, second);
-#endif
   return 0;
 }
+#endif
 
 static int CBaseEntity_StartMotionController(lua_State *L)
 {
@@ -9138,7 +9141,9 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"AddToMotionController", CBaseEntity_AddToMotionController},
   {"RemoveFromMotionController", CBaseEntity_RemoveFromMotionController},
   {"SetEntity", CBaseEntity_SetEntity},
+#ifndef CLIENT_DLL
   {"SetPhysConstraintObjects", CBaseEntity_SetPhysConstraintObjects},
+#endif
   {"GetRenderColor", CBaseEntity_GetRenderColor},
   // HL2SB GMod compat: GMod's spellings of the same idea (a Color rather than a
   // normalised Vector), plus a material name that has no engine-side override.
