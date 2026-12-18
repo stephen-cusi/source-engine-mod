@@ -1692,10 +1692,6 @@ void luasrc_shutdown (void) {
 
   s_bInShutdown = true;
 
-#ifdef CLIENT_DLL
-  HL2SB_ClearWorkshopRequests( L );
-#endif
-
   // Reference behavior: GMod raises GM:ShutDown() while the realm is still
   // marked initialized and all registries are live, then clears the flag.
   BEGIN_LUA_CALL_HOOK( "ShutDown" );
@@ -1762,6 +1758,7 @@ void luasrc_shutdown (void) {
   // LevelShutdown and ShutDown hooks may queue new async sound loads.
   // Drain their registry references while the old VM is still live.
   HL2SB_AudioLevelShutdown();
+  HL2SB_ClearWorkshopRequests( L );
   HL2SB_WorkshopCancelPreviewDownloads( L );
   extern void HL2SB_ShutdownBoneCallbacks();
   HL2SB_ShutdownBoneCallbacks();

@@ -595,12 +595,8 @@ void HL2SB_WorkshopCancelPreviewDownloads( lua_State *state )
 #endif
 }
 
-// Menu FileInfo can complete locally without an active Steam session.
-int HL2SB_MenuFileInfo( lua_State *state )
+void OPGM_PushLocalWorkshopFileInfo( lua_State *state, const char *id )
 {
-	const char *id = luaL_checkstring( state, 1 );
-	luaL_checktype( state, 2, LUA_TFUNCTION );
-	lua_pushvalue( state, 2 );
 	HL2SBLocalGMAMetadata metadata;
 	if ( !HL2SB_ReadWorkshopMetadata( engine->GetGameDirectory(), id, metadata ) )
 		lua_pushnil( state );
@@ -621,6 +617,14 @@ int HL2SB_MenuFileInfo( lua_State *state )
 			lua_setfield( state, -2, "previewid" );
 		}
 	}
+}
+
+int HL2SB_MenuFileInfo( lua_State *state )
+{
+	const char *id = luaL_checkstring( state, 1 );
+	luaL_checktype( state, 2, LUA_TFUNCTION );
+	lua_pushvalue( state, 2 );
+	OPGM_PushLocalWorkshopFileInfo( state, id );
 	luasrc_pcall( state, 1, 0, 0 );
 	return 0;
 }

@@ -8,6 +8,7 @@
 #include "cbase.h"
 
 #ifdef CLIENT_DLL
+#include "igamesystem.h"
 #include "steam/isteamfriends.h"
 #include "steam/steam_api.h"
 #include "luamanager_internal.h"
@@ -156,12 +157,76 @@ public:
 static CLuaWorkshopRequests s_LuaWorkshopRequests;
 #endif // !NO_STEAM
 
+void OPGM_PushLocalWorkshopFileInfo( lua_State *state, const char *id );
+
+class COPGMLocalWorkshopRequests : public CAutoGameSystemPerFrame
+{
+public:
+  void Enqueue( lua_State *state, uint64 id, int callback )
+  {
+    Request request = { state, id, callback };
+    m_Queued.AddToTail( request );
+  }
+
+  void Update( float ) override
+  {
+    m_Active.Swap( m_Queued );
+    for ( int i = 0; i < m_Active.Count(); ++i )
+    {
+      const Request request = m_Active[i];
+      if ( !request.state )
+        continue;
+
+      m_Active[i].state = NULL;
+      lua_rawgeti( request.state, LUA_REGISTRYINDEX, request.callback );
+      luaL_unref( request.state, LUA_REGISTRYINDEX, request.callback );
+      char id[32];
+      Q_snprintf( id, sizeof( id ), "%llu", static_cast<unsigned long long>( request.id ) );
+      OPGM_PushLocalWorkshopFileInfo( request.state, id );
+      luasrc_pcall( request.state, 1, 0, 0 );
+    }
+    m_Active.RemoveAll();
+  }
+
+  void Clear( lua_State *state )
+  {
+    for ( int i = m_Queued.Count() - 1; i >= 0; --i )
+    {
+      if ( m_Queued[i].state == state )
+      {
+        luaL_unref( state, LUA_REGISTRYINDEX, m_Queued[i].callback );
+        m_Queued.Remove( i );
+      }
+    }
+    for ( int i = 0; i < m_Active.Count(); ++i )
+    {
+      if ( m_Active[i].state == state )
+      {
+        luaL_unref( state, LUA_REGISTRYINDEX, m_Active[i].callback );
+        m_Active[i].state = NULL;
+      }
+    }
+  }
+
+private:
+  struct Request
+  {
+    lua_State *state;
+    uint64 id;
+    int callback;
+  };
+
+  CUtlVector<Request> m_Queued;
+  CUtlVector<Request> m_Active;
+};
+
+static COPGMLocalWorkshopRequests s_OPGMLocalWorkshopRequests;
+
 void HL2SB_ClearWorkshopRequests( lua_State *state )
 {
+  s_OPGMLocalWorkshopRequests.Clear( state );
 #if !defined( NO_STEAM )
   s_LuaWorkshopRequests.Clear( state );
-#else
-  (void)state;
 #endif
 }
 
@@ -207,6 +272,14 @@ static int luasrc_WorkshopViewFile( lua_State *L )
   return 0;
 }
 
+static int OPGM_QueueLocalWorkshopFileInfo( lua_State *L, uint64 id )
+{
+  lua_pushvalue( L, 2 );
+  // The gameplay realm owns the registry even when a coroutine issues the request.
+  s_OPGMLocalWorkshopRequests.Enqueue( ::L, id, luaL_ref( L, LUA_REGISTRYINDEX ) );
+  return 0;
+}
+
 static int luasrc_WorkshopFileInfo( lua_State *L )
 {
   const uint64 id = ParseWorkshopId( L );
@@ -215,8 +288,11 @@ static int luasrc_WorkshopFileInfo( lua_State *L )
     return 0;
 #ifndef NO_STEAM
   ISteamUGC *ugc = steamapicontext ? steamapicontext->SteamUGC() : NULL;
+  if ( !ugc )
+    return OPGM_QueueLocalWorkshopFileInfo( L, id );
+
   PublishedFileId_t published = id;
-  UGCQueryHandle_t query = ugc ? ugc->CreateQueryUGCDetailsRequest( &published, 1 ) : k_UGCQueryHandleInvalid;
+  UGCQueryHandle_t query = ugc->CreateQueryUGCDetailsRequest( &published, 1 );
   if ( query != k_UGCQueryHandleInvalid )
   {
     ugc->SetReturnChildren( query, true );
@@ -227,8 +303,6 @@ static int luasrc_WorkshopFileInfo( lua_State *L )
     }
   }
   SteamAPICall_t call = query != k_UGCQueryHandleInvalid ? ugc->SendQueryUGCRequest( query ) : k_uAPICallInvalid;
-  if ( !ugc )
-    Warning( "[Lua] steamworks.FileInfo: Steam UGC is unavailable; the active Steam backend cannot query workshop metadata.\n" );
   if ( query != k_UGCQueryHandleInvalid && call == k_uAPICallInvalid )
   {
     ugc->ReleaseQueryUGCRequest( query );
@@ -236,12 +310,14 @@ static int luasrc_WorkshopFileInfo( lua_State *L )
   }
   lua_pushvalue( L, 2 );
   CLuaWorkshopFileInfo *request = new CLuaWorkshopFileInfo(
-    L, ugc, query, luaL_ref( L, LUA_REGISTRYINDEX ) );
+    ::L, ugc, query, luaL_ref( L, LUA_REGISTRYINDEX ) );
   s_LuaWorkshopRequests.m_Requests.AddToTail( request );
   if ( call != k_uAPICallInvalid )
     request->m_Result.Set( call, request, &CLuaWorkshopFileInfo::Complete );
-#endif
   return 0;
+#else
+  return OPGM_QueueLocalWorkshopFileInfo( L, id );
+#endif
 }
 
 void HL2SB_OpenWorkshopLibrary( lua_State *L )
