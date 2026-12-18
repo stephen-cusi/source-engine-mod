@@ -39,6 +39,48 @@ IPhysicsEnvironment	*physenv = NULL;
 IPhysicsEnvironment	*physenv_main = NULL;
 #endif
 IPhysicsSurfaceProps *physprops = NULL;
+
+#ifdef LUA_SDK
+static bool s_bOPGMPhysicsPaused;
+static float s_flOPGMPhysicsTimeScale = 1.0f;
+static double s_flOPGMPhysicsLastSimulationTime;
+
+bool OPGM_PhysicsIsPaused()
+{
+	return s_bOPGMPhysicsPaused;
+}
+
+void OPGM_PhysicsSetPaused( bool paused )
+{
+	s_bOPGMPhysicsPaused = paused;
+}
+
+float OPGM_PhysicsGetTimeScale()
+{
+	return s_flOPGMPhysicsTimeScale;
+}
+
+void OPGM_PhysicsSetTimeScale( float scale )
+{
+	// The lower-bound comparison also handles NaN like the native clamp.
+	s_flOPGMPhysicsTimeScale = scale >= 0.001f ? MIN( scale, 5.0f ) : 0.001f;
+#ifndef CLIENT_DLL
+	if ( physenv )
+		physenv->ResetSimulationClock();
+#endif
+}
+
+double OPGM_PhysicsGetLastSimulationTime()
+{
+	return s_flOPGMPhysicsLastSimulationTime;
+}
+
+void OPGM_PhysicsSetLastSimulationTime( double elapsed )
+{
+	s_flOPGMPhysicsLastSimulationTime = elapsed;
+}
+#endif
+
 // UNDONE: This hash holds both entity & IPhysicsObject pointer pairs
 // UNDONE: Split into separate hashes?
 IPhysicsObjectPairHash *g_EntityCollisionHash = NULL;

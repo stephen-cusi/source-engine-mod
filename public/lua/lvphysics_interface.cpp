@@ -13,6 +13,8 @@
 #include "vphysics/friction.h"
 #include "vphysics/opgm_physicsobject_query.h"
 #include "tier1/utlvector.h"
+#include "tier1/KeyValues.h"
+#include "tier1/utlbuffer.h"
 #include "luamanager.h"
 #include "inputsystem/ButtonCode.h"
 #include "luasrclib.h"
@@ -653,11 +655,15 @@ static int physenv_GetActiveObjectCount (lua_State *L) {
 }
 
 static int physenv_GetAirDensity (lua_State *L) {
+  if (!physenv)
+    return 0;
   lua_pushnumber(L, physenv->GetAirDensity());
   return 1;
 }
 
 static int physenv_GetGravity (lua_State *L) {
+  if (!physenv)
+    return 0;
   Vector pGravityVector;
   physenv->GetGravity(&pGravityVector);
   lua_pushvector(L, pGravityVector);
@@ -735,12 +741,14 @@ static int physenv_ResetSimulationClock (lua_State *L) {
 }
 
 static int physenv_SetAirDensity (lua_State *L) {
-  physenv->SetAirDensity(luaL_checknumber(L, 1));
+  if (physenv)
+    physenv->SetAirDensity(luaL_checknumber(L, 1));
   return 0;
 }
 
 static int physenv_SetGravity (lua_State *L) {
-  physenv->SetGravity(luaL_checkvector(L, 1));
+  if (physenv)
+    physenv->SetGravity(luaL_checkvector(L, 1));
   return 0;
 }
 
@@ -788,26 +796,89 @@ static int physenv_Simulate (lua_State *L) {
   return 0;
 }
 
+extern bool OPGM_PhysicsIsPaused();
+extern void OPGM_PhysicsSetPaused(bool paused);
+extern float OPGM_PhysicsGetTimeScale();
+extern void OPGM_PhysicsSetTimeScale(float scale);
+extern double OPGM_PhysicsGetLastSimulationTime();
+
+static int physenv_AddSurfaceData (lua_State *L) {
+  const char *data = luaL_checkstring(L, 1);
+  if (!physprops)
+    return 0;
+
+  KeyValues::AutoDelete root("physenv.AddSurfaceData");
+  CUtlBuffer wrapped(0, 0, CUtlBuffer::TEXT_BUFFER);
+  wrapped.Printf("AddSurfaceData {%s}", data);
+  wrapped.PutChar('\0');
+  if (!root->LoadFromBuffer("physenv.AddSurfaceData", wrapped))
+    return 0;
+
+  CUtlBuffer surfaces(0, 0, CUtlBuffer::TEXT_BUFFER);
+  for (KeyValues *surface = root->GetFirstSubKey(); surface; surface = surface->GetNextKey()) {
+    surface->SetString("elasticity", surface->GetString("elasticity", "0.25"));
+    surface->RecursiveSaveToFile(surfaces, 0);
+  }
+  surfaces.PutChar('\0');
+
+  static unsigned int nextSurfaceFile;
+  char filename[64];
+  Q_snprintf(filename, sizeof(filename), "scripts/lua_surfaceproperties%u.txt", nextSurfaceFile++);
+  physprops->ParseSurfaceData(filename, static_cast<const char *>(surfaces.Base()));
+  return 0;
+}
+
+static int physenv_GetLastSimulationTime (lua_State *L) {
+  lua_pushnumber(L, OPGM_PhysicsGetLastSimulationTime());
+  return 1;
+}
+
+static int physenv_GetPhysicsPaused (lua_State *L) {
+  lua_pushboolean(L, OPGM_PhysicsIsPaused());
+  return 1;
+}
+
+static int physenv_SetPhysicsPaused (lua_State *L) {
+  OPGM_PhysicsSetPaused(lua_toboolean(L, 1) != 0);
+  return 0;
+}
+
+static int physenv_GetTimeScale (lua_State *L) {
+  lua_pushnumber(L, OPGM_PhysicsGetTimeScale());
+  return 1;
+}
+
+static int physenv_SetTimeScale (lua_State *L) {
+  OPGM_PhysicsSetTimeScale(static_cast<float>(luaL_checknumber(L, 1)));
+  return 0;
+}
+
 
 static const luaL_Reg physenvlib[] = {
+  {"AddSurfaceData",  physenv_AddSurfaceData},
   {"CleanupDeleteList",  physenv_CleanupDeleteList},
   {"ClearStats",  physenv_ClearStats},
   {"DebugCheckContacts",  physenv_DebugCheckContacts},
   {"GetActiveObjectCount",  physenv_GetActiveObjectCount},
   {"GetAirDensity",  physenv_GetAirDensity},
   {"GetGravity",  physenv_GetGravity},
+  {"GetLastSimulationTime",  physenv_GetLastSimulationTime},
   {"GetNextFrameTime",  physenv_GetNextFrameTime},
   {"GetPerformanceSettings",  physenv_GetPerformanceSettings},
+  {"GetPhysicsPaused",  physenv_GetPhysicsPaused},
   {"GetSimulationTime",  physenv_GetSimulationTime},
   {"GetSimulationTimestep",  physenv_GetSimulationTimestep},
+  {"GetTimeScale",  physenv_GetTimeScale},
   {"IsInSimulation",  physenv_IsInSimulation},
   {"PostRestore",  physenv_PostRestore},
   {"ResetSimulationClock",  physenv_ResetSimulationClock},
   {"SetAirDensity",  physenv_SetAirDensity},
   {"SetGravity",  physenv_SetGravity},
   {"SetPerformanceSettings",  physenv_SetPerformanceSettings},
+  {"SetPhysicsPaused",  physenv_SetPhysicsPaused},
   {"SetQuickDelete",  physenv_SetQuickDelete},
   {"SetSimulationTimestep",  physenv_SetSimulationTimestep},
+  {"SetTimeScale",  physenv_SetTimeScale},
   {"Simulate",  physenv_Simulate},
   {NULL, NULL}
 };

@@ -49,6 +49,9 @@
 #ifdef LUA_SDK
 extern bool HL2SB_CustomCollisionAllows( CBaseEntity *, CBaseEntity * );
 extern void OPGM_DispatchPhysicsCollisionCallbacks( CBaseEntity *, int, const gamevcollisionevent_t * );
+extern bool OPGM_PhysicsIsPaused();
+extern float OPGM_PhysicsGetTimeScale();
+extern void OPGM_PhysicsSetLastSimulationTime( double elapsed );
 #endif
 
 #ifdef PORTAL
@@ -228,6 +231,9 @@ const char *PhysCheck( IPhysicsObject *pPhys )
 
 void CPhysicsHook::LevelInitPreEntity() 
 {
+#ifdef LUA_SDK
+	OPGM_PhysicsSetLastSimulationTime( 0.0 );
+#endif
 	physenv = physics->CreateEnvironment();
 	physics_performanceparams_t params;
 	params.Defaults();
@@ -1731,6 +1737,12 @@ void PhysFrame( float deltaTime )
 	if ( !g_PhysicsHook.ShouldSimulate() )
 		return;
 
+#ifdef LUA_SDK
+	if ( OPGM_PhysicsIsPaused() )
+		return;
+	const double simulationStart = Plat_FloatTime();
+#endif
+
 	// Trap interrupts and clock changes
 	if ( deltaTime > 1.0f || deltaTime < 0.0f )
 	{
@@ -1744,6 +1756,9 @@ void PhysFrame( float deltaTime )
 	float simRealTime = 0;
 
 	deltaTime *= phys_timescale.GetFloat();
+#ifdef LUA_SDK
+	deltaTime *= OPGM_PhysicsGetTimeScale();
+#endif
 	// !!!HACKHACK -- hard limit scaled time to avoid spending too much time in here
 	// Limit to 100 ms
 	if ( deltaTime > 0.100f )
@@ -1821,6 +1836,9 @@ void PhysFrame( float deltaTime )
 		lastObjectCount = activeCount;
 	}
 
+#ifdef LUA_SDK
+	OPGM_PhysicsSetLastSimulationTime( Plat_FloatTime() - simulationStart );
+#endif
 #ifndef PORTAL //instead of wrapping 1 simulation with this, portal needs to wrap 3
 	g_Collisions.BufferTouchEvents( false );
 	g_Collisions.FrameUpdate();
