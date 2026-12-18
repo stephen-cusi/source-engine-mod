@@ -5002,6 +5002,26 @@ bool HL2SB_PushNativeGamemodeHook( lua_State *state, const char *name )
   return true;
 }
 
+// Addons register team and animation data before the gamemode initializes.
+void OPGM_InitializeGamemode( bool dispatchLoadHooks )
+{
+  if ( dispatchLoadHooks )
+  {
+    BEGIN_LUA_CALL_HOOK( "CreateTeams" );
+    END_LUA_CALL_HOOK( 0, 0 );
+    BEGIN_LUA_CALL_HOOK( "PreGamemodeLoaded" );
+    END_LUA_CALL_HOOK( 0, 0 );
+    BEGIN_LUA_CALL_HOOK( "OnGamemodeLoaded" );
+    END_LUA_CALL_HOOK( 0, 0 );
+    BEGIN_LUA_CALL_HOOK( "PostGamemodeLoaded" );
+    END_LUA_CALL_HOOK( 0, 0 );
+  }
+
+  BEGIN_LUA_CALL_HOOK( "Initialize" );
+  END_LUA_CALL_HOOK( 0, 0 );
+  luasrc_ApplyAmmoTypes( GetAmmoDef() );
+}
+
 bool luasrc_SetGamemode (const char *gamemode) {
   lua_getglobal(L, "gamemode");
   if (lua_istable(L, -1)) {
@@ -5055,22 +5075,6 @@ bool luasrc_SetGamemode (const char *gamemode) {
 	    luasrc_LoadEntities( canonicalPath );
 	    luasrc_LoadEffects( canonicalPath );
 	  }
-
-	  // HL2SB: the baseclass registry is built at the END of the loader sequence
-	  // (after weapons/entities/effects), exactly like the reference -- its own
-	  // OnLoaded() comment says "once all the scripts are loaded we can set up
-	  // the baseclass ... because load order could cause some entities to load
-	  // before their bases".  Calling it here would see the classes that
-	  // lua/autorun registered but not yet the lua/entities ones, which reported
-	  // stock classes such as widget_bonemanip_* as deriving from a missing base.
-
-	  BEGIN_LUA_CALL_HOOK("Initialize");
-	  END_LUA_CALL_HOOK(0,0);
-
-	  // HL2SB: the gamemode Lua has now registered its ammo types
-	  // (gamemodes/<name>/gamemode/ammo.lua, pulled in by shared.lua),
-	  // so push them into the engine every map load.
-	  luasrc_ApplyAmmoTypes( GetAmmoDef() );
 
 	  return true;
 	}

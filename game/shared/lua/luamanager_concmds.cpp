@@ -141,7 +141,11 @@ static void HL2SB_GamemodeReloadCmd( const CCommand &args )
 	luasrc_LuaInfoMsgF( "[HL2SB] gamemode_reload: reloading '%s'\n", pszCurrent );
 	luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
 	luasrc_LoadGamemode( pszCurrent );
-	luasrc_SetGamemode( pszCurrent );
+	if ( luasrc_SetGamemode( pszCurrent ) )
+	{
+		extern void OPGM_InitializeGamemode( bool dispatchLoadHooks );
+		OPGM_InitializeGamemode( false );
+	}
 	luasrc_LuaInfoMsgF( "[HL2SB] gamemode_reload: '%s' reloaded\n", pszCurrent );
 }
 

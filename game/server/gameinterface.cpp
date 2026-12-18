@@ -1177,26 +1177,16 @@ bool CServerGameDLL::LevelInit( const char *pMapName, char const *pMapEntities, 
 	// own bases first and the folders override them.  They run further down,
 	// after PostGamemodeLoaded.
 
-	// HL2SB: GMod's gamemode-lifecycle hooks, same three as the client
-	// (cdll_client_int.cpp).  The server half of GMod's base gamemode defines
-	// GM:PreGamemodeLoaded / OnGamemodeLoaded / PostGamemodeLoaded
-	// (gamemodes/base/gamemode/shared.lua), so leaving them undispatched is a
-	// silent no-op on this side -- but addons hook them, and the client's
-	// spawnmenu is created from OnGamemodeLoaded, so both realms stay in step.
-	BEGIN_LUA_CALL_HOOK( "PreGamemodeLoaded" );
-	END_LUA_CALL_HOOK( 0, 0 );
-
 	if ( !bBaseLoaded )
 		luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
 	if ( Q_strcmp( gamemode.GetString(), LUA_BASE_GAMEMODE ) != 0 )
 		luasrc_LoadGamemode( gamemode.GetString() );
-	luasrc_SetGamemode( gamemode.GetString() );
+	const bool gamemodeReady = luasrc_SetGamemode( gamemode.GetString() );
 
-	BEGIN_LUA_CALL_HOOK( "OnGamemodeLoaded" );
-	END_LUA_CALL_HOOK( 0, 0 );
+	extern void OPGM_InitializeGamemode( bool dispatchLoadHooks );
+	if ( gamemodeReady )
+		OPGM_InitializeGamemode( true );
 
-	BEGIN_LUA_CALL_HOOK( "PostGamemodeLoaded" );
-	END_LUA_CALL_HOOK( 0, 0 );
 	luasrc_LoadWeapons();
 	luasrc_LoadEntities();
 	luasrc_LoadEffects();

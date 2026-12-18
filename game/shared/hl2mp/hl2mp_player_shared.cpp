@@ -772,18 +772,16 @@ void CPlayerAnimState::Update()
 
     Vector velocity;
     GetOuterAbsVelocity( velocity );
-    Activity ideal = ACT_MP_STAND_IDLE;
+    Activity ideal = ACT_RESET;
     int sequenceOverride = -1;
     const int stackTop = L ? lua_gettop( L ) : 0;
     if ( HL2SB_PushPlayerAnimationHook( "CalcMainActivity", pPlayer ) )
     {
         lua_pushvector( L, velocity );
-        if ( luasrc_pcall( L, 4, 2, 0 ) == 0 )
+        if ( luasrc_pcall( L, 4, 2, 0 ) == 0 && !lua_isnil( L, -2 ) && !lua_isnil( L, -1 ) )
         {
-            if ( lua_isnumber( L, -2 ) )
-                ideal = (Activity)lua_tointeger( L, -2 );
-            if ( lua_isnumber( L, -1 ) )
-                sequenceOverride = lua_tointeger( L, -1 );
+            ideal = (Activity)lua_tointeger( L, -2 );
+            sequenceOverride = lua_tointeger( L, -1 );
         }
         lua_settop( L, stackTop );
     }
@@ -808,11 +806,12 @@ void CPlayerAnimState::Update()
     const int currentSequence = pPlayer->GetSequence();
     if ( desiredSequence < 0 )
     {
+        desiredSequence = pPlayer->SelectWeightedSequence( translated );
+        // Compare the resolved sequences so equivalent activity variants keep their cycle.
         if ( currentSequence >= 0 && currentSequence < pHdr->GetNumSeq() &&
-             pPlayer->GetSequenceActivity( currentSequence ) == translated )
+             desiredSequence >= -1 && desiredSequence < pHdr->GetNumSeq() &&
+             pPlayer->GetSequenceActivity( currentSequence ) == pPlayer->GetSequenceActivity( desiredSequence ) )
             desiredSequence = currentSequence;
-        else
-            desiredSequence = pPlayer->SelectWeightedSequence( translated );
     }
     if ( desiredSequence < 0 || desiredSequence >= pHdr->GetNumSeq() )
         desiredSequence = 0;

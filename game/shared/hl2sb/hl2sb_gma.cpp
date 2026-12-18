@@ -1010,6 +1010,82 @@ static std::vector<MountedWorkshopArchive> GetMountedWorkshopArchives( const cha
 	return archives;
 }
 
+static std::string OPGM_ResolveGMA( const char *name, size_t length )
+{
+	if ( !filesystem || !length || length >= MAX_PATH || strlen( name ) != length ||
+		!IsGmaName( name ) || strpbrk( name, ":;*?\"\r\n" ) || strstr( name, ".." ) ||
+		V_IsAbsolutePath( name ) || *name == '/' || *name == '\\' )
+		return {};
+
+	char relative[MAX_PATH];
+	V_strncpy( relative, name, sizeof( relative ) );
+	V_FixSlashes( relative, '/' );
+	for ( const MountedWorkshopArchive &archive : GetMountedWorkshopArchives() )
+	{
+		if ( !V_stricmp( archive.path.c_str() + archive.fileStart, relative ) )
+			return archive.path;
+	}
+	char path[MAX_PATH];
+	if ( !filesystem->RelativePathToFullPath( relative, "GAME", path, sizeof( path ), FILTER_CULLPACK ) )
+		return {};
+	return path;
+}
+
+int OPGM_GameMountGMA( lua_State *L )
+{
+	size_t length = 0;
+	const char *name = luaL_checklstring( L, 1, &length );
+	const std::string path = OPGM_ResolveGMA( name, length );
+	if ( path.empty() || V_stristr( path.c_str(), ".vpk" ) || V_stristr( path.c_str(), ".bsp" ) ||
+		!HL2SB_IsValidGMAArchive( path.c_str() ) )
+	{
+		lua_pushboolean( L, false );
+		return 1;
+	}
+
+	// Keep one reference while promoting an existing archive. Enumerate only
+	// this archive, including entries shadowed by other mounted addons.
+	const char *id = "OPGM_MOUNTGMA";
+	filesystem->AddSearchPath( path.c_str(), id, PATH_ADD_TO_HEAD );
+	std::vector<std::string> pending( 1 ), files;
+	while ( !pending.empty() )
+	{
+		const std::string dir = pending.back();
+		pending.pop_back();
+		FileFindHandle_t handle = FILESYSTEM_INVALID_FIND_HANDLE;
+		for ( const char *entry = filesystem->FindFirstEx( ( dir + "*" ).c_str(), id, &handle );
+			entry; entry = filesystem->FindNext( handle ) )
+		{
+			if ( !filesystem->FindIsDirectory( handle ) )
+				files.push_back( dir + entry );
+			else if ( strcmp( entry, "." ) && strcmp( entry, ".." ) && dir.size() + strlen( entry ) + 2 < MAX_PATH )
+				pending.push_back( dir + entry + "/" );
+		}
+		if ( handle != FILESYSTEM_INVALID_FIND_HANDLE )
+			filesystem->FindClose( handle );
+	}
+	if ( !files.empty() )
+	{
+		for ( const char *target : { "MOD", "GAME" } )
+		{
+			filesystem->RemoveSearchPath( path.c_str(), target );
+			filesystem->AddSearchPath( path.c_str(), target, PATH_ADD_TO_HEAD );
+		}
+	}
+	filesystem->RemoveSearchPath( path.c_str(), id );
+	lua_pushboolean( L, !files.empty() );
+	if ( files.empty() )
+		return 1;
+	lua_createtable( L, (int)files.size(), 0 );
+	int index = 1;
+	for ( const std::string &file : files )
+	{
+		lua_pushstring( L, file.c_str() );
+		lua_rawseti( L, -2, index++ );
+	}
+	return 2;
+}
+
 void HL2SB_AppendMountedWorkshopAddons( lua_State *L, int firstIndex )
 {
 	std::vector<std::string> reportedIds;

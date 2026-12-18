@@ -217,8 +217,11 @@ static int OPGM_GameSetGlobalCounter( lua_State *L )
 }
 #endif
 
+int OPGM_GameMountGMA( lua_State *L );
+
 void OPGM_InstallGameStateBindings( lua_State *L )
 {
+  lua_pushcfunction( L, OPGM_GameMountGMA ); lua_setfield( L, -2, "MountGMA" );
   lua_pushcfunction( L, lua_game_GetWorld );     lua_setfield( L, -2, "GetWorld" );
   lua_pushcfunction( L, lua_game_GetAmmoName );  lua_setfield( L, -2, "GetAmmoName" );
   lua_pushcfunction( L, lua_game_GetAmmoID );    lua_setfield( L, -2, "GetAmmoID" );

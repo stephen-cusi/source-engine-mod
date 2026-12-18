@@ -2091,32 +2091,11 @@ void CHLClient::LevelInitPreEntity( char const* pMapName )
 	if ( bLoadClientControls )
 		luasrc_dofile( L, LUA_ROOT "/skins/default.lua" );
 
-	// HL2SB: GMod's three gamemode-lifecycle hooks.  Nothing in this fork ever
-	// fired them, and they are not decoration -- the sandbox spawnmenu is
-	// created from one of them:
-	//
-	//   gamemodes/sandbox/gamemode/spawnmenu/spawnmenu.lua:236
-	//       hook.Add( "OnGamemodeLoaded", "CreateSpawnMenu", CreateSpawnMenu )
-	//   lua/includes/modules/menubar.lua:35
-	//       hook.Add( "OnGamemodeLoaded", "CreateMenuBar", ... )
-	//   gamemodes/sandbox/gamemode/shared.lua (GMod's) defines GM:OnGamemodeLoaded
-	//
-	// Without this dispatch both files register a hook that can never run, the
-	// global g_SpawnMenu is never created, and GM:OnSpawnMenuOpen (also from
-	// spawnmenu.lua) has no menu to open -- the console command "+menu" that
-	// gamemodes/base/gamemode/cl_spawnmenu.lua:10 registers would then call
-	// hook.Run("OnSpawnMenuOpen") and land on an empty stub.
-	//
-	// PreGamemodeLoaded here precedes the selected gamemode's scripts. The
-	// OnGamemodeLoaded and PostGamemodeLoaded hooks run after script registration.
-	BEGIN_LUA_CALL_HOOK( "PreGamemodeLoaded" );
-	END_LUA_CALL_HOOK( 0, 0 );
-
 	if ( !bBaseLoaded )
 		luasrc_LoadGamemode( LUA_BASE_GAMEMODE );
 	if ( Q_strcmp( gamemode.GetString(), LUA_BASE_GAMEMODE ) != 0 )
 		luasrc_LoadGamemode( gamemode.GetString() );
-	luasrc_SetGamemode( gamemode.GetString() );
+	const bool gamemodeReady = luasrc_SetGamemode( gamemode.GetString() );
 
 	luasrc_LoadWeapons();
 	luasrc_LoadEntities();
@@ -2130,11 +2109,9 @@ void CHLClient::LevelInitPreEntity( char const* pMapName )
 	// has to be built after the whole loader sequence, not before it.
 	luasrc_RunEntsOnLoaded();
 
-	// Sandbox builds its menu here, after SWEPs have registered their tools.
-	BEGIN_LUA_CALL_HOOK( "OnGamemodeLoaded" );
-	END_LUA_CALL_HOOK( 0, 0 );
-	BEGIN_LUA_CALL_HOOK( "PostGamemodeLoaded" );
-	END_LUA_CALL_HOOK( 0, 0 );
+	extern void OPGM_InitializeGamemode( bool dispatchLoadHooks );
+	if ( gamemodeReady )
+		OPGM_InitializeGamemode( true );
 
 	BEGIN_LUA_CALL_HOOK( "LevelInitPreEntity" );
 		lua_pushstring( L, pMapName );
