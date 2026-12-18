@@ -1597,15 +1597,23 @@ void CPhysMagnet::Spawn( void )
 	PhysSolidOverride( tmpSolid, m_iszOverrideScript );
 	VPhysicsInitNormal( GetSolid(), GetSolidFlags(), true, &tmpSolid );
 
+	IPhysicsObject *pPhysics = VPhysicsGetObject();
+	if ( !pPhysics )
+	{
+		Warning( "ERROR! phys_magnet created with NO PHYSICS OBJECT!\n" );
+		BaseClass::Spawn();
+		return;
+	}
+
 	// Wake it up if not asleep
 	if ( !HasSpawnFlags(SF_MAGNET_ASLEEP) )
 	{
-		VPhysicsGetObject()->Wake();
+		pPhysics->Wake();
 	}
 
 	if ( HasSpawnFlags(SF_MAGNET_MOTIONDISABLED) )
 	{
-		VPhysicsGetObject()->EnableMotion( false );
+		pPhysics->EnableMotion( false );
 	}
 
 	m_bActive = true;
