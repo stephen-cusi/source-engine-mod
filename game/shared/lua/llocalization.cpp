@@ -417,7 +417,7 @@ static int HL2SB_language_GetPhrase( lua_State *L )
 		if ( const wchar_t *translation = FindLocalization( key ) )
 			PushUTF8( L, translation );
 		else
-			lua_pushvalue( L, 1 );
+			lua_pushstring( L, key );
 	}
 	return 1;
 }
@@ -426,7 +426,7 @@ static int HL2SB_language_Add( lua_State *L )
 {
 	for ( int i = 1; i <= 2; ++i )
 	{
-		if ( lua_type( L, i ) != LUA_TSTRING )
+		if ( !lua_tostring( L, i ) )
 		{
 			Warning( "language.Add expects string as %s argument!\n", i == 1 ? "first" : "second" );
 			return 0;

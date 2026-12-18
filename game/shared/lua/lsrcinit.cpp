@@ -997,44 +997,46 @@ LUALIB_API int (luaopen_NextBot_shared) (lua_State *L);
 // the engine string-table container; defined in game/server/gameinterface.cpp
 extern INetworkStringTableContainer *networkstringtable;
 
-static void HL2SB_ResourceQueueFile (INetworkStringTable *pTable, const char *pszPath)
-{
-	for ( int i = 0; i < pTable->GetNumStrings(); i++ )
-	{
-		if ( Q_stricmp( pTable->GetString( i ), pszPath ) == 0 )
-			return;
-	}
+static void OPGM_ResourceQueueCompanions( INetworkStringTable *pTable, const char *pszPath );
 
+static void OPGM_ResourceQueueFile( INetworkStringTable *pTable, const char *pszPath, bool includeCompanions = false )
+{
 	if ( !g_pFullFileSystem->FileExists( pszPath ) )
 	{
-		Warning( "resource.AddFile: file %s does not exist, not queued\n", pszPath );
+		Warning( "[resource.AddFile] File %s didn't exist!\n", pszPath );
 		return;
 	}
 
-	pTable->AddString( true, pszPath, -1 );
+	if ( includeCompanions )
+		OPGM_ResourceQueueCompanions( pTable, pszPath );
+
+	if ( !V_stristr( pszPath, ".sw.vtx" ) && !V_stristr( pszPath, ".xbox.vtx" ) &&
+		pTable->FindStringIndex( pszPath ) == INVALID_STRING_INDEX )
+		pTable->AddString( true, pszPath, -1 );
 }
 
-// A model download is useless without its compiled siblings -- a client that
-// only got the .mdl cannot load it.  Queue every standard studio-family
-// extension that exists next to it (the reference errors per missing file;
-// warning once here instead, some packs ship without .phy/.ani on purpose).
-static void HL2SB_ResourceQueueModelFamily (INetworkStringTable *pTable, const char *pszModelPath)
+static void OPGM_ResourceQueueCompanions( INetworkStringTable *pTable, const char *pszPath )
 {
-	static const char *const s_pSiblings[] = {
-		"vvd", "ani", "dx80.vtx", "dx90.vtx", "sw.vtx", "phy"
-	};
-
-	const char *pszDot = strrchr( pszModelPath, '.' );
-	if ( pszDot == NULL )
+	const char *extension = V_GetFileExtension( pszPath );
+	if ( !extension || ( Q_stricmp( extension, "mdl" ) && Q_stricmp( extension, "vmt" ) ) )
 		return;
 
-	char szPath[260];
-	for ( int i = 0; i < ARRAYSIZE( s_pSiblings ); i++ )
+	static const char *const modelCompanions[] = { "vvd", "ani", "dx80.vtx", "dx90.vtx", "phy" };
+	static const char *const materialCompanions[] = { "vtf" };
+	const bool model = !Q_stricmp( extension, "mdl" );
+	const char *const *companions = model ? modelCompanions : materialCompanions;
+	const int count = model ? ARRAYSIZE( modelCompanions ) : ARRAYSIZE( materialCompanions );
+	const int prefixLength = static_cast<int>( extension - pszPath );
+	char companionPath[260];
+	for ( int i = 0; i < count; i++ )
 	{
-		Q_snprintf( szPath, sizeof( szPath ), "%.*s.%s", (int)( pszDot - pszModelPath ), pszModelPath, s_pSiblings[ i ] );
-		HL2SB_ResourceQueueFile( pTable, szPath );
+		if ( prefixLength + strlen( companions[i] ) >= sizeof( companionPath ) )
+			continue;
+		Q_snprintf( companionPath, sizeof( companionPath ), "%.*s%s", prefixLength, pszPath, companions[i] );
+		OPGM_ResourceQueueFile( pTable, companionPath );
 	}
 }
+
 
 static int luasrc_resource_AddFile (lua_State *L)
 {
@@ -1051,14 +1053,7 @@ static int luasrc_resource_AddFile (lua_State *L)
 	Q_strncpy( szPath, pszPath, sizeof( szPath ) );
 	Q_FixSlashes( szPath );
 
-	HL2SB_ResourceQueueFile( pTable, szPath );
-
-	// the reference pulls in a model's compiled siblings with AddFile;
-	// AddSingleFile opts out of that expansion.
-	if ( V_stristr( szPath, ".mdl" ) != NULL )
-	{
-		HL2SB_ResourceQueueModelFamily( pTable, szPath );
-	}
+	OPGM_ResourceQueueFile( pTable, szPath, true );
 
 	return 0;
 }
@@ -1080,7 +1075,7 @@ static int luasrc_resource_AddSingleFile (lua_State *L)
 	Q_strncpy( szPath, pszPath, sizeof( szPath ) );
 	Q_FixSlashes( szPath );
 
-	HL2SB_ResourceQueueFile( pTable, szPath );
+	OPGM_ResourceQueueFile( pTable, szPath );
 	return 0;
 }
 
