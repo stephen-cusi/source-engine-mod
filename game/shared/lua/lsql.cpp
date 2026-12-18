@@ -51,6 +51,7 @@ struct LuaSQLQuery
 {
 	lua_State *state;
 	int rows;
+	int resultIndex;
 };
 
 static void SQL_SetLuaError( lua_State *L, const char *pszError )
@@ -124,7 +125,6 @@ static int sql_QueryExecCallback( void *pContext, int nColumns, char **ppValues,
 	LuaSQLQuery *pQuery = static_cast<LuaSQLQuery *>( pContext );
 	lua_State *L = pQuery->state;
 
-	// The result table sits at stack index 2 for the whole exec.
 	lua_newtable( L );
 	for ( int i = 0; i < nColumns; ++i )
 	{
@@ -133,7 +133,7 @@ static int sql_QueryExecCallback( void *pContext, int nColumns, char **ppValues,
 		lua_pushstring( L, ppValues[i] != NULL ? ppValues[i] : "NULL" );
 		lua_settable( L, -3 );
 	}
-	lua_rawseti( L, 2, ++pQuery->rows );
+	lua_rawseti( L, pQuery->resultIndex, ++pQuery->rows );
 	return 0;
 }
 
@@ -150,8 +150,8 @@ static int sql_Query( lua_State *L )
 		return 1;
 	}
 
-	LuaSQLQuery query = { L, 0 };
-	lua_newtable( L );		// [1] = sql, [2] = result table
+	lua_newtable( L );
+	LuaSQLQuery query = { L, 0, lua_gettop( L ) };
 
 	char *pszError = NULL;
 	if ( sqlite3_exec( pDatabase, pszSQL, sql_QueryExecCallback, &query, &pszError ) != SQLITE_OK )
@@ -267,7 +267,7 @@ static int sql_QueryTyped( lua_State *L )
 					{
 						lua_pushboolean( L, iValue != 0 );
 					}
-					else if ( iValue >= -( ( sqlite3_int64 )1 << 53 ) && iValue <= ( ( sqlite3_int64 )1 << 53 ) )
+					else if ( iValue > -( ( sqlite3_int64 )1 << 53 ) && iValue < ( ( sqlite3_int64 )1 << 53 ) )
 					{
 						lua_pushnumber( L, ( lua_Number )iValue );
 					}
@@ -287,9 +287,7 @@ static int sql_QueryTyped( lua_State *L )
 				case SQLITE_TEXT:
 				case SQLITE_BLOB:
 				{
-					// Reference reads both as the text pointer plus the
-					// byte length, which preserves embedded NULs.
-					const unsigned char *pData = sqlite3_column_text( pStmt, c );
+					const void *pData = sqlite3_column_blob( pStmt, c );
 					int nBytes = sqlite3_column_bytes( pStmt, c );
 					lua_pushlstring( L, pData != NULL ? ( const char * )pData : "", nBytes );
 					break;
