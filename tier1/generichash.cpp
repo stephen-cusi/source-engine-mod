@@ -146,7 +146,7 @@ unsigned FASTCALL HashInt( const int n )
 	even  = g_nRandomValues[n & 0xff];
 	odd   = g_nRandomValues[((n >> 8) & 0xff)];
 
-	even  = g_nRandomValues[odd ^ (n >> 24)];
+	even  = g_nRandomValues[odd ^ (static_cast<uint32>( n ) >> 24)];
 	odd   = g_nRandomValues[even ^ ((n >> 16) & 0xff)];
 	even  = g_nRandomValues[odd ^ ((n >> 8) &  0xff)];
 	odd   = g_nRandomValues[even  ^ (n & 0xff)];
