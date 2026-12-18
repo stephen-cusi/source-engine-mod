@@ -31,6 +31,8 @@
 #include "vgui/Cursor.h"
 #include "vgui/IInputInternal.h"
 #include "vgui/IPanel.h"
+#include "hud.h"
+#include "hud_closecaption.h"
 extern vgui::IInputInternal *g_InputInternal;
 #endif
 #include "view_shared.h"       // HL2SB: CViewSetup fields (origin/angles/fov)
@@ -866,14 +868,16 @@ static void HL2SB_GetCursorPos (int &x, int &y) {
 static int HL2SB_gui_SetMousePos (lua_State *L) {
   if ( (engine && !engine->IsActiveApp()) || (enginevgui && enginevgui->IsGameUIVisible()) )
     return 0;
-  const int x = (int)luaL_checknumber(L, 1);
-  const int y = (int)luaL_checknumber(L, 2);
-  if ( vgui::input() ) vgui::input()->SetCursorPos(x, y);
+  const double luaX = luaL_checknumber(L, 1);
+  const double luaY = luaL_checknumber(L, 2);
+  int x, y;
+  if ( vgui::input() && OPGM_TrySurfacePixel(luaX, x) && OPGM_TrySurfacePixel(luaY, y) )
+    vgui::input()->SetCursorPos(x, y);
   return 0;
 }
 
 #ifdef CLIENT_DLL
-static bool HL2SB_gui_CanInjectMouse() {
+static bool OPGM_GuiCanInjectInput() {
   if ((enginevgui && enginevgui->IsGameUIVisible()) || !vgui::input() || !vgui::ipanel() || !g_InputInternal)
     return false;
   const vgui::VPANEL focus = vgui::input()->GetFocus();
@@ -882,31 +886,99 @@ static bool HL2SB_gui_CanInjectMouse() {
   return panel && panel->IsVisible();
 }
 
-static int HL2SB_gui_MouseArgument(lua_State *L) {
-  const double number = luaL_checknumber(L, 1);
+static int OPGM_GuiInteger(lua_State *L, int index = 1) {
+  const double number = luaL_checknumber(L, index);
   return number > -2147483649.0 && number < 2147483648.0
     ? (int)number : (-2147483647 - 1);
 }
 
+static int OPGM_GuiInternalCursorMoved(lua_State *L) {
+  if (!OPGM_GuiCanInjectInput()) return 0;
+  const int x = OPGM_GuiInteger(L, 1);
+  const int y = OPGM_GuiInteger(L, 2);
+  g_InputInternal->InternalCursorMoved(x, y);
+  return 0;
+}
+
+static int OPGM_GuiInternalKeyCodePressed(lua_State *L) {
+  if (OPGM_GuiCanInjectInput())
+    g_InputInternal->InternalKeyCodePressed(static_cast<vgui::KeyCode>(OPGM_GuiInteger(L)));
+  return 0;
+}
+
+static int OPGM_GuiInternalKeyCodeReleased(lua_State *L) {
+  if (OPGM_GuiCanInjectInput())
+    g_InputInternal->InternalKeyCodeReleased(static_cast<vgui::KeyCode>(OPGM_GuiInteger(L)));
+  return 0;
+}
+
+static int OPGM_GuiInternalKeyCodeTyped(lua_State *L) {
+  if (OPGM_GuiCanInjectInput())
+    g_InputInternal->InternalKeyCodeTyped(static_cast<vgui::KeyCode>(OPGM_GuiInteger(L)));
+  return 0;
+}
+
+static int OPGM_GuiInternalKeyTyped(lua_State *L) {
+  if (!OPGM_GuiCanInjectInput()) return 0;
+  const int code = OPGM_GuiInteger(L);
+  if (code >= 0 && code <= 0xffff)
+    g_InputInternal->InternalKeyTyped(static_cast<wchar_t>(code));
+  return 0;
+}
+
+static int OPGM_GuiInternalMouseDoublePressed(lua_State *L) {
+  if (!OPGM_GuiCanInjectInput()) return 0;
+  const int code = OPGM_GuiInteger(L);
+  if (code >= MOUSE_FIRST && code <= MOUSE_LAST)
+    g_InputInternal->InternalMouseDoublePressed(static_cast<vgui::MouseCode>(code));
+  return 0;
+}
+
+static int OPGM_GuiActivateGameUI(lua_State *) {
+  if (engine && enginevgui && !enginevgui->IsGameUIVisible())
+    engine->ClientCmd_Unrestricted("gameui_activate\n");
+  return 0;
+}
+
+static int OPGM_GuiHideGameUI(lua_State *) {
+  if (engine && enginevgui && enginevgui->IsGameUIVisible()
+      && (!vgui::input() || !vgui::input()->IsKeyDown(KEY_ESCAPE)))
+    engine->ClientCmd_Unrestricted("gameui_hide\n");
+  return 0;
+}
+
+static int OPGM_GuiAddCaption(lua_State *L) {
+  const char *text = luaL_checkstring(L, 1);
+  const float duration = static_cast<float>(luaL_checknumber(L, 2));
+  const bool fromPlayer = lua_toboolean(L, 3) != 0;
+  CHudCloseCaption *caption = GET_HUDELEMENT(CHudCloseCaption);
+  if (caption) {
+    wchar_t stream[4096] = {};
+    V_UTF8ToUnicode(text, stream, sizeof(stream));
+    caption->Process(stream, duration, "customLuaToken", fromPlayer);
+  }
+  return 0;
+}
+
 static int HL2SB_gui_InternalMousePressed(lua_State *L) {
-  if (!HL2SB_gui_CanInjectMouse()) return 0;
-  const vgui::MouseCode code = (vgui::MouseCode)HL2SB_gui_MouseArgument(L);
-  g_InputInternal->SetMouseCodeState(code, vgui::BUTTON_PRESSED);
-  g_InputInternal->InternalMousePressed(code);
+  if (!OPGM_GuiCanInjectInput()) return 0;
+  const int code = OPGM_GuiInteger(L);
+  if (code < MOUSE_FIRST || code > MOUSE_LAST) return 0;
+  g_InputInternal->InternalMousePressed(static_cast<vgui::MouseCode>(code));
   return 0;
 }
 
 static int HL2SB_gui_InternalMouseReleased(lua_State *L) {
-  if (!HL2SB_gui_CanInjectMouse()) return 0;
-  const vgui::MouseCode code = (vgui::MouseCode)HL2SB_gui_MouseArgument(L);
-  g_InputInternal->SetMouseCodeState(code, vgui::BUTTON_RELEASED);
-  g_InputInternal->InternalMouseReleased(code);
+  if (!OPGM_GuiCanInjectInput()) return 0;
+  const int code = OPGM_GuiInteger(L);
+  if (code < MOUSE_FIRST || code > MOUSE_LAST) return 0;
+  g_InputInternal->InternalMouseReleased(static_cast<vgui::MouseCode>(code));
   return 0;
 }
 
 static int HL2SB_gui_InternalMouseWheeled(lua_State *L) {
-  if (!HL2SB_gui_CanInjectMouse()) return 0;
-  const int delta = HL2SB_gui_MouseArgument(L);
+  if (!OPGM_GuiCanInjectInput()) return 0;
+  const int delta = OPGM_GuiInteger(L);
   g_InputInternal->InternalMouseWheeled(delta);
   return 0;
 }
@@ -1708,6 +1780,26 @@ LUALIB_API int luaopen_surface (lua_State *L) {
 #ifdef CLIENT_DLL
   lua_pushcfunction(L, HL2SB_gui_EnableScreenClicker);
   lua_setfield(L, -2, "EnableScreenClicker");
+  lua_pushcfunction(L, OPGM_GuiActivateGameUI);
+  lua_setfield(L, -2, "ActivateGameUI");
+  lua_pushcfunction(L, OPGM_GuiHideGameUI);
+  lua_setfield(L, -2, "HideGameUI");
+  if (L != LGameUI) {
+    lua_pushcfunction(L, OPGM_GuiAddCaption);
+    lua_setfield(L, -2, "AddCaption");
+  }
+  lua_pushcfunction(L, OPGM_GuiInternalCursorMoved);
+  lua_setfield(L, -2, "InternalCursorMoved");
+  lua_pushcfunction(L, OPGM_GuiInternalKeyCodePressed);
+  lua_setfield(L, -2, "InternalKeyCodePressed");
+  lua_pushcfunction(L, OPGM_GuiInternalKeyCodeReleased);
+  lua_setfield(L, -2, "InternalKeyCodeReleased");
+  lua_pushcfunction(L, OPGM_GuiInternalKeyCodeTyped);
+  lua_setfield(L, -2, "InternalKeyCodeTyped");
+  lua_pushcfunction(L, OPGM_GuiInternalKeyTyped);
+  lua_setfield(L, -2, "InternalKeyTyped");
+  lua_pushcfunction(L, OPGM_GuiInternalMouseDoublePressed);
+  lua_setfield(L, -2, "InternalMouseDoublePressed");
   lua_pushcfunction(L, HL2SB_gui_InternalMousePressed);
   lua_setfield(L, -2, "InternalMousePressed");
   lua_pushcfunction(L, HL2SB_gui_InternalMouseReleased);

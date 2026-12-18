@@ -37,6 +37,7 @@
 #include "tier0/etwprof.h"
 #include "tier0/vprof.h"
 #include "gl_matsysiface.h"		// update materialsystem config
+#include "engine/iopgmcommandalias.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -65,6 +66,28 @@ struct cmdalias_t
 };
 
 static cmdalias_t	*cmd_alias = NULL;
+
+namespace
+{
+class COPGMCommandAlias : public IOPGMCommandAlias
+{
+public:
+	const char *TranslateAlias( const char *name ) const override
+	{
+		for ( const cmdalias_t *alias = cmd_alias; alias; alias = alias->next )
+		{
+			if ( !V_stricmp( name, alias->name ) )
+				return alias->value;
+		}
+		return NULL;
+	}
+};
+
+COPGMCommandAlias s_OPGMCommandAlias;
+}
+
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( COPGMCommandAlias, IOPGMCommandAlias,
+	OPGM_COMMAND_ALIAS_VERSION, s_OPGMCommandAlias );
 
 static CCommandBuffer s_CommandBuffer;
 static CThreadFastMutex s_CommandBufferMutex;

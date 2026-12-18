@@ -17,6 +17,8 @@
 #include "tier2/tier2.h"
 #include "c_basecombatweapon.h"
 #include "lbasecombatweapon_shared.h"
+#include "client_factorylist.h"
+#include "engine/iopgmcommandalias.h"
 #include <climits>
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -24,6 +26,23 @@
 
 using namespace vgui;
 
+static int OPGM_InputTranslateAlias( lua_State *L )
+{
+  const char *name = luaL_checkstring( L, 1 );
+  static IOPGMCommandAlias *aliases = NULL;
+  if ( !aliases )
+  {
+    factorylist_t factories;
+    FactoryList_Retrieve( factories );
+    if ( factories.appSystemFactory )
+      aliases = static_cast<IOPGMCommandAlias *>( factories.appSystemFactory( OPGM_COMMAND_ALIAS_VERSION, NULL ) );
+  }
+  const char *value = aliases ? aliases->TranslateAlias( name ) : NULL;
+  if ( !value )
+    return 0;
+  lua_pushstring( L, value );
+  return 1;
+}
 
 static int input_CandidateListStartsAtOne (lua_State *L) {
   lua_pushboolean(L, input()->CandidateListStartsAtOne());
@@ -157,16 +176,16 @@ static int input_IsControlDown (lua_State *L) {
 
 static int input_IsMouseDown (lua_State *L) {
   const double value = luaL_checknumber(L, 1);
-  const bool valid = value >= (double)MOUSE_FIRST && value < (double)MOUSE_LAST + 1.0;
+  const bool valid = value > (double)MOUSE_FIRST - 1.0 && value < (double)MOUSE_LAST + 1.0;
   lua_pushboolean(L, valid && input()->IsMouseDown((MouseCode)(int)value));
   return 1;
 }
 
 static int input_IsButtonDown( lua_State *L )
 {
-  const int code = (int)luaL_checknumber( L, 1 );
-  lua_pushboolean( L, code >= 0 && code < BUTTON_CODE_LAST && g_pInputSystem &&
-    g_pInputSystem->IsButtonDown( (ButtonCode_t)code ) );
+  const double code = luaL_checknumber( L, 1 );
+  lua_pushboolean( L, code > -1.0 && code < (double)BUTTON_CODE_LAST && g_pInputSystem &&
+    g_pInputSystem->IsButtonDown( (ButtonCode_t)(int)code ) );
   return 1;
 }
 
@@ -327,23 +346,26 @@ static int input_WasKeyReleased (lua_State *L) {
 }
 
 static int input_WasKeyTyped (lua_State *L) {
-  lua_pushboolean(L, input()->WasKeyTyped((KeyCode)luaL_checkint(L, 1)));
+  const double value = luaL_checknumber(L, 1);
+  lua_pushboolean(L, value > -1.0 && value < (double)KEY_COUNT && input()->WasKeyTyped((KeyCode)(int)value));
   return 1;
 }
 
 static int input_WasMouseDoublePressed (lua_State *L) {
-  lua_pushboolean(L, input()->WasMouseDoublePressed((MouseCode)luaL_checkint(L, 1)));
+  const double value = luaL_checknumber(L, 1);
+  lua_pushboolean(L, value > (double)MOUSE_FIRST - 1.0 && value < (double)MOUSE_LAST + 1.0 && input()->WasMouseDoublePressed((MouseCode)(int)value));
   return 1;
 }
 
 static int input_WasMousePressed (lua_State *L) {
   const double value = luaL_checknumber(L, 1);
-  lua_pushboolean(L, value >= (double)MOUSE_FIRST && value < (double)MOUSE_LAST + 1.0 && input()->WasMousePressed((MouseCode)(int)value));
+  lua_pushboolean(L, value > (double)MOUSE_FIRST - 1.0 && value < (double)MOUSE_LAST + 1.0 && input()->WasMousePressed((MouseCode)(int)value));
   return 1;
 }
 
 static int input_WasMouseReleased (lua_State *L) {
-  lua_pushboolean(L, input()->WasMouseReleased((MouseCode)luaL_checkint(L, 1)));
+  const double value = luaL_checknumber(L, 1);
+  lua_pushboolean(L, value > (double)MOUSE_FIRST - 1.0 && value < (double)MOUSE_LAST + 1.0 && input()->WasMouseReleased((MouseCode)(int)value));
   return 1;
 }
 
@@ -385,25 +407,21 @@ static int input_IsKeyTrapping (lua_State *L) {
 }
 
 static int input_CheckKeyTrapping (lua_State *L) {
-  if ( !s_bHL2SBKeyTrapping ) return 0;
-
   ButtonCode_t code = BUTTON_CODE_INVALID;
   if ( !engine->CheckDoneKeyTrapping(code) ) return 0;
 
   s_bHL2SBKeyTrapping = false;
-
-  if ( code == BUTTON_CODE_INVALID ) return 0;
 
   lua_pushinteger(L, (int)code);
   return 1;
 }
 
 static int input_GetKeyName (lua_State *L) {
-  const int code = luaL_checkint(L, 1);
-  if (code <= BUTTON_CODE_NONE || code >= BUTTON_CODE_LAST || !g_pInputSystem)
+  const double code = luaL_checknumber(L, 1);
+  if (!(code >= BUTTON_CODE_NONE + 1.0 && code < (double)BUTTON_CODE_LAST) || !g_pInputSystem)
     return 0;
 
-  const char *name = g_pInputSystem->ButtonCodeToString((ButtonCode_t)code);
+  const char *name = g_pInputSystem->ButtonCodeToString((ButtonCode_t)(int)code);
   if (!name || !name[0])
     return 0;
 
@@ -562,5 +580,10 @@ LUALIB_API int luaopen_input (lua_State *L) {
   }
   lua_pushcfunction( L, input_IsButtonDown );
   lua_setfield( L, -2, "IsButtonDown" );
+  if ( L != LGameUI )
+  {
+    lua_pushcfunction( L, OPGM_InputTranslateAlias );
+    lua_setfield( L, -2, "TranslateAlias" );
+  }
   return 1;
 }
