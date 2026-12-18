@@ -628,10 +628,9 @@ static void base_open (lua_State *L) {
   luaL_register(L, "_G", base_funcs);
   lua_pop(L, 1);
 
-  // Retain the legacy APIs that LuaJIT's standard libraries omit.
+  // Retain table.setn for scripts that still call it.
   luasrc_dostring( L,
-    "table.setn = table.setn or function( t, n ) return t end\n"
-    "string.gfind = string.gfind or string.gmatch\n" );
+    "table.setn = table.setn or function( t, n ) return t end\n" );
 
   /* set global _E */
   lua_newtable(L);
