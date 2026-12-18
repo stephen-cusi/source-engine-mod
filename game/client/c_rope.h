@@ -70,6 +70,10 @@ public:
 	// Create a client-only rope and initialize it with the parameters from the KeyValues.
 	static C_RopeKeyframe* CreateFromKeyValues( C_BaseAnimating *pEnt, KeyValues *pValues );
 
+	static C_RopeKeyframe *CreateLuaRope( C_BaseEntity *pStart, C_BaseEntity *pEnd,
+		int startAttachment, int endAttachment, const Vector *pStartOffset, const Vector *pEndOffset,
+		float width, const char *pMaterial, int segments, int slack, bool noGravity );
+
 	// Find ropes (with both endpoints connected) that intersect this AABB. This is just an approximation.
 	static int GetRopesIntersectingAABB( C_RopeKeyframe **pRopes, int nMaxRopes, const Vector &vAbsMin, const Vector &vAbsMax );
 

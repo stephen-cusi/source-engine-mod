@@ -1110,6 +1110,29 @@ C_RopeKeyframe* C_RopeKeyframe::Create(
 }
 
 
+// Lua ropes depend on both endpoints and may use entity-local offsets.
+static const int OPGM_ROPE_LUA_ENDPOINTS = 1 << 9;
+
+C_RopeKeyframe *C_RopeKeyframe::CreateLuaRope( C_BaseEntity *pStart, C_BaseEntity *pEnd,
+	int startAttachment, int endAttachment, const Vector *pStartOffset, const Vector *pEndOffset,
+	float width, const char *pMaterial, int segments, int slack, bool noGravity )
+{
+	const int flags = ROPE_SIMULATE | OPGM_ROPE_LUA_ENDPOINTS | ( noGravity ? ROPE_NO_GRAVITY : 0 );
+	C_RopeKeyframe *pRope = Create( pStart, pEnd, startAttachment, endAttachment,
+		width, pMaterial, segments, flags );
+	if ( !pRope )
+		return NULL;
+
+	if ( pStartOffset )
+		pRope->m_vecStartOffset = *pStartOffset;
+	if ( pEndOffset )
+		pRope->m_vecEndOffset = *pEndOffset;
+
+	// SetSlack includes the mapper's negative bias; the Lua argument is extra length.
+	pRope->m_Slack = slack - ROPESLACK_FUDGEFACTOR;
+	return pRope;
+}
+
 C_RopeKeyframe* C_RopeKeyframe::CreateFromKeyValues( C_BaseAnimating *pEnt, KeyValues *pValues )
 {
 	C_RopeKeyframe *pRope = C_RopeKeyframe::Create( 
@@ -1392,6 +1415,12 @@ void C_RopeKeyframe::ConstrainNodesBetweenEndpoints( void )
 
 void C_RopeKeyframe::ClientThink()
 {
+	if ( ( m_RopeFlags & OPGM_ROPE_LUA_ENDPOINTS ) && ( !m_hStartPoint.Get() || !m_hEndPoint.Get() ) )
+	{
+		Remove();
+		return;
+	}
+
 	// Only recalculate the endpoint attachments once per frame.
 	m_bEndPointAttachmentPositionsDirty = true;
 	m_bEndPointAttachmentAnglesDirty = true;
@@ -1878,6 +1907,8 @@ bool C_RopeKeyframe::InitRopePhysics()
 
 	const Vector &vStart = m_vPrevEndPointPos[0];
 	const Vector &vAttached = m_vPrevEndPointPos[1];
+	if ( m_RopeFlags & OPGM_ROPE_LUA_ENDPOINTS )
+		m_RopeLength = static_cast<int>( ( vStart - vAttached ).Length() );
 
 	m_RopePhysics.SetupSimulation( 0, &m_PhysicsDelegate );
 	RecomputeSprings();
@@ -1963,6 +1994,16 @@ bool C_RopeKeyframe::CalculateLuaEndPoint(int point, Vector &position, QAngle *a
 	C_BaseEntity *entity = point == 0 ? m_hStartPoint.Get() : m_hEndPoint.Get();
 	int physicsBone = point == 0 ? m_iStartBone : m_iEndBone;
 	int attachment = point == 0 ? m_iStartAttachment : m_iEndAttachment;
+	if ( ( m_RopeFlags & OPGM_ROPE_LUA_ENDPOINTS ) && attachment == -1 )
+	{
+		if ( !entity )
+			return false;
+		const Vector &offset = point == 0 ? m_vecStartOffset : m_vecEndOffset;
+		VectorTransform( offset, entity->EntityToWorldTransform(), position );
+		if ( angles )
+			*angles = entity->GetAbsAngles();
+		return true;
+	}
 	if (physicsBone < 0) return CalculateEndPointAttachment(entity, attachment, position, angles);
 	if (!entity) return false;
 	const Vector &offset = point == 0 ? m_vecStartOffset : m_vecEndOffset;

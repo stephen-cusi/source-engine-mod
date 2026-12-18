@@ -318,6 +318,31 @@ static void HL2SB_RecordMapCreationID( CBaseEntity *pEntity )
 static const char *HL2SB_ParseMapEntity( CBaseEntity *&pEntity, const char *pEntData,
 	IMapEntityFilter *pFilter, bool bRecordMapCreationID );
 
+CBaseEntity *OPGM_FindMapCreatedEntity( int mapID )
+{
+	if ( mapID < HL2SB_FIRST_MAP_CREATION_ID )
+		return NULL;
+
+	const int index = mapID - HL2SB_FIRST_MAP_CREATION_ID;
+	if ( index < s_HL2SBMapCreationOrder.Count() )
+	{
+		CBaseEntity *entity = gEntList.GetBaseEntity( s_HL2SBMapCreationOrder[index] );
+		if ( entity && !entity->IsMarkedForDeletion() )
+			return entity;
+	}
+#ifdef HL2SB
+	FOR_EACH_VEC( s_HL2SBRespawnedMapEntities, i )
+	{
+		if ( s_HL2SBRespawnedMapEntities[i].nMapCreationID != mapID )
+			continue;
+		CBaseEntity *entity = s_HL2SBRespawnedMapEntities[i].hEntity.Get();
+		if ( entity && !entity->IsMarkedForDeletion() )
+			return entity;
+	}
+#endif
+	return NULL;
+}
+
 int HL2SB_MapCreationID( CBaseEntity *pEntity )
 {
 	if ( pEntity == NULL )
