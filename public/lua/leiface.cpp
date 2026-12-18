@@ -41,6 +41,11 @@ static int engine_TickInterval( lua_State *L ) {
   return 1;
 }
 
+static int engine_AbsoluteFrameTime( lua_State *L ) {
+  lua_pushnumber( L, gpGlobals->absoluteframetime );
+  return 1;
+}
+
 static int engine_AllowImmediateEdictReuse (lua_State *L) {
   engine->AllowImmediateEdictReuse();
   return 0;
@@ -309,14 +314,17 @@ static int engine_TickCount( lua_State *L ) {
 }
 
 extern int HL2SB_EngineGetGames( lua_State *L );
+extern int OPGM_EngineGetGamemodes( lua_State *L );
 extern int HL2SB_EngineGetContentSources( lua_State *L );
 extern int HL2SB_EngineMountContentSource( lua_State *L );
 extern int HL2SB_EngineSetContentMounted( lua_State *L );
 
 static const luaL_Reg enginelib[] = {
   {"TickInterval", engine_TickInterval},
+  {"AbsoluteFrameTime", engine_AbsoluteFrameTime},
   {"GetAddons", engine_GetAddons},
   {"GetGames", HL2SB_EngineGetGames},
+  {"GetGamemodes", OPGM_EngineGetGamemodes},
   {"GetContentSources", HL2SB_EngineGetContentSources},
   {"MountContentSource", HL2SB_EngineMountContentSource},
   {"SetContentMounted", HL2SB_EngineSetContentMounted},

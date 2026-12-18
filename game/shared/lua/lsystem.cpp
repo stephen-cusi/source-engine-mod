@@ -2,11 +2,6 @@
 #include "luamanager.h"
 #include "luasrclib.h"
 #include "lsystem.h"
-#include <iostream>
-#include <string>
-#include <chrono>
-#include <ctime>
-#include <thread>
 #include <vgui_controls/Controls.h>
 #include <steam/steam_api.h>
 #include <vgui/ISystem.h>
@@ -66,49 +61,6 @@
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
-
-/*
-** HL2SB: GetAppWindow() lives in Experiment's game/shared/util_shared.cpp; the
-** helper is inlined here so this file stays self-contained.
-** Original approach: https://stackoverflow.com/a/21767578/3086369
-*/
-#ifdef _WIN32
-struct handle_data
-{
-	unsigned long process_id;
-	HWND window_handle;
-};
-
-static BOOL IsMainWindow( HWND handle )
-{
-	return GetWindow( handle, GW_OWNER ) == ( HWND )0 && IsWindowVisible( handle );
-}
-
-static BOOL CALLBACK EnumWindowsCallback( HWND handle, LPARAM lParam )
-{
-	handle_data &data = *( handle_data * )lParam;
-	unsigned long process_id = 0;
-	GetWindowThreadProcessId( handle, &process_id );
-	if ( data.process_id != process_id || !IsMainWindow( handle ) )
-		return TRUE;
-	data.window_handle = handle;
-	return FALSE;
-}
-
-static void *GetAppWindow()
-{
-	handle_data data;
-	data.process_id = GetCurrentProcessId();
-	data.window_handle = 0;
-	EnumWindows( EnumWindowsCallback, ( LPARAM )&data );
-	return data.window_handle;
-}
-#else
-static void *GetAppWindow()
-{
-	return NULL;
-}
-#endif
 
 // ===========================================================================
 // HL2SB: platform / hardware facts for system.GetPlatformInfo().  Every OS
@@ -368,29 +320,38 @@ static bool Platform_Arch( char *pszOut, int len )
 
 LUA_REGISTRATION_INIT( Systems );
 
-LUA_BINDING_BEGIN( Systems, GetSecondsSinceAppActive, "library", "Get the number of seconds since the application was started." )
+static ISteamUtils *OPGM_GetSystemSteamUtils()
 {
-    lua_pushinteger( L, steamapicontext->SteamUtils()->GetSecondsSinceAppActive() );
+#ifndef CLIENT_DLL
+    if ( !engine || engine->IsDedicatedServer() )
+        return NULL;
+#endif
+    return steamapicontext ? steamapicontext->SteamUtils() : NULL;
+}
+
+LUA_BINDING_BEGIN( Systems, AppTime, "library", "Get the Steam time since the application started." )
+{
+    ISteamUtils *pUtils = OPGM_GetSystemSteamUtils();
+    if ( !pUtils ) return 0;
+    lua_pushnumber( L, pUtils->GetSecondsSinceAppActive() );
     return 1;
 }
-LUA_BINDING_END( "integer", "The number of seconds since the application was started." )
+LUA_BINDING_END( "number", "The number of seconds since the application started." )
 
-LUA_BINDING_BEGIN( Systems, GetCountry, "library", "Get the country code of the user." )
+LUA_BINDING_BEGIN( Systems, BatteryPower, "library", "Get the Steam battery power reading." )
 {
-#ifdef _WIN32
-    // GetLocaleInfo/LOCALE_* are Windows-only; on Linux/Android there is no
-    // equivalent in this tree, so the binding reports "unknown" like a failed
-    // lookup does on Windows.
-    char country[10];
+    ISteamUtils *pUtils = OPGM_GetSystemSteamUtils();
+    if ( !pUtils ) return 0;
+    lua_pushnumber( L, pUtils->GetCurrentBatteryPower() );
+    return 1;
+}
+LUA_BINDING_END( "number", "The battery percentage, or 255 on external power without a battery." )
 
-    if ( GetLocaleInfo( LOCALE_USER_DEFAULT, LOCALE_SISO3166CTRYNAME, country, sizeof( country ) ) )
-    {
-        lua_pushstring( L, country );
-        return 1;
-    }
-#endif
-
-    lua_pushnil( L );
+LUA_BINDING_BEGIN( Systems, GetCountry, "library", "Get the country code reported by Steam." )
+{
+    ISteamUtils *pUtils = OPGM_GetSystemSteamUtils();
+    if ( !pUtils ) return 0;
+    lua_pushstring( L, pUtils->GetIPCountry() );
     return 1;
 }
 LUA_BINDING_END( "string", "The country code of the user." )
@@ -398,20 +359,23 @@ LUA_BINDING_END( "string", "The country code of the user." )
 LUA_BINDING_BEGIN( Systems, HasFocus, "library", "Check if the application has focus." )
 {
 #ifdef CLIENT_DLL
-    lua_pushboolean( L, engine && engine->IsActiveApp() );
-#elif defined(_WIN32)
-    if ( engine && engine->IsDedicatedServer() ) return 0;
-    HWND hWnd = ( HWND )GetAppWindow();
-    if ( !hWnd ) return 0;
+    if ( engine )
+    {
+        lua_pushboolean( L, engine->IsActiveApp() );
+        return 1;
+    }
+#else
+    if ( !engine || engine->IsDedicatedServer() ) return 0;
+#endif
+#ifdef _WIN32
     DWORD processId = 0;
     HWND foreground = GetForegroundWindow();
     if ( !foreground || !GetWindowThreadProcessId( foreground, &processId ) ) return 0;
     lua_pushboolean( L, processId == GetCurrentProcessId() );
+    return 1;
 #else
     return 0;
 #endif
-
-    return 1;
 }
 LUA_BINDING_END( "boolean", "Whether the application has focus." )
 
@@ -462,22 +426,40 @@ LUA_BINDING_BEGIN( Systems, IsWindows, "library", "Check if the application is r
 }
 LUA_BINDING_END( "boolean", "Whether the application is running on Windows." )
 
-LUA_BINDING_BEGIN( Systems, IsWindowed, "library", "Check if the application is running in windowed mode." )
+#ifdef CLIENT_DLL
+LUA_BINDING_BEGIN( Systems, FlashWindow, "library", "Flash the game window." )
 {
-#ifdef _WIN32
-    HWND hWnd = ( HWND )GetAppWindow();
-
-    if ( hWnd )
-    {
-        DWORD dwStyle = GetWindowLong( hWnd, GWL_STYLE );
-        lua_pushboolean( L, dwStyle & WS_OVERLAPPEDWINDOW );
-        return 1;
-    }
-#elif __linux__
-// TODO
+    if ( engine ) engine->FlashWindow();
+    return 0;
+}
+LUA_BINDING_END()
 #endif
 
+#if defined( _WIN32 ) && !defined( CLIENT_DLL )
+static BOOL CALLBACK OPGM_FindLegacyServerWindow( HWND hWindow, LPARAM lParam )
+{
+    DWORD processId = 0;
+    GetWindowThreadProcessId( hWindow, &processId );
+    if ( processId != GetCurrentProcessId() || GetWindow( hWindow, GW_OWNER ) || !IsWindowVisible( hWindow ) )
+        return TRUE;
+
+    *reinterpret_cast<HWND *>( lParam ) = hWindow;
+    return FALSE;
+}
+#endif
+
+LUA_BINDING_BEGIN( Systems, IsWindowed, "library", "Check if the application is running in windowed mode." )
+{
+#ifdef CLIENT_DLL
+    lua_pushboolean( L, engine && engine->IsWindowedMode() );
+#elif defined( _WIN32 )
+    // Retain OpenGMod's legacy server query for existing scripts.
+    HWND hWindow = NULL;
+    EnumWindows( OPGM_FindLegacyServerWindow, reinterpret_cast<LPARAM>( &hWindow ) );
+    lua_pushboolean( L, hWindow && ( GetWindowLong( hWindow, GWL_STYLE ) & WS_OVERLAPPEDWINDOW ) );
+#else
     lua_pushboolean( L, false );
+#endif
     return 1;
 }
 LUA_BINDING_END( "boolean", "Whether the application is running in windowed mode." )
@@ -613,19 +595,23 @@ LUA_BINDING_BEGIN( Systems, GetPlatform, "library", "Returns a short \"os-arch\"
 }
 LUA_BINDING_END( "string", "The platform token, e.g. \"windows-arm64\"." )
 
-LUA_BINDING_BEGIN( Systems, GetSteamServerRealTime, "library", "Get the server time." )
+LUA_BINDING_BEGIN( Systems, SteamTime, "library", "Get the synchronized Steam time." )
 {
-    lua_pushinteger( L, steamapicontext->SteamUtils()->GetServerRealTime() );
+    ISteamUtils *pUtils = OPGM_GetSystemSteamUtils();
+    if ( !pUtils ) return 0;
+    lua_pushnumber( L, pUtils->GetServerRealTime() );
     return 1;
 }
-LUA_BINDING_END( "integer", "The server time." )
+LUA_BINDING_END( "number", "The synchronized Steam time." )
 
-LUA_BINDING_BEGIN( Systems, GetSecondsSinceComputerActive, "library", "Get the number of seconds since the computer was started." )
+LUA_BINDING_BEGIN( Systems, UpTime, "library", "Get the Steam time since the computer was active." )
 {
-    lua_pushinteger( L, steamapicontext->SteamUtils()->GetSecondsSinceComputerActive() );
+    ISteamUtils *pUtils = OPGM_GetSystemSteamUtils();
+    if ( !pUtils ) return 0;
+    lua_pushnumber( L, pUtils->GetSecondsSinceComputerActive() );
     return 1;
 }
-LUA_BINDING_END( "integer", "The number of seconds since the computer was started." )
+LUA_BINDING_END( "number", "The number of seconds since the computer was active." )
 
 LUA_BINDING_BEGIN( Systems, SetClipboardText, "library", "Set the text in the clipboard." )
 {
@@ -640,8 +626,17 @@ LUA_BINDING_END()
 LUALIB_API int( luaopen_Systems )( lua_State* L )
 {
     LUA_REGISTRATION_COMMIT_LIBRARY( Systems );
-    // GMod uses the capitalized spelling; keep the existing alias for callers.
-    lua_getfield( L, -1, "IsOsx" );
-    lua_setfield( L, -2, "IsOSX" );
+    // Keep the existing OpenGMod spellings for callers.
+    const char *const aliases[][2] = {
+        { "IsOsx", "IsOSX" },
+        { "AppTime", "GetSecondsSinceAppActive" },
+        { "UpTime", "GetSecondsSinceComputerActive" },
+        { "SteamTime", "GetSteamServerRealTime" }
+    };
+    for ( const auto &alias : aliases )
+    {
+        lua_getfield( L, -1, alias[0] );
+        lua_setfield( L, -2, alias[1] );
+    }
     return 1;
 }

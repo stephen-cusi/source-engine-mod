@@ -11,6 +11,7 @@
 #include "luasrclib.h"
 #include "mathlib/lvector.h"
 #include "filesystem.h"
+#include "inetchannelinfo.h"
 #include "hl2sb_gma.h"
 #include "KeyValues.h"
 #include "tier0/icommandline.h"
@@ -64,38 +65,52 @@ static int engine_GetDemoPlaybackTimeScale (lua_State *L) {
   return 1;
 }
 
+static int engine_GetDemoPlaybackTick (lua_State *L) {
+  lua_pushnumber( L, engine->GetDemoPlaybackTick() );
+  return 1;
+}
+
+static int engine_GetDemoPlaybackStartTick (lua_State *L) {
+  lua_pushnumber( L, engine->GetDemoPlaybackStartTick() );
+  return 1;
+}
+
+static int engine_GetDemoPlaybackTotalTicks (lua_State *L) {
+  lua_pushnumber( L, engine->GetDemoPlaybackTotalTicks() );
+  return 1;
+}
+
+static int engine_AbsoluteFrameTime (lua_State *L) {
+  lua_pushnumber( L, gpGlobals->absoluteframetime );
+  return 1;
+}
+
+static int engine_ServerFrameTime (lua_State *L) {
+  float flFrameTime = 0.0f;
+  float flStandardDeviation = 0.0f;
+  if ( const INetChannelInfo *pChannel = engine->GetNetChannelInfo() )
+    pChannel->GetRemoteFramerate( &flFrameTime, &flStandardDeviation );
+  lua_pushnumber( L, flFrameTime );
+  lua_pushnumber( L, flStandardDeviation );
+  return 2;
+}
+
+static int engine_CurrentServerAddress (lua_State *L) {
+  const INetChannelInfo *pChannel = engine->GetNetChannelInfo();
+  const char *pszAddress = pChannel ? pChannel->GetAddress() : NULL;
+  if ( !pszAddress )
+    return 0;
+  lua_pushstring( L, pszAddress );
+  return 1;
+}
+
 static int engine_ActiveGamemode (lua_State *L) {
   ConVarRef mode( "gamemode" );
   lua_pushstring( L, mode.IsValid() ? mode.GetString() : "sandbox" );
   return 1;
 }
 
-static int engine_GetGamemodes (lua_State *L) {
-  lua_newtable( L );
-  int index = 1;
-  FileFindHandle_t handle = FILESYSTEM_INVALID_FIND_HANDLE;
-  const char *name = filesystem->FindFirstEx( "gamemodes/*", "GAME", &handle );
-  while ( name ) {
-    if ( name[0] != '.' && filesystem->FindIsDirectory( handle ) ) {
-      char path[MAX_PATH];
-      Q_snprintf( path, sizeof(path), "gamemodes/%s/%s.txt", name, name );
-      KeyValues *details = new KeyValues( name );
-      if ( details->LoadFromFile( filesystem, path, "GAME" ) ) {
-        lua_newtable( L );
-        lua_pushstring( L, name ); lua_setfield( L, -2, "name" );
-        lua_pushstring( L, details->GetString( "title", name ) ); lua_setfield( L, -2, "title" );
-        lua_pushstring( L, details->GetString( "maps", "" ) ); lua_setfield( L, -2, "maps" );
-        lua_pushboolean( L, details->GetInt( "menusystem", 0 ) != 0 ); lua_setfield( L, -2, "menusystem" );
-        lua_pushstring( L, "0" ); lua_setfield( L, -2, "workshopid" );
-        lua_rawseti( L, -2, index++ );
-      }
-      details->deleteThis();
-    }
-    name = filesystem->FindNext( handle );
-  }
-  if ( handle != FILESYSTEM_INVALID_FIND_HANDLE ) filesystem->FindClose( handle );
-  return 1;
-}
+extern int OPGM_EngineGetGamemodes( lua_State *L );
 
 static int engine_GetUserContent (lua_State *L) {
   lua_newtable( L );
@@ -824,7 +839,7 @@ static const luaL_Reg enginelib[] = {
   {"GetDXSupportLevel", engine_GetDXSupportLevel},
   {"GetAddons", engine_GetAddons},
   {"GetGames", HL2SB_EngineGetGames},
-  {"GetGamemodes", engine_GetGamemodes},
+  {"GetGamemodes", OPGM_EngineGetGamemodes},
   {"GetUserContent", engine_GetUserContent},
   {"GetContentSources", HL2SB_EngineGetContentSources},
   {"MountContentSource", HL2SB_EngineMountContentSource},
@@ -833,6 +848,10 @@ static const luaL_Reg enginelib[] = {
   {"GetGameDirectory", engine_GetGameDirectory},
   {"ActiveGamemode", engine_ActiveGamemode},
   {"GetDemoPlaybackTimeScale", engine_GetDemoPlaybackTimeScale},
+  {"GetDemoPlaybackTick", engine_GetDemoPlaybackTick},
+  {"GetDemoPlaybackStartTick", engine_GetDemoPlaybackStartTick},
+  {"GetDemoPlaybackTotalTicks", engine_GetDemoPlaybackTotalTicks},
+  {"AbsoluteFrameTime", engine_AbsoluteFrameTime},
   {"GetLastTimeStamp", engine_GetLastTimeStamp},
   {"TickInterval",     engine_TickInterval},
   {"GetLevelName",   engine_GetLevelName},
@@ -902,6 +921,8 @@ static const luaL_Reg enginelib[] = {
 LUALIB_API int luaopen_engine (lua_State *L) {
   luaL_register(L, LUA_ENGINELIBNAME, enginelib);
   if ( L == LGameUI ) {
+    lua_pushcfunction( L, engine_CurrentServerAddress );
+    lua_setfield( L, -2, "CurrentServerAddress" );
     if ( HL2SB_IsGarrysModGameDirectory() ) {
       lua_pushcfunction( L, HL2SB_EngineSetMounted );
       lua_setfield( L, -2, "SetMounted" );
@@ -911,6 +932,8 @@ LUALIB_API int luaopen_engine (lua_State *L) {
     lua_pushcfunction( L, menu_GetAddonStatus );
     lua_setglobal( L, "GetAddonStatus" );
   } else {
+    lua_pushcfunction( L, engine_ServerFrameTime );
+    lua_setfield( L, -2, "ServerFrameTime" );
     lua_pushcfunction( L, engine_WriteDupe );
     lua_setfield( L, -2, "WriteDupe" );
     lua_pushcfunction( L, engine_OpenDupe );
