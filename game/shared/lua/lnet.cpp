@@ -449,6 +449,14 @@ int UserMessageReadVector( lua_State *state )
 	return 1;
 }
 
+int OPGM_UserMessageReadVectorNormal( lua_State *state )
+{
+	Vector value;
+	CheckUserMessageReader( state )->buffer->ReadBitVec3Normal( value );
+	lua_pushvector( state, value );
+	return 1;
+}
+
 int UserMessageReadAngle( lua_State *state )
 {
 	QAngle value;
@@ -474,6 +482,7 @@ void RegisterUserMessageReader( lua_State *state )
 			{ "Reset", UserMessageReset }, { "ReadFloat", UserMessageReadFloat },
 			{ "ReadBool", UserMessageReadBool }, { "ReadEntity", UserMessageReadEntity },
 			{ "ReadVector", UserMessageReadVector }, { "ReadAngle", UserMessageReadAngle },
+			{ "ReadVectorNormal", OPGM_UserMessageReadVectorNormal },
 			{ "ReadString", UserMessageReadString }, { NULL, NULL }
 		};
 		luaL_register( state, NULL, functions );
@@ -1042,6 +1051,19 @@ static int umsg_WriteAngle( lua_State *L )
 	return 0;
 }
 
+static int OPGM_UserMessageWriteVectorNormal( lua_State *L )
+{
+	if ( s_UserMessageActive )
+		s_UserMessageWrite.WriteBitVec3Normal( luaL_checkvector( L, 1 ) );
+	return 0;
+}
+
+static int OPGM_UserMessagePoolString( lua_State *L )
+{
+	HL2SB_AddNetworkString( luaL_checkstring( L, 1 ) );
+	return 0;
+}
+
 void HL2SB_InstallNativeUserMessages( lua_State *L )
 {
 	// Add the legacy envelope before clients receive their initial string table.
@@ -1052,6 +1074,8 @@ void HL2SB_InstallNativeUserMessages( lua_State *L )
 		{ "Bool", umsg_WriteBool }, { "Float", umsg_WriteFloat },
 		{ "String", umsg_WriteString }, { "Entity", umsg_WriteEntity },
 		{ "Vector", umsg_WriteVector }, { "Angle", umsg_WriteAngle },
+		{ "VectorNormal", OPGM_UserMessageWriteVectorNormal },
+		{ "PoolString", OPGM_UserMessagePoolString },
 		{ NULL, NULL }
 	};
 	luaL_register( L, "umsg", functions );

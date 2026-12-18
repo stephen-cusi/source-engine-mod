@@ -18,23 +18,28 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-static lua_CRecipientFilter *s_pFilter = new C_RecipientFilter();
-static lua_CPASFilter *s_pPASFilter = new CPASFilter( vec3_origin );
-
 /*
 ** access functions (stack -> C)
 */
 
 
+static lua_CRecipientFilter *OPGM_TestRecipientFilter(lua_State *L, int idx) {
+  lua_CRecipientFilter **ppFilter = static_cast<lua_CRecipientFilter **>(luaL_testudata(L, idx, "CRecipientFilter"));
+  if (ppFilter)
+    return *ppFilter;
+
+  lua_CPASFilter **ppPASFilter = static_cast<lua_CPASFilter **>(luaL_testudata(L, idx, "CPASFilter"));
+  return ppPASFilter ? *ppPASFilter : NULL;
+}
+
+
 LUA_API lua_CRecipientFilter &lua_torecipientfilter (lua_State *L, int idx) {
-  lua_CRecipientFilter **ppFilter = (lua_CRecipientFilter **)lua_touserdata(L, idx);
-  return **ppFilter;
+  return luaL_checkrecipientfilter(L, idx);
 }
 
 
 LUA_API lua_CPASFilter &lua_topasfilter (lua_State *L, int idx) {
-  lua_CPASFilter **ppFilter = (lua_CPASFilter **)lua_touserdata(L, idx);
-  return **ppFilter;
+  return luaL_checkpasfilter(L, idx);
 }
 
 
@@ -45,35 +50,38 @@ LUA_API lua_CPASFilter &lua_topasfilter (lua_State *L, int idx) {
 
 
 LUA_API void lua_pushrecipientfilter (lua_State *L, lua_CRecipientFilter &filter) {
-  lua_CRecipientFilter **ppFilter = (lua_CRecipientFilter **)lua_newuserdata(L, sizeof(lua_CRecipientFilter));
-  s_pFilter->Reset();
-  s_pFilter->CopyFrom(filter);
-  *ppFilter = s_pFilter;
+  lua_CRecipientFilter **ppFilter = static_cast<lua_CRecipientFilter **>(lua_newuserdata(L, sizeof(*ppFilter)));
+  *ppFilter = NULL;
   luaL_getmetatable(L, "CRecipientFilter");
   lua_setmetatable(L, -2);
+  *ppFilter = new lua_CRecipientFilter();
+  (*ppFilter)->CopyFrom(filter);
 }
 
 
 LUA_API void lua_pushpasfilter (lua_State *L, lua_CPASFilter &filter) {
-  lua_CPASFilter **ppFilter = (lua_CPASFilter **)lua_newuserdata(L, sizeof(lua_CPASFilter));
-  s_pPASFilter->Reset();
-  s_pPASFilter->CopyFrom(filter);
-  *ppFilter = s_pPASFilter;
+  lua_CPASFilter **ppFilter = static_cast<lua_CPASFilter **>(lua_newuserdata(L, sizeof(*ppFilter)));
+  *ppFilter = NULL;
   luaL_getmetatable(L, "CPASFilter");
   lua_setmetatable(L, -2);
+  *ppFilter = new lua_CPASFilter(vec3_origin);
+  (*ppFilter)->Reset();
+  (*ppFilter)->CopyFrom(filter);
 }
 
 
 LUALIB_API lua_CRecipientFilter &luaL_checkrecipientfilter (lua_State *L, int narg) {
-  lua_CRecipientFilter *d = (lua_CRecipientFilter *)lua_touserdata(L, narg);
-  if (!d)
+  lua_CRecipientFilter *pFilter = OPGM_TestRecipientFilter(L, narg);
+  if (!pFilter)
     luaL_typerror(L, narg, "CRecipientFilter");
-  return **(lua_CRecipientFilter **)d;
+  return *pFilter;
 }
 
 
 LUALIB_API lua_CPASFilter &luaL_checkpasfilter (lua_State *L, int narg) {
   lua_CPASFilter **d = (lua_CPASFilter **)luaL_checkudata(L, narg, "CPASFilter");
+  if (!*d)
+    luaL_typerror(L, narg, "CPASFilter");
   return **d;
 }
 
@@ -158,10 +166,6 @@ static int C_RecipientFilter_UsePredictionRules (lua_State *L) {
   return 0;
 }
 
-// HL2SB GMod compat (2026-10-05): reference-behavior method names (the client
-// C_RecipientFilter has no RemoveRecipientsByPVS/PAS or RemoveAllRecipients,
-// so those reference aliases stay server-only, matching reference behavior
-// where the filter binding itself is server-only).
 static int C_RecipientFilter_AddPlayers (lua_State *L) {
   lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
   luaL_checktype(L, 2, LUA_TTABLE);
@@ -185,6 +189,13 @@ static int C_RecipientFilter_RemovePlayers (lua_State *L) {
       filter.RemoveRecipient( luaL_checkplayer( L, -1 ) );
     lua_pop( L, 1 );
   }
+  return 0;
+}
+
+static int C_RecipientFilter___gc (lua_State *L) {
+  lua_CRecipientFilter **ppFilter = static_cast<lua_CRecipientFilter **>(luaL_checkudata(L, 1, "CRecipientFilter"));
+  delete *ppFilter;
+  *ppFilter = NULL;
   return 0;
 }
 
@@ -216,13 +227,13 @@ static const luaL_Reg C_RecipientFiltermeta[] = {
   {"Reset", C_RecipientFilter_Reset},
   {"SetIgnorePredictionCull", C_RecipientFilter_SetIgnorePredictionCull},
   {"UsePredictionRules", C_RecipientFilter_UsePredictionRules},
-  // HL2SB GMod compat (2026-10-05): reference-behavior method names.
   {"AddPlayer", C_RecipientFilter_AddRecipient},
   {"AddPlayers", C_RecipientFilter_AddPlayers},
   {"RemovePlayer", C_RecipientFilter_RemoveRecipient},
   {"RemovePlayers", C_RecipientFilter_RemovePlayers},
   {"AddPVS", C_RecipientFilter_AddRecipientsByPVS},
   {"AddPAS", C_RecipientFilter_AddRecipientsByPAS},
+  {"__gc", C_RecipientFilter___gc},
   {"__tostring", C_RecipientFilter___tostring},
   {NULL, NULL}
 };
@@ -230,6 +241,8 @@ static const luaL_Reg C_RecipientFiltermeta[] = {
 
 static int luasrc_C_RecipientFilter (lua_State *L) {
   C_RecipientFilter filter;
+  if (!lua_toboolean(L, 1))
+    filter.MakeReliable();
   lua_pushrecipientfilter(L, filter);
   return 1;
 }
@@ -237,8 +250,6 @@ static int luasrc_C_RecipientFilter (lua_State *L) {
 
 static const luaL_Reg C_RecipientFilter_funcs[] = {
   {"CRecipientFilter", luasrc_C_RecipientFilter},
-  // HL2SB GMod compat: reference behavior constructs the filter as
-  // RecipientFilter().
   {"RecipientFilter", luasrc_C_RecipientFilter},
   {NULL, NULL}
 };
@@ -273,6 +284,13 @@ static int CPASFilter___index (lua_State *L) {
   return 1;
 }
 
+static int CPASFilter___gc (lua_State *L) {
+  lua_CPASFilter **ppFilter = static_cast<lua_CPASFilter **>(luaL_checkudata(L, 1, "CPASFilter"));
+  delete *ppFilter;
+  *ppFilter = NULL;
+  return 0;
+}
+
 static int CPASFilter___tostring (lua_State *L) {
   lua_pushfstring(L, "CPASFilter: %p", luaL_checkudata(L, 1, "CPASFilter"));
   return 1;
@@ -281,6 +299,7 @@ static int CPASFilter___tostring (lua_State *L) {
 
 static const luaL_Reg CPASFiltermeta[] = {
   {"__index", CPASFilter___index},
+  {"__gc", CPASFilter___gc},
   {"__tostring", CPASFilter___tostring},
   {NULL, NULL}
 };

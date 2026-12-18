@@ -19,23 +19,28 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-static lua_CRecipientFilter *s_pFilter = new CRecipientFilter();
-static lua_CPASFilter *s_pPASFilter = new CPASFilter();
-
 /*
 ** access functions (stack -> C)
 */
 
 
+static lua_CRecipientFilter *OPGM_TestRecipientFilter(lua_State *L, int idx) {
+  lua_CRecipientFilter **ppFilter = static_cast<lua_CRecipientFilter **>(luaL_testudata(L, idx, "CRecipientFilter"));
+  if (ppFilter)
+    return *ppFilter;
+
+  lua_CPASFilter **ppPASFilter = static_cast<lua_CPASFilter **>(luaL_testudata(L, idx, "CPASFilter"));
+  return ppPASFilter ? *ppPASFilter : NULL;
+}
+
+
 LUA_API lua_CRecipientFilter &lua_torecipientfilter (lua_State *L, int idx) {
-  lua_CRecipientFilter **ppFilter = (lua_CRecipientFilter **)lua_touserdata(L, idx);
-  return **ppFilter;
+  return luaL_checkrecipientfilter(L, idx);
 }
 
 
 LUA_API lua_CPASFilter &lua_topasfilter (lua_State *L, int idx) {
-  lua_CPASFilter **ppFilter = (lua_CPASFilter **)lua_touserdata(L, idx);
-  return **ppFilter;
+  return luaL_checkpasfilter(L, idx);
 }
 
 
@@ -46,35 +51,37 @@ LUA_API lua_CPASFilter &lua_topasfilter (lua_State *L, int idx) {
 
 
 LUA_API void lua_pushrecipientfilter (lua_State *L, lua_CRecipientFilter &filter) {
-  lua_CRecipientFilter **ppFilter = (lua_CRecipientFilter **)lua_newuserdata(L, sizeof(lua_CRecipientFilter));
-  s_pFilter->Reset();
-  s_pFilter->CopyFrom(filter);
-  *ppFilter = s_pFilter;
+  lua_CRecipientFilter **ppFilter = static_cast<lua_CRecipientFilter **>(lua_newuserdata(L, sizeof(*ppFilter)));
+  *ppFilter = NULL;
   luaL_getmetatable(L, "CRecipientFilter");
   lua_setmetatable(L, -2);
+  *ppFilter = new lua_CRecipientFilter();
+  (*ppFilter)->CopyFrom(filter);
 }
 
 
 LUA_API void lua_pushpasfilter (lua_State *L, lua_CPASFilter &filter) {
-  lua_CPASFilter **ppFilter = (lua_CPASFilter **)lua_newuserdata(L, sizeof(lua_CPASFilter));
-  s_pPASFilter->Reset();
-  s_pPASFilter->CopyFrom(filter);
-  *ppFilter = s_pPASFilter;
+  lua_CPASFilter **ppFilter = static_cast<lua_CPASFilter **>(lua_newuserdata(L, sizeof(*ppFilter)));
+  *ppFilter = NULL;
   luaL_getmetatable(L, "CPASFilter");
   lua_setmetatable(L, -2);
+  *ppFilter = new lua_CPASFilter();
+  (*ppFilter)->CopyFrom(filter);
 }
 
 
 LUALIB_API lua_CRecipientFilter &luaL_checkrecipientfilter (lua_State *L, int narg) {
-  lua_CRecipientFilter *d = (lua_CRecipientFilter *)lua_touserdata(L, narg);
-  if (!d)
+  lua_CRecipientFilter *pFilter = OPGM_TestRecipientFilter(L, narg);
+  if (!pFilter)
     luaL_typerror(L, narg, "CRecipientFilter");
-  return **(lua_CRecipientFilter **)d;
+  return *pFilter;
 }
 
 
 LUALIB_API lua_CPASFilter &luaL_checkpasfilter (lua_State *L, int narg) {
   lua_CPASFilter **d = (lua_CPASFilter **)luaL_checkudata(L, narg, "CPASFilter");
+  if (!*d)
+    luaL_typerror(L, narg, "CPASFilter");
   return **d;
 }
 
@@ -164,48 +171,85 @@ static int CRecipientFilter_RemoveRecipientsByPVS (lua_State *L) {
   return 0;
 }
 
-// HL2SB GMod compat (2026-10-05): the reference filter surface uses shorter
-// method names (gmod_thruster calls filter:AddPAS( pos ), TTT builds
-// RecipientFilter():AddAllPlayers()) and table/plural forms.  The SDK spellings
-// above stay registered; these are the reference-behavior aliases.
+static void OPGM_GetRecipientPlayers(lua_State *L, int nArg, CUtlVector<int> &players) {
+  lua_CRecipientFilter *pFilter = OPGM_TestRecipientFilter(L, nArg);
+  if (pFilter) {
+    const int count = pFilter->GetRecipientCount();
+    for (int i = 0; i < count; ++i)
+      players.AddToTail(pFilter->GetRecipientIndex(i));
+    return;
+  }
+
+  luaL_checktype(L, nArg, LUA_TTABLE);
+  for (int i = 1; ; ++i) {
+    lua_rawgeti(L, nArg, i);
+    CBasePlayer *pPlayer = luaL_testudata(L, -1, LUA_BASEPLAYERLIBNAME) ? lua_toplayer(L, -1) : NULL;
+    lua_pop(L, 1);
+    if (!pPlayer)
+      break;
+    players.AddToTail(pPlayer->entindex());
+  }
+}
+
 static int CRecipientFilter_AddPlayers (lua_State *L) {
   lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
-  luaL_checktype(L, 2, LUA_TTABLE);
-  lua_pushnil( L );
-  while ( lua_next( L, 2 ) != 0 )
-  {
-    if ( lua_type( L, -1 ) != LUA_TNIL )
-      filter.AddRecipient( luaL_checkplayer( L, -1 ) );
-    lua_pop( L, 1 );
+  CUtlVector<int> players;
+  OPGM_GetRecipientPlayers(L, 2, players);
+  FOR_EACH_VEC(players, i) {
+    CBasePlayer *pPlayer = UTIL_PlayerByIndex(players[i]);
+    if (pPlayer)
+      filter.AddRecipient(pPlayer);
   }
   return 0;
 }
 
 static int CRecipientFilter_RemovePlayers (lua_State *L) {
   lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
-  luaL_checktype(L, 2, LUA_TTABLE);
-  lua_pushnil( L );
-  while ( lua_next( L, 2 ) != 0 )
-  {
-    if ( lua_type( L, -1 ) != LUA_TNIL )
-      filter.RemoveRecipient( luaL_checkplayer( L, -1 ) );
-    lua_pop( L, 1 );
+  CUtlVector<int> players;
+  OPGM_GetRecipientPlayers(L, 2, players);
+  FOR_EACH_VEC(players, i) {
+    CBasePlayer *pPlayer = UTIL_PlayerByIndex(players[i]);
+    if (pPlayer)
+      filter.RemoveRecipient(pPlayer);
   }
   return 0;
 }
 
+static int CRecipientFilter_RemoveMismatchedPlayers (lua_State *L) {
+  lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
+  CUtlVector<int> players;
+  OPGM_GetRecipientPlayers(L, 2, players);
+  for (int i = filter.GetRecipientCount() - 1; i >= 0; --i) {
+    const int playerIndex = filter.GetRecipientIndex(i);
+    if (!players.HasElement(playerIndex))
+      filter.RemoveRecipientByPlayerIndex(playerIndex);
+  }
+  return 0;
+}
+
+static void OPGM_RemoveMissingRecipients(lua_CRecipientFilter &filter) {
+  for (int i = filter.GetRecipientCount() - 1; i >= 0; --i) {
+    const int playerIndex = filter.GetRecipientIndex(i);
+    if (!UTIL_PlayerByIndex(playerIndex))
+      filter.RemoveRecipientByPlayerIndex(playerIndex);
+  }
+}
+
+static int CRecipientFilter_GetCount (lua_State *L) {
+  lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
+  OPGM_RemoveMissingRecipients(filter);
+  lua_pushinteger(L, filter.GetRecipientCount());
+  return 1;
+}
+
 static int CRecipientFilter_GetPlayers (lua_State *L) {
   lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
-  int n = filter.GetRecipientCount();
-  lua_createtable( L, n, 0 );
-  for ( int i = 0; i < n; i++ )
-  {
-    CBasePlayer *pPlayer = UTIL_PlayerByIndex( filter.GetRecipientIndex( i ) );
-    if ( pPlayer != NULL )
-    {
-      lua_pushplayer( L, pPlayer );
-      lua_rawseti( L, -2, i + 1 );
-    }
+  OPGM_RemoveMissingRecipients(filter);
+  const int count = filter.GetRecipientCount();
+  lua_createtable(L, count, 0);
+  for (int i = 0; i < count; ++i) {
+    lua_pushplayer(L, UTIL_PlayerByIndex(filter.GetRecipientIndex(i)));
+    lua_rawseti(L, -2, i + 1);
   }
   return 1;
 }
@@ -218,25 +262,36 @@ static int CRecipientFilter_RemoveRecipientsByPAS (lua_State *L) {
   return 0;
 }
 
-// reference behavior takes a team number here, not a CTeam object
 static int CRecipientFilter_AddRecipientsByTeam (lua_State *L) {
-  CTeam *pTeam = GetGlobalTeam( luaL_checkint(L, 2) );
-  if ( pTeam != NULL )
-    luaL_checkrecipientfilter(L, 1).AddRecipientsByTeam( pTeam );
+  lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
+  const int team = luaL_checkint(L, 2);
+  for (int i = 1; i <= gpGlobals->maxClients; ++i) {
+    CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+    if (pPlayer && pPlayer->GetTeamNumber() == team)
+      filter.AddRecipient(pPlayer);
+  }
   return 0;
 }
 
 static int CRecipientFilter_RemoveRecipientsByTeam (lua_State *L) {
-  CTeam *pTeam = GetGlobalTeam( luaL_checkint(L, 2) );
-  if ( pTeam != NULL )
-    luaL_checkrecipientfilter(L, 1).RemoveRecipientsByTeam( pTeam );
+  lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
+  const int team = luaL_checkint(L, 2);
+  for (int i = filter.GetRecipientCount() - 1; i >= 0; --i) {
+    CBasePlayer *pPlayer = UTIL_PlayerByIndex(filter.GetRecipientIndex(i));
+    if (pPlayer && pPlayer->GetTeamNumber() == team)
+      filter.RemoveRecipient(pPlayer);
+  }
   return 0;
 }
 
 static int CRecipientFilter_RemoveRecipientsNotOnTeam (lua_State *L) {
-  CTeam *pTeam = GetGlobalTeam( luaL_checkint(L, 2) );
-  if ( pTeam != NULL )
-    luaL_checkrecipientfilter(L, 1).RemoveRecipientsNotOnTeam( pTeam );
+  lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
+  const int team = luaL_checkint(L, 2);
+  for (int i = filter.GetRecipientCount() - 1; i >= 0; --i) {
+    CBasePlayer *pPlayer = UTIL_PlayerByIndex(filter.GetRecipientIndex(i));
+    if (pPlayer && pPlayer->GetTeamNumber() != team)
+      filter.RemoveRecipient(pPlayer);
+  }
   return 0;
 }
 
@@ -255,8 +310,16 @@ static int CRecipientFilter_UsePredictionRules (lua_State *L) {
   return 0;
 }
 
+static int CRecipientFilter___gc (lua_State *L) {
+  lua_CRecipientFilter **ppFilter = static_cast<lua_CRecipientFilter **>(luaL_checkudata(L, 1, "CRecipientFilter"));
+  delete *ppFilter;
+  *ppFilter = NULL;
+  return 0;
+}
+
 static int CRecipientFilter___tostring (lua_State *L) {
   lua_CRecipientFilter &filter = luaL_checkrecipientfilter(L, 1);
+  OPGM_RemoveMissingRecipients(filter);
   int n = filter.GetRecipientCount();
   if ( n == 0 )
     lua_pushstring( L, "CRecipientFilter [NULL]" );
@@ -287,11 +350,12 @@ static const luaL_Reg CRecipientFiltermeta[] = {
   {"Reset", CRecipientFilter_Reset},
   {"SetIgnorePredictionCull", CRecipientFilter_SetIgnorePredictionCull},
   {"UsePredictionRules", CRecipientFilter_UsePredictionRules},
-  // HL2SB GMod compat (2026-10-05): reference-behavior method names.
   {"AddPlayer", CRecipientFilter_AddRecipient},
   {"AddPlayers", CRecipientFilter_AddPlayers},
+  {"GetCount", CRecipientFilter_GetCount},
   {"RemovePlayer", CRecipientFilter_RemoveRecipient},
   {"RemovePlayers", CRecipientFilter_RemovePlayers},
+  {"RemoveMismatchedPlayers", CRecipientFilter_RemoveMismatchedPlayers},
   {"RemoveAllPlayers", CRecipientFilter_RemoveAllRecipients},
   {"AddPVS", CRecipientFilter_AddRecipientsByPVS},
   {"RemovePVS", CRecipientFilter_RemoveRecipientsByPVS},
@@ -301,6 +365,7 @@ static const luaL_Reg CRecipientFiltermeta[] = {
   {"RemoveRecipientsByTeam", CRecipientFilter_RemoveRecipientsByTeam},
   {"RemoveRecipientsNotOnTeam", CRecipientFilter_RemoveRecipientsNotOnTeam},
   {"GetPlayers", CRecipientFilter_GetPlayers},
+  {"__gc", CRecipientFilter___gc},
   {"__tostring", CRecipientFilter___tostring},
   {NULL, NULL}
 };
@@ -308,6 +373,8 @@ static const luaL_Reg CRecipientFiltermeta[] = {
 
 static int luasrc_CRecipientFilter (lua_State *L) {
   CRecipientFilter filter;
+  if (!lua_toboolean(L, 1))
+    filter.MakeReliable();
   lua_pushrecipientfilter(L, filter);
   return 1;
 }
@@ -315,8 +382,6 @@ static int luasrc_CRecipientFilter (lua_State *L) {
 
 static const luaL_Reg CRecipientFilter_funcs[] = {
   {"CRecipientFilter", luasrc_CRecipientFilter},
-  // HL2SB GMod compat: reference behavior constructs the filter as
-  // RecipientFilter() (TTT and gmod_thruster both do).
   {"RecipientFilter", luasrc_CRecipientFilter},
   {NULL, NULL}
 };
@@ -351,6 +416,13 @@ static int CPASFilter___index (lua_State *L) {
   return 1;
 }
 
+static int CPASFilter___gc (lua_State *L) {
+  lua_CPASFilter **ppFilter = static_cast<lua_CPASFilter **>(luaL_checkudata(L, 1, "CPASFilter"));
+  delete *ppFilter;
+  *ppFilter = NULL;
+  return 0;
+}
+
 static int CPASFilter___tostring (lua_State *L) {
   lua_pushfstring(L, "CPASFilter: %p", luaL_checkudata(L, 1, "CPASFilter"));
   return 1;
@@ -359,6 +431,7 @@ static int CPASFilter___tostring (lua_State *L) {
 
 static const luaL_Reg CPASFiltermeta[] = {
   {"__index", CPASFilter___index},
+  {"__gc", CPASFilter___gc},
   {"__tostring", CPASFilter___tostring},
   {NULL, NULL}
 };
