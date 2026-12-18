@@ -23,17 +23,17 @@ static int cvar_AllocateDLLIdentifier (lua_State *L) {
 }
 
 static int cvar_ConsoleColorPrintf (lua_State *L) {
-  cvar->ConsoleColorPrintf(luaL_checkcolor(L, 1), luaL_checkstring(L, 2));
+  cvar->ConsoleColorPrintf(luaL_checkcolor(L, 1), "%s", luaL_checkstring(L, 2));
   return 0;
 }
 
 static int cvar_ConsoleDPrintf (lua_State *L) {
-  cvar->ConsoleDPrintf(luaL_checkstring(L, 1));
+  cvar->ConsoleDPrintf("%s", luaL_checkstring(L, 1));
   return 0;
 }
 
 static int cvar_ConsolePrintf (lua_State *L) {
-  cvar->ConsolePrintf(luaL_checkstring(L, 1));
+  cvar->ConsolePrintf("%s", luaL_checkstring(L, 1));
   return 0;
 }
 

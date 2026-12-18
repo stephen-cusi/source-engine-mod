@@ -354,6 +354,7 @@ public:
 	void InstallChangeCallback( FnChangeCallback_t callback );
 
 	// Retrieve value
+	int								GetFlags() { return m_pParent->m_nFlags; }
 	FORCEINLINE_CVAR float			GetFloat( void ) const;
 	FORCEINLINE_CVAR int			GetInt( void ) const;
 	FORCEINLINE_CVAR bool			GetBool() const {  return !!GetInt(); }
@@ -403,7 +404,6 @@ private:
 
 	// Used internally by OneTimeInit to initialize.
 	virtual void				Init();
-	int GetFlags() { return m_pParent->m_nFlags; }
 private:
 
 	// This either points to "this" or it points to the original declaration of a ConVar.

@@ -43,8 +43,8 @@ LUA_API lua_ConCommand *lua_toconcommand (lua_State *L, int idx) {
 
 
 LUA_API lua_ConVar *lua_toconvar (lua_State *L, int idx) {
-  lua_ConVar **ppConVar = (lua_ConVar **)lua_touserdata(L, idx);
-  return *ppConVar;
+  lua_ConVar **ppConVar = (lua_ConVar **)luaL_testudata(L, idx, "ConVar");
+  return ppConVar ? *ppConVar : NULL;
 }
 
 
@@ -86,6 +86,8 @@ LUALIB_API lua_ConCommand *luaL_checkconcommand (lua_State *L, int narg) {
 
 LUALIB_API lua_ConVar *luaL_checkconvar (lua_State *L, int narg) {
   lua_ConVar **d = (lua_ConVar **)luaL_checkudata(L, narg, "ConVar");
+  if (!*d)
+    luaL_argerror(L, narg, "Tried to use a NULL ConVar!");
   return *d;
 }
 
@@ -500,8 +502,10 @@ LUALIB_API int luaopen_ConCommand (lua_State *L) {
 }
 
 
+static lua_ConVar *OPGM_CheckWritableConVar(lua_State *L);
+
 static int ConVar_AddFlags (lua_State *L) {
-  luaL_checkconvar(L, 1)->AddFlags(luaL_checkint(L, 2));
+  OPGM_CheckWritableConVar(L)->AddFlags(luaL_checkint(L, 2));
   return 0;
 }
 
@@ -513,6 +517,11 @@ static int ConVar_GetBool (lua_State *L) {
 
 static int ConVar_GetDefault (lua_State *L) {
   lua_pushstring(L, luaL_checkconvar(L, 1)->GetDefault());
+  return 1;
+}
+
+static int ConVar_GetFlags (lua_State *L) {
+  lua_pushnumber(L, luaL_checkconvar(L, 1)->GetFlags());
   return 1;
 }
 
@@ -535,16 +544,18 @@ static int ConVar_GetInt (lua_State *L) {
 
 static int ConVar_GetMax (lua_State *L) {
   float maxVal;
-  lua_pushboolean(L, luaL_checkconvar(L, 1)->GetMax(maxVal));
+  if (!luaL_checkconvar(L, 1)->GetMax(maxVal))
+    return 0;
   lua_pushnumber(L, maxVal);
-  return 2;
+  return 1;
 }
 
 static int ConVar_GetMin (lua_State *L) {
   float minVal;
-  lua_pushboolean(L, luaL_checkconvar(L, 1)->GetMin(minVal));
+  if (!luaL_checkconvar(L, 1)->GetMin(minVal))
+    return 0;
   lua_pushnumber(L, minVal);
-  return 2;
+  return 1;
 }
 
 static int ConVar_GetName (lua_State *L) {
@@ -573,36 +584,36 @@ static int ConVar_IsRegistered (lua_State *L) {
   return 1;
 }
 
-// HL2SB (2026-09-24): GMod's global IsValid() tests `object.IsValid != nil`
-// before calling it -- without this entry GetConVar_Internal's
-// IsValid(consoleVariable) check rejected EVERY convar and GetConVar()
-// returned nil for all of them (halo_draw/halo_debug invisible, and every
-// script that trusted GetConVar silently ran on nil).
+// Retain the legacy method for addons that test ConVar handles explicitly.
 static int ConVar_IsValid (lua_State *L) {
-  lua_pushboolean(L, 1);
+  lua_pushboolean(L, lua_toconvar(L, 1) != NULL);
   return 1;
 }
 
 static int ConVar_Revert (lua_State *L) {
-  luaL_checkconvar(L, 1)->Revert();
+  OPGM_CheckWritableConVar(L)->Revert();
   return 0;
 }
 
 static int ConVar_SetValue (lua_State *L) {
+  lua_ConVar *variable = OPGM_CheckWritableConVar(L);
   switch(lua_type(L, 2)) {
 	case LUA_TNUMBER:
-	  luaL_checkconvar(L, 1)->SetValue((float)luaL_checknumber(L, 2));
+	  variable->SetValue((float)luaL_checknumber(L, 2));
 	  break;
 	case LUA_TSTRING:
 	default:
-	  luaL_checkconvar(L, 1)->SetValue(luaL_checkstring(L, 2));
+	  variable->SetValue(luaL_checkstring(L, 2));
 	  break;
   }
   return 0;
 }
 
 static int ConVar___tostring (lua_State *L) {
-  lua_pushfstring(L, "ConVar: \"%s\" = \"%s\"", luaL_checkconvar(L, 1)->GetName(), luaL_checkconvar(L, 1)->GetString());
+  lua_ConVar *variable = lua_toconvar(L, 1);
+  char description[512];
+  V_snprintf(description, sizeof(description), "ConVar [%s]", variable ? variable->GetName() : "NULL");
+  lua_pushstring(L, description);
   return 1;
 }
 
@@ -610,22 +621,26 @@ static int ConVar___tostring (lua_State *L) {
 // (only the polymorphic SetValue was bound). These are what the Derma ConVar binding
 // (Panel:SetConVar) uses to write a control's value back to the console variable.
 static int ConVar_SetString (lua_State *L) {
-  luaL_checkconvar(L, 1)->SetValue( lua_tostring(L, 2) );
+  OPGM_CheckWritableConVar(L)->SetValue(luaL_checkstring(L, 2));
   return 0;
 }
 
 static int ConVar_SetFloat (lua_State *L) {
-  luaL_checkconvar(L, 1)->SetValue( (float)luaL_checknumber(L, 2) );
+  OPGM_CheckWritableConVar(L)->SetValue((float)luaL_checknumber(L, 2));
   return 0;
 }
 
 static int ConVar_SetInt (lua_State *L) {
-  luaL_checkconvar(L, 1)->SetValue( (int)luaL_checkinteger(L, 2) );
+  lua_ConVar *variable = OPGM_CheckWritableConVar(L);
+  const lua_Number value = luaL_checknumber(L, 2);
+  const int converted = value > -2147483649.0 && value < 2147483648.0
+    ? static_cast<int>(value) : (-2147483647 - 1);
+  variable->SetValue(converted);
   return 0;
 }
 
 static int ConVar_SetBool (lua_State *L) {
-  luaL_checkconvar(L, 1)->SetValue( luaL_checkboolean(L, 2) );
+  OPGM_CheckWritableConVar(L)->SetValue(lua_toboolean(L, 2));
   return 0;
 }
 
@@ -634,6 +649,7 @@ static const luaL_Reg ConVarmeta[] = {
   {"AddFlags", ConVar_AddFlags},
   {"GetBool", ConVar_GetBool},
   {"GetDefault", ConVar_GetDefault},
+  {"GetFlags", ConVar_GetFlags},
   {"GetFloat", ConVar_GetFloat},
   {"GetHelpText", ConVar_GetHelpText},
   {"GetInt", ConVar_GetInt},
@@ -687,7 +703,41 @@ static CUtlDict< ConVar*, unsigned short > m_ConVarDatabase;
 static constexpr int kLuaClientFlag = 1 << 26;
 #ifdef CLIENT_DLL
 static CUtlDict< ConVar*, unsigned short > m_GameUIConVarDatabase;
+#endif
 
+static bool OPGM_IsLuaConVar(const ConVar *variable)
+{
+  const char *name = variable->GetName();
+  const unsigned short index = m_ConVarDatabase.Find(name);
+  if (index != m_ConVarDatabase.InvalidIndex() && m_ConVarDatabase[index] == variable)
+    return true;
+#ifdef CLIENT_DLL
+  const unsigned short menuIndex = m_GameUIConVarDatabase.Find(name);
+  if (menuIndex != m_GameUIConVarDatabase.InvalidIndex() && m_GameUIConVarDatabase[menuIndex] == variable)
+    return true;
+#endif
+  return false;
+}
+
+static bool OPGM_IsVisibleConVar(const ConVar *variable)
+{
+  return variable && (!variable->IsFlagSet(FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_UNREGISTERED)
+                      || OPGM_IsLuaConVar(variable));
+}
+
+static lua_ConVar *OPGM_CheckWritableConVar(lua_State *L)
+{
+  lua_ConVar *variable = luaL_checkconvar(L, 1);
+#ifdef CLIENT_DLL
+  if (variable->IsFlagSet(FCVAR_REPLICATED))
+    luaL_argerror(L, 1, "attempted to modify replicated ConVar from client");
+#endif
+  if (!OPGM_IsLuaConVar(variable))
+    luaL_argerror(L, 1, "attempted to modify ConVar not created by Lua");
+  return variable;
+}
+
+#ifdef CLIENT_DLL
 static const char kClientConVarArchive[] = "cfg/client.vdf";
 static const char kClientConVarArchiveTemp[] = "cfg/client.vdf.tmp";
 static const char kClientConVarArchivePathID[] = "DEFAULT_WRITE_PATH";
@@ -1017,13 +1067,13 @@ static int luasrc_GetConVar_Internal (lua_State *L) {
   unsigned short cached = m_ConVarLookupCache.Find( pName );
   if ( cached != m_ConVarLookupCache.InvalidIndex() )
   {
-    if ( m_ConVarLookupCache[ cached ] )
+    ConVar *variable = m_ConVarLookupCache[cached];
+    if (OPGM_IsVisibleConVar(variable))
     {
-      lua_pushconvar(L, m_ConVarLookupCache[ cached ] );
+      lua_pushconvar(L, variable);
       return 1;
     }
-    lua_pushnil(L);
-    return 1;
+    return 0;
   }
 
   unsigned short lookup = m_ConVarDatabase.Find( pName );
@@ -1035,14 +1085,9 @@ static int luasrc_GetConVar_Internal (lua_State *L) {
   }
 
   ConVar *pConVar = cvar->FindVar( pName );
-  if ( !pConVar )
-  {
-    m_ConVarLookupCache.Insert( pName, NULL );
-    lua_pushnil(L);
-    return 1;
-  }
-
   m_ConVarLookupCache.Insert( pName, pConVar );
+  if (!OPGM_IsVisibleConVar(pConVar))
+    return 0;
   lua_pushconvar(L, pConVar);
   return 1;
 }
@@ -1144,9 +1189,7 @@ static int luasrc_CreateConVar (lua_State *L) {
 
   ConVar *existing = cvar->FindVar(name);
   if ( existing ) {
-    const int luaOwned = (1 << 26) | (1 << 27);
-    if ( existing->IsFlagSet(FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_UNREGISTERED) &&
-         !existing->IsFlagSet(luaOwned) )
+    if (!OPGM_IsVisibleConVar(existing))
       return 0;
 #ifdef CLIENT_DLL
     HL2SB_RetainMenuConVar( L, name );
@@ -1199,9 +1242,7 @@ static int luasrc_ConVarExists (lua_State *L) {
     return 1;
   }
   ConVar *var = cvar->FindVar(name);
-  const int luaFlags = (1 << 26) | (1 << 27);
-  const bool visible = var && (!(var->IsFlagSet(FCVAR_DEVELOPMENTONLY | FCVAR_HIDDEN | FCVAR_UNREGISTERED)) || var->IsFlagSet(luaFlags));
-  lua_pushboolean(L, visible);
+  lua_pushboolean(L, OPGM_IsVisibleConVar(var));
   return 1;
 }
 
