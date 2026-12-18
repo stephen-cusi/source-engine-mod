@@ -3788,10 +3788,12 @@ struct LuaMeshVertex
     Vector tangent;
     Vector binormal;
     unsigned char color[4];
+    unsigned char specular[4];
     float texcoord[8][4];
     float userData[4];
     float boneWeights[2];
     unsigned char boneIndices[3];
+    bool hasUserData;
 };
 
 struct LuaStaticMesh
@@ -3828,6 +3830,18 @@ static int LuaStaticMeshIsValid(lua_State *state)
 {
     LuaStaticMesh *object = static_cast<LuaStaticMesh *>(luaL_checkudata(state, 1, kLuaStaticMeshType));
     lua_pushboolean(state, !object->destroyed);
+    return 1;
+}
+
+static int LuaStaticMeshToString(lua_State *state)
+{
+    LuaStaticMesh *object = static_cast<LuaStaticMesh *>(luaL_testudata(state, 1, kLuaStaticMeshType));
+    if (!object || object->destroyed)
+        lua_pushliteral(state, "IMesh [NULL]");
+    else if (!object->mesh)
+        lua_pushliteral(state, "IMesh [0 verts, 0 indices]");
+    else
+        lua_pushfstring(state, "IMesh [%d verts, %d indices]", object->mesh->VertexCount(), object->mesh->IndexCount());
     return 1;
 }
 
@@ -3894,7 +3908,7 @@ static int LuaCreateStaticMesh(lua_State *state)
 {
     IMaterial *material = lua_isnoneornil(state, 1) ? NULL : luaL_checkmaterial(state, 1);
     const int boneWeights = luaL_optint(state, 2, 0);
-    if (boneWeights != 0 && boneWeights != 2)
+    if (boneWeights > 0 && boneWeights != 2)
         return luaL_argerror(state, 2, "bone weight count must be 0 or 2");
     if (material)
         material->GetNumPasses(); // Precache the material before reading its vertex format.
@@ -3904,7 +3918,7 @@ static int LuaCreateStaticMesh(lua_State *state)
     if (!(format & VERTEX_POSITION))
         return luaL_argerror(state, 1, "material has no vertex position data");
     format &= ~(VERTEX_FORMAT_COMPRESSED | VERTEX_BONE_WEIGHT_MASK | VERTEX_BONE_INDEX);
-    if (boneWeights)
+    if (boneWeights == 2)
         format |= VERTEX_BONEWEIGHT(2) | VERTEX_BONE_INDEX;
 
     LuaStaticMesh *object = static_cast<LuaStaticMesh *>(lua_newuserdata(state, sizeof(LuaStaticMesh)));
@@ -3940,8 +3954,9 @@ static void LuaWriteMeshVertices(IMesh *mesh, MaterialPrimitiveType_t primitive,
     CMeshBuilder builder;
     builder.Begin(mesh, primitive, count);
     const VertexFormat_t format = mesh->GetVertexFormat();
-    const bool tangent = tableAttributes && (format & VERTEX_TANGENT_T);
-    const bool binormal = tableAttributes && (format & VERTEX_TANGENT_S);
+    const bool tangent = (format & VERTEX_TANGENT_T) != 0;
+    const bool binormal = (format & VERTEX_TANGENT_S) != 0;
+    const bool specular = (format & VERTEX_SPECULAR) != 0;
     const bool userData = UserDataSize(format) >= 4;
     const bool boneData = skinned && NumBoneWeights(format) == 2;
     for (int i = 0; i < vertexCount; ++i)
@@ -3950,13 +3965,15 @@ static void LuaWriteMeshVertices(IMesh *mesh, MaterialPrimitiveType_t primitive,
         builder.Position3fv(vertex.position.Base());
         builder.Normal3fv(vertex.normal.Base());
         builder.Color4ubv(vertex.color);
+        if (specular)
+            builder.Specular4ubv(vertex.specular);
         if (tangent)
             builder.TangentT3fv(vertex.tangent.Base());
         if (binormal)
             builder.TangentS3fv(vertex.binormal.Base());
         if (userData)
         {
-            if (tableAttributes)
+            if (tableAttributes || vertex.hasUserData)
                 builder.UserData(vertex.userData);
             else
             {
@@ -4272,6 +4289,116 @@ static int mesh_Color32(lua_State *state)
     return 0;
 }
 
+static int mesh_Specular(lua_State *state)
+{
+    LuaMeshVertex *vertex = LuaMeshCurrent(state);
+    if (!vertex)
+        return 0;
+    unsigned char color[4];
+    for (int i = 0; i < 4; ++i)
+        color[i] = static_cast<unsigned char>(HL2SB_CheckRenderInteger(state, i + 1));
+    Q_memcpy(vertex->specular, color, sizeof(color));
+    return 0;
+}
+
+static int OPGM_MeshTangent(lua_State *state, Vector LuaMeshVertex::*field)
+{
+    LuaMeshVertex *vertex = LuaMeshCurrent(state);
+    if (!vertex)
+        return 0;
+    Vector &tangent = vertex->*field;
+    if (lua_type(state, 1) == LUA_TNUMBER)
+        tangent.Init((float)luaL_checknumber(state, 1), (float)luaL_checknumber(state, 2),
+            (float)luaL_checknumber(state, 3));
+    else
+        tangent = luaL_checkvector(state, 1);
+    return 0;
+}
+
+static int mesh_TangentS(lua_State *state)
+{
+    return OPGM_MeshTangent(state, &LuaMeshVertex::binormal);
+}
+
+static int mesh_TangentT(lua_State *state)
+{
+    return OPGM_MeshTangent(state, &LuaMeshVertex::tangent);
+}
+
+static int mesh_UserData(lua_State *state)
+{
+    LuaMeshVertex *vertex = LuaMeshCurrent(state);
+    if (!vertex)
+        return 0;
+    float userData[4];
+    for (int i = 0; i < 4; ++i)
+        userData[i] = static_cast<float>(luaL_checknumber(state, i + 1));
+    Q_memcpy(vertex->userData, userData, sizeof(userData));
+    vertex->hasUserData = true;
+    return 0;
+}
+
+static int mesh_VertexCount(lua_State *state)
+{
+    if (!s_LuaMeshBuilding)
+        return luaL_error(state, "cannot call mesh.VertexCount if no mesh was started using mesh.Begin");
+    lua_pushinteger(state, s_LuaMeshWritten);
+    return 1;
+}
+
+static void OPGM_AppendMeshQuad(const Vector (&corners)[4], const Vector &normal, const lua_Color &color)
+{
+    static const float texcoord[4][2] = { {1, 1}, {0, 1}, {0, 0}, {1, 0} };
+    for (int i = 0; i < 4 && s_LuaMeshWritten < s_LuaMeshLimit; ++i)
+    {
+        LuaMeshVertex &vertex = s_LuaMeshVertices[s_LuaMeshWritten++];
+        vertex.position = corners[i];
+        vertex.normal = normal;
+        vertex.color[0] = color.r();
+        vertex.color[1] = color.g();
+        vertex.color[2] = color.b();
+        vertex.color[3] = color.a();
+        vertex.texcoord[0][0] = texcoord[i][0];
+        vertex.texcoord[0][1] = texcoord[i][1];
+    }
+}
+
+static int mesh_Quad(lua_State *state)
+{
+    if (!s_LuaMeshBuilding)
+        return luaL_error(state, "cannot call mesh.Quad if no mesh was started using mesh.Begin");
+    const Vector corners[4] = {luaL_checkvector(state, 1), luaL_checkvector(state, 2),
+        luaL_checkvector(state, 3), luaL_checkvector(state, 4)};
+    const lua_Color color = luaL_checkcolor(state, 5);
+    Vector normal = (corners[1] - corners[0]).Cross(corners[2] - corners[0]);
+    VectorNormalize(normal);
+    OPGM_AppendMeshQuad(corners, normal, color);
+    return 0;
+}
+
+static int mesh_QuadEasy(lua_State *state)
+{
+    if (!s_LuaMeshBuilding)
+        return luaL_error(state, "cannot call mesh.QuadEasy if no mesh was started using mesh.Begin");
+    const Vector position = luaL_checkvector(state, 1);
+    const Vector normal = luaL_checkvector(state, 2);
+    const float halfWidth = 0.5f * static_cast<float>(luaL_checknumber(state, 3));
+    const float halfHeight = 0.5f * static_cast<float>(luaL_checknumber(state, 4));
+    const lua_Color color = luaL_checkcolor(state, 5);
+    const float rotation = lua_type(state, 6) == LUA_TNUMBER ? static_cast<float>(lua_tonumber(state, 6)) : 0.0f;
+
+    Vector right, up;
+    VectorVectors(normal, right, up);
+    float sine, cosine;
+    SinCos(DEG2RAD(rotation), &sine, &cosine);
+    const Vector horizontal = (right * cosine - up * sine) * halfWidth;
+    const Vector vertical = (up * cosine + right * sine) * halfHeight;
+    const Vector corners[4] = {position + horizontal + vertical, position - horizontal + vertical,
+        position - horizontal - vertical, position + horizontal - vertical};
+    OPGM_AppendMeshQuad(corners, normal, color);
+    return 0;
+}
+
 static int mesh_BoneData(lua_State *state)
 {
     LuaMeshVertex *vertex = LuaMeshCurrent(state);
@@ -4347,6 +4474,8 @@ static const luaL_Reg mesh_funcs[] = {
     {"Position", mesh_Position}, {"Normal", mesh_Normal},
     {"TexCoord", mesh_TexCoord}, {"Color", mesh_Color},
     {"Color32", mesh_Color32}, {"BoneData", mesh_BoneData}, {"AdvanceVertex", mesh_AdvanceVertex},
+    {"Specular", mesh_Specular}, {"TangentS", mesh_TangentS}, {"TangentT", mesh_TangentT},
+    {"UserData", mesh_UserData}, {"VertexCount", mesh_VertexCount}, {"Quad", mesh_Quad}, {"QuadEasy", mesh_QuadEasy},
     {NULL, NULL}
 };
 
@@ -4403,6 +4532,7 @@ LUALIB_API int luaopen_render( lua_State *L )
     {
         lua_pushvalue(L, -1); lua_setfield(L, -2, "__index");
         lua_pushcfunction(L, LuaStaticMeshGC); lua_setfield(L, -2, "__gc");
+        lua_pushcfunction(L, LuaStaticMeshToString); lua_setfield(L, -2, "__tostring");
         lua_pushcfunction(L, LuaStaticMeshGC); lua_setfield(L, -2, "Destroy");
         lua_pushcfunction(L, LuaStaticMeshDraw); lua_setfield(L, -2, "Draw");
         lua_pushcfunction(L, LuaStaticMeshDrawSkinned); lua_setfield(L, -2, "DrawSkinned");
