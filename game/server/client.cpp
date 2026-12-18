@@ -395,6 +395,7 @@ void Host_Say( edict_t *pEdict, const CCommand &args, bool teamonly )
 		event->SetInt("userid", userid );
 		event->SetString("text", p );
 		event->SetInt("priority", 1 );	// HLTV event priority, not transmitted
+		event->SetBool( "teamonly", teamonly );
 		gameeventmanager->FireEvent( event, true );
 	}
 }

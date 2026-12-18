@@ -68,7 +68,8 @@ void ShutdownLuaGameEventHandler( lua_State *L )
     if ( luaGameEventListener == NULL )
         return;
 
-    gameeventmanager->RemoveListener( luaGameEventListener );
+    if ( gameeventmanager )
+        gameeventmanager->RemoveListener( luaGameEventListener );
     delete luaGameEventListener;
     luaGameEventListener = NULL;
 }
@@ -77,7 +78,9 @@ LUA_REGISTRATION_INIT( GameEvents )
 
 LUA_BINDING_BEGIN( GameEvents, Listen, "library", "Call a hook for this game event name, when the event occurs." )
 {
-    luaGameEventListener->AddListener( LUA_BINDING_ARGUMENT( luaL_checkstring, 1, "eventName" ) );
+    const char *name = LUA_BINDING_ARGUMENT( luaL_checkstring, 1, "eventName" );
+    if ( luaGameEventListener )
+        luaGameEventListener->AddListener( name );
     return 0;
 }
 LUA_BINDING_END()

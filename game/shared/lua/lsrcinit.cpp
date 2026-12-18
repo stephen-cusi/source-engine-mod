@@ -92,8 +92,6 @@ extern ConVar hl2sb_dev_msgs;
 #include "cliententitylist.h"			// SWEPCmd: entity index -> C_BaseEntity
 #endif
 
-// HL2SB (2026-10-02): game.GetAmmoName reads the shared ammo def.
-#include "ammodef.h"
 #include <string>
 #include <vector>
 #include <utility>
@@ -108,6 +106,7 @@ extern ConVar hl2sb_dev_msgs;
 extern CSteamAPIContext *steamapicontext;
 #endif
 
+void OPGM_InstallGameStateBindings( lua_State *L );
 void HL2SB_AddCustomDecal( const char *name, const char *const *materials, int count );
 
 struct HL2SB_GameDepot {
@@ -883,16 +882,6 @@ static int lua_game_GetIPAddress( lua_State *L )
   Q_snprintf( address, sizeof(address), "%u.%u.%u.%u:%u", (ip >> 24) & 255,
               (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, port );
   lua_pushstring( L, address );
-#endif
-  return 1;
-}
-
-static int lua_game_GetWorld( lua_State *state )
-{
-#ifdef CLIENT_DLL
-  lua_pushentity(state, cl_entitylist->GetEnt(0));
-#else
-  lua_pushentity(state, CBaseEntity::Instance(0));
 #endif
   return 1;
 }
@@ -1975,56 +1964,6 @@ static int lua_game_IsDedicated (lua_State *L) {
 #else
   lua_pushboolean( L, engine->IsDedicatedServer() != 0 );
 #endif
-  return 1;
-}
-
-// HL2SB (2026-10-02) GMod compat: game.GetAmmoName( ammoID ) -> string|nil.
-// Wiki: "Returns the ammo name for given ammo type ID ... or nil if ammo type
-// ID is invalid."  Complements Player:GiveAmmo's numeric form, whose pickup
-// notification now resolves through the same ammo def.
-static int lua_game_GetAmmoName (lua_State *L) {
-  const int iAmmoType = luaL_checkint( L, 1 );
-  CAmmoDef *pAmmoDef = GetAmmoDef();
-  Ammo_t *pAmmo = ( pAmmoDef != NULL && iAmmoType >= 0 )
-    ? pAmmoDef->GetAmmoOfIndex( iAmmoType ) : NULL;
-  if ( pAmmo == NULL || pAmmo->pName == NULL || pAmmo->pName[ 0 ] == '\0' ) {
-    lua_pushnil( L );
-  } else {
-    lua_pushstring( L, pAmmo->pName );
-  }
-  return 1;
-}
-
-// HL2SB (2026-10-07): GMod's game.GetAmmoID( string ammoName ) -> number,
-// the inverse of GetAmmoName; hl1sweps' Equip() asks for
-// game.GetAmmoID( "hornet" ) to clamp the hornet gun's ammo pool.
-// Unknown names answer -1 (CAmmoDef::Index's own miss value).
-static int lua_game_GetAmmoID (lua_State *L) {
-  const char *pszName = luaL_checkstring( L, 1 );
-  CAmmoDef *pAmmoDef = GetAmmoDef();
-  lua_pushinteger( L, ( pAmmoDef != NULL && pszName != NULL && pszName[ 0 ] != '\0' )
-    ? pAmmoDef->Index( pszName ) : -1 );
-  return 1;
-}
-
-static int lua_game_GetAmmoMax (lua_State *L) {
-  const lua_Number value = lua_tonumber( L, 1 );
-  CAmmoDef *definition = GetAmmoDef();
-  int limit = 0;
-  if ( definition && value >= 1 && value < definition->m_nAmmoIndex ) {
-    Ammo_t *ammo = definition->GetAmmoOfIndex( (int)value );
-    if ( ammo ) {
-      if ( ammo->pMaxCarry != USE_CVAR ) {
-        limit = ammo->pMaxCarry;
-      } else if ( ammo->pMaxCarryCVar ) {
-        limit = (int)ammo->pMaxCarryCVar->GetFloat();
-      } else if ( ammo->pMaxCarryCVarName ) {
-        ConVarRef ref( ammo->pMaxCarryCVarName, true );
-        if ( ref.IsValid() ) limit = (int)ref.GetFloat();
-      }
-    }
-  }
-  lua_pushnumber( L, limit );
   return 1;
 }
 
@@ -5169,14 +5108,11 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
     lua_pushcfunction( L, lua_game_AddParticles ); lua_setfield( L, -2, "AddParticles" );
     lua_pushcfunction( L, lua_game_AddDecal );     lua_setfield( L, -2, "AddDecal" );
     lua_pushcfunction( L, lua_game_GetMap );       lua_setfield( L, -2, "GetMap" );
-    lua_pushcfunction( L, lua_game_GetWorld );     lua_setfield( L, -2, "GetWorld" );
+    OPGM_InstallGameStateBindings( L );
     lua_pushcfunction( L, lua_game_GetIPAddress ); lua_setfield( L, -2, "GetIPAddress" );
     lua_pushcfunction( L, lua_game_SinglePlayer ); lua_setfield( L, -2, "SinglePlayer" );
     lua_pushcfunction( L, lua_game_MaxPlayers );   lua_setfield( L, -2, "MaxPlayers" );
     lua_pushcfunction( L, lua_game_IsDedicated );  lua_setfield( L, -2, "IsDedicated" );
-    lua_pushcfunction( L, lua_game_GetAmmoName );  lua_setfield( L, -2, "GetAmmoName" );
-    lua_pushcfunction( L, lua_game_GetAmmoID );    lua_setfield( L, -2, "GetAmmoID" );
-    lua_pushcfunction( L, lua_game_GetAmmoMax );   lua_setfield( L, -2, "GetAmmoMax" );
     lua_pushcfunction( L, lua_game_GetTimeScale ); lua_setfield( L, -2, "GetTimeScale" );
 #ifndef CLIENT_DLL
     lua_pushcfunction( L, lua_game_GetMapNext ); lua_setfield( L, -2, "GetMapNext" );
