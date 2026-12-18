@@ -224,6 +224,7 @@ class CNPC_BigMomma : public CHL1BaseNPC
 {
 	DECLARE_CLASS( CNPC_BigMomma, CHL1BaseNPC );
 public:
+	bool CanBecomeServerRagdoll() OVERRIDE { return false; }
 
 	void Spawn( void );
 	void Precache( void );

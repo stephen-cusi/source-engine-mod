@@ -61,6 +61,7 @@ class CNPC_BaseTurret : public CAI_BaseNPC
 {
 	DECLARE_CLASS( CNPC_BaseTurret, CAI_BaseNPC );
 public:
+	bool CanBecomeServerRagdoll() OVERRIDE { return false; }
 	void Spawn(void);
 	virtual void Precache(void);
 	void EXPORT TurretUse( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value );
@@ -1369,6 +1370,7 @@ class CNPC_Sentry : public CNPC_BaseTurret
 	DECLARE_CLASS( CNPC_Sentry, CNPC_BaseTurret );
 
 public:
+	bool CanBecomeServerRagdoll() OVERRIDE { return true; }
 	void Spawn( );
 	void Precache(void);
 

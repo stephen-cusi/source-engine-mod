@@ -185,7 +185,9 @@ bool CHL1BaseNPC::CorpseGib( const CTakeDamageInfo &info )
 
 	CSoundEnt::InsertSound( SOUND_MEAT, GetAbsOrigin(), 256, 0.5f, this );
 
+#ifndef HL2SB
 	BaseClass::CorpseGib( info );
+#endif
 
 	return true;
 }

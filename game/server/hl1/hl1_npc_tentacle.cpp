@@ -69,6 +69,7 @@ class CNPC_Tentacle : public CHL1BaseNPC
 {
 	DECLARE_CLASS( CNPC_Tentacle, CHL1BaseNPC );
 public:
+	bool CanBecomeServerRagdoll() OVERRIDE { return false; }
 
 	CNPC_Tentacle();
 

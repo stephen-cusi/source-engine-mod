@@ -589,7 +589,9 @@ bool CHL1NPCTalker::CorpseGib( const CTakeDamageInfo &info )
 
 	DispatchEffect( "HL1Gib", data );
 
+#ifndef HL2SB
 	BaseClass::CorpseGib( info );
+#endif
 
 	CSoundEnt::InsertSound( SOUND_MEAT, GetAbsOrigin(), 256, 0.5f, this );
 
