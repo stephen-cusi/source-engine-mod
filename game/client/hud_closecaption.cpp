@@ -22,6 +22,9 @@
 #include "filesystem.h"
 #include "datacache/idatacache.h"
 #include "SoundEmitterSystem/isoundemittersystembase.h"
+#if defined( LUA_SDK )
+#include "luamanager.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -1451,6 +1454,33 @@ bool CHudCloseCaption::StreamHasCommand( const wchar_t *stream, const wchar_t *s
 	return false;
 }
 
+#if defined( LUA_SDK )
+static bool OPGM_DispatchCloseCaption( const char *pszToken, float flDuration, bool bFromPlayer,
+	const wchar_t *pszCaption )
+{
+	if ( !L )
+		return false;
+
+	BEGIN_LUA_CALL_HOOK( "OnCloseCaptionEmit" );
+		lua_pushstring( L, pszToken );
+		lua_pushnumber( L, flDuration );
+		lua_pushboolean( L, bFromPlayer );
+		if ( pszCaption )
+		{
+			char caption[4096] = {};
+			V_UnicodeToUTF8( pszCaption, caption, sizeof( caption ) );
+			lua_pushstring( L, caption );
+		}
+	END_LUA_CALL_HOOK( pszCaption ? 4 : 3, pszCaption ? 1 : 0 );
+	if ( !pszCaption )
+		return false;
+
+	const bool bSuppress = lua_toboolean( L, -1 ) != 0;
+	lua_pop( L, 1 );
+	return bSuppress;
+}
+#endif
+
 void CHudCloseCaption::Process( const wchar_t *stream, float duration, const char *tokenstream, bool fromplayer, bool direct )
 {
 	if ( !direct )
@@ -1501,6 +1531,10 @@ void CHudCloseCaption::Process( const wchar_t *stream, float duration, const cha
 		}
 	}
 
+#if defined( LUA_SDK )
+	if ( OPGM_DispatchCloseCaption( tokenstream, duration, fromplayer, stream ) )
+		return;
+#endif
 	float lifespan = duration + cc_linger_time.GetFloat();
 	
 	float addedlife = 0.0f;
@@ -2429,6 +2463,10 @@ bool CHudCloseCaption::AddAsyncWork( const char *tokenstream, bool bIsStream, fl
 	async->SetFromPlayer( fromplayer );
 	// Do this last as the block might be resident already and this will finish immediately...
 	async->StartRequesting( this, m_AsyncCaptions );
+#if defined( LUA_SDK )
+	if ( !bret && !bIsStream )
+		OPGM_DispatchCloseCaption( tokenstream, duration, fromplayer, NULL );
+#endif
 	return bret;
 }
 

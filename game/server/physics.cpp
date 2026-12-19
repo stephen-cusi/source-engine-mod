@@ -50,6 +50,7 @@
 extern bool HL2SB_CustomCollisionAllows( CBaseEntity *, CBaseEntity * );
 extern void OPGM_DispatchPhysicsCollisionCallbacks( CBaseEntity *, int, const gamevcollisionevent_t * );
 extern bool OPGM_PhysicsIsPaused();
+extern bool OPGM_HandleCrazyPhysics( CBaseEntity *, IPhysicsObject * );
 extern float OPGM_PhysicsGetTimeScale();
 extern void OPGM_PhysicsSetLastSimulationTime( double elapsed );
 #endif
@@ -1797,6 +1798,10 @@ void PhysFrame( float deltaTime )
 				{
 					pEntity->CollisionProp()->MarkSurroundingBoundsDirty();
 				}
+#ifdef LUA_SDK
+				if ( OPGM_HandleCrazyPhysics( pEntity, pActiveList[i] ) )
+					continue;
+#endif
 				pEntity->VPhysicsUpdate( pActiveList[i] );
 			}
 		}

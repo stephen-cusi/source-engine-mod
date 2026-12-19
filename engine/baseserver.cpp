@@ -1237,7 +1237,8 @@ void CBaseServer::ReconnectClients( void )
 		
 		if ( cl->IsConnected() )
 		{
-			cl->m_nSignonState = SIGNONSTATE_CONNECTED;
+			extern void OPGM_SetServerSignonState( CBaseClient &client, int &nState, int nNewState );
+			OPGM_SetServerSignonState( *cl, cl->m_nSignonState, SIGNONSTATE_CONNECTED );
 			NET_SignonState signon( cl->m_nSignonState, -1 );
 			cl->SendNetMsg( signon );
 		}

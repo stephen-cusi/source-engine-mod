@@ -61,6 +61,15 @@ ConVar hl2_episodic( "hl2_episodic", "0", FCVAR_REPLICATED );
 
 #include "rumble_shared.h"
 
+#ifdef LUA_SDK
+	#include "lua/luamanager.h"
+	#include "lua/lbaseentity_shared.h"
+	#include "lua/lvphysics_interface.h"
+#ifdef CLIENT_DLL
+	#include "client_thinklist.h"
+#endif
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -325,6 +334,25 @@ void CBaseEntity::ParseMapData( CEntityMapData *mapData )
 	{
 		do 
 		{
+#ifdef LUA_SDK
+			if ( L != NULL )
+			{
+				const int top = lua_gettop( L );
+				BEGIN_LUA_CALL_HOOK( "EntityKeyValue" );
+					lua_pushentity( L, this );
+					lua_pushstring( L, keyName );
+					lua_pushstring( L, value );
+				END_LUA_CALL_HOOK( 3, 1 );
+
+				if ( lua_gettop( L ) > top )
+				{
+					const char *pszValue = lua_tostring( L, -1 );
+					if ( pszValue != NULL )
+						Q_strncpy( value, pszValue, sizeof( value ) );
+				}
+				lua_settop( L, top );
+			}
+#endif
 			KeyValue( keyName, value );
 		} 
 		while ( mapData->GetNextKey(keyName, value) );
@@ -1163,6 +1191,132 @@ int CheckEntityVelocity( Vector &v )
 	// A terrible, horrible, no good, very bad velocity.
 	return -1;
 }
+
+#if defined( LUA_SDK )
+static ConVar sv_crazyphysics_warning( "sv_crazyphysics_warning", "1", FCVAR_REPLICATED );
+static ConVar sv_crazyphysics_defuse( "sv_crazyphysics_defuse", "1", FCVAR_REPLICATED );
+static ConVar sv_crazyphysics_remove( "sv_crazyphysics_remove", "1", FCVAR_REPLICATED );
+static ConVar sv_crazyphysics_vehicles( "sv_crazyphysics_vehicles", "1", FCVAR_REPLICATED );
+static ConVar sv_crazyphysics_wheels( "sv_crazyphysics_wheels", "0", FCVAR_REPLICATED );
+
+static bool OPGM_PhysicsComponentsWithin( const Vector &vec, float flLimit )
+{
+	return vec.x > -flLimit && vec.x < flLimit &&
+		vec.y > -flLimit && vec.y < flLimit &&
+		vec.z > -flLimit && vec.z < flLimit;
+}
+
+// Called after simulation, before the entity consumes the active object's transform.
+bool OPGM_HandleCrazyPhysics( CBaseEntity *pEntity, IPhysicsObject *pObject )
+{
+	if ( pEntity->GetMoveType() != MOVETYPE_VPHYSICS || pEntity->IsPlayer() || pEntity->IsMarkedForDeletion() )
+		return false;
+
+#ifdef CLIENT_DLL
+	if ( !sv_crazyphysics_vehicles.GetBool() && pEntity->GetClientVehicle() )
+		return false;
+#else
+	if ( !sv_crazyphysics_vehicles.GetBool() && pEntity->GetServerVehicle() )
+		return false;
+#endif
+	if ( !sv_crazyphysics_wheels.GetBool() && (pObject->GetCallbackFlags() & CALLBACK_IS_VEHICLE_WHEEL) )
+		return false;
+
+	Vector vecOrigin, vecVelocity, vecAngularVelocity;
+	QAngle angRotation;
+	pObject->GetPosition( &vecOrigin, &angRotation );
+	pObject->GetVelocity( &vecVelocity, &vecAngularVelocity );
+
+#ifndef CLIENT_DLL
+	if ( pEntity->GetMoveParent() && pObject == pEntity->VPhysicsGetObject() )
+	{
+		const Vector &vecEntityOrigin = pEntity->GetAbsOrigin();
+		const float flX = vecOrigin.x - vecEntityOrigin.x;
+		const float flY = vecOrigin.y - vecEntityOrigin.y;
+		const float flZ = vecOrigin.z - vecEntityOrigin.z;
+		if ( flX * flX + flY * flY + flZ * flZ > 256.0f * 256.0f )
+		{
+			pObject->SetPosition( vecEntityOrigin, pEntity->GetAbsAngles(), true );
+			pObject->SetVelocityInstantaneous( &vec3_origin, &vec3_origin );
+			pObject->EnableCollisions( false );
+		}
+	}
+#endif
+
+	const float flVelocityLimit = 8000.0f;
+	const bool bBadOrigin = !IsEntityPositionReasonable( vecOrigin );
+	const bool bBadAngles = !IsEntityQAngleReasonable( angRotation );
+	const bool bBadVelocity = !OPGM_PhysicsComponentsWithin( vecVelocity, flVelocityLimit ) &&
+		sqrtf( vecVelocity.x * vecVelocity.x + vecVelocity.y * vecVelocity.y +
+			vecVelocity.z * vecVelocity.z ) >= flVelocityLimit * 100.0f;
+	const bool bBadAngularVelocity = !OPGM_PhysicsComponentsWithin( vecAngularVelocity, 72000.0f );
+	if ( !( bBadOrigin || bBadAngles || bBadVelocity || bBadAngularVelocity ) )
+		return false;
+
+	EHANDLE hEntity( pEntity );
+	if ( L )
+	{
+		lua_checkstack( L, 32 );
+		lua_pushphysicsobject( L, pObject );
+		const int nPhysObj = lua_gettop( L );
+		BEGIN_LUA_CALL_HOOK( "OnCrazyPhysics" );
+			lua_pushentity( L, pEntity );
+			lua_pushvalue( L, nPhysObj );
+		END_LUA_CALL_HOOK( 2, 0 );
+		const bool bObjectSurvived = lua_tophysicsobject( L, nPhysObj ) == pObject;
+		lua_pop( L, 1 );
+		if ( !bObjectSurvived )
+			return true;
+	}
+
+	if ( !hEntity.Get() || pEntity->IsMarkedForDeletion() )
+		return true;
+
+	const bool bWarn = sv_crazyphysics_warning.GetBool();
+	if ( bWarn )
+	{
+		Warning( "%s has unreasonable physics: %s%s%s%s\n", pEntity->GetDebugName(),
+			bBadOrigin ? "origin " : "", bBadAngles ? "angles " : "",
+			bBadVelocity ? "velocity " : "", bBadAngularVelocity ? "angular velocity" : "" );
+	}
+
+	if ( sv_crazyphysics_defuse.GetBool() )
+	{
+		if ( bWarn )
+			Warning( "Defusing!\n" );
+		pObject->SetVelocityInstantaneous( &vec3_origin, &vec3_origin );
+		pObject->EnableCollisions( false );
+		pObject->EnableMotion( false );
+
+		const float flSafePositionResetLimit = 3.0e11f;
+		if ( fabsf( vecOrigin.x ) > flSafePositionResetLimit ||
+			fabsf( vecOrigin.y ) > flSafePositionResetLimit ||
+			fabsf( vecOrigin.z ) > flSafePositionResetLimit )
+		{
+			if ( bWarn )
+				Warning( "Not defusing position, avoiding potential crash!\n" );
+		}
+		else
+		{
+			pObject->SetPosition( vec3_origin, vec3_angle, true );
+		}
+	}
+
+	if ( !sv_crazyphysics_remove.GetBool() )
+		return false;
+#ifdef CLIENT_DLL
+	if ( !pEntity->IsClientCreated() )
+		return false;
+	ClientThinkList()->AddToDeleteList( pEntity->GetClientHandle() );
+	return true;
+#else
+	if ( bWarn )
+		Warning( "Removing!\n" );
+	UTIL_Remove( pEntity );
+	return true;
+#endif
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: My physics object has been updated, react or extract data

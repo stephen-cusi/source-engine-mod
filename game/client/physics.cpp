@@ -28,6 +28,7 @@
 #include "lua/lua_effects.h"
 extern bool HL2SB_CustomCollisionAllows( C_BaseEntity *, C_BaseEntity * );
 extern bool OPGM_PhysicsIsPaused();
+extern bool OPGM_HandleCrazyPhysics( C_BaseEntity *, IPhysicsObject * );
 extern float OPGM_PhysicsGetTimeScale();
 extern void OPGM_PhysicsSetLastSimulationTime( double elapsed );
 #endif
@@ -498,21 +499,8 @@ void CPhysicsSystem::PhysicsSimulate()
 				if ( pEntity )
 				{
 #ifdef LUA_SDK
-					if ( pEntity->entindex() == -1 && pEntity->GetClientHandle().IsValid() &&
-						 pEntity->GetMoveType() == MOVETYPE_VPHYSICS )
-					{
-						Vector origin;
-						pObject->GetPosition( &origin, NULL );
-						if ( !IsEntityPositionReasonable( origin ) )
-						{
-							// Stop escaped debris and release its entity after simulation.
-							pObject->SetVelocityInstantaneous( &vec3_origin, &vec3_origin );
-							pObject->EnableCollisions( false );
-							pObject->EnableMotion( false );
-							ClientThinkList()->AddToDeleteList( pEntity->GetClientHandle() );
-							continue;
-						}
-					}
+					if ( OPGM_HandleCrazyPhysics( pEntity, pObject ) )
+						continue;
 #endif
 					if ( pEntity->CollisionProp()->DoesVPhysicsInvalidateSurroundingBox() )
 					{

@@ -53,6 +53,11 @@ extern "C" __declspec( dllimport ) unsigned short __stdcall
 #endif
 #include "luamanager.h"
 #include "luamanager_internal.h"
+#ifndef CLIENT_DLL
+#include "lbaseplayer_shared.h"
+#endif
+#include "engine/opgm_lifecycle_hooks.h"
+#include "tier1/bitbuf.h"
 #include "hl2sb_lua_errors.h"
 #include "../../../lua/luajit/src/hl2sb/hl2sb_lua_error_report.h"
 #include "mountaddons.h"
@@ -1692,11 +1697,6 @@ void luasrc_shutdown (void) {
 
   s_bInShutdown = true;
 
-  // Reference behavior: GMod raises GM:ShutDown() while the realm is still
-  // marked initialized and all registries are live, then clears the flag.
-  BEGIN_LUA_CALL_HOOK( "ShutDown" );
-  END_LUA_CALL_HOOK( 0, 0 );
-
   g_bLuaInitialized = false;
   s_bInShutdown = false;
 
@@ -2200,6 +2200,110 @@ static void HL2SB_PushErrorStackLua( lua_State *L, const char *pszTraceback )
 	} );
 }
 
+// Limit diagnostic reports per connection. No data from a report identifies its sender.
+struct OPGMClientErrorBudget
+{
+	int nUserID;
+	int nCount;
+	double flStart;
+};
+
+static bool OPGM_ConsumeClientErrorBudget( OPGMClientErrorBudget &budget, int nUserID )
+{
+	const double flNow = Plat_FloatTime();
+	if ( budget.nUserID != nUserID || flNow - budget.flStart >= 1.0 )
+	{
+		budget.nUserID = nUserID;
+		budget.nCount = 0;
+		budget.flStart = flNow;
+	}
+
+	if ( budget.nCount >= 5 )
+		return false;
+	++budget.nCount;
+	return true;
+}
+
+#ifdef CLIENT_DLL
+static ConVar opgm_report_client_lua_errors( "opgm_report_client_lua_errors", "0", FCVAR_ARCHIVE,
+	"Allow native client Lua error details to be shared with the current multiplayer server." );
+
+static void OPGM_SendClientLuaError( const char *pszError, const char *pszTraceback )
+{
+	if ( !opgm_report_client_lua_errors.GetBool() || !engine->IsInGame() ||
+	     engine->IsPlayingDemo() || gpGlobals->maxClients <= 1 )
+		return;
+
+	static OPGMClientErrorBudget budget = {};
+	if ( !OPGM_ConsumeClientErrorBudget( budget, 0 ) )
+		return;
+
+	const char *pszStack = Q_stristr( pszTraceback, "\nstack traceback:" );
+	if ( !pszStack )
+		pszStack = "";
+
+	char szReport[OPGM_CLIENT_LUA_ERROR_BYTES];
+	Q_snprintf( szReport, sizeof( szReport ), "%s%s", pszError, pszStack );
+
+	alignas( 4 ) unsigned char payload[OPGM_CLIENT_LUA_ERROR_BYTES + 4];
+	bf_write writer( payload, sizeof( payload ) );
+	writer.WriteByte( OPGM_CLIENT_LUA_ERROR_MESSAGE );
+	writer.WriteString( szReport );
+	if ( !writer.IsOverflowed() )
+		engine->SendLuaNetMessage( payload, writer.GetNumBitsWritten(), true );
+}
+#else
+void OPGM_DispatchClientLuaError( edict_t *pSender, const char *pszReport )
+{
+	if ( !g_bLuaInitialized || !L || !pSender || pSender->IsFree() || !pszReport || !*pszReport )
+		return;
+
+	const int nSlot = ENTINDEX( pSender );
+	if ( nSlot < 1 || nSlot > gpGlobals->maxClients )
+		return;
+	CBasePlayer *pPlayer = UTIL_PlayerByIndex( nSlot );
+	if ( !pPlayer || pPlayer->edict() != pSender )
+		return;
+
+	static CUtlVector<OPGMClientErrorBudget> budgets;
+	while ( budgets.Count() < gpGlobals->maxClients )
+	{
+		OPGMClientErrorBudget empty = {};
+		budgets.AddToTail( empty );
+	}
+	if ( !OPGM_ConsumeClientErrorBudget( budgets[nSlot - 1], pPlayer->GetUserID() ) )
+		return;
+
+	const char *pszStack = Q_stristr( pszReport, "\nstack traceback:" );
+	const size_t nMessageBytes = pszStack ? static_cast<size_t>( pszStack - pszReport ) : Q_strlen( pszReport );
+	// A peer's paths are diagnostic text. Only extract a displayed folder name.
+	char szAddon[MAX_PATH] = {};
+	const auto extractAddon = [&]( const char *pszFile )
+	{
+		if ( szAddon[0] )
+			return;
+		if ( *pszFile == '@' )
+			++pszFile;
+		if ( Q_strnicmp( pszFile, "addons/", 7 ) && Q_strnicmp( pszFile, "addons\\", 7 ) )
+			return;
+
+		const char *pszName = pszFile + 7;
+		const size_t nLength = strcspn( pszName, "/\\\r\n\t" );
+		if ( nLength > 0 && nLength < sizeof( szAddon ) && ( pszName[nLength] == '/' || pszName[nLength] == '\\' ) )
+			V_strncpy( szAddon, pszName, nLength + 1 );
+	};
+	extractAddon( pszReport );
+	ForEachLuaErrorFrame( pszStack, [&]( int, const char *pszFile, int, const char * ) { extractAddon( pszFile ); } );
+
+	BEGIN_LUA_CALL_HOOK( "OnClientLuaError" );
+		lua_pushlstring( L, pszReport, nMessageBytes );
+		lua_pushplayer( L, pPlayer );
+		HL2SB_PushErrorStackLua( L, pszStack );
+		lua_pushstring( L, szAddon[0] ? szAddon : "ERROR" );
+	END_LUA_CALL_HOOK( 4, 0 );
+}
+#endif
+
 // Declared here so the registrar below can publish it; defined next to the
 // other Lua entry points further down.
 static int HL2SB_LuaRunString( lua_State *L );
@@ -2302,6 +2406,7 @@ void HL2SB_DispatchLuaErrorHooks( lua_State *L, const char *pszError, const char
 		g_bReportingLuaError = false;
 		return;
 	}
+	OPGM_SendClientLuaError( pszError, szTraceback );
 #endif
 
 	const char *pszRealm = HL2SB_ErrorRealmName( HL2SB_GetErrorRealm( L ) );

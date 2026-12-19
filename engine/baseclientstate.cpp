@@ -6,6 +6,7 @@
 
 #include "client_pch.h"
 #include "baseclientstate.h"
+#include "engine/opgm_lifecycle_hooks.h"
 #include "vstdlib/random.h"
 #include <inetchannel.h>
 #include <netmessages.h>
@@ -295,6 +296,24 @@ static inline void CL_ParseDeltaHeader( CEntityReadInfo &u )
 #endif
 }
 
+void OPGM_SetClientSignonState( const CBaseClientState *pClient, int nPlayerSlot, int &nState, int nNewState )
+{
+#ifndef SWDS
+	const int nOldState = nState;
+#endif
+	nState = nNewState;
+#ifndef SWDS
+	if ( nOldState == nNewState || pClient != &cl )
+		return;
+
+	CreateInterfaceFn factory = ClientDLL_GetFactory();
+	IOPGMClientLifecycleHooks *pHooks = factory
+		? static_cast<IOPGMClientLifecycleHooks *>( factory( OPGM_CLIENT_LIFECYCLE_HOOKS_VERSION, NULL ) ) : NULL;
+	if ( pHooks )
+		pHooks->ClientSignOnStateChanged( nPlayerSlot + 1, nOldState, nNewState );
+#endif
+}
+
 CBaseClientState::CBaseClientState()
 {
 	m_Socket = NS_CLIENT;
@@ -508,7 +527,7 @@ bool CBaseClientState::SetSignonState ( int state, int count )
 		}
 	}
 
-	m_nSignonState = state;
+	OPGM_SetClientSignonState( this, m_nPlayerSlot, m_nSignonState, state );
 
 	return true;
 }
@@ -766,7 +785,7 @@ void CBaseClientState::Disconnect( const char *pszReason, bool bShowMainMenu )
 	CL_NotifyRPTOfDisconnect( );
 #endif
 
-	m_nSignonState = SIGNONSTATE_NONE;
+	OPGM_SetClientSignonState( this, m_nPlayerSlot, m_nSignonState, SIGNONSTATE_NONE );
 
 	netadr_t adr;
 	if ( m_NetChannel )

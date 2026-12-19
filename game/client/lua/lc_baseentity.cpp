@@ -550,15 +550,14 @@ static const luaL_Reg CBaseEntitymeta[] = {
 
 
 /*
-** GMod compat (2026-10-21): the client asks the script before a mouse press
-** reaches a panel -- the hook is "VGUIMousePressAllowed", it is answered with
-** the mouse code, and a script that answers true swallows the press.
+** Before a press reaches a panel, the client passes its button code to
+** VGUIMousePressAllowed. A true result consumes the input.
 **
 ** vgui2 cannot reach the script, so the callback is installed here: this
 ** library is opened when the client Lua state comes up, and the game never
 ** needs the hook before that.
 */
-extern "C" void VGUI_SetOnMousePressAllowed( bool ( *fn )( vgui::Panel *, int mouseCode ) );
+extern "C" void OPGM_VGUI_SetOnMousePressAllowed( bool ( *fn )( vgui::Panel *, int mouseCode, bool bDoublePressed ) );
 extern "C" void VGUI_SetOnMouseReleased( void ( *fn )( vgui::Panel *, int mouseCode ) );
 bool HL2SB_IsScreenClickPanel(vgui::Panel *panel);
 
@@ -579,7 +578,7 @@ static void HL2SB_VGUIOnMouseReleased( vgui::Panel *panel, int mouseCode )
 	lua_settop( L, top );
 }
 
-static bool HL2SB_VGUIOnMousePressAllowed( vgui::Panel *panel, int mouseCode )
+static bool OPGM_VGUIOnMousePressAllowed( vgui::Panel *panel, int mouseCode, bool bDoublePressed )
 {
 	if ( L == NULL )
 		return false;
@@ -605,7 +604,8 @@ static bool HL2SB_VGUIOnMousePressAllowed( vgui::Panel *panel, int mouseCode )
 		vgui::input()->GetCursorPos( x, y );
 		Vector vecDir( 0, 0, 1 );
 		HL2SB_GetScreenClickDirection( vecDir, x, y, NULL );
-		BEGIN_LUA_CALL_HOOK( "GUIMousePressed" );
+		const char *pszHook = bDoublePressed ? "GUIMouseDoublePressed" : "GUIMousePressed";
+		BEGIN_LUA_CALL_HOOK( pszHook );
 			lua_pushinteger( L, mouseCode );
 			lua_pushvector( L, vecDir );
 		END_LUA_CALL_HOOK( 2, 0 );
@@ -624,7 +624,7 @@ LUALIB_API int luaopen_CBaseEntity (lua_State *L) {
     luaL_newmetatable(L, LUA_BASEENTITYLIBNAME);
   }
   luaL_register(L, NULL, CBaseEntitymeta);
-  VGUI_SetOnMousePressAllowed( HL2SB_VGUIOnMousePressAllowed );
+  OPGM_VGUI_SetOnMousePressAllowed( OPGM_VGUIOnMousePressAllowed );
   VGUI_SetOnMouseReleased( HL2SB_VGUIOnMouseReleased );
   return 1;
 }

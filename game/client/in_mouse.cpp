@@ -777,30 +777,14 @@ void CInput::MouseMove( CUserCmd *cmd )
 		// Apply scaling factor
 		ScaleMouse( &mouse_x, &mouse_y );
 
-		// HL2SB GMod SWEP compat: the deployed scripted weapon can scale the
-		// applied mouse (SWEP:AdjustMouseSensitivity -- gmod_camera returns
-		// GetZoom()/80 so a zoomed aim moves slower) and hold the view still
-		// (SWEP:FreezeMovement -- the camera locks aiming while Mouse2 zooms).
-		// Consulted through IsScripted() + static_cast, like the view hooks.
+		// A scripted weapon can hold the view still while the mouse moves.
 		C_BasePlayer *pLocalPlayer = C_BasePlayer::GetLocalPlayer();
 		C_BaseCombatWeapon *pSWEPWeapon = pLocalPlayer ? pLocalPlayer->GetActiveWeapon() : NULL;
-		float flSWEMouseScale = 0.0f;
 		bool bFreezeView = false;
 		if ( pSWEPWeapon && pSWEPWeapon->IsScripted() )
 		{
 			CHL2MPScriptedWeapon *pScripted = static_cast<CHL2MPScriptedWeapon *>( pSWEPWeapon );
-			// GMod's WEAPON:AdjustMouseSensitivity( defaultSensitivity, localFOV,
-			// defaultFOV ): the wiki documents defaultSensitivity as generally 0,
-			// localFOV as the player's current FOV and defaultFOV as the default.
-			flSWEMouseScale = pScripted->DispatchAdjustMouseSensitivity(
-				0.0f, pLocalPlayer->GetFOV(), ( float )pLocalPlayer->GetDefaultFOV() );
 			bFreezeView = pScripted->DispatchFreezeMovement();
-		}
-
-		if ( flSWEMouseScale > 0.0f )
-		{
-			mouse_x *= flSWEMouseScale;
-			mouse_y *= flSWEMouseScale;
 		}
 
 		// Let the client mode at the mouse input before it's used

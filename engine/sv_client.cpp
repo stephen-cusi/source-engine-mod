@@ -8,6 +8,7 @@
 #include "framesnapshot.h"
 #include "checksum_engine.h"
 #include "sv_main.h"
+#include "sys_dll.h"
 #include "GameEventManager.h"
 #include "networkstringtable.h"
 #include "demo.h"
@@ -32,6 +33,7 @@
 #include "tier2/tier2.h"
 #include "filesystem_engine.h"
 #include "lua_filesync_hash.h"
+#include "engine/opgm_lifecycle_hooks.h"
 #include "../utils/lzma/C/LzmaEnc.h"
 #include <limits.h>
 #include <stdlib.h>
@@ -405,6 +407,24 @@ bool CGameClient::ProcessLuaNetMessage( CLC_LuaNetMessage *msg )
 		}
 		if ( !terminated || msg->m_DataIn.GetNumBitsLeft() != 0 )
 			Disconnect( "Malformed Lua file request" );
+		return true;
+	}
+	if ( messageType == OPGM_CLIENT_LUA_ERROR_MESSAGE )
+	{
+		const int nBits = msg->m_DataIn.GetNumBitsLeft();
+		if ( m_nSignonState != SIGNONSTATE_FULL || !edict || !g_ServerFactory ||
+		     nBits <= 8 || nBits % 8 || nBits > OPGM_CLIENT_LUA_ERROR_BYTES * 8 )
+			return true;
+
+		char szReport[OPGM_CLIENT_LUA_ERROR_BYTES];
+		if ( !msg->m_DataIn.ReadString( szReport, sizeof( szReport ) ) ||
+		     msg->m_DataIn.IsOverflowed() || msg->m_DataIn.GetNumBitsLeft() )
+			return true;
+
+		IOPGMServerLifecycleHooks *pHooks = static_cast<IOPGMServerLifecycleHooks *>(
+			g_ServerFactory( OPGM_SERVER_LIFECYCLE_HOOKS_VERSION, NULL ) );
+		if ( pHooks )
+			pHooks->ClientLuaError( edict, szReport );
 		return true;
 	}
 	if ( messageType != 0 )

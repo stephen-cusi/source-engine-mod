@@ -87,6 +87,9 @@ void CScriptedHudViewport::Paint()
 		END_LUA_CALL_WEAPON_HOOK( 0, 0 );
 	}
 
+	BEGIN_LUA_CALL_HOOK( "HUDDrawScoreBoard" );
+	END_LUA_CALL_HOOK( 0, 0 );
+
 	BEGIN_LUA_CALL_HOOK( "PostDrawHUD" );
 	END_LUA_CALL_HOOK( 0, 0 );
 }

@@ -4121,6 +4121,22 @@ void C_BaseAnimating::FireEvent( const Vector& origin, const QAngle& angles, int
 	QAngle attachAngles;
 
 #if defined ( HL2SB )
+	if ( L != NULL && IsPlayer() )
+	{
+		BEGIN_LUA_CALL_HOOK( "PlayerFireAnimationEvent" );
+			lua_pushentity( L, this );
+			lua_pushvector( L, origin );
+			lua_pushangle( L, angles );
+			lua_pushnumber( L, event );
+			lua_pushstring( L, options ? options : "" );
+		END_LUA_CALL_HOOK( 5, 1 );
+
+		const bool bHandled = lua_isboolean( L, -1 ) && lua_toboolean( L, -1 );
+		lua_pop( L, 1 );
+		if ( bHandled )
+			return;
+	}
+
 	if ( L != NULL && lua_isrefvalid( L, m_nTableReference ) &&
 		 ( IsNextBot() || dynamic_cast<C_BaseScripted *>( this ) != NULL ) )
 	{

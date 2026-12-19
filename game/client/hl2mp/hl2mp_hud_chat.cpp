@@ -15,6 +15,10 @@
 #include "c_hl2mp_player.h"
 #include "hl2mp_gamerules.h"
 
+#if defined( LUA_SDK )
+#include "luamanager.h"
+#include "lbaseentity_shared.h"
+#endif
 
 
 DECLARE_HUDELEMENT( CHudChat );
@@ -97,6 +101,35 @@ int CHudChat::GetChatInputOffset( void )
 
 Color CHudChat::GetClientColor( int clientIndex )
 {
+#if defined( LUA_SDK )
+	if ( L != NULL && clientIndex >= 0 && clientIndex < NUM_ENT_ENTRIES )
+	{
+		BEGIN_LUA_CALL_HOOK( "GetTeamColor" );
+			lua_pushentity( L, C_BaseEntity::Instance( clientIndex ) );
+		END_LUA_CALL_HOOK( 1, 1 );
+
+		if ( lua_istable( L, -1 ) )
+		{
+			Color color( 255, 255, 255, 255 );
+			const char *fields[] = { "r", "g", "b", "a" };
+			for ( int i = 0; i < ARRAYSIZE( fields ); ++i )
+			{
+				luasrc_PushScriptField( L, -1, fields[i] );
+				if ( lua_isnumber( L, -1 ) )
+				{
+					const float flValue = lua_tonumber( L, -1 );
+					color[i] = flValue >= -2147483648.0f && flValue < 2147483648.0f ?
+						static_cast<unsigned char>( static_cast<int>( flValue ) ) : 0;
+				}
+				lua_pop( L, 1 );
+			}
+			lua_pop( L, 1 );
+			return color;
+		}
+		lua_pop( L, 1 );
+	}
+#endif
+
 	if ( clientIndex == 0 ) // console msg
 	{
 		return g_ColorYellow;

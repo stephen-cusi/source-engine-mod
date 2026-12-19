@@ -9640,6 +9640,19 @@ float CBasePlayer::GetStickDist()
 //-----------------------------------------------------------------------------
 void CBasePlayer::HandleAnimEvent( animevent_t *pEvent )
 {
+#ifdef LUA_SDK
+	if ( L != NULL )
+	{
+		BEGIN_LUA_CALL_HOOK( "PlayerHandleAnimEvent" );
+			lua_pushplayer( L, this );
+			lua_pushnumber( L, pEvent->event );
+			lua_pushnumber( L, pEvent->eventtime );
+			lua_pushnumber( L, pEvent->cycle );
+			lua_pushnumber( L, pEvent->type );
+			lua_pushstring( L, pEvent->options ? pEvent->options : "" );
+		END_LUA_CALL_HOOK( 6, 0 );
+	}
+#endif
 	if ((pEvent->type & AE_TYPE_NEWEVENTSYSTEM) && (pEvent->type & AE_TYPE_SERVER))
 	{
 		if ( pEvent->event == AE_RAGDOLL )

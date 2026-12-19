@@ -4218,6 +4218,30 @@ ConVar ent_messages_draw( "ent_messages_draw", "0", FCVAR_CHEAT, "Visualizes all
 //-----------------------------------------------------------------------------
 bool CBaseEntity::AcceptInput( const char *szInputName, CBaseEntity *pActivator, CBaseEntity *pCaller, variant_t Value, int outputID )
 {
+#if defined( LUA_SDK )
+	if ( L )
+	{
+		BEGIN_LUA_CALL_HOOK( "AcceptInput" );
+			lua_pushentity( L, this );
+			lua_pushstring( L, szInputName );
+			lua_pushentity( L, pActivator );
+			lua_pushentity( L, pCaller );
+			switch ( Value.FieldType() )
+			{
+			case FIELD_INTEGER: lua_pushinteger( L, Value.Int() ); break;
+			case FIELD_FLOAT: lua_pushnumber( L, Value.Float() ); break;
+			case FIELD_STRING: lua_pushstring( L, Value.String() ); break;
+			case FIELD_BOOLEAN: lua_pushboolean( L, Value.Bool() ); break;
+			default: lua_pushnil( L ); break;
+			}
+		END_LUA_CALL_HOOK( 5, 1 );
+		const bool bHandled = lua_toboolean( L, -1 ) != 0;
+		lua_pop( L, 1 );
+		if ( bHandled )
+			return true;
+	}
+#endif
+
 	if ( ent_messages_draw.GetBool() )
 	{
 		if ( pCaller != NULL )

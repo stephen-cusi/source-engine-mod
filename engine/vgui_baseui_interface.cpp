@@ -108,6 +108,7 @@
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
+#include "engine/opgm_lifecycle_hooks.h"
 #include "tier0/memdbgon.h"
 
 #ifndef USE_SDL
@@ -1206,6 +1207,15 @@ void CEngineVGui::ActivateGameUI()
 	if ( g_pReplayMovieManager && g_pReplayMovieManager->IsRendering() )
 		return;
 #endif
+
+	if ( !IsGameUIVisible() )
+	{
+		CreateInterfaceFn factory = ClientDLL_GetFactory();
+		IOPGMClientLifecycleHooks *pHooks = factory
+			? static_cast<IOPGMClientLifecycleHooks *>( factory( OPGM_CLIENT_LIFECYCLE_HOOKS_VERSION, NULL ) ) : NULL;
+		if ( pHooks && !pHooks->ShouldShowPauseMenu() )
+			return;
+	}
 
 	// clear any keys that might be stuck down
 	ClearIOStates();

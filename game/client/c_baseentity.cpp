@@ -4306,6 +4306,10 @@ bool C_BaseEntity::IsDormant( void )
 //-----------------------------------------------------------------------------
 void C_BaseEntity::SetDestroyedOnRecreateEntities( void )
 {
+#if defined ( LUA_SDK )
+	extern void OPGM_MarkEntityRemovedByFullUpdate( C_BaseEntity *pEntity );
+	OPGM_MarkEntityRemovedByFullUpdate( this );
+#endif
 	// Robin: We need to destroy all our particle systems immediately, because 
 	// we're about to be recreated, and their owner EHANDLEs will match up to 
 	// the new entity, but it won't know anything about them.

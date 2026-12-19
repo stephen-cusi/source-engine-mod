@@ -553,17 +553,25 @@ bool CClientTools::IsValidHandle( HTOOLHANDLE handle )
 	return m_Handles.Find( HToolEntry_t( handle ) ) != m_Handles.InvalidIndex();
 }
 
+#if defined ( LUA_SDK )
+static CUtlVector<C_BaseEntity *> s_OPGMFullUpdateRemovals;
+
+void OPGM_MarkEntityRemovedByFullUpdate( C_BaseEntity *pEntity )
+{
+	if ( !s_OPGMFullUpdateRemovals.HasElement( pEntity ) )
+		s_OPGMFullUpdateRemovals.AddToTail( pEntity );
+}
+#endif
+
 void CClientTools::OnEntityDeleted( CBaseEntity *pEntity )
 {
 #if defined ( LUA_SDK )
-	// HL2SB: second argument matches the reference full-update flag.  This fork
-	// has no full-update entity recreation path, so removals here are always
-	// real and the flag is false.
+	const bool bFullUpdate = s_OPGMFullUpdateRemovals.FindAndFastRemove( pEntity );
 	if ( L != NULL && pEntity != NULL )
 	{
 		BEGIN_LUA_CALL_HOOK( "EntityRemoved" );
 			CBaseEntity::PushLuaInstanceSafe( L, pEntity );
-			lua_pushboolean( L, false );
+			lua_pushboolean( L, bFullUpdate );
 		END_LUA_CALL_HOOK( 2, 0 );
 	}
 #endif

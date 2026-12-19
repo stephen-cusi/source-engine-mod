@@ -8,6 +8,7 @@
 
 #include "cbase.h"
 #include "opgm_iplayerlicense.h"
+#include "engine/opgm_lifecycle_hooks.h"
 #ifdef LUA_SDK
 #include "engine/iserverpasswordcheck.h"
 #include "lua/hl2sb_playerbuttons.h"
@@ -626,6 +627,30 @@ public:
 };
 
 EXPOSE_SINGLE_INTERFACE( CServerPasswordCheck, IServerPasswordCheck, HL2SB_SERVER_PASSWORD_CHECK_VERSION );
+
+class COPGMServerLifecycleHooks : public IOPGMServerLifecycleHooks
+{
+public:
+	void ClientSignOnStateChanged( int nUserID, int nOldState, int nNewState ) OVERRIDE
+	{
+		if ( !g_bLuaInitialized || !L || nOldState == nNewState )
+			return;
+
+		BEGIN_LUA_CALL_HOOK( "ClientSignOnStateChanged" );
+			lua_pushinteger( L, nUserID );
+			lua_pushinteger( L, nOldState );
+			lua_pushinteger( L, nNewState );
+		END_LUA_CALL_HOOK( 3, 0 );
+	}
+
+	void ClientLuaError( edict_t *pSender, const char *pszReport ) OVERRIDE
+	{
+		extern void OPGM_DispatchClientLuaError( edict_t *pSender, const char *pszReport );
+		OPGM_DispatchClientLuaError( pSender, pszReport );
+	}
+};
+
+EXPOSE_SINGLE_INTERFACE( COPGMServerLifecycleHooks, IOPGMServerLifecycleHooks, OPGM_SERVER_LIFECYCLE_HOOKS_VERSION );
 #endif
 
 // When bumping the version to this interface, check that our assumption is still valid and expose the older version in the same way
@@ -1658,9 +1683,17 @@ void CServerGameDLL::OnQueryCvarValueFinished( QueryCvarCookie_t iCookie, edict_
 // Called when a level is shutdown (including changing levels)
 void CServerGameDLL::LevelShutdown( void )
 {
+	static bool s_bLevelShuttingDown = false;
+	if (s_bLevelShuttingDown)
+		return;
+	s_bLevelShuttingDown = true;
+
 #if defined ( LUA_SDK )
 	if (g_bLuaInitialized)
 	{
+		// Lua still needs the live level to release entity-backed resources.
+		BEGIN_LUA_CALL_HOOK( "ShutDown" );
+		END_LUA_CALL_HOOK( 0, 0 );
 		BEGIN_LUA_CALL_HOOK( "LevelShutdown" );
 		END_LUA_CALL_HOOK( 0, 0 );
 	}
@@ -1705,6 +1738,8 @@ void CServerGameDLL::LevelShutdown( void )
 #if defined ( LUA_SDK )
 	luasrc_shutdown();
 #endif
+
+	s_bLevelShuttingDown = false;
 }
 
 //-----------------------------------------------------------------------------

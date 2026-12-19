@@ -9,6 +9,7 @@
 #include "tier0/etwprof.h"
 #include "eiface.h"
 #include "baseclient.h"
+#include "engine/opgm_lifecycle_hooks.h"
 #include "server.h"
 #include "host.h"
 #include "sys_dll.h"
@@ -39,6 +40,19 @@
 extern IServerGameDLL	*serverGameDLL;
 extern ConVar tv_enable;
 extern ConVar sv_visiblemaxplayers;
+
+void OPGM_SetServerSignonState( CBaseClient &client, int &nState, int nNewState )
+{
+	const int nOldState = nState;
+	nState = nNewState;
+	if ( nOldState == nNewState || client.GetServer() != &sv || !g_ServerFactory )
+		return;
+
+	IOPGMServerLifecycleHooks *pHooks = static_cast<IOPGMServerLifecycleHooks *>(
+		g_ServerFactory( OPGM_SERVER_LIFECYCLE_HOOKS_VERSION, NULL ) );
+	if ( pHooks )
+		pHooks->ClientSignOnStateChanged( client.GetUserID(), nOldState, nNewState );
+}
 
 ConVar sv_namechange_cooldown_seconds( "sv_namechange_cooldown_seconds", "30.0", FCVAR_NONE, "When a client name change is received, wait N seconds before allowing another name change" );
 ConVar sv_netspike_on_reliable_snapshot_overflow( "sv_netspike_on_reliable_snapshot_overflow", "0", FCVAR_NONE, "If nonzero, the server will dump a netspike trace if a client is dropped due to reliable snapshot overflow" );
@@ -310,7 +324,7 @@ void CBaseClient::Reconnect( void )
 	
 	m_NetChannel->Clear();
 
-	m_nSignonState = SIGNONSTATE_CONNECTED;
+	OPGM_SetServerSignonState( *this, m_nSignonState, SIGNONSTATE_CONNECTED );
 	
 	NET_SignonState signon( m_nSignonState, -1 );
 	m_NetChannel->SendNetMsg( signon );
@@ -326,7 +340,7 @@ void CBaseClient::Inactivate( void )
 	m_pLastSnapshot = NULL;
 	m_nForceWaitForTick = -1;
 
-	m_nSignonState = SIGNONSTATE_CHANGELEVEL;
+	OPGM_SetServerSignonState( *this, m_nSignonState, SIGNONSTATE_CHANGELEVEL );
 
 	if ( m_NetChannel )
 	{
@@ -503,7 +517,7 @@ void CBaseClient::ActivatePlayer()
 	// tell server to update the user info table (if not already done)
 	m_Server->UserInfoChanged( m_nClientSlot );
 
-	m_nSignonState = SIGNONSTATE_FULL;
+	OPGM_SetServerSignonState( *this, m_nSignonState, SIGNONSTATE_FULL );
 	MapReslistGenerator().OnPlayerSpawn();
 #ifndef _XBOX
 	// update the UI
@@ -529,7 +543,7 @@ void CBaseClient::SpawnPlayer( void )
 	SendNetMsg( tick, true );
 	
 	// Spawned into server, not fully active, though
-	m_nSignonState = SIGNONSTATE_SPAWN;
+	OPGM_SetServerSignonState( *this, m_nSignonState, SIGNONSTATE_SPAWN );
 	NET_SignonState signonState (m_nSignonState, m_Server->GetSpawnCount() );
 	SendNetMsg( signonState );
 }
@@ -549,7 +563,7 @@ bool CBaseClient::SendSignonData( void )
 
 	m_NetChannel->SendData( m_Server->m_Signon );
 		
-	m_nSignonState = SIGNONSTATE_PRESPAWN;
+	OPGM_SetServerSignonState( *this, m_nSignonState, SIGNONSTATE_PRESPAWN );
 	NET_SignonState signonState( m_nSignonState, m_Server->GetSpawnCount() );
 	
 	return m_NetChannel->SendNetMsg( signonState );
@@ -581,7 +595,7 @@ void CBaseClient::Connect( const char * szName, int nUserID, INetChannel *pNetCh
 
 	m_clientChallenge = clientChallenge;
 
-	m_nSignonState = SIGNONSTATE_CONNECTED;
+	OPGM_SetServerSignonState( *this, m_nSignonState, SIGNONSTATE_CONNECTED );
 
 	if ( bFakePlayer )
 	{
@@ -612,7 +626,7 @@ void CBaseClient::Disconnect( const char *fmt, ... )
 #ifndef _XBOX
 	Steam3Server().NotifyClientDisconnect( this );
 #endif
-	m_nSignonState = SIGNONSTATE_NONE;
+	OPGM_SetServerSignonState( *this, m_nSignonState, SIGNONSTATE_NONE );
 
 	// clear user info 
 	m_Server->UserInfoChanged( m_nClientSlot );
@@ -749,7 +763,7 @@ bool CBaseClient::SendServerInfo( void )
 	m_bSendServerInfo = false;
 
 	// send signon state
-	m_nSignonState = SIGNONSTATE_NEW;
+	OPGM_SetServerSignonState( *this, m_nSignonState, SIGNONSTATE_NEW );
 	NET_SignonState signonMsg( m_nSignonState, m_Server->GetSpawnCount() );
 	signonMsg.WriteToBuffer( msg );
 

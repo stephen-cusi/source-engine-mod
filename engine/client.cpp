@@ -958,7 +958,8 @@ void CClientState::Clear( void )
 	// connected if we are.
 	if ( m_nSignonState > SIGNONSTATE_CONNECTED )
 	{
-		m_nSignonState = SIGNONSTATE_CONNECTED;
+		extern void OPGM_SetClientSignonState( const CBaseClientState *pClient, int nPlayerSlot, int &nState, int nNewState );
+		OPGM_SetClientSignonState( this, m_nPlayerSlot, m_nSignonState, SIGNONSTATE_CONNECTED );
 	}
 }
 

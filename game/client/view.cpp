@@ -5,6 +5,9 @@
 //===========================================================================//
 
 #include "cbase.h"
+#if defined( LUA_SDK )
+#include "luamanager.h"
+#endif
 #include "view.h"
 #include "iviewrender.h"
 #include "iviewrender_beams.h"
@@ -565,6 +568,25 @@ void CViewRender::OnRenderStart()
 #endif
 			}
 		}
+
+#if defined( LUA_SDK ) && !defined( _XBOX )
+		if ( L != NULL )
+		{
+			BEGIN_LUA_CALL_HOOK( "AdjustMouseSensitivity" );
+				lua_pushnumber( L, gHUD.m_flMouseSensitivity );
+				lua_pushnumber( L, localFOV );
+				lua_pushnumber( L, iDefaultFOV );
+			END_LUA_CALL_HOOK( 3, 1 );
+
+			if ( lua_type( L, -1 ) == LUA_TNUMBER )
+			{
+				const float flScale = lua_tonumber( L, -1 );
+				if ( flScale != -1.0f )
+					gHUD.m_flMouseSensitivity = sensitivity.GetFloat() * flScale;
+			}
+			lua_pop( L, 1 );
+		}
+#endif
 	}
 }
 

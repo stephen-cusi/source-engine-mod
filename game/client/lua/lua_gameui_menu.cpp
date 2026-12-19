@@ -1312,6 +1312,7 @@ static void HL2SB_MenuCallHook( const char *name )
 void HL2SB_PaintMenuLuaOverlay()
 {
 	HL2SB_MenuCallHook( "DrawOverlay" );
+	HL2SB_MenuCallHook( "CaptureVideo" );
 }
 
 void HL2SB_FlushMenuLuaErrors();

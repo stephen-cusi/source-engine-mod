@@ -15,6 +15,7 @@
 #include "luamanager.h"
 #include "luasrclib.h"
 #include "lgameevents.h"
+#include "lbaseentity_shared.h"
 #include "igameevents.h"
 #include "lColor.h"
 #include "tier1/LKeyValues.h"
@@ -24,35 +25,61 @@
 
 class CLuaGameEventListener : public IGameEventListener2
 {
-    protected:
     lua_State *L;
+    bool m_bForwardBreakPropEvent;
 
-    public:
-    CLuaGameEventListener( lua_State *L )
-    {
-        this->L = L;
-    }
-
-    void AddListener( const char *name )
+    bool ListenForEvent( const char *name )
     {
 #ifdef CLIENT_DLL
         const bool bServerSide = false;
 #else
         const bool bServerSide = true;
 #endif
-        if ( gameeventmanager )
-            gameeventmanager->AddListener( this, name, bServerSide );
+        return gameeventmanager && gameeventmanager->AddListener( this, name, bServerSide );
     }
 
-    // IGameEventListener2 Interface:
-    public:
+public:
+    CLuaGameEventListener( lua_State *state )
+        : L( state ), m_bForwardBreakPropEvent( false )
+    {
+    }
+
+    void RegisterBuiltInEvents()
+    {
+        ListenForEvent( "break_prop" );
+    }
+
+    void AddListener( const char *name )
+    {
+        if ( ListenForEvent( name ) && Q_strcmp( name, "break_prop" ) == 0 )
+            m_bForwardBreakPropEvent = true;
+    }
+
     virtual void FireGameEvent( IGameEvent *event )
     {
         const char *eventName = event->GetName();
 
-        LUA_CALL_HOOK_FOR_STATE_BEGIN( this->L, eventName );
-        lua_pushkeyvalues_as_table( this->L, event->m_pDataKeys );
-        LUA_CALL_HOOK_FOR_STATE_END( this->L, 1, 0 );
+        if ( Q_strcmp( eventName, "break_prop" ) == 0 )
+        {
+            const int userID = event->GetInt( "userid" );
+            const int entityIndex = event->GetInt( "entindex" );
+            CBaseEntity *pBreaker = userID > 0 ? UTIL_PlayerByUserId( userID ) : NULL;
+            CBaseEntity *pProp = entityIndex > 0 && entityIndex < MAX_EDICTS
+                ? CBaseEntity::Instance( entityIndex ) : NULL;
+
+            LUA_CALL_HOOK_FOR_STATE_BEGIN( L, "PropBreak" );
+            lua_pushentity( L, pBreaker );
+            lua_pushentity( L, pProp );
+            LUA_CALL_HOOK_FOR_STATE_END( L, 2, 0 );
+
+            // The typed hook is always available. The generic event is opt-in.
+            if ( !m_bForwardBreakPropEvent )
+                return;
+        }
+
+        LUA_CALL_HOOK_FOR_STATE_BEGIN( L, eventName );
+        lua_pushkeyvalues_as_table( L, event->m_pDataKeys );
+        LUA_CALL_HOOK_FOR_STATE_END( L, 1, 0 );
     }
 };
 
@@ -61,6 +88,7 @@ static CLuaGameEventListener *luaGameEventListener;
 void InitializeLuaGameEventHandler( lua_State *L )
 {
     luaGameEventListener = new CLuaGameEventListener( L );
+    luaGameEventListener->RegisterBuiltInEvents();
 }
 
 void ShutdownLuaGameEventHandler( lua_State *L )
