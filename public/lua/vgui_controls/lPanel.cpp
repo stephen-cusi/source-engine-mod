@@ -1793,8 +1793,7 @@ static int Panel_StringToKeyCode (lua_State *L) {
   return 1;
 }
 
-int HL2SB_LuaPanelGeometryIndex(lua_State *L) {
-  Panel *p = lua_topanel(L, 1);
+static int Panel_GeometryIndex(lua_State *L, Panel *p) {
   const char *field = lua_tostring(L, 2);
   if (!p || !field || field[1]) return 0;
   int x, y; p->GetPos(x, y);
@@ -1807,8 +1806,11 @@ int HL2SB_LuaPanelGeometryIndex(lua_State *L) {
   return 0;
 }
 
-bool HL2SB_LuaPanelGeometryWrite(lua_State *L) {
-  Panel *p = lua_topanel(L, 1);
+int HL2SB_LuaPanelGeometryIndex(lua_State *L) {
+  return Panel_GeometryIndex(L, lua_topanel(L, 1));
+}
+
+static bool Panel_GeometryWrite(lua_State *L, Panel *p) {
   const char *field = lua_tostring(L, 2);
   if (!p || !field || !*field || field[1] || !strchr("xywh", *field)) return false;
   int value = luaL_checkint(L, 3), x, y; p->GetPos(x, y);
@@ -1819,11 +1821,15 @@ bool HL2SB_LuaPanelGeometryWrite(lua_State *L) {
   return true;
 }
 
+bool HL2SB_LuaPanelGeometryWrite(lua_State *L) {
+  return Panel_GeometryWrite(L, lua_topanel(L, 1));
+}
+
 static int Panel___index (lua_State *L) {
   Panel *p = lua_topanel(L, 1);
   if (p) {
-    if (HL2SB_LuaPanelGeometryIndex(L)) return 1;
-    Panel_GetRefTable(L);
+    if (Panel_GeometryIndex(L, p)) return 1;
+    Panel_PushTable(L, p);
     if (lua_istable(L, -1)) {
       lua_pushvalue(L, 2); lua_rawget(L, -2);
       if (!lua_isnil(L, -1)) return 1;
@@ -1849,8 +1855,8 @@ static int Panel___newindex (lua_State *L) {
   Panel *p = lua_topanel(L, 1);
   if (!p) return 0;
   const char *field = luaL_checkstring(L, 2);
-  if (HL2SB_LuaPanelGeometryWrite(L)) return 0;
-  Panel_GetRefTable(L);
+  if (Panel_GeometryWrite(L, p)) return 0;
+  Panel_PushTable(L, p);
   if (lua_istable(L, -1)) {
     lua_pushvalue(L, 3); lua_setfield(L, -2, field);
     if (!Q_strcmp(field, "OnChildAdded")) {

@@ -325,6 +325,7 @@ static ITexture *HL2SB_MaterialBaseTexture( IMaterial *pMaterial )
 ** anything that is not an image texture still goes through the engine.
 */
 #define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_FAILURE_STRINGS
 #define STBI_NO_STDIO
 #define STBI_NO_HDR
 #define STBI_NO_LINEAR
@@ -333,6 +334,41 @@ static ITexture *HL2SB_MaterialBaseTexture( IMaterial *pMaterial )
 #define STBI_NO_PIC
 #define STBI_NO_PNM
 #include "../thirdparty/stb/stb_image.h"
+
+// The thumbnail atlas only accepts native 64x64 PNGs. Other images use the
+// regular material path, including its normal scaling and format handling.
+bool OPGM_ReadThumbnail( const char *path, unsigned char *pixels )
+{
+    char name[MAX_PATH];
+    if ( Q_strlen( path ) + sizeof( "materials/" ) > sizeof( name ) )
+        return false;
+    Q_snprintf( name, sizeof( name ), "materials/%s", path );
+    FileHandle_t file = g_pFullFileSystem->Open( name, "rb", "GAME" );
+    if ( !file )
+        return false;
+
+    const unsigned size = g_pFullFileSystem->Size( file );
+    CUtlVector<unsigned char> encoded;
+    if ( size >= 33 && size <= 128 * 1024 )
+        encoded.SetCount( size );
+    const int bytes = encoded.Count() ? g_pFullFileSystem->Read( encoded.Base(), encoded.Count(), file ) : 0;
+    g_pFullFileSystem->Close( file );
+    if ( bytes < 33 || static_cast<unsigned>( bytes ) != size ||
+         memcmp( encoded.Base(), "\x89PNG\r\n\x1a\n", 8 ) )
+        return false;
+
+    int w, h, channels;
+    if ( !stbi_info_from_memory( encoded.Base(), bytes, &w, &h, &channels ) || w != 64 || h != 64 )
+        return false;
+    unsigned char *rgba = stbi_load_from_memory( encoded.Base(), bytes, &w, &h, &channels, 4 );
+    if ( !rgba )
+        return false;
+    const bool valid = w == 64 && h == 64;
+    if ( valid )
+        Q_memcpy( pixels, rgba, 64 * 64 * 4 );
+    stbi_image_free( rgba );
+    return valid;
+}
 
 bool OPGM_UploadTGAToTexture(int texture, const char *path)
 {

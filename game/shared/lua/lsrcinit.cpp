@@ -4225,6 +4225,33 @@ static int lua_ProtectedCall(lua_State *L)
   return 1;
 }
 
+#ifdef CLIENT_DLL
+extern void OPGM_PrefetchModelIcon(const char *model, int skin, const char *body, int width, int height, bool priority);
+
+// Spawnlist panels are created on first selection. Queue existing thumbnails
+// while the parsed list is available, without constructing any hidden panels.
+static void OPGM_QueueSpawnlistIcons(KeyValues *list)
+{
+  if (*list->GetString("needsapp")) return;
+  // Give small subcategories a head start before warming long scrolling lists.
+  int priorityCount = list->GetInt("parentid") ? 80 : 320;
+  KeyValues *contents = list->FindKey("contents");
+  if (!contents) return;
+  for (KeyValues *item = contents->GetFirstTrueSubKey(); item; item = item->GetNextTrueSubKey()) {
+    if (Q_stricmp(item->GetString("type"), "model")) continue;
+    const char *model = item->GetString("model");
+    if (!*model) continue;
+    const char *body = item->GetString("body");
+    while (*body == 'B') ++body;
+    char groups[10] = {};
+    if (Q_strlen(body) >= 9 && strspn(body + 9, "B") == Q_strlen(body + 9))
+      Q_strncpy(groups, body, sizeof(groups));
+    OPGM_PrefetchModelIcon(model, item->GetInt("skin"), groups,
+                          item->GetInt("wide", 64), item->GetInt("tall", 64), priorityCount-- > 0);
+  }
+}
+#endif
+
 static int HL2SB_UIPopulateSpawnlists(lua_State *L)
 {
   luaL_checktype(L, 1, LUA_TFUNCTION);
@@ -4252,6 +4279,9 @@ static int HL2SB_UIPopulateSpawnlists(lua_State *L)
             filesystem->FindClose(handle);
             return lua_error(L);
           }
+#ifdef CLIENT_DLL
+          OPGM_QueueSpawnlistIcons(pKV);
+#endif
           ++loaded;
         }
         pKV->deleteThis();

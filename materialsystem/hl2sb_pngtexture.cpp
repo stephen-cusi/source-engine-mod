@@ -247,22 +247,11 @@ bool HL2SB_ResolveImageTexture( const char *pTextureName, char *pOutLogicalName,
 class CImageTextureRegenerator : public ITextureRegenerator
 {
 public:
-	CImageTextureRegenerator( int nWidth, int nHeight ) :
+	CImageTextureRegenerator( int nWidth, int nHeight, CUtlVector<unsigned char> &bits ) :
 		m_nWidth( nWidth ), m_nHeight( nHeight )
 	{
-		m_RGBA.SetSize( nWidth * nHeight * 4 );
+		m_RGBA.Swap( bits );
 	}
-
-	// Decoded source pixels are
-	// handed in by the caller instead of the regenerator zero-filling first.
-	CImageTextureRegenerator( int nWidth, int nHeight, const unsigned char *pBits ) :
-		m_nWidth( nWidth ), m_nHeight( nHeight )
-	{
-		m_RGBA.SetSize( nWidth * nHeight * 4 );
-		Q_memcpy( m_RGBA.Base(), pBits, (size_t)nWidth * nHeight * 4 );
-	}
-
-	unsigned char *GetImageBits() { return m_RGBA.Base(); }
 
 	virtual void RegenerateTextureBits( ITexture *pTexture, IVTFTexture *pVTFTexture, Rect_t *pSubRect )
 	{
@@ -364,6 +353,19 @@ public:
 
 					for ( int z = 0; z < nDepth; ++z )
 					{
+						// Native RGBA thumbnails already match the destination. Respect
+						// row pitch and keep the resampler for clamped textures and mips.
+						if ( iMip == 0 && pVTFTexture->Format() == IMAGE_FORMAT_RGBA8888 &&
+							nDstW == m_nWidth && nDstH == m_nHeight &&
+							nFillW == m_nWidth && nFillH == m_nHeight && !nRelX && !nRelY )
+						{
+							unsigned char *dst = pVTFTexture->ImageData( iFrame, iFace, iMip, nDstX, nDstY, z );
+							const int rowBytes = m_nWidth * 4;
+							for ( int y = 0; y < m_nHeight; ++y )
+								Q_memcpy( dst + y * nRowBytes, m_RGBA.Base() + y * rowBytes, rowBytes );
+							continue;
+						}
+
 						CPixelWriter pixelWriter;
 						pixelWriter.SetPixelMemory( pVTFTexture->Format(),
 							pVTFTexture->ImageData( iFrame, iFace, iMip, nDstX, nDstY, z ),
@@ -518,7 +520,7 @@ ITextureRegenerator *HL2SB_CreateImageTextureRegenerator( const char *pLogicalNa
 		Msg( "[HL2SB imgdb] tid=%u '%s' %dx%d via %s\n",
 			( unsigned )ThreadGetCurrentId(), pLogicalName, nWidth, nHeight, pSource );
 
-	CImageTextureRegenerator *pRegenerator = new CImageTextureRegenerator( nWidth, nHeight, bits.Base() );
+	CImageTextureRegenerator *pRegenerator = new CImageTextureRegenerator( nWidth, nHeight, bits );
 
 	if ( pOutWidth )
 		*pOutWidth = nWidth;

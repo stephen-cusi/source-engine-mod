@@ -19,12 +19,17 @@
 #include "view_shared.h"
 #include "vtf/vtf.h"
 #include "bitmap/imageformat.h"
+#include <condition_variable>
 #include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
 #include <map>
 #include <string>
 
 #include "tier0/memdbgon.h"
 
+extern bool OPGM_ReadThumbnail(const char *path, unsigned char *pixels);
 extern IMaterial *HL2SB_FindImageMaterial(const char *name, const char *digits);
 extern bool HL2SB_RenderSpawnIcon(C_BaseAnimating *entity, const CViewSetup &camera,
     int width, int height, const Vector *lightbox, CUtlBuffer &png, CUtlVector<unsigned char> &pixels);
@@ -64,6 +69,8 @@ struct IconImage
     IMaterial *material;
     int texture;
     bool queued, failed;
+    bool prefetched = false;
+    int atlas = -1, cell = 0;
 };
 
 enum IconResult
@@ -73,7 +80,7 @@ enum IconResult
     ICON_GENERATED
 };
 
-void RetryFailedIcon(const std::string &path);
+void OPGM_RequestThumbnail(const std::string &path, int width, int height);
 void LoadExplicitIcon(const std::string &path);
 
 class IconPixels : public ITextureRegenerator
@@ -139,7 +146,7 @@ public:
         m_Width = IconSize(GetWide());
         m_Height = IconSize(GetTall());
         m_Path = m_Model.empty() ? std::string() : IconPath(m_Model, m_Skin, m_Body, m_Width, m_Height);
-        if (!m_Path.empty()) RetryFailedIcon(m_Path);
+        if (!m_Path.empty()) OPGM_RequestThumbnail(m_Path, m_Width, m_Height);
     }
 
     void SetSpawnIcon(const char *path)
@@ -219,6 +226,146 @@ struct IconJob
 
 std::map<std::string, IconImage> s_Images;
 std::deque<IconJob> s_Jobs;
+struct OPGM_Thumbnail
+{
+    std::string path;
+    size_t pixels;
+    std::vector<unsigned char> rgba;
+};
+std::deque<OPGM_Thumbnail> s_OPGMPrefetch, s_OPGMDeferred;
+// Cap speculative work independently of the visible icon cache.
+constexpr size_t kMaxPrefetchPixels = 4096u * 64 * 64;
+constexpr size_t kMaxPrefetchIcons = 4096;
+size_t s_OPGMPrefetched = 0;
+size_t s_OPGMReservedPixels = 0;
+
+// Only paths and decoded pixels cross threads. The main thread owns all
+// panels, materials, atlas slots and bookkeeping for outstanding requests.
+class OPGM_ThumbnailReader
+{
+public:
+    ~OPGM_ThumbnailReader() { Stop(); }
+
+    void Submit(const std::string &path, bool priority)
+    {
+        if (!worker.joinable())
+            worker = std::thread(&OPGM_ThumbnailReader::Run, this);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            (priority ? immediate : deferred).push_back(path);
+        }
+        ++pending;
+        wake.notify_one();
+    }
+
+    bool Take(OPGM_Thumbnail &job)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (ready.empty()) return false;
+        job = std::move(ready.front());
+        ready.pop_front();
+        --pending;
+        wake.notify_one();
+        return true;
+    }
+
+    size_t Pending() const { return pending; }
+
+    void Stop()
+    {
+        if (!worker.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+        }
+        wake.notify_one();
+        worker.join();
+        immediate.clear();
+        deferred.clear();
+        ready.clear();
+        pending = 0;
+        stopping = false;
+    }
+
+private:
+    void Run()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;)
+        {
+            // Bound decoded staging memory to two atlas pages.
+            wake.wait(lock, [this] { return stopping ||
+                (ready.size() < 128 && (!immediate.empty() || !deferred.empty())); });
+            if (stopping) return;
+            auto &queue = immediate.empty() ? deferred : immediate;
+            OPGM_Thumbnail job = {std::move(queue.front()), 64 * 64, {}};
+            queue.pop_front();
+            lock.unlock();
+            job.rgba.resize(64 * 64 * 4);
+            if (!OPGM_ReadThumbnail(job.path.c_str(), job.rgba.data()))
+                job.rgba.clear();
+            lock.lock();
+            ready.push_back(std::move(job));
+        }
+    }
+
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::thread worker;
+    std::deque<std::string> immediate, deferred;
+    std::deque<OPGM_Thumbnail> ready;
+    bool stopping = false;
+    size_t pending = 0;
+};
+
+OPGM_ThumbnailReader s_OPGMReader;
+
+// Atlas textures belong to the map. An icon can detach for a custom rebuild
+// without destroying or overwriting other icons in the same texture.
+std::deque<int> s_OPGMPages;
+unsigned char s_OPGMPage[512 * 512 * 4];
+int s_OPGMCells = 0;
+bool s_OPGMDirty = false;
+
+void OPGM_FlushPage()
+{
+    if (!s_OPGMDirty) return;
+    vgui::surface()->DrawSetTextureRGBA(s_OPGMPages.back(), s_OPGMPage, 512, 512, true, true);
+    s_OPGMDirty = false;
+}
+
+bool OPGM_StoreTile(const unsigned char *tile, IconImage &image)
+{
+    if (!s_OPGMCells)
+    {
+        int id = vgui::surface()->CreateNewTextureID(true);
+        if (id < 0) return false;
+        s_OPGMPages.push_back(id);
+        memset(s_OPGMPage, 0, sizeof(s_OPGMPage));
+    }
+    image.atlas = s_OPGMPages.back();
+    image.cell = s_OPGMCells++;
+    const int x = (image.cell % 8) * 64, y = (image.cell / 8) * 64;
+    for (int row = 0; row < 64; ++row)
+        memcpy(s_OPGMPage + ((y + row) * 512 + x) * 4, tile + row * 256, 256);
+    s_OPGMDirty = true;
+    if (s_OPGMCells == 64)
+    {
+        OPGM_FlushPage();
+        s_OPGMCells = 0;
+    }
+    return true;
+}
+
+bool OPGM_LoadTile(const std::string &path, IconImage &image)
+{
+    if (path.compare(0, 11, "spawnicons/") != 0 || path.find("..") != std::string::npos ||
+        path.find(':') != std::string::npos || path.size() + sizeof("materials/") > MAX_PATH)
+        return false;
+    unsigned char tile[64 * 64 * 4];
+    if (!OPGM_ReadThumbnail(path.c_str(), tile)) return false;
+    return OPGM_StoreTile(tile, image);
+}
 
 bool LoadImage(const std::string &path, IconImage &image)
 {
@@ -233,21 +380,40 @@ bool LoadImage(const std::string &path, IconImage &image)
     if (image.texture < 0 || !vgui::surface()->IsTextureIDValid(image.texture))
         image.texture = vgui::surface()->CreateNewTextureID(false);
     g_pMatSystemSurface->DrawSetTextureMaterial(image.texture, material);
+    image.atlas = -1;
     image.material = material;
     return true;
 }
 
-void RetryFailedIcon(const std::string &path)
+// Background work owns paths, never panels. Keep space for visible requests
+// even when addons register thousands of large or duplicate thumbnails.
+void OPGM_PrefetchPath(const std::string &path, int width, int height, bool priority = true)
 {
-    // Model assignment must not open files. Paint queues visible misses.
+    const size_t pixels = width * height;
+    if (s_OPGMReader.Pending() + s_OPGMPrefetch.size() + s_OPGMDeferred.size() >= kMaxPrefetchIcons || s_OPGMPrefetched >= kMaxPrefetchIcons || s_OPGMReservedPixels + pixels > kMaxPrefetchPixels ||
+        path.size() + sizeof("materials/") > MAX_PATH || path.find("..") != std::string::npos ||
+        path.find(':') != std::string::npos)
+        return;
+    IconImage &image = s_Images[path];
+    if (image.atlas >= 0 || image.material || image.queued || image.failed || image.prefetched) return;
+    if (width == 64 && height == 64)
+        s_OPGMReader.Submit(path, priority);
+    else
+        (priority ? s_OPGMPrefetch : s_OPGMDeferred).push_back({path, pixels, {}});
+    image.prefetched = true;
+}
+
+void OPGM_RequestThumbnail(const std::string &path, int width, int height)
+{
     const auto image = s_Images.find(path);
     if (image != s_Images.end()) image->second.failed = false;
+    OPGM_PrefetchPath(path, width, height);
 }
 
 void LoadExplicitIcon(const std::string &path)
 {
     IconImage &image = s_Images[path];
-    if (!image.material)
+    if (image.atlas < 0 && !image.material)
         image.failed = !LoadImage(path, image);
 }
 
@@ -277,8 +443,21 @@ void LModelImage::Paint()
             image.failed = false;
         }
     }
+    if (image.atlas >= 0 && (m_Force || !vgui::surface()->IsTextureIDValid(image.atlas)))
+        image.atlas = -1;
+    if (image.atlas >= 0)
+    {
+        if (s_OPGMDirty && image.atlas == s_OPGMPages.back()) OPGM_FlushPage();
+        const float x = (image.cell % 8) * 64, y = (image.cell / 8) * 64;
+        vgui::surface()->DrawSetColor(255, 255, 255, 255);
+        vgui::surface()->DrawSetTexture(image.atlas);
+        vgui::surface()->DrawTexturedSubRect(0, 0, GetWide(), GetTall(),
+            (x + 0.5f) / 512, (y + 0.5f) / 512, (x + 63.5f) / 512, (y + 63.5f) / 512);
+        return;
+    }
     if (m_Force)
     {
+        image.prefetched = false;
         image.failed = false;
         image.material = NULL;
     }
@@ -426,12 +605,38 @@ int CreateImage(lua_State *state)
 }
 }
 
+void OPGM_PrefetchModelIcon(const char *model, int skin, const char *body, int width, int height, bool priority)
+{
+    if (!model || !*model) return;
+    width = IconSize(width);
+    height = IconSize(height);
+    OPGM_PrefetchPath(IconPath(model, skin, body ? body : "", width, height), width, height, priority);
+}
+
 void HL2SB_ProcessModelImages()
 {
-    // Drain visible disk-backed thumbnails faster while keeping model generation on its own budget.
+    // Visible icons always take priority. Only warm existing PNGs in the
+    // remaining frame budget, never load models for hidden categories.
+    if (s_OPGMPrefetch.empty()) s_OPGMPrefetch.swap(s_OPGMDeferred);
+    if (s_Jobs.empty() && s_OPGMPrefetch.empty() && !s_OPGMReader.Pending()) return;
     const double start = Plat_FloatTime();
-    const double imageDeadline = start + 0.008;
+    const double imageDeadline = start + 0.003;
     const double generationDeadline = start + 0.003;
+    const double deadline = start + 0.0015;
+    OPGM_Thumbnail decoded;
+    while (s_OPGMReader.Pending() && Plat_FloatTime() < deadline && s_OPGMReader.Take(decoded))
+    {
+        if (decoded.rgba.empty() || s_OPGMPrefetched >= kMaxPrefetchIcons ||
+            s_OPGMReservedPixels + decoded.pixels > kMaxPrefetchPixels) continue;
+        IconImage &image = s_Images[decoded.path];
+        if (image.atlas >= 0 || image.material || image.failed || !image.prefetched) continue;
+        if (OPGM_StoreTile(decoded.rgba.data(), image))
+        {
+            ++s_OPGMPrefetched;
+            s_OPGMReservedPixels += decoded.pixels;
+        }
+    }
+    if (!s_OPGMReader.Pending()) OPGM_FlushPage();
     size_t remaining = s_Jobs.size();
     while (remaining-- > 0 && !s_Jobs.empty())
     {
@@ -442,8 +647,9 @@ void HL2SB_ProcessModelImages()
         LModelImage *panel = job.panel.Get();
         if (!panel || panel->m_lua_State != L || panel->m_Path != job.path) continue;
         if (!panel->VisibleInTree()) { panel->ReleasePreview(); continue; }
-        if (!panel->m_Force && (image.material ||
-            (!job.waitingForGeneration && LoadImage(job.path, image))))
+        if (!panel->m_Force && (image.material || image.atlas >= 0 ||
+            (!job.waitingForGeneration && ((!panel->m_Model.empty() && job.width == 64 &&
+                job.height == 64 && OPGM_LoadTile(job.path, image)) || LoadImage(job.path, image)))))
         {
             panel->ReleasePreview();
             if (Plat_FloatTime() >= imageDeadline) break;
@@ -475,13 +681,39 @@ void HL2SB_ProcessModelImages()
         }
         panel->m_Force = false;
         image.failed = result != ICON_GENERATED || !LoadImage(job.path, image);
-        break;
+        return;
     }
+
+    while (s_Jobs.empty() && !s_OPGMPrefetch.empty() && Plat_FloatTime() < deadline)
+    {
+        OPGM_Thumbnail job = s_OPGMPrefetch.front();
+        const std::string &path = job.path;
+        s_OPGMPrefetch.pop_front();
+        IconImage &image = s_Images[path];
+        if (image.atlas >= 0 || image.material || image.failed || image.queued) continue;
+        if (s_OPGMPrefetched >= kMaxPrefetchIcons || s_OPGMReservedPixels + job.pixels > kMaxPrefetchPixels) continue;
+        if (filesystem->FileExists(("materials/" + path).c_str(), "GAME") && LoadImage(path, image))
+        {
+            ++s_OPGMPrefetched;
+            s_OPGMReservedPixels += job.pixels;
+        }
+    }
+    if (!s_OPGMReader.Pending() && s_OPGMPrefetch.empty() && s_Jobs.empty()) OPGM_FlushPage();
 }
 
 void HL2SB_InvalidateModelImages()
 {
+    s_OPGMReader.Stop();
+    for (int id : s_OPGMPages)
+        if (vgui::surface()->IsTextureIDValid(id)) vgui::surface()->DestroyTextureID(id);
+    s_OPGMPages.clear();
+    s_OPGMCells = 0;
+    s_OPGMDirty = false;
     s_Jobs.clear();
+    s_OPGMPrefetch.clear();
+    s_OPGMDeferred.clear();
+    s_OPGMPrefetched = 0;
+    s_OPGMReservedPixels = 0;
     for (std::map<std::string, IconImage>::iterator it = s_Images.begin(); it != s_Images.end(); ++it)
     {
         int texture = it->second.texture;
