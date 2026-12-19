@@ -58,6 +58,7 @@
 #ifdef HL2SB
 #include "hl2mp_gamerules.h"
 #include "hl2sb_pickupnotice.h"
+extern ConVar gmod_maxammo;
 #endif
 
 // HL2SB GMod compat: WEAPON:EquipAmmo( ply ) dispatch from
@@ -2300,7 +2301,7 @@ bool CBaseCombatCharacter::Weapon_EquipAmmoOnly( CBaseCombatWeapon *pWeapon )
 				}
 			}
 #endif
-			//Only succeed if we've taken ammo from the weapon
+			// Only report ammo transfers when the inventory actually changed.
 			if ( takenPrimary > 0 || takenSecondary > 0 )
 			{
 #if defined( LUA_SDK )
@@ -2318,7 +2319,12 @@ bool CBaseCombatCharacter::Weapon_EquipAmmoOnly( CBaseCombatWeapon *pWeapon )
 				return true;
 			}
 
+#ifdef HL2SB
+			// A positive global ammo cap also accepts duplicates with no ammo to transfer.
+			return gmod_maxammo.GetInt() > 0;
+#else
 			return false;
+#endif
 		}
 	}
 
