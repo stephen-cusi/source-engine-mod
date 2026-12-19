@@ -26,7 +26,11 @@ class CVGuiScreen;
 #define CBaseCombatWeapon C_BaseCombatWeapon
 #endif
 
+#if defined( OPGM_VIEWMODEL_SLOTS )
+#define VIEWMODEL_INDEX_BITS 4
+#else
 #define VIEWMODEL_INDEX_BITS 1
+#endif
 
 class CBaseViewModel : public CBaseAnimating, public IHasOwner
 {
@@ -51,6 +55,9 @@ public:
 	// Weapon client handling
 	virtual void			SendViewModelMatchingSequence( int sequence );
 	virtual void			SetWeaponModel( const char *pszModelname, CBaseCombatWeapon *weapon );
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	void					SetScriptedWeaponModel( const char *modelname, CBaseCombatWeapon *weapon );
+#endif
 
 	virtual void			CalcViewModelLag( Vector& origin, QAngle& angles, QAngle& original_angles );
 	virtual void			CalcViewModelView( CBasePlayer *owner, const Vector& eyePosition, 
@@ -195,6 +202,10 @@ private:
 
 	// Used to force restart on client, only needs a few bits
 	CNetworkVar( int, m_nAnimationParity );
+
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	int m_nScriptedModelFrame = -1;
+#endif
 
 	// Weapon art
 	string_t				m_sVMName;			// View model of this weapon

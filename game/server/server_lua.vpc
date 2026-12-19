@@ -43,7 +43,7 @@ $Configuration
 	$Compiler
 	{
 		$AdditionalIncludeDirectories	"$BASE;$SRCDIR\game\shared\hl2,.\hl2,.\hl2mp,$SRCDIR\game\shared\hl2mp;.\lua;.\shared\lua"
-		$PreprocessorDefinitions		"$BASE;HL2MP;HL2_DLL;HL2SB;ARGG;LUA_SDK;USE_NAV_MESH;NEXT_BOT"
+		$PreprocessorDefinitions		"$BASE;HL2MP;HL2_DLL;HL2SB;ARGG;LUA_SDK;OPGM_VIEWMODEL_SLOTS;USE_NAV_MESH;NEXT_BOT"
 	}
 }
 

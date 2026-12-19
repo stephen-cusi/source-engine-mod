@@ -307,8 +307,14 @@ int C_BaseViewModel::DrawModel( int flags )
 #if defined( REPLAY_ENABLED )
 		&& !g_pEngineClientReplay->IsPlayingReplayDemo()
 #endif
-		&& this != pPlayer->GetViewModel( 0 ) && this != pPlayer->GetViewModel( 1 ) )
-		return 0;
+		)
+	{
+		int slot = 0;
+		while ( slot < MAX_VIEWMODELS && this != pPlayer->GetViewModel( slot ) )
+			++slot;
+		if ( slot == MAX_VIEWMODELS )
+			return 0;
+	}
 
 	C_BaseCombatWeapon *pWeapon = GetOwningWeapon();
 	if ( pWeapon == NULL )

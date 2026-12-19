@@ -2266,7 +2266,13 @@ void C_BasePlayer::Simulate()
 //-----------------------------------------------------------------------------
 C_BaseViewModel *C_BasePlayer::GetViewModel( int index /*= 0*/, bool bObserverOK )
 {
+#if defined( OPGM_VIEWMODEL_SLOTS )
+	// The wire index has more values than the player has viewmodel handles.
+	if ( index < 0 || index >= MAX_VIEWMODELS )
+		index = 0;
+#else
 	Assert( index >= 0 && index < MAX_VIEWMODELS );
+#endif
 
 	C_BaseViewModel *vm = m_hViewModel[ index ];
 	

@@ -1187,6 +1187,10 @@ int CBaseCombatWeapon::UpdateClientData( CBasePlayer *pPlayer )
 //-----------------------------------------------------------------------------
 void CBaseCombatWeapon::SetViewModelIndex( int index )
 {
+#if defined( OPGM_VIEWMODEL_SLOTS )
+	if ( index < 0 || index >= MAX_VIEWMODELS )
+		return;
+#endif
 	Assert( index >= 0 && index < MAX_VIEWMODELS );
 	m_nViewModelIndex = index;
 }
@@ -1276,6 +1280,13 @@ void CBaseCombatWeapon::SetViewModel()
 	if ( vm == NULL )
 		return;
 	Assert( vm->ViewModelIndex() == m_nViewModelIndex );
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	if ( IsScripted() )
+	{
+		vm->SetScriptedWeaponModel( GetViewModel( m_nViewModelIndex ), this );
+		return;
+	}
+#endif
 	vm->SetWeaponModel( GetViewModel( m_nViewModelIndex ), this );
 }
 

@@ -15,7 +15,7 @@ $Configuration
 	$Compiler
 	{
 		$AdditionalIncludeDirectories	".\hl2;.\hl2\elements;$SRCDIR\game\shared\hl2;$SRCDIR\game\shared\episodic;..\..\public\;.\lua;.\lua\scripted_controls;$BASE"
-		$PreprocessorDefinitions		"$BASE;HL2_CLIENT_DLL;LUA_SDK;HL2SB;ARGG"
+		$PreprocessorDefinitions		"$BASE;HL2_CLIENT_DLL;LUA_SDK;OPGM_VIEWMODEL_SLOTS;HL2SB;ARGG"
 	}
 }
 

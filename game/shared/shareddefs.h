@@ -293,9 +293,11 @@ enum CastVote
 // NOTE: KEEP g_ItemFlags IN WEAPON_PARSE.CPP UPDATED WITH THESE
 
 
-// Humans only have left and right hands, though we might have aliens with more
-//  than two, sigh
+#if defined( OPGM_VIEWMODEL_SLOTS )
+#define MAX_VIEWMODELS			3
+#else
 #define MAX_VIEWMODELS			2
+#endif
 
 #define MAX_BEAM_ENTS			10
 

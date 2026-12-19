@@ -20,6 +20,7 @@
 #else
 #include "vguiscreen.h"
 #if defined( LUA_SDK )
+#include "hl2mp_player.h"
 #include "luamanager.h"
 #include "lbaseentity_shared.h"
 #endif
@@ -331,15 +332,42 @@ static void NotifyViewModelChanged( CBaseViewModel *pViewModel, const char *pszC
 }
 #endif
 
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+static void OPGM_UpdateHandsTransmitState( CBaseViewModel *viewModel )
+{
+	CHL2MP_Player *owner = ToHL2MPPlayer( viewModel->GetOwner() );
+	CBaseEntity *hands = owner ? owner->HL2SB_GetHandsEntity() : NULL;
+	if ( hands )
+		hands->DispatchUpdateTransmitState();
+}
+
+void CBaseViewModel::SetScriptedWeaponModel( const char *modelname, CBaseCombatWeapon *weapon )
+{
+	// Lua interns model names across frames. Refresh the SWEP's model identity
+	// once per frame so a new animation can reattach hands to this viewmodel.
+	if ( m_nScriptedModelFrame != gpGlobals->framecount || m_hWeapon.Get() != weapon )
+	{
+		m_nScriptedModelFrame = gpGlobals->framecount;
+		if ( modelname && *modelname )
+			m_sVMName = NULL_STRING;
+	}
+	SetWeaponModel( modelname, weapon );
+}
+#endif
+
 void CBaseViewModel::SetWeaponModel( const char *modelname, CBaseCombatWeapon *weapon )
 {
-#if defined( CLIENT_DLL ) && defined( HL2SB ) && defined( LUA_SDK )
+#if defined( HL2SB ) && defined( LUA_SDK )
 	// A shared slot must not carry appearance overrides into the next model.
 	if ( m_hWeapon.Get() && m_hWeapon.Get() != weapon )
 	{
 		m_nSkin = 0;
 		m_nBody = 0;
+#if defined( CLIENT_DLL )
 		if ( GetModel() && ( !IsServerEntity() || m_bClientSideAnimation ) )
+#else
+		if ( GetModel() && !IsDynamicModelLoading() )
+#endif
 		{
 			CStudioHdr *pHdr = GetModelPtr();
 			if ( pHdr )
@@ -390,6 +418,7 @@ void CBaseViewModel::SetWeaponModel( const char *modelname, CBaseCombatWeapon *w
 		bool showControlPanels = weapon && weapon->ShouldShowControlPanels();
 		SetControlPanelsActive( showControlPanels );
 #if defined( LUA_SDK )
+		OPGM_UpdateHandsTransmitState( this );
 		// The server reports the installed name and the requested name after the swap.
 		NotifyViewModelChanged( this, STRING( m_sVMName ), STRING( str ) );
 #endif
@@ -427,6 +456,9 @@ void CBaseViewModel::SendViewModelMatchingSequence( int sequence )
 	CBaseCombatWeapon *weapon = m_hWeapon.Get();
 	bool showControlPanels = weapon && weapon->ShouldShowControlPanels();
 	SetControlPanelsActive( showControlPanels );
+#if defined( LUA_SDK )
+	OPGM_UpdateHandsTransmitState( this );
+#endif
 #endif
 
 	// Restart animation at frame 0
