@@ -561,6 +561,11 @@ void OPGM_MarkEntityRemovedByFullUpdate( C_BaseEntity *pEntity )
 	if ( !s_OPGMFullUpdateRemovals.HasElement( pEntity ) )
 		s_OPGMFullUpdateRemovals.AddToTail( pEntity );
 }
+
+bool OPGM_IsEntityRemovedByFullUpdate( C_BaseEntity *pEntity )
+{
+	return s_OPGMFullUpdateRemovals.HasElement( pEntity );
+}
 #endif
 
 void CClientTools::OnEntityDeleted( CBaseEntity *pEntity )

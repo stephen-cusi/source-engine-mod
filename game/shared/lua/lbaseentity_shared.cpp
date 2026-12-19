@@ -121,6 +121,66 @@ LUA_API lua_CBaseEntity *lua_toentity (lua_State *L, int idx) {
 static int s_iEntityCacheKey = 0;
 #ifdef CLIENT_DLL
 static int s_iClientsideFlexCacheKey = 0;
+static int s_OPGMFullUpdatePlayerCacheKey = 0;
+
+static bool OPGM_PushFullUpdatePlayerCache( lua_State *L, bool create )
+{
+  lua_pushlightuserdata( L, &s_OPGMFullUpdatePlayerCacheKey );
+  lua_rawget( L, LUA_REGISTRYINDEX );
+  if ( lua_istable( L, -1 ) )
+    return true;
+  lua_pop( L, 1 );
+  if ( !create )
+    return false;
+
+  lua_newtable( L );
+  lua_pushlightuserdata( L, &s_OPGMFullUpdatePlayerCacheKey );
+  lua_pushvalue( L, -2 );
+  lua_rawset( L, LUA_REGISTRYINDEX );
+  return true;
+}
+
+void OPGM_RestoreFullUpdatePlayer( lua_State *L, CBaseEntity *pEntity, const CBaseHandle &handle )
+{
+  if ( !L || !lua_checkstack( L, 6 ) || !OPGM_PushFullUpdatePlayerCache( L, false ) )
+    return;
+
+  const int slot = handle.GetEntryIndex();
+  lua_rawgeti( L, -1, slot );
+  lua_pushnil( L );
+  lua_rawseti( L, -3, slot );
+  lua_remove( L, -2 );
+  if ( !lua_istable( L, -1 ) || !pEntity->IsPlayer() )
+  {
+    lua_pop( L, 1 );
+    return;
+  }
+
+  lua_rawgeti( L, -1, 1 );
+  const bool samePlayer = lua_isnumber( L, -1 ) && lua_tointeger( L, -1 ) == handle.ToInt();
+  lua_pop( L, 1 );
+  if ( samePlayer )
+  {
+    lua_pushlightuserdata( L, &s_iEntityCacheKey );
+    lua_rawget( L, LUA_REGISTRYINDEX );
+    if ( lua_istable( L, -1 ) )
+    {
+      lua_rawgeti( L, -2, 2 );
+      if ( lua_type( L, -1 ) == LUA_TUSERDATA )
+        lua_rawseti( L, -2, handle.ToInt() );
+      else
+        lua_pop( L, 1 );
+    }
+    lua_pop( L, 1 );
+
+    lua_rawgeti( L, -1, 3 );
+    if ( lua_istable( L, -1 ) && pEntity->m_nTableReference <= 0 )
+      pEntity->m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
+    else
+      lua_pop( L, 1 );
+  }
+  lua_pop( L, 1 );
+}
 
 static bool HL2SB_PromoteCachedClientsideFlex( lua_State *L, int key )
 {
@@ -257,7 +317,11 @@ void HL2SB_ShutdownLoopingSounds()
   s_NextLoopingSoundID = 0;
 }
 
+#ifdef CLIENT_DLL
+void OPGM_ReleaseClientLuaEntityHandle( lua_State *L, const CBaseHandle &handle, CBaseEntity *pPreservedPlayer )
+#else
 void HL2SB_ReleaseLuaEntityHandle( lua_State *L, const CBaseHandle &handle )
+#endif
 {
   for (int i = s_LuaLoopingSounds.Count() - 1; i >= 0; --i)
     if (s_LuaLoopingSounds[i].owner.ToInt() == handle.ToInt())
@@ -268,6 +332,34 @@ void HL2SB_ReleaseLuaEntityHandle( lua_State *L, const CBaseHandle &handle )
 
   lua_pushlightuserdata(L, &s_iEntityCacheKey);
   lua_rawget(L, LUA_REGISTRYINDEX);
+#ifdef CLIENT_DLL
+  if ( handle.GetEntryIndex() > 0 && handle.GetEntryIndex() <= gpGlobals->maxClients &&
+       lua_checkstack( L, 6 ) && OPGM_PushFullUpdatePlayerCache( L, pPreservedPlayer != NULL ) )
+  {
+    if ( pPreservedPlayer )
+    {
+      // The next snapshot can restore this player with the original serial.
+      // One record per slot preserves both Lua objects through the rebuild.
+      lua_createtable( L, 3, 0 );
+      lua_pushinteger( L, handle.ToInt() );
+      lua_rawseti( L, -2, 1 );
+      if ( lua_istable( L, -3 ) )
+      {
+        lua_rawgeti( L, -3, handle.ToInt() );
+        lua_rawseti( L, -2, 2 );
+      }
+      if ( pPreservedPlayer->m_nTableReference > 0 )
+      {
+        lua_getref( L, pPreservedPlayer->m_nTableReference );
+        lua_rawseti( L, -2, 3 );
+      }
+    }
+    else
+      lua_pushnil( L );
+    lua_rawseti( L, -2, handle.GetEntryIndex() );
+    lua_pop( L, 1 );
+  }
+#endif
   if (lua_istable(L, -1)) {
     lua_pushnil(L);
     lua_rawseti(L, -2, handle.ToInt());

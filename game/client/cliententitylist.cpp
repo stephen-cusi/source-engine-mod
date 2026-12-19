@@ -360,6 +360,11 @@ void CClientEntityList::OnAddEntity( IHandleEntity *pEnt, CBaseHandle handle )
 	if ( pBaseEntity )
 	{
 		#if defined ( LUA_SDK )
+		if ( entnum > 0 && entnum <= gpGlobals->maxClients )
+		{
+			extern void OPGM_RestoreFullUpdatePlayer( lua_State *L, C_BaseEntity *pEntity, const CBaseHandle &handle );
+			OPGM_RestoreFullUpdatePlayer( L, pBaseEntity, handle );
+		}
 		HL2SB_InvalidateLuaEntityCache( pBaseEntity, entnum );
 		#endif
 		pCache->m_BaseEntitiesIndex = m_BaseEntities.AddToTail( pBaseEntity );
@@ -408,6 +413,11 @@ void CClientEntityList::OnRemoveEntity( IHandleEntity *pEnt, CBaseHandle handle 
 	RemovePVSNotifier( pUnknown );
 
 	C_BaseEntity *pBaseEntity = pUnknown->GetBaseEntity();
+#if defined( LUA_SDK )
+	extern bool OPGM_IsEntityRemovedByFullUpdate( C_BaseEntity *pEntity );
+	const bool keepPlayer = entnum > 0 && entnum <= gpGlobals->maxClients &&
+		pBaseEntity && OPGM_IsEntityRemovedByFullUpdate( pBaseEntity );
+#endif
 
 	if ( pBaseEntity )
 	{
@@ -432,8 +442,8 @@ void CClientEntityList::OnRemoveEntity( IHandleEntity *pEnt, CBaseHandle handle 
 
 	pCache->m_BaseEntitiesIndex = m_BaseEntities.InvalidIndex();
 #if defined( LUA_SDK )
-	extern void HL2SB_ReleaseLuaEntityHandle( lua_State *L, const CBaseHandle &handle );
-	HL2SB_ReleaseLuaEntityHandle( L, handle );
+	extern void OPGM_ReleaseClientLuaEntityHandle( lua_State *L, const CBaseHandle &handle, C_BaseEntity *pPreservedPlayer );
+	OPGM_ReleaseClientLuaEntityHandle( L, handle, keepPlayer ? pBaseEntity : NULL );
 #endif
 }
 
