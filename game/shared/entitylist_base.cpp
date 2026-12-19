@@ -247,6 +247,14 @@ void CBaseEntityList::RemoveEntityAtSlot( int iSlot )
 
 	if ( pInfo->m_pEntity )
 	{
+#if defined( CLIENT_DLL ) && defined( LUA_SDK )
+		extern void OPGM_DispatchClientEntityRemoved( IHandleEntity *pEntity );
+		IHandleEntity *pEntity = pInfo->m_pEntity;
+		const int serial = pInfo->m_SerialNumber;
+		OPGM_DispatchClientEntityRemoved( pEntity );
+		if ( pInfo->m_pEntity != pEntity || pInfo->m_SerialNumber != serial )
+			return;
+#endif
 		pInfo->m_pEntity->SetRefEHandle( INVALID_EHANDLE_INDEX );
 
 		// Notify the derived class that we're about to remove this entity.

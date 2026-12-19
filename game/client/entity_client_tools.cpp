@@ -555,6 +555,8 @@ bool CClientTools::IsValidHandle( HTOOLHANDLE handle )
 
 #if defined ( LUA_SDK )
 static CUtlVector<C_BaseEntity *> s_OPGMFullUpdateRemovals;
+static CUtlVector<C_BaseEntity *> s_OPGMEntityRemovalCallbacks;
+static CUtlVector<C_BaseEntity *> s_OPGMNotifiedEntityRemovals;
 
 void OPGM_MarkEntityRemovedByFullUpdate( C_BaseEntity *pEntity )
 {
@@ -566,19 +568,36 @@ bool OPGM_IsEntityRemovedByFullUpdate( C_BaseEntity *pEntity )
 {
 	return s_OPGMFullUpdateRemovals.HasElement( pEntity );
 }
+
+bool OPGM_IsDispatchingEntityRemoved( C_BaseEntity *pEntity )
+{
+	return s_OPGMEntityRemovalCallbacks.HasElement( pEntity );
+}
+
+void OPGM_DispatchClientEntityRemoved( IHandleEntity *pHandleEntity )
+{
+	if ( !L )
+		return;
+
+	C_BaseEntity *pEntity = static_cast<IClientUnknown *>( pHandleEntity )->GetBaseEntity();
+	if ( !pEntity || s_OPGMNotifiedEntityRemovals.HasElement( pEntity ) )
+		return;
+
+	s_OPGMNotifiedEntityRemovals.AddToTail( pEntity );
+	s_OPGMEntityRemovalCallbacks.AddToTail( pEntity );
+	BEGIN_LUA_CALL_HOOK( "EntityRemoved" );
+		CBaseEntity::PushLuaInstanceSafe( L, pEntity );
+		lua_pushboolean( L, OPGM_IsEntityRemovedByFullUpdate( pEntity ) );
+	END_LUA_CALL_HOOK( 2, 0 );
+	s_OPGMEntityRemovalCallbacks.FastRemove( s_OPGMEntityRemovalCallbacks.Count() - 1 );
+}
 #endif
 
 void CClientTools::OnEntityDeleted( CBaseEntity *pEntity )
 {
 #if defined ( LUA_SDK )
-	const bool bFullUpdate = s_OPGMFullUpdateRemovals.FindAndFastRemove( pEntity );
-	if ( L != NULL && pEntity != NULL )
-	{
-		BEGIN_LUA_CALL_HOOK( "EntityRemoved" );
-			CBaseEntity::PushLuaInstanceSafe( L, pEntity );
-			lua_pushboolean( L, bFullUpdate );
-		END_LUA_CALL_HOOK( 2, 0 );
-	}
+	s_OPGMFullUpdateRemovals.FindAndFastRemove( pEntity );
+	s_OPGMNotifiedEntityRemovals.FindAndFastRemove( pEntity );
 #endif
 	HTOOLHANDLE handle = pEntity ? pEntity->GetToolHandle() : (HTOOLHANDLE)0;
 	if ( handle == (HTOOLHANDLE)0 )

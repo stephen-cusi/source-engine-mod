@@ -1328,6 +1328,8 @@ bool C_BaseEntity::InitializeAsClientEntityByIndex( int iIndex, RenderGroup_t re
 extern void HL2SB_EntityMaterialReleased( C_BaseEntity *pEntity );
 extern void HL2SB_ClearClientParentPhysicsNumber( C_BaseEntity *pEntity );
 extern bool HL2SB_GetClientParentPhysicsTransform( C_BaseEntity *pEntity, matrix3x4_t &transform );
+extern void OPGM_DispatchClientEntityRemoved( IHandleEntity *pEntity );
+extern bool OPGM_IsDispatchingEntityRemoved( C_BaseEntity *pEntity );
 #endif
 
 void C_BaseEntity::Term()
@@ -1410,10 +1412,20 @@ const CBaseHandle& C_BaseEntity::GetRefEHandle() const
 //-----------------------------------------------------------------------------
 void C_BaseEntity::Release()
 {
+#if defined( LUA_SDK )
+	if ( OPGM_IsDispatchingEntityRemoved( this ) )
+		return;
+#endif
 	{
 		C_BaseAnimating::AutoAllowBoneAccess boneaccess( true, true );
 		UnlinkFromHierarchy();
 	}
+
+#if defined( LUA_SDK )
+	// Dispatch while the entity still has its derived type and live handle.
+	if ( GetClientHandle() != INVALID_CLIENTENTITY_HANDLE )
+		OPGM_DispatchClientEntityRemoved( GetIClientUnknown() );
+#endif
 
 	// Note that this must be called from here, not the destructor, because otherwise the
 	//  vtable is hosed and the derived classes function is not going to get called!!!
@@ -5095,6 +5107,10 @@ int C_BaseEntity::PrecacheModel( const char *name )
 //-----------------------------------------------------------------------------
 void C_BaseEntity::Remove( )
 {
+#if defined( LUA_SDK )
+	if ( OPGM_IsDispatchingEntityRemoved( this ) )
+		return;
+#endif
 	// Nothing for now, if it's a predicted entity, could flag as "delete" or dormant
 	if ( GetPredictable() || IsClientCreated() )
 	{
