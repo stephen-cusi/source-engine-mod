@@ -10,6 +10,7 @@
 #include "luamanager.h"
 #endif
 #include "prediction.h"
+#include "predicted_viewmodel.h"
 #include "igamemovement.h"
 #include "prediction_private.h"
 #include "ivrenderview.h"
@@ -501,7 +502,9 @@ void CPrediction::PostNetworkDataReceived( int commands_acknowledged )
 					m_bPreviousAckHadErrors = true;
 					const C_BaseCombatWeapon *pWeapon = ent->MyCombatWeaponPointer();
 					const C_BaseCombatCharacter *pOwner = pWeapon ? pWeapon->GetOwner() : NULL;
-					s_bAckRequiresFullLatchReset |= !pOwner || !pOwner->IsPlayer();
+					// Predicted viewmodel animation corrections must not reset player interpolation.
+					s_bAckRequiresFullLatchReset |= ( !pOwner || !pOwner->IsPlayer() ) &&
+						!dynamic_cast< C_PredictedViewModel * >( ent );
 					s_PredictionErrorEntities.AddToTail( ent );
 				}
 			}
@@ -1533,7 +1536,7 @@ int CPrediction::ComputeFirstCommandToExecute( bool received_new_world_update, i
 				// If an entity gets a prediction error, then we want to clear out its interpolated variables
 				// so we don't mix different samples at the same timestamps. We subtract 1 tick interval here because
 				// if we don't, we'll have 3 interpolation entries with the same timestamp as this predicted
-				// frame. Keep the player's interpolation samples when only a player-owned weapon differed.
+				// frame. Keep the player's interpolation samples for weapon and predicted viewmodel corrections.
 				double flPrev = gpGlobals->curtime;
 				gpGlobals->curtime = ( pLocalPlayer->m_nTickBase - 1 ) * TICK_INTERVAL;
 
