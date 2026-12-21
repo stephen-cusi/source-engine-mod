@@ -99,9 +99,12 @@ struct HL2SBMenuTimer
 {
 	double fireTime;
 	int functionRef;
+	const void *function;
 };
 
 static std::vector<HL2SBMenuTimer> s_MenuSimpleTimers;
+static std::vector<HL2SBMenuTimer> s_OPGMMenuPendingSimpleTimers;
+static const void *s_OPGMMenuRunningSimpleFunction;
 
 struct MenuNamedTimer
 {
@@ -109,10 +112,14 @@ struct MenuNamedTimer
 	float delay;
 	int repetitions;
 	int functionRef;
+	unsigned long long generation;
+	bool paused;
+	bool stopped;
 	bool removed;
 };
 
 static std::map<std::string, MenuNamedTimer> s_MenuNamedTimers;
+static unsigned long long s_OPGMMenuTimerGeneration;
 static CDllDemandLoader s_MenuGameUI( "GameUI" );
 static bool s_MenuOverrideActive = false;
 static bool s_StockMenuBootPending = false;
@@ -1204,10 +1211,14 @@ static int HL2SB_MenuTimerSimple( lua_State *state )
 {
 	const float delay = static_cast<float>( luaL_checknumber( state, 1 ) );
 	luaL_checktype( state, 2, LUA_TFUNCTION );
+	const void *function = lua_topointer( state, 2 );
 	lua_pushvalue( state, 2 );
 	HL2SBMenuTimer timer = { static_cast<double>( gpGlobals->realtime ) + delay,
-		luaL_ref( state, LUA_REGISTRYINDEX ) };
-	s_MenuSimpleTimers.push_back( timer );
+		luaL_ref( state, LUA_REGISTRYINDEX ), function };
+	if ( function == s_OPGMMenuRunningSimpleFunction )
+		s_OPGMMenuPendingSimpleTimers.push_back( timer );
+	else
+		s_MenuSimpleTimers.push_back( timer );
 	return 0;
 }
 
@@ -1221,7 +1232,7 @@ static int MenuTimerCreate( lua_State *state )
 	const int ref = luaL_ref( state, LUA_REGISTRYINDEX );
 
 	const MenuNamedTimer timer = { static_cast<double>( gpGlobals->realtime ) + delay, delay,
-		repetitions > 0 ? repetitions : -1, ref, false };
+		repetitions != 0 ? repetitions : -1, ref, ++s_OPGMMenuTimerGeneration, false, false, false };
 	auto current = s_MenuNamedTimers.find( name );
 	if ( current != s_MenuNamedTimers.end() )
 	{
@@ -1233,18 +1244,134 @@ static int MenuTimerCreate( lua_State *state )
 	return 0;
 }
 
-static int MenuTimerExists( lua_State *state )
+static MenuNamedTimer *OPGM_FindMenuTimer( lua_State *state )
 {
 	const auto timer = s_MenuNamedTimers.find( luaL_checkstring( state, 1 ) );
-	lua_pushboolean( state, timer != s_MenuNamedTimers.end() && !timer->second.removed );
+	return timer == s_MenuNamedTimers.end() ? NULL : &timer->second;
+}
+
+static int MenuTimerExists( lua_State *state )
+{
+	const MenuNamedTimer *timer = OPGM_FindMenuTimer( state );
+	lua_pushboolean( state, timer && !timer->removed );
 	return 1;
 }
 
 static int MenuTimerRemove( lua_State *state )
 {
-	const auto timer = s_MenuNamedTimers.find( luaL_checkstring( state, 1 ) );
-	if ( timer != s_MenuNamedTimers.end() )
-		timer->second.removed = true;
+	if ( MenuNamedTimer *timer = OPGM_FindMenuTimer( state ) )
+		timer->removed = true;
+	return 0;
+}
+
+static int OPGM_MenuTimerStart( lua_State *state )
+{
+	if ( MenuNamedTimer *timer = OPGM_FindMenuTimer( state ) )
+	{
+		timer->paused = false;
+		timer->stopped = false;
+		timer->fireTime = static_cast<double>( gpGlobals->realtime ) + timer->delay;
+	}
+	return 0;
+}
+
+static int OPGM_MenuTimerStop( lua_State *state )
+{
+	if ( MenuNamedTimer *timer = OPGM_FindMenuTimer( state ) )
+	{
+		timer->stopped = true;
+		timer->fireTime = 0.0;
+	}
+	return 0;
+}
+
+static void OPGM_SetMenuTimerPaused( MenuNamedTimer &timer, bool paused )
+{
+	if ( timer.paused == paused )
+		return;
+
+	timer.paused = paused;
+	if ( paused )
+		timer.fireTime -= gpGlobals->realtime;
+	else
+	{
+		timer.stopped = false;
+		timer.fireTime += gpGlobals->realtime;
+	}
+}
+
+static int OPGM_MenuTimerPause( lua_State *state )
+{
+	if ( MenuNamedTimer *timer = OPGM_FindMenuTimer( state ) )
+		OPGM_SetMenuTimerPaused( *timer, true );
+	return 0;
+}
+
+static int OPGM_MenuTimerUnPause( lua_State *state )
+{
+	if ( MenuNamedTimer *timer = OPGM_FindMenuTimer( state ) )
+		OPGM_SetMenuTimerPaused( *timer, false );
+	return 0;
+}
+
+static int OPGM_MenuTimerToggle( lua_State *state )
+{
+	if ( MenuNamedTimer *timer = OPGM_FindMenuTimer( state ) )
+		OPGM_SetMenuTimerPaused( *timer, !timer->paused );
+	return 0;
+}
+
+static int OPGM_MenuTimerIsPaused( lua_State *state )
+{
+	const MenuNamedTimer *timer = OPGM_FindMenuTimer( state );
+	if ( !timer )
+		return 0;
+	lua_pushboolean( state, timer->paused );
+	return 1;
+}
+
+static int OPGM_MenuTimerAdjust( lua_State *state )
+{
+	MenuNamedTimer *timer = OPGM_FindMenuTimer( state );
+	if ( !timer )
+		return 0;
+
+	timer->delay = static_cast<float>( luaL_checknumber( state, 2 ) );
+	if ( lua_type( state, 3 ) == LUA_TNUMBER )
+	{
+		const int repetitions = luaL_checkint( state, 3 );
+		timer->repetitions = repetitions != 0 ? repetitions : -1;
+	}
+	if ( lua_isfunction( state, 4 ) )
+	{
+		luaL_unref( state, LUA_REGISTRYINDEX, timer->functionRef );
+		lua_pushvalue( state, 4 );
+		timer->functionRef = luaL_ref( state, LUA_REGISTRYINDEX );
+	}
+	timer->fireTime = static_cast<double>( gpGlobals->realtime ) + timer->delay;
+	return 0;
+}
+
+static int OPGM_MenuTimerTimeLeft( lua_State *state )
+{
+	const MenuNamedTimer *timer = OPGM_FindMenuTimer( state );
+	if ( !timer || timer->removed || timer->stopped || timer->repetitions == 0 )
+		return 0;
+	lua_pushnumber( state, timer->paused ? -timer->fireTime : timer->fireTime - gpGlobals->realtime );
+	return 1;
+}
+
+static int OPGM_MenuTimerRepsLeft( lua_State *state )
+{
+	const MenuNamedTimer *timer = OPGM_FindMenuTimer( state );
+	if ( !timer || timer->removed || timer->stopped )
+		return 0;
+	lua_pushnumber( state, timer->repetitions );
+	return 1;
+}
+
+static int OPGM_MenuTimerCheck( lua_State * )
+{
 	return 0;
 }
 
@@ -1254,7 +1381,18 @@ void HL2SB_MenuInstallTimer( lua_State *state )
 	{
 		{ "Create", MenuTimerCreate },
 		{ "Exists", MenuTimerExists },
+		{ "Start", OPGM_MenuTimerStart },
+		{ "Adjust", OPGM_MenuTimerAdjust },
+		{ "Pause", OPGM_MenuTimerPause },
+		{ "UnPause", OPGM_MenuTimerUnPause },
+		{ "IsPaused", OPGM_MenuTimerIsPaused },
+		{ "Toggle", OPGM_MenuTimerToggle },
+		{ "Stop", OPGM_MenuTimerStop },
+		{ "Check", OPGM_MenuTimerCheck },
 		{ "Remove", MenuTimerRemove },
+		{ "Destroy", MenuTimerRemove },
+		{ "TimeLeft", OPGM_MenuTimerTimeLeft },
+		{ "RepsLeft", OPGM_MenuTimerRepsLeft },
 		{ "Simple", HL2SB_MenuTimerSimple },
 		{ NULL, NULL }
 	};
@@ -1269,8 +1407,9 @@ static void MenuRunNamedTimers( lua_State *state, double now )
 	for ( auto it = s_MenuNamedTimers.begin(); it != s_MenuNamedTimers.end(); )
 	{
 		MenuNamedTimer &timer = it->second;
-		if ( !timer.removed && timer.fireTime <= now )
+		if ( !timer.removed && !timer.paused && !timer.stopped && timer.fireTime <= now )
 		{
+			const auto generation = timer.generation;
 			timer.fireTime += timer.delay;
 			if ( timer.repetitions > 0 )
 				--timer.repetitions;
@@ -1278,7 +1417,7 @@ static void MenuRunNamedTimers( lua_State *state, double now )
 			const bool failed = luasrc_pcall( state, 0, 0, 0 ) != 0;
 			if ( LGameUI != state )
 				return;
-			if ( failed )
+			if ( failed && timer.generation == generation )
 				timer.removed = true;
 		}
 
@@ -1290,6 +1429,38 @@ static void MenuRunNamedTimers( lua_State *state, double now )
 		else
 			++it;
 	}
+}
+
+static void OPGM_RunMenuSimpleTimers( lua_State *state, double now )
+{
+	for ( size_t i = 0; i < s_MenuSimpleTimers.size(); )
+	{
+		const HL2SBMenuTimer timer = s_MenuSimpleTimers[i];
+		if ( timer.fireTime > now )
+		{
+			++i;
+			continue;
+		}
+
+		s_MenuSimpleTimers.erase( s_MenuSimpleTimers.begin() + i );
+		lua_rawgeti( state, LUA_REGISTRYINDEX, timer.functionRef );
+		luaL_unref( state, LUA_REGISTRYINDEX, timer.functionRef );
+		if ( !lua_isfunction( state, -1 ) )
+		{
+			lua_pop( state, 1 );
+			continue;
+		}
+
+		s_OPGMMenuRunningSimpleFunction = timer.function;
+		luasrc_pcall( state, 0, 0, 0 );
+		s_OPGMMenuRunningSimpleFunction = NULL;
+		if ( LGameUI != state )
+			return;
+	}
+
+	s_MenuSimpleTimers.insert( s_MenuSimpleTimers.end(), s_OPGMMenuPendingSimpleTimers.begin(),
+		s_OPGMMenuPendingSimpleTimers.end() );
+	s_OPGMMenuPendingSimpleTimers.clear();
 }
 
 static void HL2SB_MenuCallHook( const char *name )
@@ -1342,19 +1513,8 @@ public:
 		}
 		HL2SB_PumpManifest( LGameUI );
 		HL2SB_MenuPumpWorkshop( LGameUI );
-		size_t remaining = s_MenuSimpleTimers.size();
-		size_t index = 0;
 		const double now = gpGlobals->realtime;
-		while ( LGameUI && remaining-- && index < s_MenuSimpleTimers.size() )
-		{
-			if ( s_MenuSimpleTimers[index].fireTime > now ) { ++index; continue; }
-			const int ref = s_MenuSimpleTimers[index].functionRef;
-			s_MenuSimpleTimers.erase( s_MenuSimpleTimers.begin() + index );
-			lua_rawgeti( LGameUI, LUA_REGISTRYINDEX, ref );
-			luaL_unref( LGameUI, LUA_REGISTRYINDEX, ref );
-			if ( lua_isfunction( LGameUI, -1 ) ) luasrc_pcall( LGameUI, 0, 0, 0 );
-			else lua_pop( LGameUI, 1 );
-		}
+		OPGM_RunMenuSimpleTimers( LGameUI, now );
 		if ( LGameUI )
 		{
 			MenuRunNamedTimers( LGameUI, now );
@@ -1423,6 +1583,10 @@ void HL2SB_MenuShutdownTimers( lua_State *state )
 	for ( const auto &timer : s_MenuSimpleTimers )
 		luaL_unref( state, LUA_REGISTRYINDEX, timer.functionRef );
 	s_MenuSimpleTimers.clear();
+	for ( const auto &timer : s_OPGMMenuPendingSimpleTimers )
+		luaL_unref( state, LUA_REGISTRYINDEX, timer.functionRef );
+	s_OPGMMenuPendingSimpleTimers.clear();
+	s_OPGMMenuRunningSimpleFunction = NULL;
 
 	for ( const auto &entry : s_MenuNamedTimers )
 		luaL_unref( state, LUA_REGISTRYINDEX, entry.second.functionRef );
