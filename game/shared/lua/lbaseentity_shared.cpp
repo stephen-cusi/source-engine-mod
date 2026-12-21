@@ -3646,23 +3646,71 @@ static int CBaseEntity_IsWeapon (lua_State *L) {
   return 1;
 }
 
-static int CBaseEntity_KeyValue (lua_State *L) {
-  switch(lua_type(L, 3)) {
-	case LUA_TNUMBER:
-	  lua_pushboolean(L, luaL_checkentity(L, 1)->KeyValue(luaL_checkstring(L, 2), luaL_checknumber(L, 3)));
-	  break;
-	case LUA_TSTRING:
-	default:
-	  lua_pushboolean(L, luaL_checkentity(L, 1)->KeyValue(luaL_checkstring(L, 2), luaL_checkstring(L, 3)));
-	  break;
-	case LUA_TUSERDATA:
-      if (luaL_checkudata(L, 3, "Vector"))
-	    lua_pushboolean(L, luaL_checkentity(L, 1)->KeyValue(luaL_checkstring(L, 2), luaL_checkvector(L, 3)));
-	  else
-	    luaL_typerror(L, 3, "Vector");
-	  break;
+// Compare the effective key, including Source's duplicate-key suffix syntax.
+static bool OPGM_EntityKeyMatches( const char *pszKey, const char *pszName )
+{
+  const int nLength = Q_strlen( pszName );
+  return !Q_strnicmp( pszKey, pszName, nLength ) && ( !pszKey[nLength] || pszKey[nLength] == '#' );
+}
+
+static bool OPGM_ApplyEntityKeyValue( lua_State *L, bool bLegacy )
+{
+  CBaseEntity *pEntity = bLegacy ? luaL_checkentity( L, 1 ) : OPGM_CheckEntityReceiver( L );
+  if ( LuaEntityPendingRemoval( pEntity ) )
+    return false;
+
+  const char *pszKey = luaL_checkstring( L, 2 );
+  if ( OPGM_EntityKeyMatches( pszKey, "classname" ) )
+    return false;
+
+  // Only the KeyValue extension uses typed overloads. For flags, check
+  // exactly the same string the integer field parser will receive.
+  const bool bFlags = OPGM_EntityKeyMatches( pszKey, "m_iEFlags" );
+  const int nType = bLegacy && !bFlags ? lua_type( L, 3 ) : LUA_TSTRING;
+  const Vector *pVector = nType == LUA_TUSERDATA ? &luaL_checkvector( L, 3 ) : NULL;
+  const char *pszValue = nType == LUA_TNUMBER || pVector ? NULL : luaL_checkstring( L, 3 );
+  if ( bFlags && ( atoi( pszValue ) & EFL_KILLME ) )
+    return false;
+
+  // Let script handlers see the suffix. Base KeyValue strips it in place,
+  // so give it a writable copy instead of modifying an interned Lua string.
+  CUtlString keyStorage;
+  if ( strchr( pszKey, '#' ) )
+  {
+    keyStorage.Set( pszKey );
+    pszKey = keyStorage.GetForModify();
   }
+
+  if ( nType == LUA_TNUMBER )
+    return pEntity->KeyValue( pszKey, (float)lua_tonumber( L, 3 ) );
+  if ( pVector )
+    return pEntity->KeyValue( pszKey, *pVector );
+
+#ifndef CLIENT_DLL
+  if ( !bLegacy )
+  {
+    char szPrevious[256] = {};
+    const bool bChanged = !pEntity->GetKeyValue( pszKey, szPrevious, sizeof( szPrevious ) ) ||
+                          Q_strcmp( szPrevious, pszValue ) != 0;
+    // Even identical writes must reach the handler, which may remove the entity.
+    const EHANDLE hEntity( pEntity );
+    const bool bAccepted = pEntity->KeyValue( pszKey, pszValue );
+    if ( bAccepted && bChanged && hEntity.Get() == pEntity && !LuaEntityPendingRemoval( pEntity ) )
+      pEntity->NetworkStateChanged();
+    return bAccepted;
+  }
+#endif
+  return pEntity->KeyValue( pszKey, pszValue );
+}
+
+static int CBaseEntity_KeyValue (lua_State *L) {
+  lua_pushboolean( L, OPGM_ApplyEntityKeyValue( L, true ) );
   return 1;
+}
+
+static int CBaseEntity_SetKeyValue (lua_State *L) {
+  OPGM_ApplyEntityKeyValue( L, false );
+  return 0;
 }
 
 #ifndef CLIENT_DLL
@@ -4086,27 +4134,6 @@ int CBaseEntity_SetPos (lua_State *L) {
   }
 #endif
   return 0;
-}
-
-// HL2SB GMod SWEP compat: GMod calls ent:SetKeyValue(k, v) (alias for KeyValue).
-static int CBaseEntity_SetKeyValue (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  switch(lua_type(L, 3)) {
-    case LUA_TNUMBER:
-      lua_pushboolean(L, pEntity->KeyValue(luaL_checkstring(L, 2), luaL_checknumber(L, 3)));
-      break;
-    case LUA_TSTRING:
-    default:
-      lua_pushboolean(L, pEntity->KeyValue(luaL_checkstring(L, 2), luaL_checkstring(L, 3)));
-      break;
-    case LUA_TUSERDATA:
-      if (luaL_checkudata(L, 3, "Vector"))
-        lua_pushboolean(L, pEntity->KeyValue(luaL_checkstring(L, 2), luaL_checkvector(L, 3)));
-      else
-        luaL_typerror(L, 3, "Vector");
-      break;
-  }
-  return 1;
 }
 
 static int CBaseEntity_GetPos (lua_State *L) {
@@ -6507,9 +6534,10 @@ void HL2SB_PushNullEntityIndex (lua_State *L, const char *pszField) {
     }
   }
 
-  // Target-name methods check expired handles themselves. Only players
+  // These methods handle expired receivers themselves. Only players
   // inherit the nickname aliases, even after the native entity is gone.
-  if ( !Q_strcmp( pszField, "GetName" ) || !Q_strcmp( pszField, "SetName" ) || !Q_strcmp( pszField, "Name" ) ) {
+  if ( !Q_strcmp( pszField, "GetName" ) || !Q_strcmp( pszField, "SetName" ) ||
+       !Q_strcmp( pszField, "Name" ) || !Q_strcmp( pszField, "SetKeyValue" ) ) {
     if ( bKnown )
       return;
     if ( luaL_testudata( L, 1, "CHL2MP_Player" ) && HL2SB_PushClassField( L, LUA_BASEPLAYERLIBNAME, pszField ) )

@@ -160,7 +160,7 @@ bool ExtractKeyvalue( void *pObject, typedescription_t *pFields, int iNumFields,
 			case FIELD_MODELNAME:
 			case FIELD_SOUNDNAME:
 			case FIELD_STRING:
-				Q_strncpy( szValue, ((char *)pObject + fieldOffset), iMaxLen );
+				Q_strncpy( szValue, STRING( *reinterpret_cast<const string_t *>( (char *)pObject + fieldOffset ) ), iMaxLen );
 				return true;
 
 			case FIELD_TIME:
@@ -203,12 +203,11 @@ bool ExtractKeyvalue( void *pObject, typedescription_t *pFields, int iNumFields,
 				return false;
 
 			case FIELD_COLOR32:
-				Q_snprintf( szValue, iMaxLen, "%d %d %d %d", 
-					((int *)((char *)pObject + fieldOffset))[0],
-					((int *)((char *)pObject + fieldOffset))[1],
-					((int *)((char *)pObject + fieldOffset))[2],
-					((int *)((char *)pObject + fieldOffset))[3] );
+			{
+				const color32 &color = *reinterpret_cast<const color32 *>( (char *)pObject + fieldOffset );
+				Q_snprintf( szValue, iMaxLen, "%d %d %d %d", color.r, color.g, color.b, color.a );
 				return true;
+			}
 
 			case FIELD_CUSTOM:
 			{
