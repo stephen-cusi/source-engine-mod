@@ -4699,13 +4699,16 @@ static int CBaseEntity_VPhysicsGetObject (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat: GMod spells it GetPhysicsObject (this fork only had
-// VPhysicsGetObject).  weapon_fists/shared.lua:144 does
-//     local phys = tr.Entity:GetPhysicsObject()
-//     if ( IsValid( phys ) ) then phys:ApplyForceOffset( ... ) end
-// so without the alias the swing would stop there instead of shoving the target.
+// The server's static world body belongs to the physics environment, not
+// worldspawn's object list. Expose it to constraints without changing the list.
 static int CBaseEntity_GetPhysicsObject (lua_State *L) {
+#ifndef CLIENT_DLL
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+  lua_pushphysicsobject(L, entity->IsWorld() ? g_PhysWorldObject : entity->VPhysicsGetObject());
+  return 1;
+#else
   return CBaseEntity_VPhysicsGetObject( L );
+#endif
 }
 
 // HL2SB GMod compat (2026-09-22 physgun audit): Entity:GetPhysicsObjectCount()
@@ -4723,6 +4726,13 @@ static int CBaseEntity_GetPhysicsObjectCount (lua_State *L) {
 // in physics-bone order, so indexing the list is the same mapping GMod uses.
 static int CBaseEntity_GetPhysicsObjectNum (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
+#ifndef CLIENT_DLL
+  // World constraints use the same body regardless of the bone argument.
+  if (pEntity->IsWorld()) {
+    lua_pushphysicsobject(L, g_PhysWorldObject);
+    return 1;
+  }
+#endif
   int nNum = (int)luaL_checknumber(L, 2);
   IPhysicsObject *pList[VPHYSICS_MAX_OBJECT_LIST_COUNT];
   int count = pEntity->VPhysicsGetObjectList( pList, ARRAYSIZE(pList) );
@@ -4814,7 +4824,14 @@ static int CBaseEntity_VPhysicsIsFlesh (lua_State *L) {
 }
 
 static int CBaseEntity_VPhysicsSetObject (lua_State *L) {
-  luaL_checkentity(L, 1)->VPhysicsSetObject(luaL_checkphysicsobject(L, 2));
+  CBaseEntity *entity = luaL_checkentity(L, 1);
+  IPhysicsObject *object = luaL_checkphysicsobject(L, 2);
+#ifndef CLIENT_DLL
+  // VPhysicsSetObject transfers ownership and the entity can destroy the body.
+  if (object == g_PhysWorldObject || entity->IsWorld())
+    return 0;
+#endif
+  entity->VPhysicsSetObject(object);
   return 0;
 }
 
