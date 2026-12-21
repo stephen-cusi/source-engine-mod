@@ -842,6 +842,19 @@ static int CBaseEntity_DestroyDataObject (lua_State *L) {
 
 bool HL2SB_IsEntityUserdata(lua_State *L, int index);
 
+static CBaseEntity *OPGM_CheckEntityReceiver( lua_State *L )
+{
+  if ( !HL2SB_IsEntityUserdata( L, 1 ) )
+  {
+    luaL_typerror( L, 1, "Entity" );
+    return NULL;
+  }
+  CBaseEntity *entity = lua_toentity( L, 1 );
+  if ( !entity )
+    luaL_error( L, "Tried to use a NULL entity!" );
+  return entity;
+}
+
 // Convert a GMod TraceResult to a native trace. Keep HitTexture on the Lua
 // stack until the attack and its callbacks have completed.
 static void ReadTraceAttackResult( lua_State *L, int index, trace_t &trace )
@@ -1965,7 +1978,7 @@ static int CBaseEntity_GetModelName (lua_State *L) {
 // and they were unreachable before only because ents.FindInSphere() came back
 // empty (its flag mask, fixed separately): an empty loop hides a nil method.
 static int CBaseEntity_GetClass (lua_State *L) {
-  CBaseEntity *entity = luaL_checkentity(L, 1);
+  CBaseEntity *entity = OPGM_CheckEntityReceiver( L );
   const char *pszClass = entity->GetClassname();
 #ifdef CLIENT_DLL
   // Lua sees the Win64 RTTI name for local ragdolls, not their save/restore key.
@@ -2986,6 +2999,9 @@ struct HL2SBSpawnEffectState
   bool networkCreationNotified;
   int mapCreationID;
   EHANDLE nextMapEntity;
+#ifndef CLIENT_DLL
+  unsigned short realClassName;
+#endif
 };
 static CUtlDict<HL2SBSpawnEffectState, unsigned short> s_SpawnEffects;
 #ifndef CLIENT_DLL
@@ -3012,9 +3028,31 @@ static HL2SBSpawnEffectState *HL2SB_SpawnEffectState(CBaseEntity *entity, bool c
   return &s_SpawnEffects[index];
 }
 
-void HL2SB_RecordEntityCreation(CBaseEntity *entity) {
-  HL2SB_SpawnEffectState(entity, true);
+#ifndef CLIENT_DLL
+void HL2SB_RecordEntityCreation( CBaseEntity *entity, unsigned short realClassName )
+{
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, true );
+  // A creation listener may already have renamed the entity.
+  if ( state && !state->realClassName )
+    state->realClassName = realClassName;
 }
+
+unsigned short OPGM_GetRealClassNameID( CBaseEntity *entity )
+{
+  const HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, false );
+  return state ? state->realClassName : 0;
+}
+
+void OPGM_SetRealClassNameID( CBaseEntity *entity, unsigned short id )
+{
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, true );
+  if ( state && state->realClassName != id )
+  {
+    state->realClassName = id;
+    entity->NetworkStateChanged();
+  }
+}
+#endif
 
 bool OPGM_GetShouldServerRagdoll( CBaseEntity *entity ) {
   HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, false );
@@ -3423,26 +3461,13 @@ static int CBaseEntity_UseTriggerBounds (lua_State *L) {
   return 0;
 }
 
-static CBaseEntity *OPGM_CheckMapEntity( lua_State *L )
-{
-  if ( !HL2SB_IsEntityUserdata( L, 1 ) )
-  {
-    luaL_typerror( L, 1, "Entity" );
-    return NULL;
-  }
-  CBaseEntity *entity = lua_toentity( L, 1 );
-  if ( !entity )
-    luaL_error( L, "Tried to use a NULL entity!" );
-  return entity;
-}
-
 static int CBaseEntity_CreatedByMap (lua_State *L) {
-  lua_pushboolean( L, HL2SB_MapCreationID( OPGM_CheckMapEntity( L ) ) != -1 );
+  lua_pushboolean( L, HL2SB_MapCreationID( OPGM_CheckEntityReceiver( L ) ) != -1 );
   return 1;
 }
 
 static int CBaseEntity_MapCreationID (lua_State *L) {
-  lua_pushinteger( L, HL2SB_MapCreationID( OPGM_CheckMapEntity( L ) ) );
+  lua_pushinteger( L, HL2SB_MapCreationID( OPGM_CheckEntityReceiver( L ) ) );
   return 1;
 }
 

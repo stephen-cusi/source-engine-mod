@@ -274,7 +274,14 @@ void SendProxy_Angles( const SendProp *pProp, const void *pStruct, const void *p
 }
 
 #ifdef LUA_SDK
-extern void HL2SB_RecordEntityCreation(CBaseEntity *entity);
+extern void HL2SB_RecordEntityCreation( CBaseEntity *entity, unsigned short realClassName );
+extern unsigned short HL2SB_AddNetworkString( const char *name );
+extern unsigned short OPGM_GetRealClassNameID( CBaseEntity *entity );
+extern void OPGM_SetRealClassNameID( CBaseEntity *entity, unsigned short id );
+static void OPGM_SendRealClassName( const SendProp *, const void *entity, const void *, DVariant *out, int, int )
+{
+	out->m_Int = OPGM_GetRealClassNameID( (CBaseEntity *)entity );
+}
 extern bool HL2SB_GetSpawnEffect(CBaseEntity *entity);
 extern float HL2SB_GetSpawnEffectTime(CBaseEntity *entity);
 extern void HL2SB_ClearSpawnEffect(CBaseEntity *entity);
@@ -310,6 +317,7 @@ IMPLEMENT_SERVERCLASS_ST_NOBASE( CBaseEntity, DT_BaseEntity )
 	SendPropInt("m_bLuaCustomCollisionCheck", 0, sizeof(int), 1, SPROP_UNSIGNED, SendProxy_CustomCollisionCheck),
 	SendPropInt("m_iCreationID", 0, sizeof(int), 24, SPROP_UNSIGNED, SendProxy_CreationID),
 	SendPropInt( "m_iMapCreatedID", 0, sizeof(int), 16, 0, OPGM_SendMapCreationID ),
+	SendPropInt( "m_RealClassName", 0, sizeof(int), 16, SPROP_UNSIGNED, OPGM_SendRealClassName ),
 	SendPropArray3(SENDINFO_ARRAY3(m_GMOD_bool), SendPropInt(SENDINFO_ARRAY(m_GMOD_bool), 1, SPROP_UNSIGNED)),
 	SendPropArray3(SENDINFO_ARRAY3(m_GMOD_float), SendPropFloat(SENDINFO_ARRAY(m_GMOD_float), 0, SPROP_NOSCALE)),
 	SendPropArray3(SENDINFO_ARRAY3(m_GMOD_int), SendPropInt(SENDINFO_ARRAY(m_GMOD_int), 32, 0)),
@@ -575,12 +583,30 @@ CBaseEntity::~CBaseEntity( )
 #endif
 }
 
+#ifdef LUA_SDK
+// Sample ObjectCaps at assignment. A brush can lose FCAP_ACROSS_TRANSITION
+// once it has a model, long before the first network snapshot.
+static int OPGM_AssignClassname( CBaseEntity *entity, string_t &storedName, const char *name )
+{
+	storedName = AllocPooledString( name );
+	if ( !( entity->ObjectCaps() & FCAP_ACROSS_TRANSITION ) )
+		return -1;
+	return HL2SB_AddNetworkString( STRING( storedName ) );
+}
+#endif
+
 void CBaseEntity::PostConstructor( const char *szClassname )
 {
+#ifdef LUA_SDK
+	// The name is already pooled during OnEntityCreated. Keep its ID until
+	// insertion has assigned this entity a handle for the creation state.
+	const int realClassName = szClassname ? OPGM_AssignClassname( this, m_iClassname, szClassname ) : 0;
+#else
 	if ( szClassname )
 	{
 		SetClassname(szClassname);
 	}
+#endif
 
 	Assert( m_iClassname != NULL_STRING && STRING(m_iClassname) != NULL );
 
@@ -612,7 +638,7 @@ void CBaseEntity::PostConstructor( const char *szClassname )
 	}
 
 #ifdef LUA_SDK
-	HL2SB_RecordEntityCreation(this);
+	HL2SB_RecordEntityCreation( this, realClassName > 0 ? (unsigned short)realClassName : 0 );
 #endif
 	CheckHasThinkFunction( false );
 	CheckHasGamePhysicsSimulation();
@@ -722,7 +748,13 @@ CBaseEntity *CBaseEntity::GetFollowedEntity()
 
 void CBaseEntity::SetClassname( const char *className )
 {
+#ifdef LUA_SDK
+	const int id = OPGM_AssignClassname( this, m_iClassname, className );
+	if ( id >= 0 )
+		OPGM_SetRealClassNameID( this, (unsigned short)id );
+#else
 	m_iClassname = AllocPooledString( className );
+#endif
 }
 
 void CBaseEntity::SetModelIndex( int index )

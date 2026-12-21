@@ -453,6 +453,32 @@ extern void HL2SB_ReceiveCreationID(C_BaseEntity *entity, int creationID);
 static void RecvProxy_CreationID(const CRecvProxyData *data, void *entity, void *) {
 	HL2SB_ReceiveCreationID((C_BaseEntity *)entity, data->m_Value.m_Int);
 }
+// GetClassname is also used while enumerating every entity. Keep the common
+// path independent of both the Lua state dictionary and network table lookup.
+struct OPGMRealClassName
+{
+	int handle;
+	unsigned short id;
+	string_t name;
+};
+static OPGMRealClassName s_OPGMRealClassNames[MAX_EDICTS];
+
+extern const char *HL2SB_NetworkIDToString( unsigned short id );
+static void OPGM_ReceiveRealClassName( const CRecvProxyData *data, void *entity, void * )
+{
+	const CBaseHandle &handle = ((C_BaseEntity *)entity)->GetRefEHandle();
+	if ( !handle.IsValid() || handle.GetEntryIndex() >= MAX_EDICTS )
+		return;
+
+	OPGMRealClassName &slot = s_OPGMRealClassNames[handle.GetEntryIndex()];
+	const unsigned short id = (unsigned short)data->m_Value.m_Int;
+	if ( slot.handle == handle.ToInt() && slot.id == id && slot.name != NULL_STRING )
+		return;
+
+	slot.handle = handle.ToInt();
+	slot.id = id;
+	slot.name = id ? AllocPooledString( HL2SB_NetworkIDToString( id ) ) : NULL_STRING;
+}
 extern void OPGM_SetMapCreationID( C_BaseEntity *entity, int mapID );
 static void OPGM_ReceiveMapCreationID( const CRecvProxyData *data, void *entity, void * )
 {
@@ -573,6 +599,7 @@ BEGIN_RECV_TABLE_NOBASE(C_BaseEntity, DT_BaseEntity)
 	RecvPropInt("m_bLuaCustomCollisionCheck", 0, sizeof(int), 0, RecvProxy_CustomCollisionCheck),
 	RecvPropInt("m_iCreationID", 0, sizeof(int), 0, RecvProxy_CreationID),
 	RecvPropInt( "m_iMapCreatedID", 0, sizeof(int), 0, OPGM_ReceiveMapCreationID ),
+	RecvPropInt( "m_RealClassName", 0, sizeof(int), 0, OPGM_ReceiveRealClassName ),
 	RecvPropInt( "m_bOPGMServerRagdoll", 0, sizeof(int), 0, OPGM_ReceiveServerRagdoll ),
 	RecvPropInt("m_bSpawnEffect", 0, sizeof(int), 0, RecvProxy_SpawnEffect),
 	RecvPropFloat("m_flSpawnEffectCreationTime", 0, sizeof(float), 0, RecvProxy_SpawnEffectTime),
@@ -1405,6 +1432,19 @@ void C_BaseEntity::Term()
 
 void C_BaseEntity::SetRefEHandle( const CBaseHandle &handle )
 {
+#ifdef LUA_SDK
+	// Release after EntityRemoved, including full updates and the persistent
+	// world entity, which can reuse the same handle when changing levels.
+	if ( m_RefEHandle != handle && m_RefEHandle.IsValid() && m_RefEHandle.GetEntryIndex() < MAX_EDICTS )
+	{
+		OPGMRealClassName &slot = s_OPGMRealClassNames[m_RefEHandle.GetEntryIndex()];
+		if ( slot.handle == m_RefEHandle.ToInt() )
+		{
+			slot.id = 0;
+			slot.name = NULL_STRING;
+		}
+	}
+#endif
 	m_RefEHandle = handle;
 }
 
@@ -5182,6 +5222,23 @@ C_BaseEntity *C_BaseEntity::Instance( int iEnt )
 //-----------------------------------------------------------------------------
 const char *C_BaseEntity::GetClassname( void )
 {
+#if defined ( LUA_SDK )
+	// Network names are available to creation hooks before scripted setup.
+	if ( (unsigned)index < MAX_EDICTS )
+	{
+		const OPGMRealClassName &slot = s_OPGMRealClassNames[index];
+		if ( slot.id && slot.handle == m_RefEHandle.ToInt() )
+		{
+			if ( slot.name != NULL_STRING )
+				return STRING( slot.name );
+			// A late string table can resolve after the receive proxy ran.
+			// Keep this path read-only, including calls from render workers.
+			const char *name = HL2SB_NetworkIDToString( slot.id );
+			if ( name )
+				return name;
+		}
+	}
+#endif
 	static char outstr[ 256 ];
 	outstr[ 0 ] = 0;
 	bool gotname = false;
