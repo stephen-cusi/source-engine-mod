@@ -74,6 +74,7 @@
 #include "luamanager.h"
 #include "lbaseentity_shared.h"	// HL2SB GMod compat: lua_pushentity (EntityTakeDamage)
 #include "ltakedamageinfo.h"	// HL2SB GMod compat: lua_pushdamageinfo (EntityTakeDamage)
+#include "lua_saverestore.h"
 #endif
 
 #if defined( HL2SB )
@@ -3453,6 +3454,10 @@ int CBaseEntity::Save( ISave &save )
 {
 	// loop through the data description list, saving each data desc block
 	int status = SaveDataDescBlock( save, GetDataDescMap() );
+#ifdef LUA_SDK
+	if ( status && save.GetGameSaveRestoreInfo()->GetCurrentEntityContext() == this )
+		OPGM_SaveEntityLuaFields( this, save );
+#endif
 
 	return status;
 }
@@ -3479,6 +3484,10 @@ int CBaseEntity::Restore( IRestore &restore )
 
 	// loops through the data description list, restoring each data desc block in order
 	int status = RestoreDataDescBlock( restore, GetDataDescMap() );
+#ifdef LUA_SDK
+	if ( status )
+		OPGM_RestoreEntityLuaFields( this, restore );
+#endif
 
 	// ---------------------------------------------------------------
 	// HACKHACK: We don't know the space of these vectors until now

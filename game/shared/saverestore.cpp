@@ -2495,9 +2495,6 @@ void CEntitySaveRestoreBlockHandler::Save( ISave *pSave )
 
 			pSaveData->SetCurrentEntityContext( pEnt );
 			pEnt->Save( *pSave );
-#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
-			HL2SB_SaveLuaEntity( pEnt, *pSave );
-#endif
 			pSaveData->SetCurrentEntityContext( NULL );
 
 			pEntInfo->size = pSave->GetWritePos() - pEntInfo->location;	// Size of entity block is data size written to block
@@ -2570,6 +2567,15 @@ void CEntitySaveRestoreBlockHandler::ReadRestoreHeaders( IRestore *pRestore )
 
 #if !defined( CLIENT_DLL )
 
+static CBaseEntity *CreateSavedEntity( const char *className )
+{
+#ifdef LUA_SDK
+	return OPGM_CreateEntityForRestore( className );
+#else
+	return CreateEntityByName( className );
+#endif
+}
+
 void CEntitySaveRestoreBlockHandler::Restore( IRestore *pRestore, bool createPlayers )
 {
 	entitytable_t *pEntInfo;
@@ -2590,7 +2596,7 @@ void CEntitySaveRestoreBlockHandler::Restore( IRestore *pRestore, bool createPla
 			if ( pEntInfo->edictindex == 0 )	// worldspawn
 			{
 				Assert( i == 0 );
-				pent = CreateEntityByName( STRING(pEntInfo->classname) );
+				pent = CreateSavedEntity( STRING(pEntInfo->classname) );
 				pRestore->SetReadPos( pEntInfo->location );
 				if ( RestoreEntity( pent, pRestore, pEntInfo ) < 0 )
 				{
@@ -2624,7 +2630,7 @@ void CEntitySaveRestoreBlockHandler::Restore( IRestore *pRestore, bool createPla
 			}
 			else
 			{
-				pent = CreateEntityByName( STRING(pEntInfo->classname) );
+				pent = CreateSavedEntity( STRING(pEntInfo->classname) );
 			}
 			pEntInfo->hEnt = pent;
 			pEntInfo->restoreentityindex = pent ? pent->entindex() : - 1;
@@ -2895,7 +2901,11 @@ bool CEntitySaveRestoreBlockHandler::DoRestoreEntity( CBaseEntity *pEntity, IRes
 	const int entityEnd = saveBytes > 0 && saveBytes <= data->BytesAvailable() ? pRestore->GetReadPos() + saveBytes : 0;
 #endif
 	pRestore->GetGameSaveRestoreInfo()->SetCurrentEntityContext( pEntity );
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	OPGM_RestoreEntityWithLuaBounds( pEntity, *pRestore, entityEnd );
+#else
 	pEntity->Restore( *pRestore );
+#endif
 	pRestore->GetGameSaveRestoreInfo()->SetCurrentEntityContext( NULL );
 
 #if !defined( CLIENT_DLL )
@@ -2907,10 +2917,6 @@ bool CEntitySaveRestoreBlockHandler::DoRestoreEntity( CBaseEntity *pEntity, IRes
 	{
 		pEntity->Precache( );
 	}
-#ifdef LUA_SDK
-	if ( hEntity.Get() )
-		HL2SB_RestoreLuaEntity( pEntity, *pRestore, entityEnd );
-#endif
 #endif
 
 	// Above calls may have resulted in self destruction
@@ -3369,7 +3375,7 @@ void CreateEntitiesInTransitionList( CSaveRestoreData *pSaveData, int levelMask 
 		}
 		else if ( active )
 		{
-			pent = CreateEntityByName( STRING(pEntInfo->classname) );
+			pent = CreateSavedEntity( STRING(pEntInfo->classname) );
 		}
 
 		pEntInfo->hEnt = pent;

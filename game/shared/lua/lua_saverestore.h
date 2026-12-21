@@ -10,8 +10,10 @@ ISaveRestoreBlockHandler *HL2SB_GetLuaSaveRestoreBlockHandler();
 class CBaseEntity;
 class ISave;
 class IRestore;
-void HL2SB_SaveLuaEntity( CBaseEntity *entity, ISave &save );
-void HL2SB_RestoreLuaEntity( CBaseEntity *entity, IRestore &restore, int entityEnd );
+CBaseEntity *OPGM_CreateEntityForRestore( const char *className );
+void OPGM_SaveEntityLuaFields( CBaseEntity *entity, ISave &save );
+void OPGM_RestoreEntityLuaFields( CBaseEntity *entity, IRestore &restore );
+void OPGM_RestoreEntityWithLuaBounds( CBaseEntity *entity, IRestore &restore, int entityEnd );
 #endif
 
 #endif

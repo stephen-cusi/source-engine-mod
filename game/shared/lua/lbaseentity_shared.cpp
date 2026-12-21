@@ -9674,6 +9674,16 @@ static bool HL2SB_EnsureScriptedEntityFactory( lua_State *L, const char *pszClas
   return true;
 }
 
+#ifndef CLIENT_DLL
+CBaseEntity *OPGM_CreateEntityForRestore( const char *className )
+{
+  // A fresh Lua realm can know the class before it has needed its engine factory.
+  if ( L && !EntityFactoryDictionary()->FindFactory( className ) )
+    HL2SB_EnsureScriptedEntityFactory( L, className );
+  return CreateEntityByName( className );
+}
+#endif
+
 static int luasrc_ents_Create (lua_State *L) {
   const char *pszClassName = luaL_checkstring(L, 1);
   const bool bRuntimeFactory = HL2SB_EnsureScriptedEntityFactory( L, pszClassName );

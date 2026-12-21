@@ -20,8 +20,7 @@ namespace
 	// records with the high length bits and a symbol outside the token table.
 	const unsigned short LUA_EXTENDED_BLOCK = 0xffff;
 #ifndef CLIENT_DLL
-	const unsigned LUA_ENTITY_TABLE_TAG = 0x4253544c;
-	const unsigned OPGM_LUA_FLOAT_ENTITY_TABLE_TAG = 0x4653544c;
+	const unsigned OPGM_LUA_INLINE_ENTITY_TABLE_TAG = 0x4953544c;
 #endif
 
 	struct LuaSave
@@ -589,38 +588,82 @@ ISaveRestoreBlockHandler *HL2SB_GetLuaSaveRestoreBlockHandler()
 }
 
 #ifndef CLIENT_DLL
-void HL2SB_SaveLuaEntity( CBaseEntity *entity, ISave &save )
+namespace
+{
+	struct EntityLuaRestoreScope
+	{
+		CBaseEntity *entity;
+		IRestore *stream;
+		int end;
+	};
+
+	EntityLuaRestoreScope *s_EntityLuaRestoreScope;
+}
+
+void OPGM_SaveEntityLuaFields( CBaseEntity *entity, ISave &save )
 {
 	if ( !L || entity->m_nTableReference < 0 || !lua_isrefvalid( L, entity->m_nTableReference ) )
 		return;
 
+	const int record = save.GetWritePos();
+	save.WriteInt( &OPGM_LUA_INLINE_ENTITY_TABLE_TAG );
+	const int lengthOffset = save.GetWritePos();
+	int length = 0;
+	save.WriteInt( &length );
 	const int begin = save.GetWritePos();
-	save.WriteInt( &OPGM_LUA_FLOAT_ENTITY_TABLE_TAG );
 	if ( !SaveLuaData( "SaveEntity", save, entity ) )
-		save.SetWritePos( begin );
+	{
+		save.SetWritePos( record );
+		return;
+	}
+	const int end = save.GetWritePos();
+	length = end - begin;
+	save.SetWritePos( lengthOffset );
+	save.WriteInt( &length );
+	save.SetWritePos( end );
 }
 
-void HL2SB_RestoreLuaEntity( CBaseEntity *entity, IRestore &restore, int entityEnd )
+void OPGM_RestoreEntityWithLuaBounds( CBaseEntity *entity, IRestore &restore, int entityEnd )
 {
-	// A dependent entity can use this object's methods in OnRestore even
-	// when this object has no saved Lua fields. Bind before the callback pass.
+	EntityLuaRestoreScope scope = { entity, &restore, entityEnd };
+	EntityLuaRestoreScope *previous = s_EntityLuaRestoreScope;
+	s_EntityLuaRestoreScope = &scope;
+	entity->Restore( restore );
+	s_EntityLuaRestoreScope = previous;
+}
+
+void OPGM_RestoreEntityLuaFields( CBaseEntity *entity, IRestore &restore )
+{
+	EntityLuaRestoreScope *scope = s_EntityLuaRestoreScope;
+	if ( !scope || scope->entity != entity || scope->stream != &restore )
+		return;
+
+	// Other entities can use this class in OnRestore even without saved Lua fields.
 	if ( CBaseScripted *scripted = dynamic_cast<CBaseScripted *>( entity ) )
 		scripted->BindAfterRestore();
 
-	const int begin = restore.GetReadPos();
-	CSaveRestoreData *data = static_cast<CSaveRestoreData *>( restore.GetGameSaveRestoreInfo() );
-	if ( entityEnd > data->SizeBuffer() || entityEnd - begin < static_cast<int>( sizeof( LUA_ENTITY_TABLE_TAG ) ) )
+	const int record = restore.GetReadPos();
+	if ( scope->end - record < static_cast<int>( sizeof( unsigned ) + sizeof( int ) ) )
 		return;
-	const unsigned tag = static_cast<unsigned>( restore.ReadInt() );
-	if ( tag != OPGM_LUA_FLOAT_ENTITY_TABLE_TAG && tag != LUA_ENTITY_TABLE_TAG )
+	if ( static_cast<unsigned>( restore.ReadInt() ) != OPGM_LUA_INLINE_ENTITY_TABLE_TAG )
 	{
-		restore.SetReadPos( begin );
+		restore.SetReadPos( record );
+		return;
+	}
+	const int length = restore.ReadInt();
+	const int begin = restore.GetReadPos();
+	if ( length < 0 || length > scope->end - begin )
+	{
+		restore.SetReadPos( record );
 		return;
 	}
 
+	const int end = begin + length;
 	EHANDLE target = entity;
 	CEntityTableLinks links;
-	if ( RestoreLuaData( "LoadEntity", restore, entityEnd, tag == LUA_ENTITY_TABLE_TAG, entity, &links ) && target.Get() == entity )
+	if ( RestoreLuaData( "LoadEntity", restore, end, false, entity, &links ) && target.Get() == entity )
 		links.Resolve( entity->m_nTableReference );
+	// Lua may leave unread fields. Continue directly at the derived native data.
+	restore.SetReadPos( end );
 }
 #endif
