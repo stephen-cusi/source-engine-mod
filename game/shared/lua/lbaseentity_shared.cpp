@@ -6507,6 +6507,18 @@ void HL2SB_PushNullEntityIndex (lua_State *L, const char *pszField) {
     }
   }
 
+  // Target-name methods check expired handles themselves. Only players
+  // inherit the nickname aliases, even after the native entity is gone.
+  if ( !Q_strcmp( pszField, "GetName" ) || !Q_strcmp( pszField, "SetName" ) || !Q_strcmp( pszField, "Name" ) ) {
+    if ( bKnown )
+      return;
+    if ( luaL_testudata( L, 1, "CHL2MP_Player" ) && HL2SB_PushClassField( L, LUA_BASEPLAYERLIBNAME, pszField ) )
+      return;
+    if ( !HL2SB_PushClassField( L, LUA_BASEENTITYLIBNAME, pszField ) )
+      lua_pushnil( L );
+    return;
+  }
+
   static const char *const s_pszNullIndexParents[] = {
     "CBasePlayer", "CHL2MP_Player", "CBaseCombatWeapon",
     "NPC", "NextBot", "CBaseAnimating", "CBaseEntity"
@@ -7001,24 +7013,21 @@ static int CBaseEntity_GetNoDraw (lua_State *L) {
   return 1;
 }
 
-//-----------------------------------------------------------------------------
-// HL2SB GMod compat: Entity:GetName() -- the targetname (m_iName), the same
-// answer GMod gives.  The name exists on the server entity only in this fork
-// (baseentity.h), and GMod networks it to the client while we do not, so the
-// client answers the empty string rather than raising.
-//-----------------------------------------------------------------------------
-static int CBaseEntity_GetName (lua_State *L) {
 #ifdef GAME_DLL
-  lua_pushstring( L, STRING( luaL_checkentity( L, 1 )->GetEntityName() ) );
-#else
-  (void)L;
-  luaL_checkentity( L, 1 );
-  lua_pushstring( L, "" );
-#endif
+static int CBaseEntity_GetName (lua_State *L) {
+  CBaseEntity *pEntity = OPGM_CheckEntityReceiver( L );
+  lua_pushstring( L, STRING( pEntity->GetEntityName() ) );
   return 1;
 }
 
-#ifdef GAME_DLL
+static int CBaseEntity_SetName (lua_State *L) {
+  CBaseEntity *pEntity = OPGM_CheckEntityReceiver( L );
+  const char *pszName = luaL_checkstring( L, 2 );
+  // The target name must outlive the Lua string that supplied it.
+  pEntity->SetName( AllocPooledString( pszName ) );
+  return 0;
+}
+
 //-----------------------------------------------------------------------------
 // HL2SB GMod compat: NPC:AddEntityRelationship( target, disposition, priority ).
 // scp049's targeting scheme makes every AI NPC love or hate the bot's hidden
@@ -9305,11 +9314,12 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"GetMaterials", HL2SB_EntityGetMaterials},
 #ifdef GAME_DLL
   {"GetKeyValues", CBaseEntity_GetKeyValues},
+  {"GetName", CBaseEntity_GetName},
+  {"SetName", CBaseEntity_SetName},
 #endif
   {"SetSaveValue", CBaseEntity_SetSaveValue},
   {"TakeDamageInfo", CBaseEntity_TakeDamageInfo},
   {"GetOwner", CBaseEntity_GetOwner},
-  {"GetName", CBaseEntity_GetName},
   // HL2SB (2026-09-22): the EF_NODRAW flag, GMod's names -- halo.lua reads
   // GetNoDraw on every halo entity every frame.
   {"GetNoDraw", CBaseEntity_GetNoDraw},

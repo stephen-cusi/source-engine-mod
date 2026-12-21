@@ -332,21 +332,6 @@ static int CBaseEntity_PostClientMessagesSent (lua_State *L) {
   return 0;
 }
 
-static int CBaseEntity_SetName (lua_State *L) {
-  luaL_checkentity(L, 1)->SetName(MAKE_STRING( luaL_checkstring(L, 2) ));
-  return 0;
-}
-
-static int CBaseEntity_GetEntityName (lua_State *L) {
-  lua_pushstring(L, STRING( luaL_checkentity(L, 1)->GetEntityName()));
-  return 1;
-}
-
-static int CBaseEntity_NameMatches (lua_State *L) {
-  lua_pushboolean(L, luaL_checkentity(L, 1)->NameMatches(luaL_checkstring(L, 2)));
-  return 1;
-}
-
 static int CBaseEntity_ClassMatches (lua_State *L) {
   lua_pushboolean(L, luaL_checkentity(L, 1)->ClassMatches(luaL_checkstring(L, 2)));
   return 1;
@@ -1391,9 +1376,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"PostClientActive", CBaseEntity_PostClientActive},
   {"ValidateEntityConnections", CBaseEntity_ValidateEntityConnections},
   {"PostClientMessagesSent", CBaseEntity_PostClientMessagesSent},
-  {"SetName", CBaseEntity_SetName},
-  {"GetEntityName", CBaseEntity_GetEntityName},
-  {"NameMatches", CBaseEntity_NameMatches},
   {"ClassMatches", CBaseEntity_ClassMatches},
   {"GetSpawnFlags", CBaseEntity_GetSpawnFlags},
   {"AddSpawnFlags", CBaseEntity_AddSpawnFlags},

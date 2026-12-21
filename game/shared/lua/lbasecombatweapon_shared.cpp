@@ -402,11 +402,6 @@ static int CBaseCombatWeapon_GetMinRestTime (lua_State *L) {
   return 1;
 }
 
-static int CBaseCombatWeapon_GetName (lua_State *L) {
-  lua_pushstring(L, luaL_checkweapon(L, 1)->GetName());
-  return 1;
-}
-
 // Entity ownership can be assigned before the weapon is equipped.
 static int CBaseCombatWeapon_GetOwner (lua_State *L) {
   CBaseEntity::PushLuaInstanceSafe(L, luaL_checkweapon(L, 1)->GetOwnerEntity());
@@ -1334,7 +1329,6 @@ static const luaL_Reg CBaseCombatWeaponmeta[] = {
   {"GetMaxRestTime", CBaseCombatWeapon_GetMaxRestTime},
   {"GetMinBurst", CBaseCombatWeapon_GetMinBurst},
   {"GetMinRestTime", CBaseCombatWeapon_GetMinRestTime},
-  {"GetName", CBaseCombatWeapon_GetName},
   {"GetOwner", CBaseCombatWeapon_GetOwner},
   {"GetPosition", CBaseCombatWeapon_GetPosition},
   {"GetPrimaryAmmoCount", CBaseCombatWeapon_GetPrimaryAmmoCount},
