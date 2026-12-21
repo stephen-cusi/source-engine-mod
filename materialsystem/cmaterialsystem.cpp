@@ -973,8 +973,20 @@ void CMaterialSystem::Shutdown( )
 	BaseClass::Shutdown();
 }
 
+// The engine owns gmod_mcore_test for the lifetime of the active mod.
+static bool s_bOPGMUseMulticoreGate = false;
+static const ConVar *s_pOPGMMulticoreTest = NULL;
+
 void CMaterialSystem::ModInit()
 {
+	char gameDir[MAX_PATH];
+	V_strncpy( gameDir, CommandLine()->ParmValue( "-game", CommandLine()->ParmValue( "-defaultgamedir", "" ) ), sizeof( gameDir ) );
+	V_RemoveDotSlashes( gameDir );
+	V_StripTrailingSlash( gameDir );
+	const char *pMod = V_UnqualifiedFileName( gameDir );
+	s_bOPGMUseMulticoreGate = !V_stricmp( pMod, "garrysmod" ) || !V_stricmp( pMod, "hl2sb" );
+	s_pOPGMMulticoreTest = NULL;
+
 	// Set up a default material system config
 	GenerateConfigFromConfigKeyValues( &g_config, false );
 	UpdateConfig( false );
@@ -985,6 +997,9 @@ void CMaterialSystem::ModInit()
 
 void CMaterialSystem::ModShutdown()
 {
+	s_pOPGMMulticoreTest = NULL;
+	s_bOPGMUseMulticoreGate = false;
+
 	// Shader system!
 	ShaderSystem()->ModShutdown();
 
@@ -3745,6 +3760,16 @@ void CMaterialSystem::EndFrame( void )
 		iConVarThreadMode = MATERIAL_SINGLE_THREADED;
 	}
 #endif
+
+	// GMod requires an explicit multicore opt-in, even for a forced queue mode.
+	if ( s_bOPGMUseMulticoreGate && iConVarThreadMode != MATERIAL_SINGLE_THREADED )
+	{
+		// Retry until the engine registers its switch. FindVar scans the command list.
+		if ( !s_pOPGMMulticoreTest && g_pCVar )
+			s_pOPGMMulticoreTest = g_pCVar->FindVar( "gmod_mcore_test" );
+		if ( s_pOPGMMulticoreTest && !s_pOPGMMulticoreTest->GetBool() )
+			iConVarThreadMode = MATERIAL_SINGLE_THREADED;
+	}
 
 	MaterialThreadMode_t nextThreadMode = ( iConVarThreadMode >= 0 ) ? (MaterialThreadMode_t)iConVarThreadMode : m_IdealThreadMode;
 	// note: This is a hack because there is no explicit query for the device being deactivated due to device lost.
