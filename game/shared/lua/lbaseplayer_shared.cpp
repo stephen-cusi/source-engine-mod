@@ -2914,32 +2914,71 @@ static int CBasePlayer_StripWeapon (lua_State *L) {
 }
 #endif
 
-// Server tool settings belong to the requesting player's userinfo store.
-// Client calls read the local console value.
-static int CBasePlayer_GetInfo (lua_State *L) {
-  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
-  const char *pszName = luaL_checkstring(L, 2);
+// Both userinfo queries reject private names before inspecting the default
+// or the player. A rejected read returns no Lua values in either realm.
+static const char *CheckUserInfoName( lua_State *L ) {
+  const char *name = luaL_checkstring( L, 2 );
+  static const char *const blocked[] = {
+    "rcon_password", "sv_password", "password", "tv_password",
+    "tv_relaypassword", "rcon_address", "lua_error_url"
+  };
+  for ( int i = 0; i < ARRAYSIZE( blocked ); ++i ) {
+    if ( !Q_stricmp( name, blocked[i] ) )
+      return NULL;
+  }
+  return name;
+}
+
 #ifdef GAME_DLL
-  const char *pszValue = engine->GetClientConVarValue( pPlayer->entindex(), pszName );
+// Only the server reads the receiver's userinfo. The client always queries
+// its local console, even when the caller supplied another player.
+static CBasePlayer *CheckUserInfoPlayer( lua_State *L ) {
+  if ( !HL2SB_IsEntityUserdata( L, 1 ) ) {
+    luaL_typerror( L, 1, "Entity" );
+    return NULL;
+  }
+  CBaseEntity *entity = lua_toentity( L, 1 );
+  if ( !entity )
+    luaL_error( L, "Tried to use a NULL entity!" );
+  CBasePlayer *player = ToBasePlayer( entity );
+  if ( !player )
+    luaL_error( L, "Player entity is NULL or not a player (!?)" );
+  return player;
+}
+#endif
+
+static int CBasePlayer_GetInfo (lua_State *L) {
+  const char *pszName = CheckUserInfoName( L );
+  if ( !pszName )
+    return 0;
+#ifdef GAME_DLL
+  CBasePlayer *pPlayer = CheckUserInfoPlayer( L );
+  const char *pszValue = pPlayer->IsFakeClient() ? "" : engine->GetClientConVarValue( pPlayer->entindex(), pszName );
   lua_pushstring( L, pszValue ? pszValue : "" );
 #else
-  ConVarRef ref( pszName, true );
-  lua_pushstring( L, ref.IsValid() ? ref.GetString() : "" );
+  // ConVar::GetString handles FCVAR_NEVER_AS_STRING. ConVarRef asserts on it.
+  const ConVar *variable = cvar->FindVar( pszName );
+  if ( !variable )
+    return 0;
+  lua_pushstring( L, variable->GetString() );
 #endif
   return 1;
 }
 
 static int CBasePlayer_GetInfoNum (lua_State *L) {
-  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
-  const char *pszName = luaL_checkstring(L, 2);
-  const float flDefault = (float)luaL_optnumber(L, 3, 0.0f);
+  const char *pszName = CheckUserInfoName( L );
+  if ( !pszName )
+    return 0;
+  const float flDefault = (float)luaL_checknumber( L, 3 );
 #ifdef GAME_DLL
+  CBasePlayer *pPlayer = CheckUserInfoPlayer( L );
   if ( pPlayer->IsFakeClient() ) {
     lua_pushnumber( L, 0 );
     return 1;
   }
   const char *pszValue = engine->GetClientConVarValue( pPlayer->entindex(), pszName );
-  lua_pushnumber( L, pszValue && pszValue[0] ? (float)Q_atof( pszValue ) : flDefault );
+  // Match the console's numeric conversion, including leading whitespace.
+  lua_pushnumber( L, pszValue && pszValue[0] ? (float)atof( pszValue ) : flDefault );
 #else
   ConVarRef ref( pszName, true );
   lua_pushnumber( L, ref.IsValid() ? ref.GetFloat() : flDefault );
