@@ -10,6 +10,7 @@
 #include "itempents.h"
 #include "recipientfilter.h"
 #include "lColor.h"
+#include <limits.h>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -67,8 +68,56 @@ static int Effect_BeamRingPoint( lua_State *L )
 	return 0;
 }
 
-static const luaL_Reg beam_funcs[] = {
+static int OPGM_BubbleEffect( lua_State *L, bool trail )
+{
+	Vector &start = luaL_checkvector( L, 1 );
+	Vector &end = luaL_checkvector( L, 2 );
+	if ( !trail )
+	{
+		// The box updates both Lua vectors even if a later argument fails.
+		const Vector mins( MIN( start.x, end.x ), MIN( start.y, end.y ), MIN( start.z, end.z ) );
+		const Vector maxs( MAX( start.x, end.x ), MAX( start.y, end.y ), MAX( start.z, end.z ) );
+		start = mins;
+		end = maxs;
+	}
+
+	// Match signed truncation on all targets, including out-of-range inputs.
+	const lua_Number value = luaL_checknumber( L, 3 );
+	const int count = value >= INT_MIN && value < static_cast<lua_Number>( INT_MAX ) + 1.0
+		? static_cast<int>( value ) : INT_MIN;
+	const float height = (float)luaL_checknumber( L, 4 );
+	const float speed = (float)luaL_optnumber( L, 5, 0 );
+	const float delay = (float)luaL_optnumber( L, 6, 0 );
+
+	// W_Precache refreshes the bubble sprite index for each map.
+	extern short g_sModelIndexBubbles;
+	const int model = g_sModelIndexBubbles;
+	if ( model <= 0 )
+		return 0;
+
+	CPVSFilter filter( start );
+	filter.SetIgnorePredictionCull( true );
+	if ( trail )
+		te->BubbleTrail( filter, delay, &start, &end, height, model, count, speed );
+	else
+		te->Bubbles( filter, delay, &start, &end, height, model, count, speed );
+	return 0;
+}
+
+static int OPGM_Effect_Bubbles( lua_State *L )
+{
+	return OPGM_BubbleEffect( L, false );
+}
+
+static int OPGM_Effect_BubbleTrail( lua_State *L )
+{
+	return OPGM_BubbleEffect( L, true );
+}
+
+static const luaL_Reg server_effects[] = {
 	{"BeamRingPoint", Effect_BeamRingPoint},
+	{"Bubbles", OPGM_Effect_Bubbles},
+	{"BubbleTrail", OPGM_Effect_BubbleTrail},
 	{NULL, NULL}
 };
 
@@ -92,7 +141,7 @@ static const luaL_Reg effects_funcs[] = {
 };
 
 LUALIB_API int luaopen_Effects (lua_State *L ) {
-	luaL_register( L, "effects", beam_funcs );
+	luaL_register( L, "effects", server_effects );
 	lua_pop( L, 1 );
 	luaL_register( L, "effect", effects_funcs );
 	return 1;
