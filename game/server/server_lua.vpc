@@ -253,7 +253,7 @@ $Project "Server (Garry's Mod)"
 		$File "$SRCDIR/game/shared/lua/hl2sb_playerbuttons.cpp"
 		$File "$SRCDIR/game/shared/lua/hl2sb_flexmanipulator.cpp"
 		$File "$SRCDIR/game/shared/lua/hl2sb_bonemanipulator.cpp"
-		$File "$SRCDIR/game/server/lua/hl2sb_motioncontroller.cpp"
+		$File "$SRCDIR/game/shared/lua/opgm_motioncontroller.cpp"
 		$File "$SRCDIR/game/shared/lua/lnet.cpp"
 		// HL2SB: the GMod timer library, engine-side (pumped from gamerules Think / scripted viewport paint)
 		$File "$SRCDIR/game/shared/lua/ltimer.cpp"

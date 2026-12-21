@@ -29,6 +29,7 @@ extern ConVar hl2sb_dev_msgs;
 #include "lua_sound_hook.h"
 #include "soundenvelope.h"
 #include "basescripted.h"
+#include "opgm_motioncontroller.h"
 #include "hl2sb_transmit_parent.h"
 #include "mathlib/vmatrix.h"	// HL2SB: VMatrix for the transform matrix getters
 #include "mathlib/lvmatrix.h"	// HL2SB: lua_pushvmatrix for Entity:GetWorldTransformMatrix
@@ -48,7 +49,6 @@ extern ConVar hl2sb_dev_msgs;
 #include "luanpc.h"
 #include "Sprite.h"
 #include "world.h"
-#include "hl2sb_motioncontroller.h"
 #include "rope.h"
 #include "player.h"					// HL2SB: Entity:GetViewEntity (CBasePlayer::m_hViewEntity)
 #ifdef CLIENT_DLL
@@ -2394,23 +2394,23 @@ static int CBaseEntity_SetPhysConstraintObjects(lua_State *L)
 }
 #endif
 
+#ifdef CLIENT_DLL
+extern bool PhysIsInCallback();
+#endif
+
 static int CBaseEntity_StartMotionController(lua_State *L)
 {
   CBaseEntity *entity = luaL_checkentity(L, 1);
-#ifndef CLIENT_DLL
   if (PhysIsInCallback()) return luaL_error(L, "Cannot start a motion controller during a physics callback");
-  HL2SB_StartMotionController(entity);
-#endif
+  OPGM_StartMotionController(entity);
   return 0;
 }
 
 static int CBaseEntity_StopMotionController(lua_State *L)
 {
   CBaseEntity *entity = luaL_checkentity(L, 1);
-#ifndef CLIENT_DLL
   if (PhysIsInCallback()) return luaL_error(L, "Cannot stop a motion controller during a physics callback");
-  HL2SB_StopMotionController(entity);
-#endif
+  OPGM_StopMotionController(entity);
   return 0;
 }
 
@@ -2418,10 +2418,8 @@ static int CBaseEntity_AddToMotionController(lua_State *L)
 {
   CBaseEntity *entity = luaL_checkentity(L, 1);
   IPhysicsObject *object = luaL_checkphysicsobject(L, 2);
-#ifndef CLIENT_DLL
   if (PhysIsInCallback()) return luaL_error(L, "Cannot change a motion controller during a physics callback");
-  HL2SB_EditMotionController(entity, object, true);
-#endif
+  OPGM_EditMotionController(entity, object, true);
   return 0;
 }
 
@@ -2429,10 +2427,8 @@ static int CBaseEntity_RemoveFromMotionController(lua_State *L)
 {
   CBaseEntity *entity = luaL_checkentity(L, 1);
   IPhysicsObject *object = luaL_checkphysicsobject(L, 2);
-#ifndef CLIENT_DLL
   if (PhysIsInCallback()) return luaL_error(L, "Cannot change a motion controller during a physics callback");
-  HL2SB_EditMotionController(entity, object, false);
-#endif
+  OPGM_EditMotionController(entity, object, false);
   return 0;
 }
 
@@ -2626,7 +2622,6 @@ static int CBaseEntity_IsOnGround (lua_State *L) {
 // HL2SB GMod compat (2026-09-24): Entity:OnGround() - the First Person Body
 // addon captures ENTITY.OnGround (this fork only had IsOnGround; GMod
 // community addons use both spellings).  Same predicate, second name.
-extern bool PhysIsInCallback();
 static int CBaseEntity_PhysicsDestroy (lua_State *L) {
   CBaseEntity *entity = luaL_checkentity(L, 1);
   CBaseAnimating *anim = entity->GetBaseAnimating();
@@ -2827,20 +2822,37 @@ static int CBaseEntity_IsLineOfSightClear (lua_State *L) {
   return 1;
 }
 
-// Entity:PhysicsInit( solidType ) -- GMod's "give this entity physics, now".
-static int CBaseEntity_PhysicsInit (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  int nSolidType = luaL_checkinteger(L, 2);
+static bool OPGM_CanReplaceEntityPhysics( CBaseEntity *pEntity );
 
-#ifndef CLIENT_DLL
-  // GMod leaves the new body asleep until Lua wakes it or it is moved.
-  pEntity->VPhysicsInitNormal((SolidType_t)nSolidType, 0, true);
-#else
-  (void)pEntity;
-  (void)nSolidType;
-#endif
+static int CBaseEntity_PhysicsInit( lua_State *L ) {
+  CBaseEntity *pEntity = luaL_checkentity( L, 1 );
+  if ( !OPGM_CanReplaceEntityPhysics( pEntity ) ) {
+    lua_pushboolean( L, false );
+    return 1;
+  }
 
-  return 0;
+  solid_t solid;
+  if ( !PhysModelParseSolid( solid, pEntity, pEntity->GetModelIndex() ) ) {
+    lua_pushboolean( L, false );
+    return 1;
+  }
+
+  const double solidType = luaL_checknumber( L, 2 );
+  if ( !IsFinite( (float)solidType ) ) {
+    lua_pushboolean( L, false );
+    return 1;
+  }
+  const SolidType_t nSolid = (SolidType_t)(int)clamp( solidType, (double)SOLID_NONE, (double)SOLID_VPHYSICS );
+  Vector massCenter;
+  if ( !lua_isnoneornil( L, 3 ) ) {
+    massCenter = luaL_checkvector( L, 3 );
+    solid.params.massCenterOverride = &massCenter;
+  }
+
+  pEntity->VPhysicsDestroyObject();
+  IPhysicsObject *pObject = pEntity->VPhysicsInitNormal( nSolid, 0, true, &solid );
+  lua_pushboolean( L, pObject != NULL || nSolid == SOLID_NONE );
+  return 1;
 }
 
 // Entity:KillSilent() lived here for a moment and was WRONG: the GMod wiki has

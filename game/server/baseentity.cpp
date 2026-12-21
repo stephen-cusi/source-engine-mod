@@ -79,6 +79,7 @@
 #if defined( HL2SB )
 #include "hl2sb_undo.h"
 #include "basescripted.h"	// HL2SB: ENTITY:CalcAbsolutePosition dispatch (widgets)
+#include "opgm_motioncontroller.h"
 #endif
 
 #include "tier1/smartptr.h"
@@ -2275,8 +2276,7 @@ void CBaseEntity::UpdateOnRemove( void )
 	extern void HL2SB_ClearPhysConstraintData(CBaseEntity *constraint);
 	HL2SB_ClearPhysConstraintData(this);
 #ifdef LUA_SDK
-	extern void HL2SB_StopMotionController(CBaseEntity *entity);
-	HL2SB_StopMotionController(this);
+	OPGM_StopMotionController( this );
 	extern void HL2SB_DriveEntityRemoved(CBaseEntity *entity);
 	HL2SB_DriveEntityRemoved(this);
 #endif

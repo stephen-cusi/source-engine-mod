@@ -10,6 +10,7 @@
 #include "basescripted.h"
 #include "hl2sb_transmit_parent.h"
 #include "luamanager.h"
+#include "opgm_motioncontroller.h"
 #ifdef CLIENT_DLL
 #include "lc_baseanimating.h"
 #else
@@ -233,6 +234,9 @@ void HL2SB_SetScriptedUseCaps( CBaseScripted *entity, int caps )
 
 CBaseScripted::~CBaseScripted( void )
 {
+#if defined( LUA_SDK ) && defined( CLIENT_DLL )
+	OPGM_StopMotionController( this );
+#endif
 #ifndef CLIENT_DLL
 	unsigned short index = s_ScriptedUseCaps.Find( this );
 	if ( index != s_ScriptedUseCaps.InvalidIndex() )
@@ -423,8 +427,8 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 	if ( !bRestoring )
 		SetNextThink( gpGlobals->curtime );
 
-	SetTouch( &CBaseScripted::Touch );
 #ifndef CLIENT_DLL
+	SetTouch( &CBaseScripted::Touch );
 	// HL2SB GMod compat (2026-09-21): route the player's +use to ENT:Use.
 	// GMod scripted entities are always use targets; without SetUse() the
 	// engine's use dispatch never selected them and E did nothing (the Nuke
@@ -1376,7 +1380,9 @@ void CBaseScripted::Think()
 
 void CBaseScripted::StartTouch( CBaseEntity *pOther )
 {
-#ifdef LUA_SDK
+#ifdef CLIENT_DLL
+	BaseClass::StartTouch( pOther );
+#elif defined( LUA_SDK )
 	BEGIN_LUA_CALL_ENTITY_METHOD( "StartTouch" );
 		lua_pushentity( L, pOther );
 	END_LUA_CALL_ENTITY_METHOD( 1, 0 );
@@ -1385,7 +1391,9 @@ void CBaseScripted::StartTouch( CBaseEntity *pOther )
 
 void CBaseScripted::Touch( CBaseEntity *pOther )
 {
-#ifdef LUA_SDK
+#ifdef CLIENT_DLL
+	BaseClass::Touch( pOther );
+#elif defined( LUA_SDK )
 	BEGIN_LUA_CALL_ENTITY_METHOD( "Touch" );
 		lua_pushentity( L, pOther );
 	END_LUA_CALL_ENTITY_METHOD( 1, 0 );
@@ -1394,7 +1402,9 @@ void CBaseScripted::Touch( CBaseEntity *pOther )
 
 void CBaseScripted::EndTouch( CBaseEntity *pOther )
 {
-#ifdef LUA_SDK
+#ifdef CLIENT_DLL
+	BaseClass::EndTouch( pOther );
+#elif defined( LUA_SDK )
 	BEGIN_LUA_CALL_ENTITY_METHOD( "EndTouch" );
 		lua_pushentity( L, pOther );
 	END_LUA_CALL_ENTITY_METHOD( 1, 0 );
@@ -1403,14 +1413,15 @@ void CBaseScripted::EndTouch( CBaseEntity *pOther )
 
 void CBaseScripted::VPhysicsUpdate( IPhysicsObject *pPhysics )
 {
+	if ( IsMarkedForDeletion() )
+		return;
+
 	BaseClass::VPhysicsUpdate( pPhysics );
 
 #ifdef LUA_SDK
-	BEGIN_LUA_CALL_ENTITY_METHOD( "VPhysicsUpdate" );
-		lua_pushphysicsobject( L, pPhysics );
-	END_LUA_CALL_ENTITY_METHOD( 1, 0 );
+	if ( !pPhysics || pPhysics->IsAsleep() )
+		return;
 
-	// GMod name for the same callback.
 	BEGIN_LUA_CALL_ENTITY_METHOD( "PhysicsUpdate" );
 		lua_pushphysicsobject( L, pPhysics );
 	END_LUA_CALL_ENTITY_METHOD( 1, 0 );

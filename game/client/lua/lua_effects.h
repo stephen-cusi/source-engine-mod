@@ -27,8 +27,8 @@ bool HL2SB_CreateLuaEffect( const char *pszName, const CEffectData &data );
 // engine's own dispatch when false).
 bool HL2SB_HasLuaEffect( const char *pszName );
 
-bool HL2SB_HasLuaEffectPhysicsCollide( C_BaseEntity *entity );
-void HL2SB_DispatchLuaEffectPhysicsCollide( const vcollisionevent_t &event,
+bool OPGM_HasClientPhysicsCollide( C_BaseEntity *entity );
+void OPGM_DispatchClientPhysicsCollide( const vcollisionevent_t &event,
 	const Vector (&preVelocity)[2], const Vector (&preAngularVelocity)[2] );
 
 #endif // LUA_EFFECTS_H

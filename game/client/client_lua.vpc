@@ -177,6 +177,7 @@ $Project "Client (Garry's Mod)"
 		$File "$SRCDIR/game/shared/lua/lshareddefs.cpp"
 		$File "$SRCDIR/game/shared/lua/lutil_shared.cpp"
 		$File "$SRCDIR/game/shared/lua/basescripted.cpp"
+		$File "$SRCDIR/game/shared/lua/opgm_motioncontroller.cpp"
 		$File "$SRCDIR/game/shared/lua/leffect_dispatch_data.cpp"
 		$File "$SRCDIR/game/shared/lua/lhl2mp_player_shared.cpp"
 		// HL2SB: GMod's Vehicle Lua library (the "Vehicle" metatable).

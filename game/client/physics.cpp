@@ -141,7 +141,7 @@ private:
 #ifdef LUA_SDK
 	Vector						m_luaPreVelocity[2];
 	Vector						m_luaPreAngularVelocity[2];
-	bool						m_bLuaEffectCollision = false;
+	bool						m_bLuaCollision = false;
 #endif
 };
 
@@ -554,16 +554,16 @@ void CCollisionEvent::ObjectSound( int index, vcollisionevent_t *pEvent )
 void CCollisionEvent::PreCollision( vcollisionevent_t *pEvent )
 {
 #ifdef LUA_SDK
-	m_bLuaEffectCollision = false;
+	m_bLuaCollision = false;
 	if ( !pEvent->isCollision || !pEvent->pObjects[0] || !pEvent->pObjects[1] )
 		return;
 
 	for ( int i = 0; i < 2; ++i )
 	{
 		IPhysicsObject *object = pEvent->pObjects[i];
-		if ( !object->IsStatic() && HL2SB_HasLuaEffectPhysicsCollide( static_cast<C_BaseEntity *>( object->GetGameData() ) ) )
+		if ( OPGM_HasClientPhysicsCollide( static_cast<C_BaseEntity *>( object->GetGameData() ) ) )
 		{
-			m_bLuaEffectCollision = true;
+			m_bLuaCollision = true;
 			pEvent->pObjects[0]->GetVelocity( &m_luaPreVelocity[0], &m_luaPreAngularVelocity[0] );
 			pEvent->pObjects[1]->GetVelocity( &m_luaPreVelocity[1], &m_luaPreAngularVelocity[1] );
 			break;
@@ -581,10 +581,10 @@ void CCollisionEvent::PostCollision( vcollisionevent_t *pEvent )
 		ObjectSound( 1, pEvent );
 	}
 #ifdef LUA_SDK
-	if ( m_bLuaEffectCollision )
+	if ( m_bLuaCollision )
 	{
-		m_bLuaEffectCollision = false;
-		HL2SB_DispatchLuaEffectPhysicsCollide( *pEvent, m_luaPreVelocity, m_luaPreAngularVelocity );
+		m_bLuaCollision = false;
+		OPGM_DispatchClientPhysicsCollide( *pEvent, m_luaPreVelocity, m_luaPreAngularVelocity );
 	}
 #endif
 }

@@ -1,6 +1,5 @@
 #include "cbase.h"
 #include "c_baseanimating.h"
-#include "c_world.h"
 #include "client_thinklist.h"
 #include "clientleafsystem.h"
 #include "effect_dispatch_data.h"
@@ -236,16 +235,32 @@ private:
 	bool m_bRendering;
 };
 
-bool HL2SB_HasLuaEffectPhysicsCollide( C_BaseEntity *entity )
+extern bool OPGM_HasClientPhysicsCollisionCallbacks( C_BaseEntity *entity );
+extern void OPGM_RunClientPhysicsCollisionCallbacks( C_BaseEntity *entity, int dataIndex );
+
+bool OPGM_HasClientPhysicsCollide( C_BaseEntity *entity )
 {
-	if ( !s_nLuaEffects || !entity ) return false;
-	CLuaNativeEffect *effect = dynamic_cast<CLuaNativeEffect *>( entity );
-	return effect && effect->HasPhysicsCollide();
+	if ( !entity || entity->IsMarkedForDeletion() )
+		return false;
+	CLuaNativeEffect *effect = s_nLuaEffects ? dynamic_cast<CLuaNativeEffect *>( entity ) : NULL;
+	return effect ? effect->HasPhysicsCollide() : OPGM_HasClientPhysicsCollisionCallbacks( entity );
 }
 
-void HL2SB_DispatchLuaEffectPhysicsCollide( const vcollisionevent_t &event,
+void OPGM_DispatchClientPhysicsCollide( const vcollisionevent_t &event,
 	const Vector (&preVelocity)[2], const Vector (&preAngularVelocity)[2] )
 {
+	if ( !L || !ThreadInMainThread() || !lua_checkstack( L, 10 ) )
+		return;
+
+	const void *firstEntity = event.pObjects[0]->GetGameData();
+	const void *secondEntity = event.pObjects[1]->GetGameData();
+	if ( !firstEntity || !secondEntity )
+		return;
+	const bool selfCollision = firstEntity == secondEntity;
+	const unsigned int commonFlags = event.pObjects[0]->GetCallbackFlags() & event.pObjects[1]->GetCallbackFlags();
+	if ( !selfCollision && ( commonFlags & CALLBACK_SHADOW_COLLISION ) )
+		return;
+
 	Vector hitPos = vec3_origin;
 	Vector hitNormal = vec3_origin;
 	Vector hitSpeed = vec3_origin;
@@ -259,24 +274,30 @@ void HL2SB_DispatchLuaEffectPhysicsCollide( const vcollisionevent_t &event,
 	Vector postVelocity[2];
 	event.pObjects[0]->GetVelocity( &postVelocity[0], NULL );
 	event.pObjects[1]->GetVelocity( &postVelocity[1], NULL );
-	for ( int i = 0; i < 2; ++i )
+	const int sides = selfCollision ? 1 : 2;
+	for ( int i = 0; i < sides; ++i )
 	{
 		IPhysicsObject *ours = event.pObjects[i];
 		// An earlier callback on this contact can destroy either body.
-		if ( ours->IsStatic() || ( ours->GetCallbackFlags() & CALLBACK_MARKED_FOR_DELETE ) )
+		if ( ours->GetCallbackFlags() & CALLBACK_MARKED_FOR_DELETE )
 			continue;
-		CLuaNativeEffect *effect = dynamic_cast<CLuaNativeEffect *>( static_cast<C_BaseEntity *>( ours->GetGameData() ) );
-		if ( !effect || !effect->HasPhysicsCollide() || !effect->PushPhysicsCollide() )
+		C_BaseEntity *entity = static_cast<C_BaseEntity *>( ours->GetGameData() );
+		if ( !OPGM_HasClientPhysicsCollide( entity ) )
 			continue;
 
-		const int top = lua_gettop( L ) - 1;
+		const int top = lua_gettop( L );
+		CLuaNativeEffect *effect = s_nLuaEffects ? dynamic_cast<CLuaNativeEffect *>( entity ) : NULL;
+		if ( effect )
+		{
+			if ( !effect->PushPhysicsCollide() )
+				continue;
+			lua_pushentity( L, effect );
+		}
 		const int otherIndex = 1 - i;
 		IPhysicsObject *other = event.pObjects[otherIndex];
 		if ( other->GetCallbackFlags() & CALLBACK_MARKED_FOR_DELETE ) other = NULL;
 		C_BaseEntity *hitEntity = other ? static_cast<C_BaseEntity *>( other->GetGameData() ) : NULL;
-		if ( other && other->IsStatic() && !hitEntity ) hitEntity = GetClientWorldEntity();
 
-		lua_pushentity( L, effect );
 		lua_createtable( L, 0, 16 );
 		lua_pushentity( L, hitEntity ); lua_setfield( L, -2, "HitEntity" );
 		lua_pushvector( L, hitPos ); lua_setfield( L, -2, "HitPos" );
@@ -294,8 +315,11 @@ void HL2SB_DispatchLuaEffectPhysicsCollide( const vcollisionevent_t &event,
 		lua_pushinteger( L, event.surfaceProps[otherIndex] ); lua_setfield( L, -2, "TheirSurfaceProps" );
 		lua_pushphysicsobject( L, ours ); lua_setfield( L, -2, "PhysObject" );
 		lua_pushphysicsobject( L, other ); lua_setfield( L, -2, "HitObject" );
-		// The Win64 client passes self and CollisionData. The other body is HitObject.
-		luasrc_pcall( L, 2, 0, 0 );
+		// Both paths pass self and CollisionData.
+		if ( effect )
+			luasrc_pcall( L, 2, 0, 0 );
+		else
+			OPGM_RunClientPhysicsCollisionCallbacks( entity, top + 1 );
 		lua_settop( L, top );
 	}
 }

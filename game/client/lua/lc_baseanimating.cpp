@@ -88,6 +88,63 @@ bool HL2SB_HasBoneSetupCallbacks( C_BaseAnimating *pEntity )
 	return OPGM_HasClientCallback( pEntity, "BuildBonePositions" );
 }
 
+bool OPGM_HasClientPhysicsCollisionCallbacks( C_BaseEntity *entity )
+{
+	return OPGM_HasClientCallback( entity, "PhysicsCollide" );
+}
+
+void OPGM_RunClientPhysicsCollisionCallbacks( C_BaseEntity *entity, int dataIndex )
+{
+	const EHANDLE handle( entity );
+	const int top = lua_gettop( L );
+	int lastID = 0;
+	int nextIndex = 0;
+	while ( handle.Get() == entity && !entity->IsMarkedForDeletion() )
+	{
+		const HL2SB_EntityCallbackList_t *list = HL2SB_FindCallbackList( entity, false );
+		if ( !list )
+			break;
+
+		// Deletions can shift the cursor. IDs increase in registration order,
+		// so recover the position without revisiting already-called entries.
+		if ( nextIndex > 0 &&
+			( nextIndex > list->items.Count() || list->items[nextIndex - 1].nID != lastID ) )
+		{
+			int first = 0;
+			int end = MIN( nextIndex, list->items.Count() );
+			while ( first < end )
+			{
+				const int middle = first + ( end - first ) / 2;
+				if ( list->items[middle].nID <= lastID )
+					first = middle + 1;
+				else
+					end = middle;
+			}
+			nextIndex = first;
+		}
+
+		int reference = LUA_NOREF;
+		while ( nextIndex < list->items.Count() )
+		{
+			const HL2SB_EntityCallback_t &callback = list->items[nextIndex++];
+			if ( !Q_strcmp( callback.szName, "PhysicsCollide" ) )
+			{
+				lastID = callback.nID;
+				reference = callback.nRef;
+				break;
+			}
+		}
+		if ( reference == LUA_NOREF )
+			break;
+
+		lua_getref( L, reference );
+		lua_pushentity( L, entity );
+		lua_pushvalue( L, dataIndex );
+		luasrc_pcall_named( L, 2, 0, 0, "Entity callback", "PhysicsCollide" );
+		lua_settop( L, top );
+	}
+}
+
 // Stale lists (entity destroyed since) are dropped the next time an addon
 // registers a callback and the registry grew past this watermark.
 static void HL2SB_PurgeCallbackLists( bool bAll )
@@ -652,7 +709,8 @@ int OPGM_EntityAddClientCallback (lua_State *L) {
   if ( !lua_isfunction( L, 3 ) ||
        ( Q_strcmp( pszName, "OnAngleChange" ) &&
          Q_strcmp( pszName, "BuildBonePositions" ) &&
-         Q_strcmp( pszName, "BuildFlexWeights" ) ) )
+         Q_strcmp( pszName, "BuildFlexWeights" ) &&
+         Q_strcmp( pszName, "PhysicsCollide" ) ) )
     return 0;
 
   if ( s_EntityCallbacks.Count() > 32 )

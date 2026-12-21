@@ -1,5 +1,5 @@
 #include "cbase.h"
-#include "hl2sb_motioncontroller.h"
+#include "opgm_motioncontroller.h"
 #include "physics.h"
 #include "basescripted.h"
 #include "luamanager.h"
@@ -7,6 +7,7 @@
 #include "lvphysics_interface.h"
 #include "mathlib/lvector.h"
 #include "igamesystem.h"
+#include "utlvector.h"
 #include <map>
 
 #include "tier0/memdbgon.h"
@@ -55,29 +56,50 @@ public:
 };
 
 std::map<CBaseEntity *, LuaMotionController *> s_Controllers;
-class LuaMotionSystem : public CAutoGameSystem
+CUtlVector<LuaMotionController *> s_OPGMRetiredControllers;
+
+void OPGM_DeleteRetiredMotionControllers()
+{
+	if (!physenv || !physenv->IsInSimulation())
+		s_OPGMRetiredControllers.PurgeAndDeleteElements();
+}
+
+class OPGMLuaMotionSystem : public CAutoGameSystemPerFrame
 {
 public:
-	void LevelShutdownPreEntity()
+#ifdef CLIENT_DLL
+	void Update(float) override { OPGM_DeleteRetiredMotionControllers(); }
+#else
+	void FrameUpdatePostEntityThink() override { OPGM_DeleteRetiredMotionControllers(); }
+#endif
+	void LevelShutdownPreEntity() override
 	{
 		for (std::map<CBaseEntity *, LuaMotionController *>::iterator it = s_Controllers.begin(); it != s_Controllers.end(); ++it) delete it->second;
 		s_Controllers.clear();
+		OPGM_DeleteRetiredMotionControllers();
 	}
 } s_LuaMotionSystem;
 }
 
-void HL2SB_StopMotionController(CBaseEntity *entity)
+void OPGM_StopMotionController(CBaseEntity *entity)
 {
 	std::map<CBaseEntity *, LuaMotionController *>::iterator found = s_Controllers.find(entity);
 	if (found == s_Controllers.end()) return;
-	delete found->second;
+	LuaMotionController *motion = found->second;
 	s_Controllers.erase(found);
+	if (physenv && physenv->IsInSimulation())
+	{
+		motion->owner = NULL;
+		s_OPGMRetiredControllers.AddToTail(motion);
+	}
+	else
+		delete motion;
 }
 
-void HL2SB_StartMotionController(CBaseEntity *entity)
+void OPGM_StartMotionController(CBaseEntity *entity)
 {
 	if (!physenv || !dynamic_cast<CBaseScripted *>(entity)) return;
-	HL2SB_StopMotionController(entity);
+	OPGM_StopMotionController(entity);
 	LuaMotionController *motion = new LuaMotionController(entity);
 	motion->controller = physenv->CreateMotionController(motion);
 	if (!motion->controller) { delete motion; return; }
@@ -85,7 +107,7 @@ void HL2SB_StartMotionController(CBaseEntity *entity)
 	if (entity->VPhysicsGetObject()) motion->controller->AttachObject(entity->VPhysicsGetObject(), true);
 }
 
-void HL2SB_EditMotionController(CBaseEntity *entity, IPhysicsObject *object, bool attach)
+void OPGM_EditMotionController(CBaseEntity *entity, IPhysicsObject *object, bool attach)
 {
 	std::map<CBaseEntity *, LuaMotionController *>::iterator found = s_Controllers.find(entity);
 	if (found == s_Controllers.end() || !object) return;
