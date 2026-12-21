@@ -477,12 +477,6 @@ static void HL2SB_ContextMenuToggle( const CCommand &args )
 static ConCommand hl2sb_spawnmenu_cmd( "spawnmenu", HL2SB_SpawnMenuToggle, "Open or close the spawnmenu" );
 static ConCommand hl2sb_spawnmenu_context_cmd( "spawnmenu_context", HL2SB_ContextMenuToggle, "Toggle the context menu (console alias of +menu_context)" );
 
-//-----------------------------------------------------------------------------
-// The stock tool gun reads this setting through Player:GetInfo on the server.
-// It must participate in userinfo even when Lua reuses this native convar.
-static ConVar hl2sb_gmod_toolmode( "gmod_toolmode", "rope", FCVAR_ARCHIVE | FCVAR_USERINFO,
-	"Currently selected tool mode for the Tool Gun." );
-
 #ifdef HL1MP_CLIENT_DLL
 static ConVar s_cl_load_hl1_content("cl_load_hl1_content", "0", FCVAR_ARCHIVE, "Mount the content from Half-Life: Source if possible");
 #endif

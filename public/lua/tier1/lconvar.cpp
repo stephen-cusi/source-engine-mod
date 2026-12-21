@@ -736,6 +736,43 @@ static bool ParseClientConVarArchive( CUtlBuffer &buffer )
 	return false;
 }
 
+// Older clients registered the tool mode natively. Import only the line
+// produced by CCvarUtilities::WriteVariables and a valid stool identifier.
+// Never run a config or restore arbitrary config values into Lua variables.
+static void ImportLegacyToolMode()
+{
+	static const char name[] = "gmod_toolmode";
+	if ( s_ArchivedClientConVars.Find( name ) != s_ArchivedClientConVars.InvalidIndex() )
+		return;
+
+	CUtlBuffer config( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	if ( !filesystem->ReadFile( "cfg/config.cfg", kClientConVarArchivePathID, config ) )
+		return;
+
+	config.PutChar( 0 );
+	const char *line = static_cast<const char *>( config.Base() );
+	while ( line && *line )
+	{
+		const char *entry = line;
+		line = strchr( entry, '\n' );
+		if ( line )
+			++line;
+		if ( strncmp( entry, name, sizeof( name ) - 1 ) || strncmp( entry + sizeof( name ) - 1, " \"", 2 ) )
+			continue;
+
+		const char *mode = entry + sizeof( name ) + 1;
+		const size_t length = strspn( mode, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" );
+		const char *end = mode + length;
+		if ( !length || length >= MAX_PATH || *end != '"' ||
+			 ( end[1] && end[1] != '\n' && !( end[1] == '\r' && end[2] == '\n' ) ) )
+			continue;
+
+		s_ArchivedClientConVars.Insert( name, CUtlString( mode, (int)length ) );
+		s_bClientConVarArchiveDirty = true;
+		return;
+	}
+}
+
 static void LoadClientConVarArchive()
 {
 	if ( s_bClientConVarArchiveLoaded || !filesystem )
@@ -748,7 +785,9 @@ static void LoadClientConVarArchive()
 	{
 		s_ArchivedClientConVars.RemoveAll();
 		s_bClientConVarArchiveDirty = false;
+		return;
 	}
+	ImportLegacyToolMode();
 }
 
 static void RestoreArchivedLuaClientConVar( ConVar &variable )
@@ -1186,6 +1225,10 @@ static const luaL_Reg ConVar_funcs[] = {
 ** Open ConVar object
 */
 LUALIB_API int luaopen_ConVar (lua_State *L) {
+#ifdef CLIENT_DLL
+  // The engine may rewrite config.cfg on quit without loading a map.
+  LoadClientConVarArchive();
+#endif
   luaL_newmetatable(L, LUA_CONVARLIBNAME);
   luaL_register(L, NULL, ConVarmeta);
   lua_pushvalue(L, -1);  /* push metatable */
