@@ -176,12 +176,6 @@ static void HL2SB_ProjectedTexture_Apply( HL2SB_ProjectedTexture_t *pPT )
   if ( !pPT->alive || pPT->handle == CLIENTSHADOW_INVALID_HANDLE || g_pClientShadowMgr == NULL )
     return;
 
-  extern void HL2SB_SetProjectedTextureSuppressed( ClientShadowHandle_t, bool );
-  const bool suppressed = pPT->nearZ == 0.0f;
-  HL2SB_SetProjectedTextureSuppressed( pPT->handle, suppressed );
-  if ( suppressed )
-    return;
-
   FlashlightState_t state;
   state.m_vecLightOrigin = pPT->origin;
   state.m_quatOrientation = pPT->orientation;
@@ -208,10 +202,11 @@ static void HL2SB_ProjectedTexture_Apply( HL2SB_ProjectedTexture_t *pPT )
     : materials->FindTexture( "effects/flashlight001", TEXTURE_GROUP_OTHER, false );
   state.m_nSpotlightTextureFrame = pPT->textureFrame;
 
-  g_pClientShadowMgr->UpdateFlashlightState( pPT->handle, state );
-  extern void HL2SB_SetProjectedTextureOptions( ClientShadowHandle_t, bool, float, float, float, float, bool, bool );
-  HL2SB_SetProjectedTextureOptions( pPT->handle, pPT->ortho, pPT->orthoLeft, pPT->orthoTop,
-    pPT->orthoRight, pPT->orthoBottom, pPT->noCull, pPT->skipShadowUpdates );
+  extern bool HL2SB_UpdateProjectedTextureState( ClientShadowHandle_t, const FlashlightState_t &,
+    bool, float, float, float, float, bool, bool );
+  if ( !HL2SB_UpdateProjectedTextureState( pPT->handle, state, pPT->ortho, pPT->orthoLeft, pPT->orthoTop,
+    pPT->orthoRight, pPT->orthoBottom, pPT->noCull, pPT->skipShadowUpdates ) )
+    return;
 
   g_pClientShadowMgr->SetFlashlightTarget( pPT->handle, pPT->target.Get() );
   g_pClientShadowMgr->SetFlashlightLightWorld( pPT->handle, pPT->lightWorld );

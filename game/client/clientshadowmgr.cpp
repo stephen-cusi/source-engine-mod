@@ -731,9 +731,8 @@ public:
 	virtual ClientShadowHandle_t CreateFlashlight( const FlashlightState_t &lightState );
 	virtual void UpdateFlashlightState( ClientShadowHandle_t shadowHandle, const FlashlightState_t &lightState );
 	virtual void DestroyFlashlight( ClientShadowHandle_t shadowHandle );
-	void SetProjectedTextureOptions( ClientShadowHandle_t handle, bool ortho, float left, float top,
-		float right, float bottom, bool noCull, bool skipShadowUpdates );
-	void SetProjectedTextureSuppressed( ClientShadowHandle_t handle, bool suppressed );
+	bool UpdateProjectedTextureState( ClientShadowHandle_t handle, const FlashlightState_t &state,
+		bool ortho, float left, float top, float right, float bottom, bool noCull, bool skipShadowUpdates );
 	friend void OPGM_RenderFlashlights( void (*draw)( void * ), void *context );
 
 	// Update a shadow
@@ -815,6 +814,20 @@ private:
 		SHADOW_FLAGS_LIGHT_WORLD =		(CLIENT_SHADOW_FLAGS_LAST_FLAG << 4),
 	};
 
+	enum ProjectedTextureState_t : unsigned char
+	{
+		PROJECTED_INITIAL, // The native constructor's default light is not a Lua projection.
+		PROJECTED_ACTIVE,
+		PROJECTED_HELD,
+		PROJECTED_DISABLED
+	};
+
+	struct DepthShadowRef_t
+	{
+		ClientShadowHandle_t handle;
+		unsigned int serial;
+	};
+
 	struct ClientShadow_t
 	{
 		ClientEntityHandle_t	m_Entity;
@@ -827,12 +840,13 @@ private:
 		QAngle					m_LastAngles;
 		TextureHandle_t			m_ShadowTexture;
 		CTextureReference		m_ShadowDepthTexture;
+		unsigned int			m_nSerial;
 		int						m_nRenderFrame;
 		EHANDLE					m_hTargetEntity;
 		bool					m_bProjectedOrtho;
 		bool					m_bProjectedNoCull;
 		bool					m_bProjectedSkipShadowUpdates;
-		bool					m_bProjectedSuppressed;
+		ProjectedTextureState_t	m_ProjectionState;
 		float				m_flProjectedLeft, m_flProjectedTop, m_flProjectedRight, m_flProjectedBottom;
 	};
 
@@ -958,10 +972,11 @@ private:
 	bool	IsFlashlightTarget( ClientShadowHandle_t shadowHandle, IClientRenderable *pRenderable );
 
 	// Builds a list of active shadows requiring shadow depth renders
-	int		BuildActiveShadowDepthList( const CViewSetup &viewSetup, int nMaxDepthShadows, ClientShadowHandle_t *pActiveDepthShadows );
+	ShadowHandle_t ResolveDepthShadow( const DepthShadowRef_t &ref, bool checkBrightness = false ) const;
+	int		BuildActiveShadowDepthList( const CViewSetup &viewSetup, int nMaxDepthShadows, DepthShadowRef_t *pActiveDepthShadows );
 
 	// Sets the view's active flashlight render state
-	void	SetViewFlashlightState( int nActiveFlashlightCount, ClientShadowHandle_t* pActiveFlashlights );
+	void	SetViewFlashlightState( int nActiveFlashlightCount, const DepthShadowRef_t *pActiveFlashlights );
 
 private:
 	Vector	m_SimpleShadowDir;
@@ -971,6 +986,7 @@ private:
 	CMaterialReference m_RenderModelShadow;
 	CTextureReference m_DummyColorTexture;
 	CUtlLinkedList< ClientShadow_t, ClientShadowHandle_t >	m_Shadows;
+	unsigned int m_nShadowSerial = 0;
 	CTextureAllocator m_ShadowAllocator;
 
 	bool m_RenderToTextureActive;
@@ -1853,6 +1869,7 @@ ClientShadowHandle_t CClientShadowMgr::CreateProjectedTexture( ClientEntityHandl
 
 	ClientShadowHandle_t h = m_Shadows.AddToTail();
 	ClientShadow_t& shadow = m_Shadows[h];
+	shadow.m_nSerial = ++m_nShadowSerial;
 	shadow.m_Entity = entity;
 	shadow.m_ClientLeafShadowHandle = ClientLeafSystem()->AddShadow( h, flags );
 	shadow.m_Flags = flags;
@@ -1860,7 +1877,7 @@ ClientShadowHandle_t CClientShadowMgr::CreateProjectedTexture( ClientEntityHandl
 	shadow.m_bProjectedOrtho = false;
 	shadow.m_bProjectedNoCull = false;
 	shadow.m_bProjectedSkipShadowUpdates = false;
-	shadow.m_bProjectedSuppressed = false;
+	shadow.m_ProjectionState = PROJECTED_INITIAL;
 	shadow.m_flProjectedLeft = shadow.m_flProjectedTop = 0.0f;
 	shadow.m_flProjectedRight = shadow.m_flProjectedBottom = 0.0f;
 	shadow.m_LastOrigin.Init( FLT_MAX, FLT_MAX, FLT_MAX );
@@ -1955,58 +1972,70 @@ void CClientShadowMgr::UpdateFlashlightState( ClientShadowHandle_t shadowHandle,
 	shadowmgr->UpdateFlashlightState( m_Shadows[shadowHandle].m_ShadowHandle, flashlightState );
 }
 
-void CClientShadowMgr::SetProjectedTextureOptions( ClientShadowHandle_t handle, bool ortho,
-	float left, float top, float right, float bottom, bool noCull, bool skipShadowUpdates )
+bool CClientShadowMgr::UpdateProjectedTextureState( ClientShadowHandle_t handle, const FlashlightState_t &state,
+	bool ortho, float left, float top, float right, float bottom, bool noCull, bool skipShadowUpdates )
 {
 	if ( handle == CLIENTSHADOW_INVALID_HANDLE || !m_Shadows.IsValidIndex( handle ) )
-		return;
+		return false;
 	ClientShadow_t &shadow = m_Shadows[handle];
 	if ( !( shadow.m_Flags & SHADOW_FLAGS_FLASHLIGHT ) )
-		return;
-	const FlashlightState_t &state = shadowmgr->GetFlashlightState( shadow.m_ShadowHandle );
-	shadow.m_bProjectedOrtho = ortho && left != right && top != bottom && state.m_NearZ != state.m_FarZ;
+		return false;
+
+	const bool validOrtho = ortho && left != right && top != bottom && state.m_NearZ != state.m_FarZ;
+	if ( !validOrtho && state.m_NearZ == 0.0f )
+	{
+		// A zero perspective near plane produces 0/0. GMod still updates the
+		// light parameters, but keeps the last projection and its receivers
+		// unless NoCull forces the old projection to be discarded.
+		// Invalidate any in-flight depth view, even if a hook restores the light before returning.
+		if ( shadow.m_ProjectionState == PROJECTED_ACTIVE )
+			shadow.m_nSerial = ++m_nShadowSerial;
+		shadowmgr->UpdateFlashlightState( shadow.m_ShadowHandle, state );
+		shadowmgr->SetFlashlightDepthTexture( shadow.m_ShadowHandle, NULL, 0 );
+		if ( !noCull && ( shadow.m_ProjectionState == PROJECTED_ACTIVE || shadow.m_ProjectionState == PROJECTED_HELD ) )
+		{
+			shadow.m_ProjectionState = PROJECTED_HELD;
+		}
+		else if ( shadow.m_ProjectionState != PROJECTED_DISABLED )
+		{
+			shadow.m_ProjectionState = PROJECTED_DISABLED;
+			shadowmgr->EnableShadow( shadow.m_ShadowHandle, false );
+			ClientLeafSystem()->ProjectFlashlight( shadow.m_ClientLeafShadowHandle, 0, NULL );
+		}
+		return false;
+	}
+
+	shadow.m_ProjectionState = PROJECTED_ACTIVE;
+	shadow.m_bProjectedOrtho = validOrtho;
 	shadow.m_bProjectedNoCull = noCull;
 	shadow.m_bProjectedSkipShadowUpdates = skipShadowUpdates;
 	shadow.m_flProjectedLeft = left;
 	shadow.m_flProjectedTop = top;
 	shadow.m_flProjectedRight = right;
 	shadow.m_flProjectedBottom = bottom;
-	if ( shadow.m_bProjectedOrtho )
+	if ( validOrtho )
 	{
-			VMatrix view, projection;
-			BuildWorldToShadowMatrix( view, state.m_vecLightOrigin, state.m_quatOrientation );
-			projection.Init( 1.0f / ( left - right ), 0, 0, left / ( left - right ),
-				0, 1.0f / ( top - bottom ), 0, top / ( top - bottom ),
-				0, 0, 1.0f / ( state.m_FarZ - state.m_NearZ ), state.m_NearZ / ( state.m_NearZ - state.m_FarZ ),
-				0, 0, 0, 1 );
-			MatrixMultiply( projection, view, shadow.m_WorldToShadow );
+		// Orthographic lights can start at zero. Avoid the perspective path entirely.
+		VMatrix view, projection;
+		BuildWorldToShadowMatrix( view, state.m_vecLightOrigin, state.m_quatOrientation );
+		projection.Init( 1.0f / ( left - right ), 0, 0, left / ( left - right ),
+			0, 1.0f / ( top - bottom ), 0, top / ( top - bottom ),
+			0, 0, 1.0f / ( state.m_FarZ - state.m_NearZ ), state.m_NearZ / ( state.m_NearZ - state.m_FarZ ),
+			0, 0, 0, 1 );
+		MatrixMultiply( projection, view, shadow.m_WorldToShadow );
+		shadowmgr->UpdateFlashlightState( shadow.m_ShadowHandle, state );
 	}
-}
-
-void HL2SB_SetProjectedTextureOptions( ClientShadowHandle_t handle, bool ortho, float left,
-	float top, float right, float bottom, bool noCull, bool skipShadowUpdates )
-{
-	s_ClientShadowMgr.SetProjectedTextureOptions( handle, ortho, left, top, right, bottom, noCull, skipShadowUpdates );
-}
-
-void CClientShadowMgr::SetProjectedTextureSuppressed( ClientShadowHandle_t handle, bool suppressed )
-{
-	if ( handle == CLIENTSHADOW_INVALID_HANDLE || !m_Shadows.IsValidIndex( handle ) )
-		return;
-	ClientShadow_t &shadow = m_Shadows[handle];
-	if ( !( shadow.m_Flags & SHADOW_FLAGS_FLASHLIGHT ) )
-		return;
-	shadow.m_bProjectedSuppressed = suppressed;
-	if ( suppressed )
+	else
 	{
-		shadowmgr->EnableShadow( shadow.m_ShadowHandle, false );
-		shadowmgr->SetFlashlightDepthTexture( shadow.m_ShadowHandle, NULL, 0 );
+		UpdateFlashlightState( handle, state );
 	}
+	return true;
 }
 
-void HL2SB_SetProjectedTextureSuppressed( ClientShadowHandle_t handle, bool suppressed )
+bool HL2SB_UpdateProjectedTextureState( ClientShadowHandle_t handle, const FlashlightState_t &state,
+	bool ortho, float left, float top, float right, float bottom, bool noCull, bool skipShadowUpdates )
 {
-	s_ClientShadowMgr.SetProjectedTextureSuppressed( handle, suppressed );
+	return s_ClientShadowMgr.UpdateProjectedTextureState( handle, state, ortho, left, top, right, bottom, noCull, skipShadowUpdates );
 }
 
 void OPGM_RenderFlashlights( void (*draw)( void * ), void *context )
@@ -2021,7 +2050,7 @@ void OPGM_RenderFlashlights( void (*draw)( void * ), void *context )
 	CUtlVectorFixedGrowable<ClientShadowHandle_t, 8> lights;
 	for ( ClientShadowHandle_t i = shadows.Head(); i != shadows.InvalidIndex(); i = shadows.Next( i ) )
 	{
-		if ( ( shadows[i].m_Flags & SHADOW_FLAGS_FLASHLIGHT ) && !shadows[i].m_bProjectedSuppressed )
+		if ( ( shadows[i].m_Flags & SHADOW_FLAGS_FLASHLIGHT ) && shadows[i].m_ProjectionState != CClientShadowMgr::PROJECTED_DISABLED )
 			lights.AddToTail( i );
 	}
 	for ( int i = 0; i < lights.Count(); ++i )
@@ -2030,7 +2059,7 @@ void OPGM_RenderFlashlights( void (*draw)( void * ), void *context )
 		if ( !shadows.IsValidIndex( handle ) )
 			continue;
 		const auto &shadow = shadows[handle];
-		if ( !( shadow.m_Flags & SHADOW_FLAGS_FLASHLIGHT ) || shadow.m_bProjectedSuppressed )
+		if ( !( shadow.m_Flags & SHADOW_FLAGS_FLASHLIGHT ) || shadow.m_ProjectionState == CClientShadowMgr::PROJECTED_DISABLED )
 			continue;
 		shadowmgr->SetFlashlightRenderState( shadow.m_ShadowHandle );
 		draw( context );
@@ -3313,7 +3342,7 @@ void CClientShadowMgr::UpdateProjectedTextureInternal( ClientShadowHandle_t hand
 	if( shadow.m_Flags & SHADOW_FLAGS_FLASHLIGHT )
 	{
 		VPROF_BUDGET( "CClientShadowMgr::UpdateProjectedTextureInternal", VPROF_BUDGETGROUP_SHADOW_DEPTH_TEXTURING );
-		if ( shadow.m_bProjectedSuppressed )
+		if ( shadow.m_ProjectionState == PROJECTED_HELD || shadow.m_ProjectionState == PROJECTED_DISABLED )
 			return;
 
 		Assert( ( shadow.m_Flags & SHADOW_FLAGS_SHADOW ) == 0 );
@@ -3975,25 +4004,41 @@ void CClientShadowMgr::AdvanceFrame()
 
 
 //-----------------------------------------------------------------------------
-// Re-render shadow depth textures that lie in the leaf list
+// A depth pass can run Lua. Check both the slot and its generation before reuse.
 //-----------------------------------------------------------------------------
-int CClientShadowMgr::BuildActiveShadowDepthList( const CViewSetup &viewSetup, int nMaxDepthShadows, ClientShadowHandle_t *pActiveDepthShadows )
+ShadowHandle_t CClientShadowMgr::ResolveDepthShadow( const DepthShadowRef_t &ref, bool checkBrightness ) const
+{
+	if ( !m_Shadows.IsValidIndex( ref.handle ) )
+		return SHADOW_HANDLE_INVALID;
+	const ClientShadow_t &shadow = m_Shadows[ref.handle];
+	if ( shadow.m_nSerial != ref.serial || !( shadow.m_Flags & SHADOW_FLAGS_USE_DEPTH_TEXTURE ) ||
+		shadow.m_ProjectionState == PROJECTED_HELD || shadow.m_ProjectionState == PROJECTED_DISABLED )
+		return SHADOW_HANDLE_INVALID;
+	const FlashlightState_t &state = shadowmgr->GetFlashlightState( shadow.m_ShadowHandle );
+	if ( !state.m_bEnableShadows || ( shadow.m_ProjectionState == PROJECTED_ACTIVE &&
+		!shadow.m_bProjectedOrtho && state.m_NearZ == 0.0f ) )
+		return SHADOW_HANDLE_INVALID;
+
+	// RGB already includes brightness. A dark light must not take a depth slot
+	// or keep a texture if it goes dark during the depth view.
+	if ( checkBrightness && state.m_Color[0] <= 0.0f && state.m_Color[1] <= 0.0f && state.m_Color[2] <= 0.0f )
+	{
+		shadowmgr->SetFlashlightDepthTexture( shadow.m_ShadowHandle, NULL, 0 );
+		return SHADOW_HANDLE_INVALID;
+	}
+	return shadow.m_ShadowHandle;
+}
+
+int CClientShadowMgr::BuildActiveShadowDepthList( const CViewSetup &viewSetup, int nMaxDepthShadows, DepthShadowRef_t *pActiveDepthShadows )
 {
 	int nActiveDepthShadowCount = 0;
 	for ( ClientShadowHandle_t i = m_Shadows.Head(); i != m_Shadows.InvalidIndex(); i = m_Shadows.Next(i) )
 	{
-		ClientShadow_t& shadow = m_Shadows[i];
-		if ( shadow.m_bProjectedSuppressed )
+		const ClientShadow_t &shadow = m_Shadows[i];
+		if ( !( shadow.m_Flags & SHADOW_FLAGS_USE_DEPTH_TEXTURE ) )
 			continue;
-
-		// If this is not a flashlight which should use a shadow depth texture, skip!
-		if ( ( shadow.m_Flags & SHADOW_FLAGS_USE_DEPTH_TEXTURE ) == 0 )
-			continue;
-
-		const FlashlightState_t& flashlightState = shadowmgr->GetFlashlightState( shadow.m_ShadowHandle );
-
-		// Bail if this flashlight doesn't want shadows
-		if ( !flashlightState.m_bEnableShadows )
+		const DepthShadowRef_t ref = { i, shadow.m_nSerial };
+		if ( ResolveDepthShadow( ref ) == SHADOW_HANDLE_INVALID )
 			continue;
 
 		// Calculate an AABB around the shadow frustum
@@ -4024,7 +4069,7 @@ int CClientShadowMgr::BuildActiveShadowDepthList( const CViewSetup &viewSetup, i
 			continue;
 		}
 
-		pActiveDepthShadows[nActiveDepthShadowCount++] = i;
+		pActiveDepthShadows[nActiveDepthShadowCount++] = ref;
 	}
 	return nActiveDepthShadowCount;
 }
@@ -4033,7 +4078,7 @@ int CClientShadowMgr::BuildActiveShadowDepthList( const CViewSetup &viewSetup, i
 //-----------------------------------------------------------------------------
 // Sets the view's active flashlight render state
 //-----------------------------------------------------------------------------
-void CClientShadowMgr::SetViewFlashlightState( int nActiveFlashlightCount, ClientShadowHandle_t* pActiveFlashlights )
+void CClientShadowMgr::SetViewFlashlightState( int nActiveFlashlightCount, const DepthShadowRef_t *pActiveFlashlights )
 {
 	// NOTE: On the 360, we render the entire scene with the flashlight state
 	// set and don't render flashlights additively in the shadow mgr at a far later time
@@ -4042,15 +4087,8 @@ void CClientShadowMgr::SetViewFlashlightState( int nActiveFlashlightCount, Clien
 		return;
 
 	Assert( nActiveFlashlightCount<= 1 ); 
-	if ( nActiveFlashlightCount > 0 )
-	{
-		Assert( ( m_Shadows[ pActiveFlashlights[0] ].m_Flags & SHADOW_FLAGS_FLASHLIGHT ) != 0 );
-		shadowmgr->SetFlashlightRenderState( pActiveFlashlights[0] );
-	}
-	else
-	{
-		shadowmgr->SetFlashlightRenderState( SHADOW_HANDLE_INVALID );
-	}
+	shadowmgr->SetFlashlightRenderState( nActiveFlashlightCount > 0 ?
+		ResolveDepthShadow( pActiveFlashlights[0] ) : SHADOW_HANDLE_INVALID );
 }
 
 
@@ -4065,14 +4103,18 @@ void CClientShadowMgr::ComputeShadowDepthTextures( const CViewSetup &viewSetup )
 	PIXEVENT( pRenderContext, "Shadow Depth Textures" );
 
 	// Build list of active render-to-texture shadows
-	ClientShadowHandle_t pActiveDepthShadows[1024];
+	DepthShadowRef_t pActiveDepthShadows[1024];
 	int nActiveDepthShadowCount = BuildActiveShadowDepthList( viewSetup, ARRAYSIZE( pActiveDepthShadows ), pActiveDepthShadows );
 
 	// Iterate over all existing textures and allocate shadow textures
 	bool bDebugFrustum = r_flashlightdrawfrustum.GetBool();
 	for ( int j = 0; j < nActiveDepthShadowCount; ++j )
 	{
-		ClientShadow_t& shadow = m_Shadows[ pActiveDepthShadows[j] ];
+		// Previous depth views can run Lua and remove, replace or disable this light.
+		const DepthShadowRef_t &ref = pActiveDepthShadows[j];
+		const ShadowHandle_t handle = ResolveDepthShadow( ref, true );
+		if ( handle == SHADOW_HANDLE_INVALID )
+			continue;
 
 		CTextureReference shadowDepthTexture;
 		bool bGotShadowDepthTexture = LockShadowDepthTexture( &shadowDepthTexture );
@@ -4087,10 +4129,10 @@ void CClientShadowMgr::ComputeShadowDepthTextures( const CViewSetup &viewSetup )
 			}
 
 			Assert(0);
-			shadowmgr->SetFlashlightDepthTexture( shadow.m_ShadowHandle, NULL, 0 );
+			shadowmgr->SetFlashlightDepthTexture( handle, NULL, 0 );
 			continue;
 		}
-		if ( shadow.m_bProjectedSkipShadowUpdates )
+		if ( m_Shadows[ref.handle].m_bProjectedSkipShadowUpdates )
 			continue;
 
 		CViewSetup shadowView;
@@ -4098,9 +4140,10 @@ void CClientShadowMgr::ComputeShadowDepthTextures( const CViewSetup &viewSetup )
 		shadowView.x = shadowView.y = 0;
 		shadowView.width = shadowDepthTexture->GetActualWidth();
 		shadowView.height = shadowDepthTexture->GetActualHeight();
-		shadowView.m_bOrtho = shadow.m_bProjectedOrtho;
+		shadowView.m_bOrtho = m_Shadows[ref.handle].m_bProjectedOrtho;
 		if ( shadowView.m_bOrtho )
 		{
+			const ClientShadow_t &shadow = m_Shadows[ref.handle];
 			shadowView.m_OrthoLeft = shadow.m_flProjectedLeft;
 			shadowView.m_OrthoTop = -shadow.m_flProjectedBottom;
 			shadowView.m_OrthoRight = shadow.m_flProjectedRight;
@@ -4109,7 +4152,7 @@ void CClientShadowMgr::ComputeShadowDepthTextures( const CViewSetup &viewSetup )
 		shadowView.m_bDoBloomAndToneMapping = false;
 
 		// Copy flashlight parameters
-		const FlashlightState_t& flashlightState = shadowmgr->GetFlashlightState( shadow.m_ShadowHandle );
+		const FlashlightState_t flashlightState = shadowmgr->GetFlashlightState( handle );
 		shadowView.fov = shadowView.fovViewmodel = flashlightState.m_fHorizontalFOVDegrees;
 		shadowView.origin = flashlightState.m_vecLightOrigin;
 		QuaternionAngles( flashlightState.m_quatOrientation, shadowView.angles ); // Convert from Quaternion to QAngle
@@ -4120,7 +4163,7 @@ void CClientShadowMgr::ComputeShadowDepthTextures( const CViewSetup &viewSetup )
 		// Can turn on all light frustum overlays or per light with flashlightState parameter...
 		if ( bDebugFrustum || flashlightState.m_bDrawShadowFrustum )
 		{
-			DebugDrawFrustum( shadowView.origin, shadow.m_WorldToShadow );
+			DebugDrawFrustum( shadowView.origin, m_Shadows[ref.handle].m_WorldToShadow );
 		}
 
 		// Set depth bias factors specific to this flashlight
@@ -4131,7 +4174,8 @@ void CClientShadowMgr::ComputeShadowDepthTextures( const CViewSetup &viewSetup )
 		view->UpdateShadowDepthTexture( m_DummyColorTexture, shadowDepthTexture, shadowView );
 
 		// Associate the shadow depth texture and stencil bit with the flashlight for use during scene rendering
-		shadowmgr->SetFlashlightDepthTexture( shadow.m_ShadowHandle, shadowDepthTexture, 0 );
+		if ( ResolveDepthShadow( ref, true ) == handle )
+			shadowmgr->SetFlashlightDepthTexture( handle, shadowDepthTexture, 0 );
 	}
 
 	SetViewFlashlightState( nActiveDepthShadowCount, pActiveDepthShadows );
