@@ -3671,6 +3671,32 @@ LUA_BINDING_BEGIN( Renders, GetLightColor, "library", "Returns the world lightin
 }
 LUA_BINDING_END()
 
+LUA_BINDING_BEGIN( Renders, ResetToneMappingScale, "library", "Applies the HDR scale immediately and resets the goal to one.", "client" )
+{
+    const float scale = static_cast<float>( LUA_BINDING_ARGUMENT( luaL_checknumber, 1, "scale" ) );
+    CMatRenderContextPtr context( materials );
+    context->ResetToneMappingScale( scale );
+    return 0;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( Renders, SetGoalToneMappingScale, "library", "Sets the target HDR scale.", "client" )
+{
+    const float scale = static_cast<float>( LUA_BINDING_ARGUMENT( luaL_checknumber, 1, "scale" ) );
+    CMatRenderContextPtr context( materials );
+    context->SetGoalToneMappingScale( scale );
+    return 0;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( Renders, TurnOnToneMapping, "library", "Advances tone mapping toward the target scale.", "client" )
+{
+    CMatRenderContextPtr context( materials );
+    context->TurnOnToneMapping();
+    return 0;
+}
+LUA_BINDING_END()
+
 // HL2SB GMod compat (2026-10-07): render.GetToneMappingScaleLinear() -- the
 // reference shape is a three-component Vector (x = output scale, y = lightmap
 // scale, z = reflection scale); the hl1sweps matproxies index it component
