@@ -3225,6 +3225,11 @@ static bool HL2SB_ShouldLoadModule( lua_State *state, const char *name )
     // This module registers Derma controls and is required after Derma initialization.
     if ( !Q_stricmp( name, "notification.lua" ) )
         return false;
+#ifdef CLIENT_DLL
+    // A client-side early return would still cache true for this server module.
+    if ( !Q_stricmp( name, "ai_schedule.lua" ) )
+        return false;
+#endif
     static const char *const clientOnly[] = {
         "draw.lua", "markup.lua", "effects.lua", "halo.lua", "killicon.lua",
         "spawnmenu.lua", "controlpanel.lua", "presets.lua", "menubar.lua",
