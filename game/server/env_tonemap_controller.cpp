@@ -95,19 +95,12 @@ int CEnvTonemapController::UpdateTransmitState()
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: set a base and minimum bloom scale
+// Purpose: GMod registers this input as FIELD_FLOAT. A single value cannot
+//          supply both endpoints, so warn and leave the bloom settings intact.
 //-----------------------------------------------------------------------------
-void CEnvTonemapController::InputSetBloomScaleRange( inputdata_t &inputdata )
+void CEnvTonemapController::InputSetBloomScaleRange( inputdata_t & )
 {
-	float bloom_max=1, bloom_min=1;
-	int nargs=sscanf("%f %f",inputdata.value.String(), bloom_max, bloom_min );
-	if (nargs != 2)
-	{
-		Warning("%s (%s) received SetBloomScaleRange input without 2 arguments. Syntax: <max bloom> <min bloom>\n", GetClassname(), GetDebugName() );
-		return;
-	}
-	m_flCustomBloomScale=bloom_max;
-	m_flCustomBloomScaleMinimum=bloom_min;
+	Warning( "%s (%s) received SetBloomScaleRange input without 2 arguments. Syntax: <max bloom> <min bloom>\n", GetClassname(), GetDebugName() );
 }
 
 //-----------------------------------------------------------------------------
