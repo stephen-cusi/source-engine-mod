@@ -441,10 +441,19 @@ static bool HL2SB_LoadStockMainMenu( lua_State *state )
 	if ( CommandLine()->HasParm( "-mainmenusource" ) )
 		return false;
 
+	// The menu bootstrap loads markup before gameui scripts. Re-running the
+	// module here would bind Parse to a different MarkupObject metatable.
+	lua_pushglobaltable( state );
+	lua_pushliteral( state, "markup" );
+	lua_rawget( state, -2 );
+	const bool hasMarkup = luasrc_PushScriptField( state, -1, "Parse" );
+	lua_pop( state, 3 );
+	if ( !hasMarkup )
+		return false;
+
 	// GMod publishes the shared menu helpers with its includes, while existing
 	// HL2SB game directories may supply their own helpers under lua/menu.
 	static const struct { const char *path; const char *alternate; } scripts[] = {
-		{ LUA_PATH_MODULES "/markup.lua", NULL },
 		{ LUA_ROOT "/menu/workshop_files.lua", LUA_ROOT "/includes/util/workshop_files.lua" },
 		{ LUA_ROOT "/menu/javascript_util.lua", LUA_ROOT "/includes/util/javascript_util.lua" },
 		{ LUA_ROOT "/menu/tooltips.lua", LUA_ROOT "/includes/util/tooltips.lua" },
@@ -1543,7 +1552,6 @@ static void HL2SB_MenuLoadPresentation()
 		lua_pop( LGameUI, 1 );
 		if ( !hasProblems )
 		{
-			luasrc_dofile( LGameUI, LUA_PATH_MODULES "/markup.lua" );
 			luasrc_dofile( LGameUI, LUA_ROOT "/menu/errors.lua" );
 			luasrc_dofile( LGameUI, LUA_ROOT "/menu/problems/problems.lua" );
 		}

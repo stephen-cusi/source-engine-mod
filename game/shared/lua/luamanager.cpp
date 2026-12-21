@@ -850,6 +850,32 @@ static void HL2SB_RegisterClipboardGlobal( lua_State *state )
   lua_setglobal( state, "SetClipboardText" );
 }
 
+// Derma creates its font handles before the gamemode mounts its content.
+// Recheck the mounts on map changes without reinstalling the same font files.
+static void OPGM_LoadResourceFonts()
+{
+  if ( !vgui::surface() )
+    return;
+
+  static CUtlSymbolTable installed;
+  FileFindHandle_t find;
+  const char *font = filesystem->FindFirstEx( "resource/fonts/*.ttf", "GAME", &find );
+  while ( font ) {
+    if ( font[0] != '.' && !filesystem->FindIsDirectory( find ) ) {
+      char name[MAX_PATH], fullPath[MAX_PATH];
+      Q_snprintf( name, sizeof( name ), "resource/fonts/%s", font );
+      const char *path = filesystem->RelativePathToFullPath( name, "GAME", fullPath, sizeof( fullPath ) );
+      if ( !path )
+        path = name;
+      if ( !installed.HasElement( path ) && vgui::surface()->AddCustomFontFile( NULL, name ) )
+        installed.AddString( path );
+    }
+    font = filesystem->FindNext( find );
+  }
+  if ( find != FILESYSTEM_INVALID_FIND_HANDLE )
+    filesystem->FindClose( find );
+}
+
 void luasrc_init_gameui (void) {
   LGameUI = luaL_newstate();
   lua_atpanic( LGameUI, HL2SB_LuaPanic );
@@ -995,6 +1021,9 @@ void luasrc_init_gameui (void) {
     luasrc_LuaWarnMsgF( "HL2SB: menu type helpers failed to load\n" );
   if ( luasrc_dofile( LGameUI, LUA_PATH_MODULES "/utf8.lua" ) != 0 )
     luasrc_LuaWarnMsgF( "HL2SB: menu UTF-8 module failed to load\n" );
+  // Both menu presentations and early gameui scripts share the same MarkupObject.
+  if ( HL2SB_LoadBootstrapModule( LGameUI, LUA_PATH_MODULES "/markup.lua", "markup.lua" ) != 0 )
+    luasrc_LuaWarnMsgF( "OPGM: menu markup module failed to load\n" );
 
   lua_getglobal( LGameUI, "util" );
   if ( !lua_istable( LGameUI, -1 ) )
@@ -1093,6 +1122,7 @@ void luasrc_init_gameui (void) {
   if (luasrc_dofile(LGameUI, LUA_PATH_EXTENSIONS "/client/panel.lua") != 0)
     luasrc_LuaWarnMsgF("HL2SB: menu realm: panel extension failed to load\n");
 
+  OPGM_LoadResourceFonts();
   if (luasrc_dofile(LGameUI, LUA_ROOT "/derma/init.lua") != 0)
     luasrc_LuaWarnMsgF("HL2SB: menu realm: Derma initialization failed\n");
   if (luasrc_dofile(LGameUI, LUA_ROOT "/skins/default.lua") != 0)
@@ -3120,6 +3150,7 @@ static void HL2SB_FinishGameplayLuaModules( lua_State *state )
     }
     lua_settop( state, top );
 #else
+    OPGM_LoadResourceFonts();
     // Register the bundled aliases before the Lua bootstrap creates Derma fonts.
     static const struct
     {
@@ -3157,7 +3188,7 @@ static void HL2SB_FinishGameplayLuaModules( lua_State *state )
     {
         for ( int i = 0; i < ARRAYSIZE( fonts ); ++i )
         {
-            // Legacy aliases are optional. The gamemode pass loads resource/fonts/*.ttf.
+            // Legacy aliases outside resource/fonts are optional.
             if ( !filesystem->FileExists( fonts[i].file ) )
                 continue;
             if ( !vgui::surface()->AddCustomFontFile( fonts[i].family, fonts[i].file ) && hl2sb_dev_msgs.GetBool() )
@@ -5023,19 +5054,8 @@ bool luasrc_LoadGamemode (const char *gamemode) {
     filesystem->AddSearchPath( contentPath, "GAME" );
   }
 #ifdef CLIENT_DLL
-  if ( vgui::surface() && !Q_stricmp( gamemode, ::gamemode.GetString() ) ) {
-    FileFindHandle_t find;
-    const char *font = filesystem->FindFirstEx( "resource/fonts/*.ttf", "GAME", &find );
-    while ( font ) {
-      if ( font[0] != '.' && !filesystem->FindIsDirectory( find ) ) {
-        char name[ MAX_PATH ];
-        Q_snprintf( name, sizeof( name ), "resource/fonts/%s", font );
-        vgui::surface()->AddCustomFontFile( NULL, name );
-      }
-      font = filesystem->FindNext( find );
-    }
-    if ( find != FILESYSTEM_INVALID_FIND_HANDLE ) filesystem->FindClose( find );
-  }
+  if ( !Q_stricmp( gamemode, ::gamemode.GetString() ) )
+    OPGM_LoadResourceFonts();
 #endif
   lua_newtable(L);
   lua_pushstring(L, "__folder");

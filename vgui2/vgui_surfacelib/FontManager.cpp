@@ -557,12 +557,9 @@ void CFontManager::GetTextSize(HFont font, const wchar_t *text, int &wide, int &
 			tall += GetFontTall(font);
 			xx=0;
 		}
-		else if (ch == '&')
-		{
-			// underscore character, so skip
-		}
 		else
 		{
+			// Mnemonics belong to the control. Raw surface text draws '&' literally.
 			float flWide, flabcA, flabcC;
 			GetKernedCharWidth( font, ch, chBefore, chAfter, flWide, flabcA, flabcC );
 			xx += flWide;
