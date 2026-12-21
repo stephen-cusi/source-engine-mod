@@ -58,6 +58,7 @@ public:
 	void			SetDamageBonus( float flBonus );
 
 	float			GetBaseDamage() const;
+	void			SetBaseDamage( float flDamage );
 	bool			BaseDamageIsValid() const;
 
 	Vector			GetDamageForce() const;

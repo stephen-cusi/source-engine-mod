@@ -18,6 +18,31 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+static CTakeDamageInfo s_OPGMConstructorDamageInfo;
+static const unsigned char s_OPGMDamageInfoType = 15; // TYPE_DAMAGEINFO
+
+struct OPGMDamageInfoRef {
+  CTakeDamageInfo *data;
+  unsigned char type;
+};
+
+static CTakeDamageInfo *OPGM_ResolveDamageInfo (lua_State *L, int idx, void *storage) {
+  switch (lua_objlen(L, idx)) {
+    case sizeof(lua_CTakeDamageInfo):
+      return static_cast<lua_CTakeDamageInfo *>(storage);
+    case sizeof(OPGMDamageInfoRef):
+      if (storage && static_cast<OPGMDamageInfoRef *>(storage)->data == &s_OPGMConstructorDamageInfo)
+        return &s_OPGMConstructorDamageInfo;
+  }
+  return NULL;
+}
+
+static int OPGM_CheckDamageInt (lua_State *L, int arg) {
+  const double value = luaL_checknumber(L, arg);
+  // This matches truncation to a signed 32-bit integer, including the out-of-range result.
+  return value > static_cast<double>(INT_MIN) - 1.0 &&
+      value < static_cast<double>(INT_MAX) + 1.0 ? static_cast<int>(value) : INT_MIN;
+}
 
 /*
 ** access functions (stack -> C)
@@ -25,8 +50,7 @@
 
 
 LUA_API lua_CTakeDamageInfo &lua_todamageinfo (lua_State *L, int idx) {
-  lua_CTakeDamageInfo *info = (lua_CTakeDamageInfo *)lua_touserdata(L, idx);
-  return *info;
+  return *OPGM_ResolveDamageInfo(L, idx, lua_touserdata(L, idx));
 }
 
 
@@ -45,8 +69,11 @@ LUA_API void lua_pushdamageinfo (lua_State *L, lua_CTakeDamageInfo &info) {
 
 
 LUALIB_API lua_CTakeDamageInfo &luaL_checkdamageinfo (lua_State *L, int narg) {
-  lua_CTakeDamageInfo *d = (lua_CTakeDamageInfo *)luaL_checkudata(L, narg, "CTakeDamageInfo");
-  return *d;
+  void *storage = luaL_checkudata(L, narg, LUA_TAKEDAMAGEINFOLIBNAME);
+  CTakeDamageInfo *info = OPGM_ResolveDamageInfo(L, narg, storage);
+  if (!info)
+    luaL_argerror(L, narg, "invalid CTakeDamageInfo");
+  return *info;
 }
 
 
@@ -108,7 +135,10 @@ static int CTakeDamageInfo_GetAttacker (lua_State *L) {
 }
 
 static int CTakeDamageInfo_GetBaseDamage (lua_State *L) {
-  lua_pushnumber(L, luaL_checkdamageinfo(L, 1).GetBaseDamage());
+  CTakeDamageInfo &info = luaL_checkdamageinfo(L, 1);
+  const float baseDamage = info.GetBaseDamage();
+  const bool baseDamageIsNaN = (FloatBits(baseDamage) & 0x7FFFFFFFu) > 0x7F800000u;
+  lua_pushnumber(L, baseDamageIsNaN ? info.GetDamage() : baseDamage);
   return 1;
 }
 
@@ -183,7 +213,7 @@ static int CTakeDamageInfo_ScaleDamageForce (lua_State *L) {
 }
 
 static int CTakeDamageInfo_SetAmmoType (lua_State *L) {
-  luaL_checkdamageinfo(L, 1).SetAmmoType(luaL_checkint(L, 2));
+  luaL_checkdamageinfo(L, 1).SetAmmoType(OPGM_CheckDamageInt(L, 2));
   return 0;
 }
 
@@ -195,13 +225,20 @@ static CBaseEntity *CheckDamageEntity(lua_State *L, int arg) {
     return NULL;
   }
 
-  // A NULL or removed entity resolves to the invalid handle used to clear the field.
-  return lua_toentity(L, arg);
+  CBaseEntity *entity = lua_toentity(L, arg);
+  if (!entity)
+    luaL_error(L, "Tried to use a NULL entity!");
+  return entity;
 }
 
 static int CTakeDamageInfo_SetAttacker (lua_State *L) {
   lua_CTakeDamageInfo &info = luaL_checkdamageinfo(L, 1);
   info.SetAttacker(CheckDamageEntity(L, 2));
+  return 0;
+}
+
+static int CTakeDamageInfo_SetBaseDamage (lua_State *L) {
+  luaL_checkdamageinfo(L, 1).SetBaseDamage(luaL_checknumber(L, 2));
   return 0;
 }
 
@@ -216,8 +253,7 @@ static int CTakeDamageInfo_SetDamageBonus (lua_State *L) {
 }
 
 static int CTakeDamageInfo_SetDamageCustom (lua_State *L) {
-  // GMod accepts a Lua number and truncates its fractional part.
-  luaL_checkdamageinfo(L, 1).SetDamageCustom((int)luaL_checknumber(L, 2));
+  luaL_checkdamageinfo(L, 1).SetDamageCustom(OPGM_CheckDamageInt(L, 2));
   return 0;
 }
 
@@ -243,12 +279,7 @@ static int CTakeDamageInfo_SetDamageStats (lua_State *L) {
 }
 
 static int CTakeDamageInfo_SetDamageType (lua_State *L) {
-  lua_CTakeDamageInfo &info = luaL_checkdamageinfo(L, 1);
-  const double value = luaL_checknumber(L, 2);
-  // Replicate the reference's signed 32-bit truncation without an out-of-range cast.
-  const int mask = value > static_cast<double>(INT_MIN) - 1.0 &&
-      value < static_cast<double>(INT_MAX) + 1.0 ? static_cast<int>(value) : INT_MIN;
-  info.SetDamageType(mask);
+  luaL_checkdamageinfo(L, 1).SetDamageType(OPGM_CheckDamageInt(L, 2));
   return 0;
 }
 
@@ -269,7 +300,8 @@ static int CTakeDamageInfo_SetReportedPosition (lua_State *L) {
 }
 
 static int CTakeDamageInfo_SetWeapon (lua_State *L) {
-  luaL_checkdamageinfo(L, 1).SetWeapon(luaL_checkentity(L, 2));
+  lua_CTakeDamageInfo &info = luaL_checkdamageinfo(L, 1);
+  info.SetWeapon(CheckDamageEntity(L, 2));
   return 0;
 }
 
@@ -279,7 +311,21 @@ static int CTakeDamageInfo_SubtractDamage (lua_State *L) {
 }
 
 static int CTakeDamageInfo___tostring (lua_State *L) {
-  lua_pushfstring(L, "CTakeDamageInfo: %p", luaL_checkudata(L, 1, "CTakeDamageInfo"));
+  void *storage = luaL_checkudata(L, 1, LUA_TAKEDAMAGEINFOLIBNAME);
+  CTakeDamageInfo *info = OPGM_ResolveDamageInfo(L, 1, storage);
+  if (info) {
+    char description[64];
+    V_snprintf(description, sizeof(description), "CTakeDamageInfo [%.1f dmg]", info->GetDamage());
+    lua_pushstring(L, description);
+  } else {
+    lua_pushliteral(L, "CTakeDamageInfo [NULL]");
+  }
+  return 1;
+}
+
+static int CTakeDamageInfo_IsValid (lua_State *L) {
+  void *storage = luaL_checkudata(L, 1, LUA_TAKEDAMAGEINFOLIBNAME);
+  lua_pushboolean(L, OPGM_ResolveDamageInfo(L, 1, storage) != NULL);
   return 1;
 }
 
@@ -304,12 +350,9 @@ static int CTakeDamageInfo_IsFallDamage (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat (2026-09-24): DamageInfo:IsDamageType( dmgType ) -- wiki
-// CTakeDamageInfo:IsDamageType, shared realm.  Bit test against the DMG mask;
-// GMod's own example spells it bit.band(GetDamageType(), dmgType) ~= 0.
 static int CTakeDamageInfo_IsDamageType (lua_State *L) {
   CTakeDamageInfo &pInfo = luaL_checkdamageinfo( L, 1 );
-  const int nType = luaL_checkint( L, 2 );
+  const int nType = OPGM_CheckDamageInt( L, 2 );
   lua_pushboolean( L, ( pInfo.GetDamageType() & nType ) != 0 );
   return 1;
 }
@@ -337,6 +380,7 @@ static const luaL_Reg CTakeDamageInfometa[] = {
   {"IsExplosionDamage", CTakeDamageInfo_IsExplosionDamage},
   {"IsFallDamage", CTakeDamageInfo_IsFallDamage},
   {"IsDamageType", CTakeDamageInfo_IsDamageType},
+  {"IsValid", CTakeDamageInfo_IsValid},
   {"GetInflictor", CTakeDamageInfo_GetInflictor},
   {"GetMaxDamage", CTakeDamageInfo_GetMaxDamage},
   {"GetReportedPosition", CTakeDamageInfo_GetReportedPosition},
@@ -345,6 +389,7 @@ static const luaL_Reg CTakeDamageInfometa[] = {
   {"ScaleDamageForce", CTakeDamageInfo_ScaleDamageForce},
   {"SetAmmoType", CTakeDamageInfo_SetAmmoType},
   {"SetAttacker", CTakeDamageInfo_SetAttacker},
+  {"SetBaseDamage", CTakeDamageInfo_SetBaseDamage},
   {"SetDamage", CTakeDamageInfo_SetDamage},
   {"SetDamageBonus", CTakeDamageInfo_SetDamageBonus},
   {"SetDamageCustom", CTakeDamageInfo_SetDamageCustom},
@@ -440,24 +485,14 @@ static const luaL_Reg CTakeDamageInfo_funcs[] = {
 /*
 ** Open CTakeDamageInfo object
 */
-// HL2SB GMod compat: GMod's *global* DamageInfo() constructor.  GMod weapon
-// scripts build every hit through it, e.g. weapon_fists' DealDamage():
-//     local dmginfo = DamageInfo()
-//     dmginfo:SetAttacker( attacker )
-//     dmginfo:SetDamage( math.random( 8, 12 ) )
-//     tr.Entity:TakeDamageInfo( dmginfo )
-// The library and its methods were registered, the global was not, so the fists
-// threw "attempt to call a nil value (global 'DamageInfo')" on every frame they
-// tried to land a hit (714 times in one run) - which also kept re-playing the hit
-// sound, because the error aborted DealDamage() before it could clear the melee.
 static int lua_DamageInfo (lua_State *L) {
-  CTakeDamageInfo info;
-
-  if ( lua_gettop( L ) >= 1 && luaL_testudata( L, 1, LUA_TAKEDAMAGEINFOLIBNAME ) != NULL ) {
-    info = luaL_checkdamageinfo( L, 1 );
-  }
-
-  lua_pushdamageinfo( L, info );
+  // Each call resets the constructor payload, even while earlier wrappers remain live.
+  // Damage passed from engine callbacks uses separate storage via lua_pushdamageinfo.
+  s_OPGMConstructorDamageInfo = CTakeDamageInfo();
+  void *storage = lua_newuserdata(L, sizeof(OPGMDamageInfoRef));
+  new (storage) OPGMDamageInfoRef{ &s_OPGMConstructorDamageInfo, s_OPGMDamageInfoType };
+  luaL_getmetatable(L, LUA_TAKEDAMAGEINFOLIBNAME);
+  lua_setmetatable(L, -2);
   return 1;
 }
 
