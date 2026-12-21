@@ -191,25 +191,9 @@ static int CBasePlayer_ClearZoomOwner (lua_State *L) {
   return 0;
 }
 
-static int CBasePlayer_CurrentCommandNumber (lua_State *L) {
-  lua_pushinteger(L, luaL_checkplayer(L, 1)->CurrentCommandNumber());
-  return 1;
-}
-
 //-----------------------------------------------------------------------------
-// HL2SB GMod compat: Player:GetCurrentCommand().
-//
-// gmod_camera's SWEP:Tick() reads the player's live command every frame
-// (lua/weapons/gmod_camera/shared.lua:117-122):
-//     local cmd = owner:GetCurrentCommand()
-//     if ( !cmd:KeyDown( IN_ATTACK2 ) ) then return end
-//     ... cmd:GetMouseY() ... cmd:GetMouseX() ...
-// and this engine had no binding for it at all, so that Tick() threw every frame
-// and the camera could be held but never zoomed or rolled.
-//
-// The engine only exposes the command as a const pointer (GetCurrentUserCommand,
-// valid while that player's command is being processed), so this hands back a
-// snapshot table with GMod's field names and the method spellings scripts use.
+// Command handles live only for their active scope. The input hooks may edit
+// the command before prediction exposes it through Player:GetCurrentCommand.
 //-----------------------------------------------------------------------------
 struct OPGM_UserCmdHandle {
   CUserCmd *command;
@@ -478,28 +462,36 @@ void OPGM_EndPlayerUserCmd(CUserCmd *command) {
     HL2SB_EndUserCmdScope(L);
 }
 
-static int CBasePlayer_GetCurrentCommand (lua_State *L) {
-  CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
+static const CUserCmd *OPGM_PredictionCommand(CBasePlayer *player) {
 #ifdef CLIENT_DLL
-  const CUserCmd *activeCommand = pPlayer->m_pCurrentCommand;
-  if ( activeCommand != NULL )
-  {
-    OPGM_PushUserCmd(L, activeCommand);
-    return 1;
-  }
-  luasrc_LuaErrorMsgF( "Player:GetCurrentCommand called outside of command/prediction\n" );
-  lua_pushnil(L);
-  return 1;
+  return player->m_pCurrentCommand;
 #else
-  const CUserCmd *pCmd = pPlayer->GetCurrentUserCommand();
-  if (pCmd == NULL) {
-    luasrc_LuaErrorMsgF( "Player:GetCurrentCommand called outside of command/prediction\n" );
-    lua_pushnil(L);
-    return 1;
-  }
-  OPGM_PushUserCmd(L, pCmd);
-  return 1;
+  return player->GetCurrentCommand();
 #endif
+}
+
+static CBasePlayer *OPGM_CheckPlayerReceiver( lua_State *L ) {
+  if ( !HL2SB_IsEntityUserdata( L, 1 ) ) {
+    luaL_typerror( L, 1, "Entity" );
+    return NULL;
+  }
+  CBaseEntity *entity = lua_toentity( L, 1 );
+  if ( !entity )
+    luaL_error( L, "Tried to use a NULL entity!" );
+  CBasePlayer *player = ToBasePlayer( entity );
+  if ( !player )
+    luaL_error( L, "Player entity is NULL or not a player (!?)" );
+  return player;
+}
+
+static int CBasePlayer_GetCurrentCommand (lua_State *L) {
+  const CUserCmd *command = OPGM_PredictionCommand(OPGM_CheckPlayerReceiver(L));
+  if (!command) {
+    luasrc_LuaErrorMsgF( "Player:GetCurrentCommand called outside of command/prediction\n" );
+    return 0;
+  }
+  OPGM_PushUserCmd(L, command);
+  return 1;
 }
 
 // HL2SB GMod SWEP compat: GMod SWEPs call owner:MuzzleFlash().
@@ -1940,7 +1932,17 @@ static int CBasePlayer_ResetHull (lua_State *L) {
   return 0;
 }
 
-#ifndef CLIENT_DLL
+#ifdef CLIENT_DLL
+// The stock player extension supplies Freeze only on the server.
+static int CBasePlayer_Freeze (lua_State *L) {
+  CBasePlayer *player = OPGM_CheckPlayerReceiver(L);
+  if (lua_toboolean(L, 2))
+    player->AddFlag(FL_FROZEN);
+  else
+    player->RemoveFlag(FL_FROZEN);
+  return 0;
+}
+#else
 static int CBasePlayer_SetEyeAngles (lua_State *L) {
   CBasePlayer *pPlayer = luaL_checkplayer(L, 1);
   const QAngle angles = luaL_checkangle(L, 2);
@@ -2929,30 +2931,14 @@ static const char *CheckUserInfoName( lua_State *L ) {
   return name;
 }
 
-#ifdef GAME_DLL
 // Only the server reads the receiver's userinfo. The client always queries
 // its local console, even when the caller supplied another player.
-static CBasePlayer *CheckUserInfoPlayer( lua_State *L ) {
-  if ( !HL2SB_IsEntityUserdata( L, 1 ) ) {
-    luaL_typerror( L, 1, "Entity" );
-    return NULL;
-  }
-  CBaseEntity *entity = lua_toentity( L, 1 );
-  if ( !entity )
-    luaL_error( L, "Tried to use a NULL entity!" );
-  CBasePlayer *player = ToBasePlayer( entity );
-  if ( !player )
-    luaL_error( L, "Player entity is NULL or not a player (!?)" );
-  return player;
-}
-#endif
-
 static int CBasePlayer_GetInfo (lua_State *L) {
   const char *pszName = CheckUserInfoName( L );
   if ( !pszName )
     return 0;
 #ifdef GAME_DLL
-  CBasePlayer *pPlayer = CheckUserInfoPlayer( L );
+  CBasePlayer *pPlayer = OPGM_CheckPlayerReceiver( L );
   const char *pszValue = pPlayer->IsFakeClient() ? "" : engine->GetClientConVarValue( pPlayer->entindex(), pszName );
   lua_pushstring( L, pszValue ? pszValue : "" );
 #else
@@ -2971,7 +2957,7 @@ static int CBasePlayer_GetInfoNum (lua_State *L) {
     return 0;
   const float flDefault = (float)luaL_checknumber( L, 3 );
 #ifdef GAME_DLL
-  CBasePlayer *pPlayer = CheckUserInfoPlayer( L );
+  CBasePlayer *pPlayer = OPGM_CheckPlayerReceiver( L );
   if ( pPlayer->IsFakeClient() ) {
     lua_pushnumber( L, 0 );
     return 1;
@@ -3818,7 +3804,6 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"AbortReload", CBasePlayer_AbortReload},
   {"AddToPlayerSimulationList", CBasePlayer_AddToPlayerSimulationList},
   {"ClearZoomOwner", CBasePlayer_ClearZoomOwner},
-  {"CurrentCommandNumber", CBasePlayer_CurrentCommandNumber},
   {"GetCurrentCommand", CBasePlayer_GetCurrentCommand},
 #ifndef CLIENT_DLL
   {"SelectWeapon", CBasePlayer_SelectWeapon},
@@ -4062,7 +4047,9 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"SetCurrentViewOffset", CBasePlayer_SetCurrentViewOffset},
   {"GetCurrentViewOffset", CBasePlayer_GetCurrentViewOffset},
   {"GetViewOffset", CBasePlayer_GetViewOffset},
-#ifndef CLIENT_DLL
+#ifdef CLIENT_DLL
+  {"Freeze", CBasePlayer_Freeze},
+#else
   // Keep the client binding that applies view angles through the engine.
   {"SetEyeAngles", CBasePlayer_SetEyeAngles},
 #endif
@@ -4474,7 +4461,7 @@ int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszH
 		return handled;
 	}
 
-	const CUserCmd *pCmd = pPlayer->GetCurrentUserCommand();
+	const CUserCmd *pCmd = OPGM_PredictionCommand(pPlayer);
 	CUserCmd fallbackCmd;
 	if ( pCmd == NULL )
 	{
@@ -4485,7 +4472,6 @@ int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszH
 		fallbackCmd.forwardmove = pMove->m_flForwardMove;
 		fallbackCmd.sidemove = pMove->m_flSideMove;
 		fallbackCmd.upmove = pMove->m_flUpMove;
-		fallbackCmd.command_number = pPlayer->CurrentCommandNumber();
 		fallbackCmd.tick_count = gpGlobals->tickcount;
 		pCmd = &fallbackCmd;
 	}
@@ -4510,18 +4496,39 @@ void HL2SB_LuaStartCommand(CBasePlayer *player, CUserCmd *command)
 	if (!L || !player || !command)
 		return;
 
-	OPGM_PushUserCmd(L, command);
-	HL2SB_BeginUserCmdScope(L, command, -1, true);
-	const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-
+	bool scoped = false;
 	BEGIN_LUA_CALL_HOOK("StartCommand");
 		lua_pushplayer(L, player);
-		lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+		OPGM_PushUserCmd(L, command);
+		HL2SB_BeginUserCmdScope(L, command, -1, true);
+		scoped = true;
 	END_LUA_CALL_HOOK(2, 0);
-
-	luaL_unref(L, LUA_REGISTRYINDEX, ref);
-	HL2SB_EndUserCmdScope(L);
+	if (scoped)
+		HL2SB_EndUserCmdScope(L);
 }
+
+#ifdef CLIENT_DLL
+bool OPGM_LuaCreateMove(CBasePlayer *player, CUserCmd *command)
+{
+	if (!L || !player || !command)
+		return false;
+
+	// Both hooks edit the same command, with separate userdata lifetimes.
+	HL2SB_LuaStartCommand(player, command);
+
+	bool scoped = false;
+	BEGIN_LUA_CALL_HOOK("CreateMove");
+		OPGM_PushUserCmd(L, command);
+		HL2SB_BeginUserCmdScope(L, command, -1, true);
+		scoped = true;
+	END_LUA_CALL_HOOK(1, 1);
+	const bool handled = lua_isboolean(L, -1) && lua_toboolean(L, -1);
+	lua_pop(L, 1);
+	if (scoped)
+		HL2SB_EndUserCmdScope(L);
+	return handled;
+}
+#endif
 
 // HL2SB (2026-10-08): the two landing/jump gamemode hooks.  gamemovement.cpp
 // reaches them through these helpers because that file deliberately stays

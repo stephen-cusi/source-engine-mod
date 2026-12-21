@@ -46,6 +46,12 @@ void CPlayerMove::StartCommand( CBasePlayer *player, CUserCmd *cmd )
 {
 	VPROF( "CPlayerMove::StartCommand" );
 
+#if defined( LUA_SDK )
+	// StartCommand runs before the command becomes visible to prediction.
+	extern void HL2SB_LuaStartCommand( CBasePlayer *, CUserCmd * );
+	HL2SB_LuaStartCommand( player, cmd );
+#endif
+
 #if !defined( NO_ENTITY_PREDICTION )
 	CPredictableId::ResetInstanceCounters();
 #endif
@@ -54,10 +60,6 @@ void CPlayerMove::StartCommand( CBasePlayer *player, CUserCmd *cmd )
 #if defined( LUA_SDK )
 	extern void OPGM_BeginPlayerUserCmd( CUserCmd * );
 	OPGM_BeginPlayerUserCmd( cmd );
-	// Input hooks run for every command, including players whose PreThink
-	// implementation does not call the base player.
-	extern void HL2SB_LuaStartCommand( CBasePlayer *, CUserCmd * );
-	HL2SB_LuaStartCommand( player, cmd );
 #endif
 	// HL2SB (sbrust): accumulate this command's mouse wheel for the tick's
 	// consumers (the vehicle third person camera state update runs in

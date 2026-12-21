@@ -810,11 +810,6 @@ void CPrediction::StartCommand( C_BasePlayer *player, CUserCmd *cmd )
 #if defined( LUA_SDK )
 	extern void OPGM_BeginPlayerUserCmd( CUserCmd * );
 	OPGM_BeginPlayerUserCmd( cmd );
-	if ( cmd != NULL )
-	{
-		extern void HL2SB_LuaStartCommand( C_BasePlayer *pPlayer, CUserCmd *pCmd );
-		HL2SB_LuaStartCommand( player, cmd );
-	}
 #endif
 #endif
 }

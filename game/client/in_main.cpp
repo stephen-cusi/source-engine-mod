@@ -33,9 +33,7 @@
 
 #if defined( LUA_SDK )
 #include "luamanager.h"
-void OPGM_PushUserCmd( lua_State *L, const CUserCmd *pCmd );
-void HL2SB_BeginUserCmdScope( lua_State *L, CUserCmd *pCmd, int tableIndex, bool writable );
-void HL2SB_EndUserCmdScope( lua_State *L );
+bool OPGM_LuaCreateMove( C_BasePlayer *player, CUserCmd *cmd );
 #endif
 
 #ifdef SIXENSE
@@ -1065,6 +1063,32 @@ void HL2SB_SelectWeapon( C_BaseCombatWeapon *weapon )
 	input->MakeWeaponSelection( weapon );
 }
 
+// Extra mouse samples also build a command (number zero). Both paths run the
+// input hooks before the player can clamp the view for vehicles or freezing.
+static bool OPGM_ApplyClientMove( float frameTime, CUserCmd *cmd, bool *handled = NULL )
+{
+#if defined( LUA_SDK )
+	const bool overrideMove = OPGM_LuaCreateMove( C_BasePlayer::GetLocalPlayer(), cmd );
+	if ( handled )
+		*handled = overrideMove;
+	if ( overrideMove )
+		return true;
+#endif
+
+	const bool applyAngles = g_pClientMode->CreateMove( frameTime, cmd );
+#if defined( LUA_SDK )
+	if ( L != NULL && vgui::surface()->IsCursorVisible() )
+	{
+		BEGIN_LUA_CALL_HOOK( "PreventScreenClicks" );
+		END_LUA_CALL_HOOK( 0, 1 );
+		const bool preventClicks = lua_toboolean( L, -1 ) != 0;
+		lua_pop( L, 1 );
+		if ( preventClicks ) cmd->buttons &= ~( IN_ATTACK | IN_ATTACK2 );
+	}
+#endif
+	return applyAngles;
+}
+
 /*
 ================
 CreateMove
@@ -1147,7 +1171,7 @@ void CInput::ExtraMouseSample( float frametime, bool active )
 	}
 
 	// Let the move manager override anything it wants to.
-	if ( g_pClientMode->CreateMove( frametime, cmd ) )
+	if ( OPGM_ApplyClientMove( frametime, cmd ) )
 	{
 		// Get current view angles after the client mode tweaks with it
 		engine->SetViewAngles( cmd->viewangles );
@@ -1326,29 +1350,10 @@ void CInput::CreateMove ( int sequence_number, float input_sample_frametime, boo
 			cmd->mousedy = (short)dy;
 		}
 	}
-	if ( L != NULL )
-	{
-		OPGM_PushUserCmd( L, cmd );
-		HL2SB_BeginUserCmdScope( L, cmd, -1, true );
-		const int ref = luaL_ref( L, LUA_REGISTRYINDEX );
-		BEGIN_LUA_CALL_HOOK( "CreateMove" );
-			lua_rawgeti( L, LUA_REGISTRYINDEX, ref );
-		END_LUA_CALL_HOOK( 1, 0 );
-		luaL_unref( L, LUA_REGISTRYINDEX, ref );
-		HL2SB_EndUserCmdScope( L );
-	}
-	if ( L != NULL && vgui::surface()->IsCursorVisible() )
-	{
-		BEGIN_LUA_CALL_HOOK( "PreventScreenClicks" );
-		END_LUA_CALL_HOOK( 0, 1 );
-		const bool preventClicks = lua_toboolean( L, -1 ) != 0;
-		lua_pop( L, 1 );
-		if ( preventClicks ) cmd->buttons &= ~( IN_ATTACK | IN_ATTACK2 );
-	}
 #endif
 
-	// Let the move manager override anything it wants to.
-	if ( g_pClientMode->CreateMove( input_sample_frametime, cmd ) )
+	bool handled = false;
+	if ( OPGM_ApplyClientMove( input_sample_frametime, cmd, &handled ) )
 	{
 		// Get current view angles after the client mode tweaks with it
 #ifdef SIXENSE
@@ -1411,7 +1416,7 @@ void CInput::CreateMove ( int sequence_number, float input_sample_frametime, boo
 
 
 #ifdef LUA_SDK
-	const bool bWorldClicking = active && OPGM_WantsWorldClicking();
+	const bool bWorldClicking = !handled && active && OPGM_WantsWorldClicking();
 	cmd->buttons &= ~OPGM_WorldClickButton;
 	cmd->m_vecOPGMWorldClickDirection.Init();
 	if ( bWorldClicking )
