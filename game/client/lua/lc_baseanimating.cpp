@@ -538,6 +538,7 @@ static int CBaseAnimating_DrawClientHitboxes (lua_State *L) {
 }
 
 extern int HL2SB_LuaDrawEntityModel( lua_State *L );
+extern int OPGM_EntityGetRenderBounds( lua_State *L );
 
 // HL2SB GMod compat: bone accessors the minecraft SWEP's world model needs
 // (the ClientsideModel world model is drawn from the player's hand bone
@@ -1343,14 +1344,6 @@ static int CBaseAnimating_GetPoseParameterRange (lua_State *L) {
     return 0;
   lua_pushnumber(L, minValue);
   lua_pushnumber(L, maxValue);
-  return 2;
-}
-
-static int CBaseAnimating_GetRenderBounds (lua_State *L) {
-  Vector theMins, theMaxs;
-  luaL_checkanimating(L, 1)->GetRenderBounds(theMins, theMaxs);
-  lua_pushvector(L, theMins);
-  lua_pushvector(L, theMaxs);
   return 2;
 }
 
@@ -2251,7 +2244,7 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"GetPlaybackRate", CBaseAnimating_GetPlaybackRate},
   {"GetPoseParameter", CBaseAnimating_GetPoseParameter},
   {"GetPoseParameterRange", CBaseAnimating_GetPoseParameterRange},
-  {"GetRenderBounds", CBaseAnimating_GetRenderBounds},
+  {"GetRenderBounds", OPGM_EntityGetRenderBounds},
   {"GetSequence", CBaseAnimating_GetSequence},
   {"GetSequenceCount", CBaseAnimating_GetSequenceCount},
   {"GetSequenceActivity", CBaseAnimating_GetSequenceActivity},

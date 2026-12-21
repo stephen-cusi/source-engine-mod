@@ -30,6 +30,7 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+extern bool HL2SB_IsEntityUserdata( lua_State *L, int index );
 extern int OPGM_EntityAddClientCallback( lua_State *L );
 extern int OPGM_EntityGetClientCallbacks( lua_State *L );
 extern int OPGM_EntityRemoveClientCallback( lua_State *L );
@@ -184,14 +185,6 @@ int HL2SB_LuaDrawEntityModel (lua_State *L) {
   return 1;
 }
 
-// HL2SB GMod compat: Entity:SetRenderBounds( mins, maxs, add ).
-//
-// Wiki: "Sets the render bounds for the entity", and the third argument (default
-// Vector( 0, 0, 0 )) "adds this vector to maxs and subtracts this vector from mins".
-// Client only, like the wiki says.  There was no such method anywhere in this fork's
-// entity code, so a scripted entity that draws itself (npc_verity draws a 128x128
-// sprite 64 units above its origin, with no model at all) could not widen the box
-// the renderer culls against.
 extern void HL2SB_SetClientParentPhysicsNumber( C_BaseEntity *entity, int number );
 
 static int CBaseEntity_SetParentPhysNum (lua_State *L) {
@@ -258,43 +251,75 @@ static int OPGM_EntitySetLegacyTransform( lua_State *L )
   return 0;
 }
 
-static int CBaseEntity_SetRenderBounds (lua_State *L) {
-  C_BaseEntity *pEntity = luaL_checkentity(L, 1);
-  Vector mins = luaL_checkvector(L, 2);
-  Vector maxs = luaL_checkvector(L, 3);
-  Vector add( 0.0f, 0.0f, 0.0f );
-  if ( luaL_testudata( L, 4, LUA_VECTORLIBNAME ) )
-    add = lua_tovector( L, 4 );
+static C_BaseEntity *OPGM_RenderBoundsEntity( lua_State *L )
+{
+  if ( !HL2SB_IsEntityUserdata( L, 1 ) )
+    luaL_typerror( L, 1, "Entity" );
+  C_BaseEntity *entity = lua_toentity( L, 1 );
+  if ( !entity )
+    luaL_error( L, "Tried to use a NULL entity!" );
+  return entity;
+}
 
+int OPGM_EntityGetRenderBounds( lua_State *L )
+{
+  // Scene and world entities also implement the renderable interface.
+  C_BaseEntity *entity = OPGM_RenderBoundsEntity( L );
+  Vector mins = vec3_origin, maxs = vec3_origin;
+  entity->GetRenderBounds( mins, maxs );
+  lua_pushvector( L, mins );
+  lua_pushvector( L, maxs );
+  return 2;
+}
+
+static int OPGM_ApplyRenderBounds( lua_State *L, C_BaseEntity *entity, const Vector &first, const Vector &second )
+{
   Vector lower, upper;
-  VectorMin( mins, maxs, lower );
-  VectorMax( mins, maxs, upper );
-  pEntity->SetScriptedRenderBounds( lower - add, upper + add );
-  if ( pEntity->GetRenderHandle() != INVALID_CLIENT_RENDER_HANDLE )
-    ClientLeafSystem()->RenderableChanged( pEntity->GetRenderHandle() );
+  VectorMin( first, second, lower );
+  VectorMax( first, second, upper );
+  if ( luaL_testudata( L, 4, LUA_VECTORLIBNAME ) )
+  {
+    const Vector &add = lua_tovector( L, 4 );
+    lower -= add;
+    upper += add;
+  }
+  entity->SetScriptedRenderBounds( lower, upper );
+  if ( entity->GetRenderHandle() != INVALID_CLIENT_RENDER_HANDLE )
+    ClientLeafSystem()->RenderableChanged( entity->GetRenderHandle() );
   return 0;
 }
 
-// HL2SB GMod compat: Entity:SetRenderBoundsWS( mins, maxs, add ) -- world-space
-// variant (wiki). Converts both world-space points to entity-local space.
-static int CBaseEntity_SetRenderBoundsWS (lua_State *L) {
-  C_BaseEntity *pEntity = luaL_checkentity(L, 1);
-  Vector mins = luaL_checkvector(L, 2);
-  Vector maxs = luaL_checkvector(L, 3);
-  Vector add( 0.0f, 0.0f, 0.0f );
-  if ( luaL_testudata( L, 4, LUA_VECTORLIBNAME ) )
-    add = lua_tovector( L, 4 );
+static int CBaseEntity_SetRenderBounds( lua_State *L )
+{
+  C_BaseEntity *entity = OPGM_RenderBoundsEntity( L );
+  // The local setter validates the upper corner first.
+  const Vector maxs = luaL_checkvector( L, 3 );
+  const Vector mins = luaL_checkvector( L, 2 );
+  return OPGM_ApplyRenderBounds( L, entity, mins, maxs );
+}
 
-  Vector localMins, localMaxs, lower, upper;
-  const matrix3x4_t &transform = pEntity->EntityToWorldTransform();
-  VectorITransform( mins, transform, localMins );
-  VectorITransform( maxs, transform, localMaxs );
-  VectorMin( localMins, localMaxs, lower );
-  VectorMax( localMins, localMaxs, upper );
-  pEntity->SetScriptedRenderBounds( lower - add, upper + add );
-  if ( pEntity->GetRenderHandle() != INVALID_CLIENT_RENDER_HANDLE )
-    ClientLeafSystem()->RenderableChanged( pEntity->GetRenderHandle() );
-  return 0;
+static int CBaseEntity_SetRenderBoundsWS( lua_State *L )
+{
+  C_BaseEntity *entity = OPGM_RenderBoundsEntity( L );
+  const Vector mins = luaL_checkvector( L, 2 );
+  const Vector maxs = luaL_checkvector( L, 3 );
+
+  // A zero render angle uses the Lua render origin. Otherwise the entity
+  // transform converts the two endpoints before the local axes are sorted.
+  Vector localMins, localMaxs;
+  if ( entity->C_BaseEntity::GetRenderAngles() == vec3_angle )
+  {
+    const Vector &origin = entity->C_BaseEntity::GetRenderOrigin();
+    localMins = mins - origin;
+    localMaxs = maxs - origin;
+  }
+  else
+  {
+    const matrix3x4_t &transform = entity->EntityToWorldTransform();
+    VectorITransform( mins, transform, localMins );
+    VectorITransform( maxs, transform, localMaxs );
+  }
+  return OPGM_ApplyRenderBounds( L, entity, localMaxs, localMins );
 }
 
 // HL2SB GMod compat: Entity:EnableMatrix( matrixType, matrix ).
