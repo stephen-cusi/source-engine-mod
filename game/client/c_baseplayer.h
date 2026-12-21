@@ -661,6 +661,13 @@ public:
 	// crash_20260927_010435: AngleVectors wrote through a slot-shifted sret).
 	virtual float	GetHL2SBJumpPower( void ) const { return 0.0f; }
 
+#if defined( LUA_SDK )
+	C_BaseEntity *GetTonemapController() const { return m_hTonemapController.Get(); }
+
+private:
+	EHANDLE m_hTonemapController;
+#endif
+
 };
 
 EXTERN_RECV_TABLE(DT_BasePlayer);

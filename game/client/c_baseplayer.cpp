@@ -245,6 +245,9 @@ END_RECV_TABLE()
 
 		RecvPropInt			( RECVINFO( m_nWaterLevel ) ),
 		RecvPropFloat		( RECVINFO( m_flLaggedMovementValue )),
+#if defined( LUA_SDK )
+		RecvPropEHandle		( RECVINFO( m_hTonemapController ) ),
+#endif
 
 	END_RECV_TABLE()
 

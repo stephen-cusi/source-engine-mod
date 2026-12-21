@@ -446,6 +446,9 @@ BEGIN_DATADESC( CBasePlayer )
 	DEFINE_FIELD( m_hZoomOwner, FIELD_EHANDLE ),
 	
 	DEFINE_FIELD( m_flLaggedMovementValue, FIELD_FLOAT ),
+#if defined( LUA_SDK )
+	DEFINE_FIELD( m_hTonemapController, FIELD_EHANDLE ),
+#endif
 
 	DEFINE_FIELD( m_vNewVPhysicsPosition, FIELD_VECTOR ),
 	DEFINE_FIELD( m_vNewVPhysicsVelocity, FIELD_VECTOR ),
@@ -1851,6 +1854,10 @@ int CBasePlayer::OnTakeDamage_Alive( const CTakeDamageInfo &info )
 
 void CBasePlayer::Event_Killed( const CTakeDamageInfo &info )
 {
+#if defined( LUA_SDK )
+	// A death inside a trigger does not guarantee an EndTouch before respawn.
+	m_hTonemapTriggers.RemoveAll();
+#endif
 	CSound *pSound;
 
 	// HL2SB: end any Lua drive session -- the drive view state (view entity,
@@ -5012,6 +5019,9 @@ void CBasePlayer::PostThink()
 	BEGIN_LUA_CALL_HOOK( "PlayerPostThink" );
 		lua_pushplayer( L, this );
 		END_LUA_CALL_HOOK( 1, 0 );
+
+	// PlayerPostThink observes the previous tick's controller.
+	UpdateTonemapController();
 #endif
 
 }
@@ -5364,6 +5374,9 @@ void CBasePlayer::Spawn( void )
 
 	// Initialize the fog and postprocess controllers.
 	InitFogController();
+#if defined( LUA_SDK )
+	m_hTonemapTriggers.RemoveAll();
+#endif
 
 	m_DmgTake		= 0;
 	m_DmgSave		= 0;
@@ -8663,6 +8676,9 @@ void SendProxy_CropFlagsToPlayerFlagBitsLength( const SendProp *pProp, const voi
 
 		SendPropInt			( SENDINFO( m_nWaterLevel ), 2, SPROP_UNSIGNED ),
 		SendPropFloat		( SENDINFO( m_flLaggedMovementValue ), 0, SPROP_NOSCALE ),
+#if defined( LUA_SDK )
+		SendPropEHandle		( SENDINFO( m_hTonemapController ) ),
+#endif
 
 	END_SEND_TABLE()
 

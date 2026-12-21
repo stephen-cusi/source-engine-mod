@@ -8,6 +8,11 @@
 #include "baseentity.h"
 #include "entityoutput.h"
 #include "convar.h"
+#if defined( LUA_SDK )
+#include "igamesystem.h"
+#include "player.h"
+#include "triggers.h"
+#endif
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -77,6 +82,147 @@ IMPLEMENT_SERVERCLASS_ST( CEnvTonemapController, DT_EnvTonemapController )
 	SendPropFloat( SENDINFO(m_flCustomBloomScaleMinimum), 0, SPROP_NOSCALE),
 END_SEND_TABLE()
 
+#if defined( LUA_SDK )
+class CTonemapSystem : public CAutoGameSystem
+{
+public:
+	CTonemapSystem() : CAutoGameSystem( "TonemapSystem" ) {}
+
+	void LevelInitPreEntity() OVERRIDE { m_hMaster = NULL; }
+	void LevelInitPostEntity() OVERRIDE { SelectMaster(); }
+
+	CEnvTonemapController *GetMaster() const
+	{
+		CEnvTonemapController *pController = m_hMaster.Get();
+		return pController && !pController->IsMarkedForDeletion() ? pController : NULL;
+	}
+
+	void SelectMaster()
+	{
+		// Use the first live controller unless the map specifies a master.
+		m_hMaster = NULL;
+		CBaseEntity *pEnt = NULL;
+		while ( ( pEnt = gEntList.FindEntityByClassname( pEnt, "env_tonemap_controller" ) ) != NULL )
+		{
+			CEnvTonemapController *pController = dynamic_cast<CEnvTonemapController *>( pEnt );
+			if ( !pController || pController->IsMarkedForDeletion() )
+				continue;
+
+			if ( !m_hMaster.Get() || pController->HasSpawnFlags( 1 ) )
+				m_hMaster = pController;
+		}
+	}
+
+private:
+	CHandle<CEnvTonemapController> m_hMaster;
+};
+
+static CTonemapSystem s_TonemapSystem;
+
+class CTonemapTrigger : public CBaseTrigger
+{
+	DECLARE_CLASS( CTonemapTrigger, CBaseTrigger );
+public:
+	DECLARE_DATADESC();
+
+	void Spawn() OVERRIDE;
+	void StartTouch( CBaseEntity *pOther ) OVERRIDE;
+	void EndTouch( CBaseEntity *pOther ) OVERRIDE;
+	void UpdateOnRemove() OVERRIDE;
+	void InputDisableAndEndTouch( inputdata_t & ) { DisableAndEndTouch(); }
+	CEnvTonemapController *GetController() const { return m_hController.Get(); }
+
+private:
+	void DisableAndEndTouch();
+	string_t m_tonemapControllerName;
+	CHandle<CEnvTonemapController> m_hController;
+};
+
+LINK_ENTITY_TO_CLASS( trigger_tonemap, CTonemapTrigger );
+
+BEGIN_DATADESC( CTonemapTrigger )
+	DEFINE_KEYFIELD( m_tonemapControllerName, FIELD_STRING, "TonemapName" ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "DisableAndEndTouch", InputDisableAndEndTouch ),
+END_DATADESC()
+
+void CTonemapTrigger::Spawn()
+{
+	AddSpawnFlags( SF_TRIGGER_ALLOW_CLIENTS );
+	BaseClass::Spawn();
+	InitTrigger();
+	m_hController = dynamic_cast<CEnvTonemapController *>( gEntList.FindEntityByName( NULL, m_tonemapControllerName ) );
+}
+
+void CTonemapTrigger::StartTouch( CBaseEntity *pOther )
+{
+	if ( !pOther || !PassesTriggerFilters( pOther ) )
+		return;
+
+	EHANDLE hOther = pOther;
+	BaseClass::StartTouch( pOther );
+	CBasePlayer *pPlayer = ToBasePlayer( hOther.Get() );
+	if ( !pPlayer || pPlayer->IsMarkedForDeletion() || IsMarkedForDeletion() )
+		return;
+
+	// Re-entering an overlapping trigger moves it to the top of the stack.
+	CUtlVector<EHANDLE> &triggers = pPlayer->m_hTonemapTriggers;
+	const EHANDLE hTrigger = this;
+	triggers.FindAndRemove( hTrigger );
+	triggers.AddToTail( hTrigger );
+}
+
+void CTonemapTrigger::EndTouch( CBaseEntity *pOther )
+{
+	if ( !pOther || !PassesTriggerFilters( pOther ) )
+		return;
+
+	EHANDLE hOther = pOther;
+	BaseClass::EndTouch( pOther );
+	CBasePlayer *pPlayer = ToBasePlayer( hOther.Get() );
+	if ( pPlayer )
+		pPlayer->m_hTonemapTriggers.FindAndRemove( EHANDLE( this ) );
+}
+
+void CTonemapTrigger::DisableAndEndTouch()
+{
+	// Map I/O can begin a touch without a physics contact to end it.
+	while ( m_hTouchingEntities.Count() )
+	{
+		const EHANDLE hOther = m_hTouchingEntities.Tail();
+		if ( hOther.Get() )
+			EndTouch( hOther.Get() );
+
+		// EndTouch can be filtered out or can prune several expired handles.
+		if ( m_hTouchingEntities.Count() && m_hTouchingEntities.Tail().ToInt() == hOther.ToInt() )
+		{
+			if ( CBasePlayer *pPlayer = ToBasePlayer( hOther.Get() ) )
+				pPlayer->m_hTonemapTriggers.FindAndRemove( EHANDLE( this ) );
+			m_hTouchingEntities.Remove( m_hTouchingEntities.Count() - 1 );
+		}
+	}
+	Disable();
+}
+
+void CTonemapTrigger::UpdateOnRemove()
+{
+	DisableAndEndTouch();
+	BaseClass::UpdateOnRemove();
+}
+
+void CBasePlayer::UpdateTonemapController()
+{
+	CEnvTonemapController *pController = s_TonemapSystem.GetMaster();
+	if ( m_hTonemapTriggers.Count() )
+	{
+		// A live trigger with a missing target explicitly selects default exposure.
+		CTonemapTrigger *pTrigger = dynamic_cast<CTonemapTrigger *>( m_hTonemapTriggers.Tail().Get() );
+		if ( pTrigger && !pTrigger->IsMarkedForDeletion() )
+			pController = pTrigger->GetController();
+	}
+	m_hTonemapController = pController && !pController->IsMarkedForDeletion() ? pController : NULL;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
@@ -84,6 +230,11 @@ void CEnvTonemapController::Spawn( void )
 {
 	SetSolid( SOLID_NONE );
 	SetMoveType( MOVETYPE_NONE );
+#if defined( LUA_SDK )
+	// Map cleanup recreates these entities without running a new level init.
+	if ( !s_TonemapSystem.GetMaster() )
+		s_TonemapSystem.SelectMaster();
+#endif
 }
 
 //-----------------------------------------------------------------------------

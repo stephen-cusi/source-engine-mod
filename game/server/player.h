@@ -1253,6 +1253,14 @@ public:
 	// GetAutoaimVector crash, dump crash_20260927_010435).
 	virtual float	GetHL2SBJumpPower( void ) const { return 0.0f; }
 
+#if defined( LUA_SDK )
+private:
+	friend class CTonemapTrigger;
+	void UpdateTonemapController();
+	CNetworkHandle( CBaseEntity, m_hTonemapController );
+	CUtlVector<EHANDLE> m_hTonemapTriggers;
+#endif
+
 };
 
 typedef CHandle<CBasePlayer> CBasePlayerHandle;

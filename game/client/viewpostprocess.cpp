@@ -15,6 +15,9 @@
 #include "colorcorrectionmgr.h"
 #include "view_scene.h"
 #include "c_world.h"
+#if defined( LUA_SDK )
+#include "c_env_tonemap_controller.h"
+#endif
 #include "bitmap/tgawriter.h"
 #include "filesystem.h"
 #include "tier0/vprof.h"
@@ -2207,14 +2210,22 @@ static void DrawPyroPost( IMaterial *pMaterial,
 }
 
 
+#if defined( LUA_SDK )
+static ConVar r_queued_post_processing( "r_queued_post_processing", "0", FCVAR_DEVELOPMENTONLY );
+#else
 static ConVar r_queued_post_processing( "r_queued_post_processing", "0" );
+#endif
 
 // How much to dice up the screen during post-processing on 360
 // This has really marginal effects, but 4x1 does seem vaguely better for post-processing
 static ConVar mat_postprocess_x( "mat_postprocess_x", "4" );
 static ConVar mat_postprocess_y( "mat_postprocess_y", "1" );
 
+#if defined( LUA_SDK )
+static void OPGM_DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, bool bPostVGui, const OPGMTonemapSettings &tonemap )
+#else
 void DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, bool bPostVGui )
+#endif
 {
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
 
@@ -2243,7 +2254,11 @@ void DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, b
 		ICallQueue *pCallQueue = pRenderContext->GetCallQueue();
 		if ( pCallQueue )
 		{
+#if defined( LUA_SDK )
+			pCallQueue->QueueCall( OPGM_DoEnginePostProcessing, x, y, w, h, bFlashlightIsOn, bPostVGui, tonemap );
+#else
 			pCallQueue->QueueCall( DoEnginePostProcessing, x, y, w, h, bFlashlightIsOn, bPostVGui );
+#endif
 			return;
 		}
 	}
@@ -2252,6 +2267,10 @@ void DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, b
 
 	HDRType_t hdrType = g_pMaterialSystemHardwareConfig->GetHDRType();
 
+#if defined( LUA_SDK )
+	// GMod refreshes the controller after sampling bloom, before calculating exposure.
+	tonemap.Apply();
+#endif
 	g_bFlashlightIsOn = bFlashlightIsOn;
 
 	// Use the appropriate autoexposure min / max settings.
@@ -2633,6 +2652,13 @@ void DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, b
 	pRenderContext->PopVertexShaderGPRAllocation();
 #endif
 }
+
+#if defined( LUA_SDK )
+void DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, bool bPostVGui )
+{
+	OPGM_DoEnginePostProcessing( x, y, w, h, bFlashlightIsOn, bPostVGui, OPGM_GetLocalTonemapSettings() );
+}
+#endif
 
 // Motion Blur Material Proxy =========================================================================================
 static float g_vMotionBlurValues[4] = { 0.0f, 0.0f, 0.0f, 0.0f };

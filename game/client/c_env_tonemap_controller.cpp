@@ -4,6 +4,10 @@
 //
 //=============================================================================
 #include "cbase.h"
+#if defined( LUA_SDK )
+#include "c_baseplayer.h"
+#include "c_env_tonemap_controller.h"
+#endif
 
 extern bool g_bUseCustomAutoExposureMin;
 extern bool g_bUseCustomAutoExposureMax;
@@ -13,7 +17,9 @@ extern float g_flCustomAutoExposureMax;
 extern float g_flCustomBloomScale;
 extern float g_flCustomBloomScaleMinimum;
 
+#if !defined( LUA_SDK )
 EHANDLE g_hTonemapControllerInUse = NULL;
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -25,8 +31,12 @@ public:
 	DECLARE_CLIENTCLASS();
 
 	C_EnvTonemapController();
+#if defined( LUA_SDK )
+	friend OPGMTonemapSettings OPGM_GetLocalTonemapSettings();
+#else
 	~C_EnvTonemapController();
 	virtual void	OnDataChanged( DataUpdateType_t updateType );
+#endif
 
 private:
 	bool m_bUseCustomAutoExposureMin;
@@ -64,6 +74,39 @@ C_EnvTonemapController::C_EnvTonemapController( void )
 	m_flCustomBloomScaleMinimum = 0.0f;
 }
 
+#if defined( LUA_SDK )
+OPGMTonemapSettings OPGM_GetLocalTonemapSettings()
+{
+	OPGMTonemapSettings settings = {};
+	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
+	if ( !pPlayer || pPlayer->IsMarkedForDeletion() )
+		return settings;
+
+	C_EnvTonemapController *pController = dynamic_cast<C_EnvTonemapController *>( pPlayer->GetTonemapController() );
+	if ( !pController || pController->IsMarkedForDeletion() )
+		return settings;
+
+	settings.useCustomAutoExposureMin = pController->m_bUseCustomAutoExposureMin;
+	settings.useCustomAutoExposureMax = pController->m_bUseCustomAutoExposureMax;
+	settings.useCustomBloomScale = pController->m_bUseCustomBloomScale;
+	settings.autoExposureMin = pController->m_flCustomAutoExposureMin;
+	settings.autoExposureMax = pController->m_flCustomAutoExposureMax;
+	settings.bloomScale = pController->m_flCustomBloomScale;
+	settings.bloomScaleMinimum = pController->m_flCustomBloomScaleMinimum;
+	return settings;
+}
+
+void OPGMTonemapSettings::Apply() const
+{
+	g_bUseCustomAutoExposureMin = useCustomAutoExposureMin;
+	g_bUseCustomAutoExposureMax = useCustomAutoExposureMax;
+	g_bUseCustomBloomScale = useCustomBloomScale;
+	g_flCustomAutoExposureMin = autoExposureMin;
+	g_flCustomAutoExposureMax = autoExposureMax;
+	g_flCustomBloomScale = bloomScale;
+	g_flCustomBloomScaleMinimum = bloomScaleMinimum;
+}
+#else
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
@@ -94,4 +137,5 @@ void C_EnvTonemapController::OnDataChanged( DataUpdateType_t updateType )
 
 	g_hTonemapControllerInUse = this;
 }
+#endif
 
