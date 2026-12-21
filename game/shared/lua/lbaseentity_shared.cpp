@@ -652,11 +652,6 @@ static int CBaseEntity_DrawShadow (lua_State *L) {
   return 0;
 }
 
-static int CBaseEntity_AddEFlags (lua_State *L) {
-  luaL_checkentity(L, 1)->AddEFlags(luaL_checkint(L, 2));
-  return 0;
-}
-
 static int CBaseEntity_AddSolidFlags (lua_State *L) {
   luaL_checkentity(L, 1)->AddSolidFlags(luaL_checkint(L, 2));
   return 0;
@@ -864,6 +859,43 @@ static int CBaseEntity_RemoveFlags (lua_State *L) {
 
 static int CBaseEntity_GetFlags (lua_State *L) {
   lua_pushnumber(L, OPGM_CheckEntityReceiver(L)->GetFlags());
+  return 1;
+}
+
+static int CBaseEntity_IsEFlagSet (lua_State *L) {
+  CBaseEntity *entity = OPGM_CheckEntityReceiver(L);
+  const int mask = HL2SB_EntityNumberToInt(luaL_checknumber(L, 2));
+  lua_pushboolean(L, entity->IsEFlagSet(mask));
+  return 1;
+}
+
+static int OPGM_ChangeEFlags(lua_State *L, bool add) {
+  CBaseEntity *entity = OPGM_CheckEntityReceiver(L);
+  if (LuaEntityPendingRemoval(entity))
+    return 0;
+
+  // The engine owns EFL_KILLME. Reject the entire mask, including any other bits.
+  const int mask = HL2SB_EntityNumberToInt(luaL_checknumber(L, 2));
+  if (mask & EFL_KILLME)
+    return 0;
+
+  if (add)
+    entity->AddEFlags(mask);
+  else
+    entity->RemoveEFlags(mask);
+  return 0;
+}
+
+static int CBaseEntity_AddEFlags (lua_State *L) {
+  return OPGM_ChangeEFlags(L, true);
+}
+
+static int CBaseEntity_RemoveEFlags (lua_State *L) {
+  return OPGM_ChangeEFlags(L, false);
+}
+
+static int CBaseEntity_GetEFlags (lua_State *L) {
+  lua_pushnumber(L, OPGM_CheckEntityReceiver(L)->GetEFlags());
   return 1;
 }
 
@@ -1691,11 +1723,6 @@ static int CBaseEntity_GetEffectEntity (lua_State *L) {
 
 static int CBaseEntity_GetEffects (lua_State *L) {
   lua_pushinteger(L, luaL_checkentity(L, 1)->GetEffects());
-  return 1;
-}
-
-static int CBaseEntity_GetEFlags (lua_State *L) {
-  lua_pushinteger(L, luaL_checkentity(L, 1)->GetEFlags());
   return 1;
 }
 
@@ -3402,11 +3429,6 @@ static int CBaseEntity_IsEffectActive (lua_State *L) {
   return 1;
 }
 
-static int CBaseEntity_IsEFlagSet (lua_State *L) {
-  lua_pushboolean(L, luaL_checkentity(L, 1)->IsEFlagSet(luaL_checkint(L, 2)));
-  return 1;
-}
-
 static int CBaseEntity_IsFloating (lua_State *L) {
   lua_pushboolean(L, luaL_checkentity(L, 1)->IsFloating());
   return 1;
@@ -3935,11 +3957,6 @@ static int CBaseEntity_RemoveEffects (lua_State *L) {
   return 0;
 }
 
-static int CBaseEntity_RemoveEFlags (lua_State *L) {
-  luaL_checkentity(L, 1)->RemoveEFlags(luaL_checkint(L, 2));
-  return 0;
-}
-
 static int CBaseEntity_RemoveSolidFlags (lua_State *L) {
   luaL_checkentity(L, 1)->RemoveSolidFlags(luaL_checkint(L, 2));
   return 0;
@@ -4237,11 +4254,6 @@ static int CBaseEntity_SetEffectEntity (lua_State *L) {
 
 static int CBaseEntity_SetEffects (lua_State *L) {
   luaL_checkentity(L, 1)->SetEffects(luaL_checkint(L, 2));
-  return 0;
-}
-
-static int CBaseEntity_SetEFlags (lua_State *L) {
-  luaL_checkentity(L, 1)->SetEFlags(luaL_checkint(L, 2));
   return 0;
 }
 
@@ -6525,7 +6537,9 @@ void HL2SB_PushNullEntityIndex (lua_State *L, const char *pszField) {
   if ( !Q_strcmp( pszField, "GetName" ) || !Q_strcmp( pszField, "SetName" ) ||
        !Q_strcmp( pszField, "Name" ) || !Q_strcmp( pszField, "SetKeyValue" ) ||
        !Q_strcmp( pszField, "AddFlags" ) || !Q_strcmp( pszField, "RemoveFlags" ) ||
-       !Q_strcmp( pszField, "IsFlagSet" ) || !Q_strcmp( pszField, "GetFlags" ) ) {
+       !Q_strcmp( pszField, "IsFlagSet" ) || !Q_strcmp( pszField, "GetFlags" ) ||
+       !Q_strcmp( pszField, "AddEFlags" ) || !Q_strcmp( pszField, "RemoveEFlags" ) ||
+       !Q_strcmp( pszField, "IsEFlagSet" ) || !Q_strcmp( pszField, "GetEFlags" ) ) {
     if ( bKnown )
       return;
     if ( luaL_testudata( L, 1, "CHL2MP_Player" ) && HL2SB_PushClassField( L, LUA_BASEPLAYERLIBNAME, pszField ) )
@@ -9727,7 +9741,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetCollisionGroup", CBaseEntity_SetCollisionGroup},
   {"SetEffectEntity", CBaseEntity_SetEffectEntity},
   {"SetEffects", CBaseEntity_SetEffects},
-  {"SetEFlags", CBaseEntity_SetEFlags},
   {"SetFriction", CBaseEntity_SetFriction},
 #ifdef CLIENT_DLL
   {"GetFriction", OPGM_EntityGetFriction},
