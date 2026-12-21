@@ -11,6 +11,8 @@
 
 #include "tier0/memdbgon.h"
 
+bool HL2SB_IsEntityUserdata( lua_State *state, int index );
+
 namespace
 {
 	const int MAX_LUA_SAVE_BLOCK_DEPTH = 64;
@@ -19,6 +21,7 @@ namespace
 	const unsigned short LUA_EXTENDED_BLOCK = 0xffff;
 #ifndef CLIENT_DLL
 	const unsigned LUA_ENTITY_TABLE_TAG = 0x4253544c;
+	const unsigned OPGM_LUA_FLOAT_ENTITY_TABLE_TAG = 0x4653544c;
 #endif
 
 	struct LuaSave
@@ -54,7 +57,7 @@ namespace
 		Frame m_Path[MAX_LUA_SAVE_BLOCK_DEPTH / 2];
 		CUtlVector<Key> m_Keys;
 		CUtlVector<int> m_Ends;
-		int m_Root;
+		double m_Root;
 		enum ReadKind { READ_NONE, ROOT_ID, REF_ID, STRING_KEY, NUMBER_KEY };
 		ReadKind m_Read;
 
@@ -117,7 +120,7 @@ namespace
 			m_Read = READ_NONE;
 		}
 
-		void ReadInt( int depth, int value )
+		void ReadInt( int depth, double value )
 		{
 			const ReadKind kind = m_Read;
 			m_Read = READ_NONE;
@@ -172,6 +175,7 @@ namespace
 	struct LuaRestore
 	{
 		IRestore *stream;
+		bool legacyIntEncoding;
 #ifndef CLIENT_DLL
 		CEntityTableLinks *links;
 #endif
@@ -237,8 +241,9 @@ namespace
 
 	int SaveInt( lua_State *state )
 	{
-		const int value = static_cast<int>( luaL_checkinteger( state, 2 ) );
-		CheckSave( state ).stream->WriteInt( &value );
+		LuaSave &context = CheckSave( state );
+		const float value = static_cast<float>( luaL_checknumber( state, 2 ) );
+		context.stream->WriteFloat( &value );
 		return 0;
 	}
 
@@ -265,8 +270,11 @@ namespace
 
 	int SaveEntity( lua_State *state )
 	{
+		LuaSave &context = CheckSave( state );
+		if ( !lua_isnil( state, 2 ) && !HL2SB_IsEntityUserdata( state, 2 ) )
+			return luaL_typerror( state, 2, "Entity" );
 		CBaseEntity *entity = lua_toentity( state, 2 );
-		CheckSave( state ).stream->WriteEntityPtr( &entity );
+		context.stream->WriteEntityPtr( &entity );
 		return 0;
 	}
 
@@ -324,13 +332,21 @@ namespace
 
 	int RestoreInt( lua_State *state )
 	{
-		LuaRestore &context = CheckRestore( state, sizeof( int ) );
-		const int value = context.stream->ReadInt();
+		LuaRestore &context = CheckRestore( state, sizeof( float ) );
+		double value;
+		if ( context.legacyIntEncoding )
+			value = context.stream->ReadInt();
+		else
+		{
+			float stored = 0.0f;
+			context.stream->ReadFloat( &stored );
+			value = stored;
+		}
 #ifndef CLIENT_DLL
 		if ( context.links )
 			context.links->ReadInt( context.depth, value );
 #endif
-		lua_pushinteger( state, value );
+		lua_pushnumber( state, value );
 		return 1;
 	}
 
@@ -445,13 +461,15 @@ namespace
 		return ok;
 	}
 
-	bool RestoreLuaData( const char *function, IRestore &stream, int end, CBaseEntity *entity = NULL, CEntityTableLinks *links = NULL )
+	bool RestoreLuaData( const char *function, IRestore &stream, int end, bool legacyIntEncoding,
+		CBaseEntity *entity = NULL, CEntityTableLinks *links = NULL )
 	{
 		if ( !PushSaveRestoreFunction( function ) )
 			return false;
 
 		LuaRestore *context = static_cast<LuaRestore *>( lua_newuserdata( L, sizeof( LuaRestore ) ) );
 		context->stream = &stream;
+		context->legacyIntEncoding = legacyIntEncoding;
 		context->depth = 0;
 		context->end = end;
 #ifndef CLIENT_DLL
@@ -504,7 +522,8 @@ namespace
 			save->StartBlock( "EndGlobal" );
 			save->EndBlock();
 			const int end = save->GetWritePos();
-			length = end - begin;
+			// Positive lengths identify older payloads with integer-encoded WriteInt.
+			length = begin - end;
 			save->SetWritePos( header );
 			save->WriteInt( &length );
 			save->SetWritePos( end );
@@ -527,11 +546,15 @@ namespace
 			CSaveRestoreData *data = static_cast<CSaveRestoreData *>( restore->GetGameSaveRestoreInfo() );
 			if ( data->BytesAvailable() < static_cast<int>( sizeof( int ) ) )
 				return;
-			const int length = restore->ReadInt();
+			const int encodedLength = restore->ReadInt();
+			if ( encodedLength < -data->BytesAvailable() )
+				return;
+			const bool legacyIntEncoding = encodedLength >= 0;
+			const int length = legacyIntEncoding ? encodedLength : -encodedLength;
 			if ( length < static_cast<int>( sizeof( SaveRestoreRecordHeader_t ) ) || length > data->BytesAvailable() )
 				return;
 			const int end = restore->GetReadPos() + length;
-			if ( !RestoreLuaData( "LoadGlobal", *restore, end ) )
+			if ( !RestoreLuaData( "LoadGlobal", *restore, end, legacyIntEncoding ) )
 				return;
 
 			BEGIN_LUA_CALL_HOOK( "Restored" );
@@ -572,7 +595,7 @@ void HL2SB_SaveLuaEntity( CBaseEntity *entity, ISave &save )
 		return;
 
 	const int begin = save.GetWritePos();
-	save.WriteInt( &LUA_ENTITY_TABLE_TAG );
+	save.WriteInt( &OPGM_LUA_FLOAT_ENTITY_TABLE_TAG );
 	if ( !SaveLuaData( "SaveEntity", save, entity ) )
 		save.SetWritePos( begin );
 }
@@ -588,7 +611,8 @@ void HL2SB_RestoreLuaEntity( CBaseEntity *entity, IRestore &restore, int entityE
 	CSaveRestoreData *data = static_cast<CSaveRestoreData *>( restore.GetGameSaveRestoreInfo() );
 	if ( entityEnd > data->SizeBuffer() || entityEnd - begin < static_cast<int>( sizeof( LUA_ENTITY_TABLE_TAG ) ) )
 		return;
-	if ( static_cast<unsigned>( restore.ReadInt() ) != LUA_ENTITY_TABLE_TAG )
+	const unsigned tag = static_cast<unsigned>( restore.ReadInt() );
+	if ( tag != OPGM_LUA_FLOAT_ENTITY_TABLE_TAG && tag != LUA_ENTITY_TABLE_TAG )
 	{
 		restore.SetReadPos( begin );
 		return;
@@ -596,7 +620,7 @@ void HL2SB_RestoreLuaEntity( CBaseEntity *entity, IRestore &restore, int entityE
 
 	EHANDLE target = entity;
 	CEntityTableLinks links;
-	if ( RestoreLuaData( "LoadEntity", restore, entityEnd, entity, &links ) && target.Get() == entity )
+	if ( RestoreLuaData( "LoadEntity", restore, entityEnd, tag == LUA_ENTITY_TABLE_TAG, entity, &links ) && target.Get() == entity )
 		links.Resolve( entity->m_nTableReference );
 }
 #endif

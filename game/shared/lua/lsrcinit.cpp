@@ -1577,6 +1577,8 @@ static void luasrc_install_metatable_aliases (lua_State *L) {
 #define LUA_TYPE_VECTOR       10
 #define LUA_TYPE_ANGLE        11
 #define LUA_TYPE_PHYSOBJ      12
+#define LUA_TYPE_SAVE         13
+#define LUA_TYPE_RESTORE      14
 #define LUA_TYPE_DAMAGEINFO   15
 #define LUA_TYPE_EFFECTDATA   16
 #define LUA_TYPE_MOVEDATA     17
@@ -1638,6 +1640,8 @@ static const LuaTypeInfo_t s_LuaTypeInfo[] = {
   { LUA_KEYVALUESLIBNAME,       "KeyValues",       LUA_TYPE_USERDATA,   NULL },
 
   // engine objects
+  { "ISave",                   "ISave",           LUA_TYPE_SAVE,       NULL },
+  { "IRestore",                "IRestore",        LUA_TYPE_RESTORE,    NULL },
   { LUA_TAKEDAMAGEINFOLIBNAME,  "CTakeDamageInfo", LUA_TYPE_DAMAGEINFO, NULL },
   { LUA_EFFECTDATALIBNAME,      "CEffectData",     LUA_TYPE_EFFECTDATA, NULL },
   { LUA_RECIPIENTFILTERLIBNAME, "CRecipientFilter",LUA_TYPE_RECIPFILTER,NULL },
