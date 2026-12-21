@@ -657,20 +657,6 @@ static int CBaseEntity_AddEFlags (lua_State *L) {
   return 0;
 }
 
-static int CBaseEntity_AddFlag (lua_State *L) {
-  luaL_checkentity(L, 1)->AddFlag(luaL_checkint(L, 2));
-  return 0;
-}
-
-// HL2SB (2026-09-27): GMod's Entity:IsFlagSet( flag ).  The fork only had
-// Add/Remove/GetFlags, so GMod Lua (and the ported base-gamemode
-// animations.lua HandlePlayerDucking, which tests FL_ANIMDUCKING) died with
-// "attempt to call a nil value (method 'IsFlagSet')".
-static int CBaseEntity_IsFlagSet (lua_State *L) {
-  lua_pushboolean(L, ( luaL_checkentity(L, 1)->GetFlags() & luaL_checkint(L, 2) ) != 0);
-  return 1;
-}
-
 static int CBaseEntity_AddSolidFlags (lua_State *L) {
   luaL_checkentity(L, 1)->AddSolidFlags(luaL_checkint(L, 2));
   return 0;
@@ -711,11 +697,6 @@ static int CBaseEntity_ChangeTeam (lua_State *L) {
 
 static int CBaseEntity_ClearEffects (lua_State *L) {
   luaL_checkentity(L, 1)->ClearEffects();
-  return 0;
-}
-
-static int CBaseEntity_ClearFlags (lua_State *L) {
-  luaL_checkentity(L, 1)->ClearFlags();
   return 0;
 }
 
@@ -857,6 +838,33 @@ static CBaseEntity *OPGM_CheckEntityReceiver( lua_State *L )
   if ( !entity )
     luaL_error( L, "Tried to use a NULL entity!" );
   return entity;
+}
+
+static int CBaseEntity_IsFlagSet (lua_State *L) {
+  CBaseEntity *entity = OPGM_CheckEntityReceiver(L);
+  const int mask = HL2SB_EntityNumberToInt(luaL_checknumber(L, 2));
+  lua_pushboolean(L, (entity->GetFlags() & mask) != 0);
+  return 1;
+}
+
+// Pending entities still expose their flags, but writes stop before reading the mask.
+static int CBaseEntity_AddFlags (lua_State *L) {
+  CBaseEntity *entity = OPGM_CheckEntityReceiver(L);
+  if (!LuaEntityPendingRemoval(entity))
+    entity->AddFlag(HL2SB_EntityNumberToInt(luaL_checknumber(L, 2)));
+  return 0;
+}
+
+static int CBaseEntity_RemoveFlags (lua_State *L) {
+  CBaseEntity *entity = OPGM_CheckEntityReceiver(L);
+  if (!LuaEntityPendingRemoval(entity))
+    entity->RemoveFlag(HL2SB_EntityNumberToInt(luaL_checknumber(L, 2)));
+  return 0;
+}
+
+static int CBaseEntity_GetFlags (lua_State *L) {
+  lua_pushnumber(L, OPGM_CheckEntityReceiver(L)->GetFlags());
+  return 1;
 }
 
 // Convert a GMod TraceResult to a native trace. Keep HitTexture on the Lua
@@ -1714,11 +1722,6 @@ static int CBaseEntity_IsPlayerHolding (lua_State *L) {
   return 1;
 }
 #endif
-
-static int CBaseEntity_GetFlags (lua_State *L) {
-  lua_pushinteger(L, luaL_checkentity(L, 1)->GetFlags());
-  return 1;
-}
 
 static int CBaseEntity_GetFollowedEntity (lua_State *L) {
   lua_pushentity(L, luaL_checkentity(L, 1)->GetFollowedEntity());
@@ -3934,11 +3937,6 @@ static int CBaseEntity_RemoveEffects (lua_State *L) {
 
 static int CBaseEntity_RemoveEFlags (lua_State *L) {
   luaL_checkentity(L, 1)->RemoveEFlags(luaL_checkint(L, 2));
-  return 0;
-}
-
-static int CBaseEntity_RemoveFlag (lua_State *L) {
-  luaL_checkentity(L, 1)->RemoveFlag(luaL_checkint(L, 2));
   return 0;
 }
 
@@ -6525,7 +6523,9 @@ void HL2SB_PushNullEntityIndex (lua_State *L, const char *pszField) {
   // These methods handle expired receivers themselves. Only players
   // inherit the nickname aliases, even after the native entity is gone.
   if ( !Q_strcmp( pszField, "GetName" ) || !Q_strcmp( pszField, "SetName" ) ||
-       !Q_strcmp( pszField, "Name" ) || !Q_strcmp( pszField, "SetKeyValue" ) ) {
+       !Q_strcmp( pszField, "Name" ) || !Q_strcmp( pszField, "SetKeyValue" ) ||
+       !Q_strcmp( pszField, "AddFlags" ) || !Q_strcmp( pszField, "RemoveFlags" ) ||
+       !Q_strcmp( pszField, "IsFlagSet" ) || !Q_strcmp( pszField, "GetFlags" ) ) {
     if ( bKnown )
       return;
     if ( luaL_testudata( L, 1, "CHL2MP_Player" ) && HL2SB_PushClassField( L, LUA_BASEPLAYERLIBNAME, pszField ) )
@@ -9382,7 +9382,7 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"AddDataObjectType", CBaseEntity_AddDataObjectType},
   {"AddEffects", CBaseEntity_AddEffects},
   {"AddEFlags", CBaseEntity_AddEFlags},
-  {"AddFlags", CBaseEntity_AddFlag},
+  {"AddFlags", CBaseEntity_AddFlags},
   {"IsFlagSet", CBaseEntity_IsFlagSet},
   {"AddSolidFlags", CBaseEntity_AddSolidFlags},
   {"ApplyAbsVelocityImpulse", CBaseEntity_ApplyAbsVelocityImpulse},
@@ -9392,7 +9392,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"BoundingRadius", CBaseEntity_BoundingRadius},
   {"ChangeTeam", CBaseEntity_ChangeTeam},
   {"ClearEffects", CBaseEntity_ClearEffects},
-  {"ClearFlags", CBaseEntity_ClearFlags},
   {"CollisionRulesChanged", CBaseEntity_CollisionRulesChanged},
   {"SetCustomCollisionCheck", CBaseEntity_SetCustomCollisionCheck},
   {"GetCustomCollisionCheck", CBaseEntity_GetCustomCollisionCheck},
@@ -9705,7 +9704,7 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"RemoveDataObjectType", CBaseEntity_RemoveDataObjectType},
   {"RemoveEffects", CBaseEntity_RemoveEffects},
   {"RemoveEFlags", CBaseEntity_RemoveEFlags},
-  {"RemoveFlags", CBaseEntity_RemoveFlag},
+  {"RemoveFlags", CBaseEntity_RemoveFlags},
   {"RemoveSolidFlags", CBaseEntity_RemoveSolidFlags},
   {"SendViewModelMatchingSequence", CBaseEntity_SendViewModelMatchingSequence},
 {"SetAbsAngles", CBaseEntity_SetAbsAngles},

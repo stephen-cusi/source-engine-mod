@@ -4080,13 +4080,6 @@ LUALIB_API int luaopen_CBasePlayer_shared (lua_State *L) {
     luaL_newmetatable(L, LUA_BASEPLAYERLIBNAME);
   }
   luaL_register(L, NULL, CBasePlayermeta);
-  // Keep legacy player flag calls without masking script methods on weapons.
-  luaL_getmetatable(L, LUA_BASEENTITYLIBNAME);
-  lua_getfield(L, -1, "AddFlags");
-  lua_setfield(L, -3, "AddFlag");
-  lua_getfield(L, -1, "RemoveFlags");
-  lua_setfield(L, -3, "RemoveFlag");
-  lua_pop(L, 1);
   lua_pushstring(L, "entity");
   lua_setfield(L, -2, "__type");  /* metatable.__type = "entity" */
   luaL_register(L, "_G", CBasePlayer_funcs);
