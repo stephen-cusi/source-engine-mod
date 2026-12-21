@@ -283,11 +283,6 @@ static int Panel_GetAlpha (lua_State *L) {
   return 1;
 }
 
-static int Panel_GetBgColor (lua_State *L) {
-  lua_pushcolor(L, luaL_checkpanel(L, 1)->GetBgColor());
-  return 1;
-}
-
 static int Panel_GetBounds (lua_State *L) {
   int x, y, wide, tall;
   luaL_checkpanel(L, 1)->GetBounds(x, y, wide, tall);
@@ -385,11 +380,6 @@ static int Panel_GetDragStartTolerance (lua_State *L) {
 
 static int Panel_GetDropFrameColor (lua_State *L) {
   lua_pushcolor(L, luaL_checkpanel(L, 1)->GetDropFrameColor());
-  return 1;
-}
-
-static int Panel_GetFgColor (lua_State *L) {
-  lua_pushcolor(L, luaL_checkpanel(L, 1)->GetFgColor());
   return 1;
 }
 
@@ -1290,11 +1280,6 @@ static int Panel_SetAutoResize (lua_State *L) {
   return 0;
 }
 
-static int Panel_SetBgColor (lua_State *L) {
-  luaL_checkpanel(L, 1)->SetBgColor(luaL_checkcolor(L, 2));
-  return 0;
-}
-
 static int Panel_SetBlockDragChaining (lua_State *L) {
   luaL_checkpanel(L, 1)->SetBlockDragChaining(luaL_checkboolean(L, 2));
   return 0;
@@ -1343,11 +1328,6 @@ static int Panel_SetDropEnabled (lua_State *L) {
 
 static int Panel_SetEnabled (lua_State *L) {
   luaL_checkpanel(L, 1)->SetEnabled(lua_toboolean(L, 2) != 0);
-  return 0;
-}
-
-static int Panel_SetFgColor (lua_State *L) {
-  luaL_checkpanel(L, 1)->SetFgColor(luaL_checkcolor(L, 2));
   return 0;
 }
 
@@ -2188,21 +2168,33 @@ static int Panel_SetExpensiveShadow (lua_State *L) {
   return 0;
 }
 
+static int OPGM_PanelNumericInt(double value) {
+  if (!(value > static_cast<double>(INT_MIN) - 1.0 &&
+        value < static_cast<double>(INT_MAX) + 1.0))
+    return INT_MIN;
+  return static_cast<int>(value);
+}
+
+// The Lua panel extension unpacks tables. Its native setters accept numeric
+// strings, with missing and nonnumeric components contributing zero.
+static Color OPGM_ReadPanelColor(lua_State *L) {
+  const int a = OPGM_PanelNumericInt(lua_tonumber(L, 5));
+  const int b = OPGM_PanelNumericInt(lua_tonumber(L, 4));
+  const int g = OPGM_PanelNumericInt(lua_tonumber(L, 3));
+  const int r = OPGM_PanelNumericInt(lua_tonumber(L, 2));
+  return Color(r, g, b, a);
+}
+
 static int Panel_SetFGColor (lua_State *L) {
-  vgui::Panel *pPanel = luaL_checkpanel(L, 1);
-  pPanel->SetFgColor( ::Color( (int)lua_tonumber(L, 2), (int)lua_tonumber(L, 3),
-                              (int)lua_tonumber(L, 4), (int)lua_tonumber(L, 5) ) );
+  luaL_checkpanel(L, 1)->SetFgColor(OPGM_ReadPanelColor(L));
   return 0;
 }
 
 static int Panel_SetBGColor (lua_State *L) {
-  vgui::Panel *pPanel = luaL_checkpanel(L, 1);
-  pPanel->SetBgColor( ::Color( (int)lua_tonumber(L, 2), (int)lua_tonumber(L, 3),
-                              (int)lua_tonumber(L, 4), (int)lua_tonumber(L, 5) ) );
+  luaL_checkpanel(L, 1)->SetBgColor(OPGM_ReadPanelColor(L));
   return 0;
 }
 
-// GMod's getters return a Color -- same answer as the engine spellings here.
 static int Panel_GetFGColor (lua_State *L) {
   lua_pushcolor(L, luaL_checkpanel(L, 1)->GetFgColor());
   return 1;
@@ -4671,11 +4663,7 @@ static int Panel_GetLineHeight(lua_State *L) {
 }
 
 static int OPGM_PanelCheckNumericInt(lua_State *L, int arg) {
-  const double value = luaL_checknumber(L, arg);
-  if (!(value > static_cast<double>(INT_MIN) - 1.0 &&
-        value < static_cast<double>(INT_MAX) + 1.0))
-    return INT_MIN;
-  return static_cast<int>(value);
+  return OPGM_PanelNumericInt(luaL_checknumber(L, arg));
 }
 
 static int Panel_SetLineHeight(lua_State *L) {
@@ -5132,7 +5120,6 @@ static const luaL_Reg Panelmeta[] = {
   {"FindChildIndexByName", Panel_FindChildIndexByName},
   {"FindSiblingByName", Panel_FindSiblingByName},
   {"GetAlpha", Panel_GetAlpha},
-  {"GetBgColor", Panel_GetBgColor},
   {"GetBounds", Panel_GetBounds},
   {"GetChild", Panel_GetChild},
   {"GetChildCount", Panel_GetChildCount},
@@ -5145,7 +5132,6 @@ static const luaL_Reg Panelmeta[] = {
   {"GetDragPanel", Panel_GetDragPanel},
   {"GetDragStartTolerance", Panel_GetDragStartTolerance},
   {"GetDropFrameColor", Panel_GetDropFrameColor},
-  {"GetFgColor", Panel_GetFgColor},
   {"GetInset", Panel_GetInset},
   {"GetKeyBindingsFile", Panel_GetKeyBindingsFile},
   {"GetKeyBindingsFilePathID", Panel_GetKeyBindingsFilePathID},
@@ -5283,7 +5269,6 @@ static const luaL_Reg Panelmeta[] = {
   {"SetAlpha", Panel_SetAlpha},
   {"SetAutoDelete", Panel_SetAutoDelete},
   {"SetAutoResize", Panel_SetAutoResize},
-  {"SetBgColor", Panel_SetBgColor},
   {"SetBlockDragChaining", Panel_SetBlockDragChaining},
   {"SetBounds", Panel_SetBounds},
   {"SetBuildModeDeletable", Panel_SetBuildModeDeletable},
@@ -5292,7 +5277,6 @@ static const luaL_Reg Panelmeta[] = {
   {"SetDragSTartTolerance", Panel_SetDragSTartTolerance},
   {"SetDropEnabled", Panel_SetDropEnabled},
   {"SetEnabled", Panel_SetEnabled},
-  {"SetFgColor", Panel_SetFgColor},
   {"SetKeyBoardInputEnabled", Panel_SetKeyBoardInputEnabled},
   {"SetMinimumSize", Panel_SetMinimumSize},
   {"SetMouseInputEnabled", Panel_SetMouseInputEnabled},

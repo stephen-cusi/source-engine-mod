@@ -1388,7 +1388,6 @@ static const LuaMetatableAlias_t s_LuaMetatableAliases[] = {
   { "Angle",             LUA_QANGLELIBNAME },
   { "Vector",            LUA_VECTORLIBNAME },
   { "Matrix",            LUA_MATRIXLIBNAME },
-  { "Color",             LUA_COLORLIBNAME },
   { "EffectData",        LUA_EFFECTDATALIBNAME },
   { "Trace",             LUA_GAMETRACELIBNAME },
   { "ConsoleVariable",   LUA_CONVARLIBNAME },
@@ -1443,7 +1442,6 @@ static const LuaMetatableAlias_t s_LuaMetatableAliases[] = {
   { "IGModAudioChannel", "IGModAudioChannel" },
   { "IVideoWriter",      "IVideoWriter" },
   { "pixelvis_handle_t", "pixelvis_handle_t" },
-  { "MarkupObject",      "MarkupObject" },
   { NULL, NULL }
 };
 
@@ -1470,8 +1468,32 @@ static int lua_FindMetaTable (lua_State *L) {
 }
 
 static int lua_RegisterMetaTable (lua_State *L) {
-  const char *pszName = luaL_checkstring(L, 1);
   luaL_checktype(L, 2, LUA_TTABLE);
+  const char *pszName = luaL_checkstring(L, 1);
+  luaL_getmetatable(L, pszName);
+  if (!lua_isnil(L, -1))
+    return 0;
+  lua_pop(L, 1);
+
+  // Each realm assigns IDs to Lua-defined metatables after the built-in types.
+  // Coroutines share the registry, and re-registering a name keeps its first table.
+  static char s_OPGMNextMetaID;
+  lua_pushlightuserdata(L, &s_OPGMNextMetaID);
+  lua_rawget(L, LUA_REGISTRYINDEX);
+  if (lua_isnil(L, -1)) {
+    lua_pop(L, 1);
+    lua_getglobal(L, "TYPE_COUNT");
+  }
+  const lua_Integer id = lua_tointeger(L, -1);
+  lua_pop(L, 1);
+  lua_pushlightuserdata(L, &s_OPGMNextMetaID);
+  lua_pushinteger(L, id + 1);
+  lua_rawset(L, LUA_REGISTRYINDEX);
+
+  lua_pushinteger(L, id);
+  lua_setfield(L, 2, "MetaID");
+  lua_pushstring(L, pszName);
+  lua_setfield(L, 2, "MetaName");
   lua_pushvalue(L, 2);
   lua_setfield(L, LUA_REGISTRYINDEX, pszName);
   return 0;
@@ -1595,14 +1617,6 @@ static void luasrc_install_metatable_aliases (lua_State *L) {
 #define LUA_TYPE_PROJTEX      41
 #define LUA_TYPE_PHYSCOLLIDE  42
 #define LUA_TYPE_USERDATA      7
-// GMod's Color metatable reports MetaID 44, not the TYPE_COLOR = 255 constant --
-// 255 is a networking hack for net.WriteType (see the TYPE enum), while the
-// metatable itself carries 44, which equals TYPE_COUNT in that enum.  Taken from
-// a dump of GMod's own registry, not from the wiki.
-#define LUA_TYPE_COLOR        44
-// Not in the TYPE enum of the dumped build (TYPE_COUNT is 44 there), but GMod
-// does register a MarkupObject metatable and reports 45 for it.
-#define LUA_TYPE_MARKUP       45
 
 struct LuaTypeInfo_t
 {
@@ -1610,7 +1624,6 @@ struct LuaTypeInfo_t
   const char *pszTypeName;    // MetaName / __type
   int iTypeID;                // MetaID
   const char *pszBaseMetatable; // MetaBaseClass, or NULL
-  bool bIsTableType;          // value is a Lua table: stamp MetaName/MetaID but NOT __type
 };
 
 static const LuaTypeInfo_t s_LuaTypeInfo[] = {
@@ -1636,7 +1649,6 @@ static const LuaTypeInfo_t s_LuaTypeInfo[] = {
   // Value types.
   { LUA_VECTORLIBNAME,          "Vector",          LUA_TYPE_VECTOR,     NULL },
   { LUA_QANGLELIBNAME,          "Angle",           LUA_TYPE_ANGLE,      NULL },
-  { LUA_COLORLIBNAME,           "Color",           LUA_TYPE_COLOR,      NULL, /*bIsTableType*/ true },
   { "VMatrix",                  "VMatrix",         LUA_TYPE_MATRIX,     NULL },
   { LUA_MATRIXLIBNAME,          "VMatrix",         LUA_TYPE_MATRIX,     NULL },
   { LUA_GAMETRACELIBNAME,       "Trace",           LUA_TYPE_USERDATA,   NULL },
@@ -1689,16 +1701,8 @@ static void luasrc_install_type_names (lua_State *L) {
     lua_pushstring(L, s_LuaTypeInfo[i].pszTypeName);
     lua_setfield(L, -2, "MetaName");
 
-    // metatable.__type is what HL2SB's own type() (luamanager.cpp) reads, and it is
-    // skipped for the types GMod implements as plain Lua tables (Color): HL2SB's
-    // type() reports __type for anything carrying a metatable, while GMod's type()
-    // short-circuits on the raw Lua type and answers "table" there.  Verified by
-    // dumping GMod: `Color() -> type = table`, and its Color metatable still has
-    // MetaName "Color" / MetaID 44.
-    if (!s_LuaTypeInfo[i].bIsTableType) {
-      lua_pushstring(L, s_LuaTypeInfo[i].pszTypeName);
-      lua_setfield(L, -2, "__type");
-    }
+    lua_pushstring(L, s_LuaTypeInfo[i].pszTypeName);
+    lua_setfield(L, -2, "__type");
 
     lua_pushinteger(L, s_LuaTypeInfo[i].iTypeID);
     lua_setfield(L, -2, "MetaID");

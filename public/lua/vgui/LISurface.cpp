@@ -108,14 +108,26 @@ static bool OPGM_ReadSurfaceFloats( lua_State *L, int first, float (&values)[N] 
   return valid;
 }
 
-static int SurfaceChannel( double value )
-{
-  return value > 0.0 ? static_cast<int>( MIN( value, 255.0 ) ) : 0;
-}
-
 static int SurfaceCheckChannel( lua_State *L, int arg )
 {
-  return SurfaceChannel( luaL_checknumber( L, arg ) );
+  int channel;
+  if ( !OPGM_TrySurfacePixel( luaL_checknumber( L, arg ), channel ) )
+    return 0;
+  return clamp( channel, 0, 255 );
+}
+
+static Color SurfaceReadColor( lua_State *L, int first )
+{
+  if ( lua_istable( L, first ) )
+    return lua_tocolor( L, first );
+
+  // Separate channels are clamped after truncation. Check them in the order
+  // reported by argument errors, with an optional numeric alpha.
+  const int alpha = lua_type( L, first + 3 ) == LUA_TNUMBER ? SurfaceCheckChannel( L, first + 3 ) : 255;
+  const int blue = SurfaceCheckChannel( L, first + 2 );
+  const int green = SurfaceCheckChannel( L, first + 1 );
+  const int red = SurfaceCheckChannel( L, first );
+  return Color( red, green, blue, alpha );
 }
 
 static int SurfaceFontNumber( lua_State *L, int arg, int fallback, int minimum, int maximum )
@@ -511,24 +523,8 @@ static int surface_DrawCircle (lua_State *L) {
   const double left = luaL_checknumber( L, 1 );
   const double top = luaL_checknumber( L, 2 );
   const double radius = luaL_checknumber( L, 3 );
-  if ( !lua_isnoneornil( L, 4 ) ) {
-    int channels[4] = { 255, 255, 255, 255 };
-    if ( lua_istable( L, 4 ) ) {
-      const char *names[] = { "r", "g", "b", "a" };
-      for ( int i = 0; i < 4; ++i ) {
-        lua_getfield( L, 4, names[i] );
-        if ( lua_isnumber( L, -1 ) )
-          channels[i] = SurfaceChannel( lua_tonumber( L, -1 ) );
-        lua_pop( L, 1 );
-      }
-    } else {
-      for ( int i = 0; i < 3; ++i )
-        channels[i] = SurfaceCheckChannel( L, 4 + i );
-      if ( lua_isnumber( L, 7 ) )
-        channels[3] = SurfaceChannel( lua_tonumber( L, 7 ) );
-    }
-    surface()->DrawSetColor( channels[0], channels[1], channels[2], channels[3] );
-  }
+  if ( !lua_isnoneornil( L, 4 ) )
+    surface()->DrawSetColor( SurfaceReadColor( L, 4 ) );
   int x, y, pixelRadius;
   if ( !OPGM_TrySurfacePixel( left, x ) || !OPGM_TrySurfacePixel( top, y ) ||
        !( radius > -FLT_MAX && radius < FLT_MAX ) )
@@ -640,35 +636,15 @@ static int surface_DrawSetTextColor (lua_State *L) {
   return 0;
 }
 
-static Color SurfaceReadColor( lua_State *L )
-{
-  if ( !lua_istable( L, 1 ) ) {
-    const int red = SurfaceCheckChannel( L, 1 );
-    const int green = SurfaceCheckChannel( L, 2 );
-    const int blue = SurfaceCheckChannel( L, 3 );
-    const int alpha = lua_type( L, 4 ) == LUA_TNUMBER ? SurfaceCheckChannel( L, 4 ) : 255;
-    return Color( red, green, blue, alpha );
-  }
-
-  const char *const keys[] = { "r", "g", "b", "a" };
-  int channels[4];
-  for ( int i = 0; i < 4; ++i ) {
-    lua_getfield( L, 1, keys[i] );
-    channels[i] = static_cast<unsigned char>( luaL_optinteger( L, -1, 255 ) );
-    lua_pop( L, 1 );
-  }
-  return Color( channels[0], channels[1], channels[2], channels[3] );
-}
-
 static int surface_SetDrawColor( lua_State *L )
 {
-  surface()->DrawSetColor( SurfaceReadColor( L ) );
+  surface()->DrawSetColor( SurfaceReadColor( L, 1 ) );
   return 0;
 }
 
 static int surface_SetTextColor( lua_State *L )
 {
-  surface()->DrawSetTextColor( SurfaceReadColor( L ) );
+  surface()->DrawSetTextColor( SurfaceReadColor( L, 1 ) );
   return 0;
 }
 

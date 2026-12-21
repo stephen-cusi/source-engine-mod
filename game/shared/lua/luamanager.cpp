@@ -944,7 +944,7 @@ void luasrc_init_gameui (void) {
   luaopen_QAngle(LGameUI);
   luaopen_gpGlobals(LGameUI);
   luaopen_input(LGameUI);
-  luaopen_Color(LGameUI);  // ColorToHSV / HSVToColor / ColorToHSL / HSLToColor
+  luaopen_Color(LGameUI);  // ColorToHSV / ColorToHSL
   // HL2SB: Vector/VMatrix too.  lua/includes/util.lua runs
   // `vector_origin = Vector( 0, 0, 0 )` AT LOAD TIME (util.lua:240), and
   // without the constructor the whole file aborts half way -- taking
