@@ -780,10 +780,43 @@ LUA_BINDING_BEGIN( Renders, DrawWireframeBox, "library", "Draws a wireframe box 
 }
 LUA_BINDING_END()
 
+// The client render extension replaces SupportsHDR after the native library loads.
+LUA_BINDING_BEGIN( Renders, SupportsHDR, "library", "Returns whether the hardware supports HDR.", "client" )
+{
+    lua_pushboolean( L, g_pMaterialSystemHardwareConfig &&
+        g_pMaterialSystemHardwareConfig->GetHardwareHDRType() != HDR_TYPE_NONE );
+    return 1;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( Renders, GetHDREnabled, "library", "Returns whether HDR is currently enabled.", "client" )
+{
+    lua_pushboolean( L, g_pMaterialSystemHardwareConfig &&
+        g_pMaterialSystemHardwareConfig->GetHDREnabled() );
+    return 1;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( Renders, SupportsPixelShaders_1_4, "library", "Queries pixel shader 1.4 support.", "client" )
+{
+    lua_pushboolean( L, g_pMaterialSystemHardwareConfig &&
+        g_pMaterialSystemHardwareConfig->SupportsPixelShaders_1_4() );
+    return 1;
+}
+LUA_BINDING_END()
+
 LUA_BINDING_BEGIN( Renders, SupportsPixelShaders_2_0, "library", "Queries pixel shader 2.0 support.", "client" )
 {
     lua_pushboolean( L, g_pMaterialSystemHardwareConfig &&
         g_pMaterialSystemHardwareConfig->SupportsPixelShaders_2_0() );
+    return 1;
+}
+LUA_BINDING_END()
+
+LUA_BINDING_BEGIN( Renders, SupportsVertexShaders_2_0, "library", "Queries vertex shader 2.0 support.", "client" )
+{
+    lua_pushboolean( L, g_pMaterialSystemHardwareConfig &&
+        g_pMaterialSystemHardwareConfig->SupportsVertexShaders_2_0() );
     return 1;
 }
 LUA_BINDING_END()

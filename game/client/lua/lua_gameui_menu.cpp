@@ -1191,6 +1191,12 @@ static int HL2SB_MenuRenderSupportsHDR( lua_State *state )
 	return 1;
 }
 
+static int HL2SB_MenuRenderGetHDREnabled( lua_State *state )
+{
+	lua_pushboolean( state, g_pMaterialSystemHardwareConfig && g_pMaterialSystemHardwareConfig->GetHDREnabled() );
+	return 1;
+}
+
 static int HL2SB_MenuRenderSupportsPS14( lua_State *state )
 {
 	lua_pushboolean( state, g_pMaterialSystemHardwareConfig && g_pMaterialSystemHardwareConfig->SupportsPixelShaders_1_4() );
@@ -1845,6 +1851,7 @@ static const luaL_Reg gameui_menu_funcs[] =
 	static const luaL_Reg menuRender[] = {
 		{ "GetDXLevel", HL2SB_MenuRenderDXLevel },
 		{ "SupportsHDR", HL2SB_MenuRenderSupportsHDR },
+		{ "GetHDREnabled", HL2SB_MenuRenderGetHDREnabled },
 		{ "SupportsPixelShaders_1_4", HL2SB_MenuRenderSupportsPS14 },
 		{ "SupportsPixelShaders_2_0", HL2SB_MenuRenderSupportsPS20 },
 		{ "SupportsVertexShaders_2_0", HL2SB_MenuRenderSupportsVS20 },
