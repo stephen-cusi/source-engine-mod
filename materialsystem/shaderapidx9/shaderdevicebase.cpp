@@ -754,7 +754,9 @@ bool CShaderDeviceMgrBase::GetRecommendedConfigurationInfo( int nAdapter, int nD
 		LoadConfig( pCardKeyValues, pConfiguration );
 	}
 
-	// Next, override with cpu-speed based overrides
+	// Windows ARM64 stores the performance counter frequency in m_Speed.
+	// Treating it as CPU speed selects the low-end Intel profile in dxsupport.cfg.
+#if !defined( _M_ARM64 )
 	const CPUInformation& pi = *GetCPUInformation();
 	int nCPUSpeedMhz = (int)(pi.m_Speed / 1000000.0f);
 		
@@ -766,6 +768,7 @@ bool CShaderDeviceMgrBase::GetRecommendedConfigurationInfo( int nAdapter, int nD
 
 	KeyValues *pCPUKeyValues = FindCPUSpecificConfig( pCfg, nCPUSpeedMhz, bAMD );
 	LoadConfig( pCPUKeyValues, pConfiguration );
+#endif
 
 	// override with system memory-size based overrides
 	int nSystemMB = GetRam();
