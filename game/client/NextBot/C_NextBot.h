@@ -42,6 +42,7 @@ public:
 
 public:	
 	virtual void Spawn( void );
+	bool KeyValue( const char *pszKey, const char *pszValue ) OVERRIDE;
 	virtual void UpdateClientSideAnimation( void );
 	virtual ShadowType_t ShadowCastType( void );
 	// HL2SB GMod compat: the client half of a Lua nextbot script.  OnDataChanged()

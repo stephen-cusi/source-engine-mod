@@ -107,6 +107,8 @@ public:
 
 	CLuaNextBot();
 	virtual ~CLuaNextBot();
+	void PostConstructor( const char *pszClassName ) override;
+	bool KeyValue( const char *pszKey, const char *pszValue ) override;
 
 	virtual void Spawn( void );
 	virtual void Precache( void );
@@ -208,6 +210,8 @@ private:
 	CLuaNextBotIntention	*m_intention;
 	NextBotGroundLocomotion	*m_locomotor;
 	bool					 m_bScriptLoaded;
+	bool m_bTablePrepared;
+	bool OPGM_PrepareInstance();
 	int m_nUseCaps;
 	CBoneFollowerManager m_BoneFollowerManager;
 };

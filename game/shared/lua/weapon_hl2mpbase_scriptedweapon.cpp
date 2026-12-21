@@ -13,6 +13,7 @@
 #endif
 
 #include "weapon_hl2mpbase_scriptedweapon.h"
+#include "basescripted.h"
 #include "in_buttons.h"
 #include "ammodef.h"
 #ifndef CLIENT_DLL
@@ -413,7 +414,7 @@ void CHL2MPScriptedWeapon::InitScriptedWeapon( void )
 	// and the first equip ended with no viewmodel -- only a weapon switch
 	// re-ran the equip machinery over the corrected table). The networked
 	// string IS the truth (server: InitScriptedWeapon line above sets it);
-	// OnDataChanged retries once it arrives.
+	// OnDataChanged consumes it during the creation update.
 	if ( !m_iScriptedClassname.Get() || !m_iScriptedClassname.Get()[0] )
 	{
 		if ( hl2sb_dev_msgs.GetBool() ) luasrc_LuaInfoMsgF( "[HL2SB wp] CLIENT InitScriptedWeapon DEFERRED (no scripted name yet) ent=%d baseclass='%s'\n",
@@ -470,7 +471,7 @@ void CHL2MPScriptedWeapon::InitScriptedWeapon( void )
 	// unprotected from C++, and the "module missing" branches left nothing to
 	// ref at all (referencing whatever stale value sat underneath). Unbound
 	// entities now keep LUA_NOREF: the guarded getters fall back to the C++
-	// defaults and the client's OnDataChanged retries the bind next update.
+	// defaults if no script is available on this client.
 	if ( lua_gettop( L ) == iTopBeforeWeapon )
 		lua_pushnil( L );
 	if ( !lua_istable( L, -1 ) )
@@ -977,13 +978,9 @@ void CHL2MPScriptedWeapon::OnDataChanged( DataUpdateType_t updateType )
 {
 	BaseClass::OnDataChanged( updateType );
 
-	// HL2SB (2026-10-01): bind exactly once, and only from the networked
-	// scripted class name (the base netclass index can resolve to a DIFFERENT
-	// scripted weapon on the client -- see the InitScriptedWeapon guard). If
-	// the string has not arrived by CREATED, retry on the next update.
-	// ref semantics: -2 never bound, -1 weapons.Get returned nil, >=0 bound.
-	if ( !m_pLuaWeaponInfo->bParsedScript
-	  && m_iScriptedClassname.Get() && m_iScriptedClassname.Get()[0] )
+	// A later ScriptName update changes IsScripted, never the bound script.
+	if ( updateType == DATA_UPDATE_CREATED && !m_pLuaWeaponInfo->bParsedScript &&
+		 m_iScriptedClassname.Get()[0] )
 	{
 		if ( hl2sb_dev_msgs.GetBool() ) luasrc_LuaInfoMsgF( "[HL2SB wp] CLIENT weapon bind ent=%d update=%d baseclass='%s' scripted='%s' refBefore=%d\n",
 			entindex(), (int)updateType, BaseClass::GetClassname(), m_iScriptedClassname.Get(), (int)m_nTableReference );
@@ -991,9 +988,7 @@ void CHL2MPScriptedWeapon::OnDataChanged( DataUpdateType_t updateType )
 		SetClassname( m_iScriptedClassname.Get() );
 		InitScriptedWeapon();
 
-		// HL2SB: only mark the info parsed when the bind actually took -- if
-		// weapons.Get had no entry for this realm yet, retry on the next update
-		// (bParsedScript is what keeps this block from running again).
+		// Mark the info parsed only after a successful bind.
 		if ( m_nTableReference >= 0 )
 		{
 			m_pLuaWeaponInfo->bParsedScript = true;
@@ -1055,6 +1050,12 @@ const char *CHL2MPScriptedWeapon::GetScriptedClassname( void )
 #ifndef CLIENT_DLL
 void CHL2MPScriptedWeapon::Spawn()
 {
+#ifdef LUA_SDK
+	// Unlike a SENT, a SWEP adopts its current script name at Spawn.
+	// Keep the instance already set up by creation or a map keyvalue.
+	if ( m_pLuaWeaponInfo->bParsedScript && Q_strcmp( GetClassname(), m_iScriptedClassname.Get() ) )
+		SetClassname( m_iScriptedClassname.Get() );
+#endif
 	BaseClass::Spawn();
 
 #ifdef LUA_SDK
@@ -1080,7 +1081,9 @@ void CHL2MPScriptedWeapon::Precache( void )
 {
 	BaseClass::Precache();
 
+#ifndef CLIENT_DLL
 	InitScriptedWeapon();
+#endif
 
 	// Precache models (preload to avoid hitch)
 	m_iViewModelIndex = 0;
@@ -2507,31 +2510,23 @@ void CHL2MPScriptedWeapon::ItemBusyFrame( void )
 	BaseClass::ItemBusyFrame();
 }
 
-#ifndef CLIENT_DLL
 bool CHL2MPScriptedWeapon::KeyValue( const char *szKeyName, const char *szValue )
 {
-#ifdef LUA_SDK
-	// Map keyvalues arrive before Spawn and its normal Precache path.
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	// Map keyvalues can arrive before the normal Precache path.
 	if ( L && szKeyName && m_pLuaWeaponInfo )
 	{
-		EHANDLE hWeapon = this;
+		const EHANDLE hWeapon( this );
 		if ( !m_pLuaWeaponInfo->bParsedScript && GetClassname()[0] )
 			InitScriptedWeapon();
-		if ( !hWeapon.Get() || IsMarkedForDeletion() )
-			return false;
-
-		// The Lua callback observes the key. Native parsing still decides whether it was consumed.
-		BEGIN_LUA_CALL_WEAPON_METHOD( "KeyValue" );
-			lua_pushstring( L, szKeyName );
-			lua_pushstring( L, szValue != NULL ? szValue : "" );
-		END_LUA_CALL_WEAPON_METHOD( 2, 0 );
-		if ( !hWeapon.Get() || IsMarkedForDeletion() )
+		if ( hWeapon.Get() != this || IsMarkedForDeletion() )
 			return false;
 	}
 #endif
-	return BaseClass::KeyValue( szKeyName, szValue );
+	return OPGM_ScriptKeyValue( this, m_iScriptedClassname, szKeyName, szValue ) && BaseClass::KeyValue( szKeyName, szValue );
 }
 
+#ifndef CLIENT_DLL
 bool CHL2MPScriptedWeapon::CanBePickedUpByNPCs()
 {
 #ifdef LUA_SDK

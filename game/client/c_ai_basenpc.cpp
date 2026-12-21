@@ -49,6 +49,13 @@ public:
 	DECLARE_CLASS( C_LuaNPC, C_AI_BaseNPC );
 	DECLARE_CLIENTCLASS();
 
+	bool OPGM_HasScriptName() const { return m_iScriptedClassname.Get()[0] != '\0'; }
+
+	bool KeyValue( const char *pszKey, const char *pszValue ) override
+	{
+		return OPGM_ScriptKeyValue( this, m_iScriptedClassname, pszKey, pszValue ) && BaseClass::KeyValue( pszKey, pszValue );
+	}
+
 	C_LuaNPC() : m_bInitialized( false ), m_bFullUpdate( false ), m_bDrawing( false ), m_nDrawFlags( 0 ) {}
 	virtual void OnDataChanged( DataUpdateType_t updateType );
 	virtual void ClientThink();
@@ -67,6 +74,15 @@ private:
 	int m_nScriptRenderGroup = -1;
 	bool m_bWantsTranslucency = false;
 };
+
+bool OPGM_ActorHasScriptName( CBaseEntity *pEntity )
+{
+	extern bool OPGM_IsClientLuaNextBot( CBaseEntity *pEntity );
+	if ( pEntity->IsNextBot() )
+		return OPGM_IsClientLuaNextBot( pEntity );
+	C_LuaNPC *pNPC = dynamic_cast<C_LuaNPC *>( pEntity );
+	return pNPC && pNPC->OPGM_HasScriptName();
+}
 
 bool LuaNPCDispatchesRenderOverride( C_BaseAnimating *pEntity )
 {
@@ -104,7 +120,7 @@ void C_LuaNPC::OnDataChanged( DataUpdateType_t updateType )
 {
 	BaseClass::OnDataChanged( updateType );
 	const char *pszName = m_iScriptedClassname.Get();
-	if ( m_bInitialized || !pszName || !pszName[0] )
+	if ( updateType != DATA_UPDATE_CREATED || m_bInitialized || !pszName || !pszName[0] )
 		return;
 
 	SetClassname( pszName );

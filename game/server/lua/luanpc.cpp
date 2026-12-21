@@ -42,11 +42,18 @@ public:
 		extern edict_t *g_pForceAttachEdict;
 		edict_t *pReservedEdict = g_pForceAttachEdict;
 		g_pForceAttachEdict = NULL;
-		const bool prepared = LuaNPCPrepareTable( this, pszClassName );
+		const bool prepared = OPGM_PrepareScriptTable( this, pszClassName );
 		g_pForceAttachEdict = pReservedEdict;
 		BaseClass::PostConstructor( pszClassName );
 		Q_strncpy( m_iScriptedClassname.GetForModify(), GetClassname(), 255 );
 		m_bBound = prepared && LuaNPCBindTable( this, NULL );
+	}
+
+	bool OPGM_HasScriptName() const { return m_iScriptedClassname.Get()[0] != '\0'; }
+
+	bool KeyValue( const char *pszKey, const char *pszValue ) override
+	{
+		return OPGM_ScriptKeyValue( this, m_iScriptedClassname, pszKey, pszValue ) && BaseClass::KeyValue( pszKey, pszValue );
 	}
 
 	bool PushField( const char *pszField )
@@ -423,6 +430,15 @@ private:
 	float m_flNextSoundPoll = 0.0f;
 	CNetworkString( m_iScriptedClassname, 255 );
 };
+
+bool OPGM_ActorHasScriptName( CBaseEntity *pEntity )
+{
+	if ( CLuaNPC *pNPC = dynamic_cast<CLuaNPC *>( pEntity ) )
+		return pNPC->OPGM_HasScriptName();
+	if ( CLuaNextBot *pBot = dynamic_cast<CLuaNextBot *>( pEntity ) )
+		return pBot->m_iScriptedClassname.Get()[0] != '\0';
+	return dynamic_cast<CBaseScriptedTrigger *>( pEntity ) != NULL;
+}
 
 IMPLEMENT_SERVERCLASS_ST( CLuaNPC, DT_LuaNPC )
 	SendPropString( SENDINFO( m_iScriptedClassname ) ),

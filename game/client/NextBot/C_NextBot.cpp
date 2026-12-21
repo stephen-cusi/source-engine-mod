@@ -13,6 +13,7 @@
 // HL2SB: the Lua state and the entity push helper, for ENTITY:RenderOverride.
 #include "luamanager.h"
 #include "lc_baseanimating.h"
+#include "basescripted.h"
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -145,121 +146,43 @@ void C_NextBotCombatCharacter::UpdateShadowLOD( void )
 
 
 //--------------------------------------------------------------------------------------------------------
-// HL2SB GMod compat: the client half of a Lua nextbot's script.
-//
-// A client nextbot is a plain C_NextBotCombatCharacter from the network (DT_NextBot)
-// and has no per-instance Lua table, so everything here reaches the script through
-// scripted_ents.GetStored( classname ).t -- which only works because the server
-// networks the Lua classname (m_iScriptedClassname, see NextBot.h).
-//
-// Dispatching ENTITY:RenderOverride() is what gives a sprite-drawn nextbot its
-// entire appearance: the windgrin_npc nextbot draws itself with
-// render.SetMaterial + render.DrawSprite there and never draws a model, so with
-// nothing dispatching the hook the bot existed but was invisible in game.
-//--------------------------------------------------------------------------------------------------------
-#ifdef LUA_SDK
-//--------------------------------------------------------------------------------------------------------
-// HL2SB GMod compat: push the lua/entities table of this entity's script.
-//
-// A nextbot script's client half is reached by classname, exactly like GMod's
-// (scripted_ents.GetStored( classname ).t).  On success the ENT table is the only
-// thing left on the stack, on every failure path nothing is left behind.
-//
-// ⚠️ The WHOLE chain runs inside ONE pcall -- not just the operations that
-// obviously call Lua.  The abort dump of the SCP-096 spawn is what proved the
-// difference: the failure was in the plain lua_remove() calls that drop the
-// temporaries at the end, not in lua_getfield and not in scripted_ents.GetStored.
-// The unwind was
-//
-//     HL2SB_LuaPanic <- luaD_throw <- luaG_errormsg <- luaG_runerror
-//       <- typeerror <- luaG_callerror <- luaD_tryfuncTM <- luaD_precall
-//       <- ccall <- (callclosemethod / prepcallclosemth) <- luaF_close
-//       <- lua_settop <- C_NextBotCombatCharacter::PushLuaScriptTable+0x1c5
-//
-// i.e. dropping values off the Lua stack ran Lua's own close-on-pop path and the
-// slot it had to close held a value with no __close; THAT raised "attempt to call
-// a nil value", with no Lua frame on the stack and outside any protected call, so
-// it went straight to lua_atpanic.  (The dump's `[C_NextBot.cpp:192]` is those
-// three lua_remove() lines.)
-//
-// GetRenderGroup() reaches this from ComputeFxBlend(), i.e. from the render path,
-// so it has to be able to FAIL instead of killing the process.  Returning one
-// value from a C closure also removes the lua_remove/lua_settop calls that blew up
-// in the first place: lua_pcall truncates the stack itself.
-//--------------------------------------------------------------------------------------------------------
-static int C_NextBotCombatCharacter_PushScriptTableHelper( lua_State *L )
+bool C_NextBotCombatCharacter::KeyValue( const char *pszKey, const char *pszValue )
 {
-	// Exactly one value is returned on every path: the ENT table, or nil.
-	const char *pszClassname = lua_tostring( L, 1 );
-
-	lua_getglobal( L, "scripted_ents" );
-
-	if ( !lua_istable( L, -1 ) )
+#ifdef LUA_SDK
+	if ( m_bLuaInitialized )
 	{
-		lua_pushnil( L );
-		return 1;
+		if ( !OPGM_ScriptKeyValue( this, m_iScriptedClassname, pszKey, pszValue ) )
+			return false;
 	}
-
-	lua_getfield( L, -1, "GetStored" );
-
-	if ( !lua_isfunction( L, -1 ) )
+	else if ( pszKey && !Q_stricmp( pszKey, "ScriptName" ) && Q_stricmp( GetClassname(), "simple_bot" ) )
 	{
-		lua_pushnil( L );
-		return 1;
+		// The native simple_bot shares DT_NextBot. An unbound Lua bot can
+		// acquire a script name without creating an instance after creation.
+		OPGM_ApplyScriptName( m_iScriptedClassname, pszKey, pszValue );
 	}
-
-	lua_pushstring( L, pszClassname );
-
-	if ( luasrc_pcall( L, 1, 1, 0 ) != 0 )
-		return 1;		// the nil placeholder IS the answer (2026-10-04)
-	if ( !lua_istable( L, -1 ) )
-	{
-		lua_pop( L, 1 );
-		lua_pushnil( L );
-		return 1;
-	}
-
-	luasrc_PushScriptField( L, -1, "t" );
-
-	if ( !lua_istable( L, -1 ) )
-	{
-		lua_pushnil( L );
-		return 1;
-	}
-
-	return 1;						// the ENT table
+#endif
+	return BaseClass::KeyValue( pszKey, pszValue );
 }
 
+#ifdef LUA_SDK
+bool OPGM_IsClientLuaNextBot( CBaseEntity *pEntity )
+{
+	C_NextBotCombatCharacter *pBot = dynamic_cast<C_NextBotCombatCharacter *>( pEntity );
+	return pBot && pBot->m_iScriptedClassname.Get()[0];
+}
+
+// Keep callbacks, render state and instance overrides on the same table.
+// A later ScriptName update does not change a live script instance.
 bool C_NextBotCombatCharacter::PushLuaScriptTable( void )
 {
-	if ( L == NULL )
+	if ( !L || !m_bLuaInitialized || m_nTableReference < 0 || !lua_checkstack( L, 16 ) )
 		return false;
-
-	const char *pszClassname = GetClassname();
-
-	if ( pszClassname == NULL || pszClassname[0] == '\0' )
-		return false;
-
-	lua_pushcfunction( L, C_NextBotCombatCharacter_PushScriptTableHelper );
-	lua_pushstring( L, pszClassname );
-
-	// luasrc_pcall() reports an error with its traceback; since 2026-10-04 it
-	// leaves ONE nil placeholder behind, so pop it before reporting failure.
-	if ( luasrc_pcall( L, 1, 1, 0 ) != 0 )
-	{
-		lua_pop( L, 1 );	// the nil placeholder (2026-10-04)
-		return false;
-	}
-
-	if ( !lua_istable( L, -1 ) )
-	{
-		lua_pop( L, 1 );
-		return false;
-	}
-
-	return true;
+	lua_getref( L, m_nTableReference );
+	if ( lua_istable( L, -1 ) )
+		return true;
+	lua_pop( L, 1 );
+	return false;
 }
-
 
 //--------------------------------------------------------------------------------------------------------
 // HL2SB GMod compat: is this render group drawn by ENTITY:DrawTranslucent()?
@@ -395,21 +318,6 @@ static void LuaNextBot_EnsureClientPathGlobal( lua_State *L )
 
 
 //--------------------------------------------------------------------------------------------------------
-// HL2SB GMod compat: the client half of a Lua nextbot's script.
-//
-//   m_iScriptedClassname is the classname the SERVER's script is registered under
-//   ("npc_verity").  The entity itself is networked as NextBotCombatCharacter, so
-//   the client's own classname is the base class's; adopting the networked name is
-//   what makes scripted_ents.GetStored() -- and every ent:GetClass() test in the
-//   script's client half -- see the right thing.  CBaseScripted does exactly this
-//   (basescripted.cpp OnDataChanged()).
-//
-// Then ENT:Initialize() runs, once.  GMod runs it when the client entity is created
-// and scripts depend on it: npc_verity sets its render bounds and starts its music
-// timer there, and since its ENT:DrawTranslucent draws a sprite with no model at
-// all, those bounds are what keep the entity in the render list to begin with.
-//--------------------------------------------------------------------------------------------------------
-//--------------------------------------------------------------------------------------------------------
 // HL2SB GMod compat: a Lua nextbot interpolates whether or not it has a model.
 //
 // C_BaseEntity::ShouldInterpolate() short-circuits on "index == 0 || !GetModel()",
@@ -483,24 +391,20 @@ void C_NextBotCombatCharacter::OnDataChanged( DataUpdateType_t updateType )
 #endif
 
 #ifdef LUA_SDK
-	if ( !m_bLuaInitialized )
+	if ( updateType == DATA_UPDATE_CREATED && !m_bLuaInitialized )
 	{
-		// HL2SB GMod compat: run the script binding on CREATED *or* on any later
-		// data update that finally carries the networked class name.  GMod loads a
-		// nextbot's client half once its classname is on the wire; here the
-		// classname can arrive in a datatable update AFTER the create packet (the
-		// server sets it in CLuaNextBot::Spawn(), which for a gm_spawn can land a
-		// tick later), and acting only on CREATED left such a bot with no
-		// ENT:Initialize(), no render bounds and no leaf-system handle -- a bot
-		// that walks around perfectly while being permanently invisible.  CBaseScripted
-		// retries its bind on every update for exactly this reason; the same retry
-		// is required here.
+		// PostConstructor publishes the script name before the first snapshot.
+		// Ordinary updates may change IsScripted, but never bind a new instance.
 		const char *pszName = m_iScriptedClassname.Get();
 
 		if ( pszName != NULL && pszName[0] != '\0' )
 		{
+			const EHANDLE hSelf( this );
 			SetClassname( pszName );
+			if ( !OPGM_PrepareScriptTable( this, pszName ) || hSelf.Get() != this )
+				return;
 			m_bLuaInitialized = true;
+			m_bLuaRenderGroupRead = false;
 
 			if ( PushLuaScriptTable() )
 			{
@@ -533,7 +437,7 @@ void C_NextBotCombatCharacter::OnDataChanged( DataUpdateType_t updateType )
 
 				if ( bHasInit )
 				{
-					lua_pushanimating( L, this );	// self
+					CBaseEntity::PushLuaInstanceSafe( L, this );
 					luasrc_pcall( L, 1, 0, 0 );
 				}
 				else
@@ -542,6 +446,8 @@ void C_NextBotCombatCharacter::OnDataChanged( DataUpdateType_t updateType )
 				}
 
 				lua_pop( L, 1 );					// ENT table
+				if ( hSelf.Get() != this || IsMarkedForDeletion() )
+					return;
 
 				// HL2SB: a MODEL-LESS nextbot is drawn only from a script hook
 				// (npc_verity has no ENT.Model at all -- ENT:DrawTranslucent draws it

@@ -42,8 +42,17 @@ public:
 	~CBaseScripted();
 
 	bool	IsScripted( void ) const { return true; }
+	bool OPGM_HasScriptName() const
+	{
+#ifdef CLIENT_DLL
+		return m_iScriptedClassname.Get()[0] != '\0';
+#else
+		return !m_bLuaScriptBound || m_iScriptedClassname.Get()[0];
+#endif
+	}
 	
 	// CBaseEntity overrides.
+	bool KeyValue( const char *szKeyName, const char *szValue ) OVERRIDE;
 public:
 	void	Think();	
 
@@ -100,13 +109,7 @@ public:
 	// weapon_nyangun's bomb entity explodes from.
 	virtual void	VPhysicsCollision( int index, gamevcollisionevent_t *pEvent );
 
-	// HL2SB GMod compat (2026-10-08): the three map-lifecycle hooks GMod
-	// dispatches on scripted entities and this fork never did --
-	// ENTITY:KeyValue( key, value ) (BSP keyvalues, env_skypaint's colours),
-	// ENTITY:AcceptInput( activator, caller, data ) (Set<NetworkVar> I/O) and
-	// ENTITY:UpdateTransmitState() (TRANSMIT_* answers; env_skypaint must be
-	// transmitted always or the client sky proxy has no data).
-	virtual bool	KeyValue( const char *szKeyName, const char *szValue );
+	// Entity I/O and transmit policy are server-only. KeyValue runs on both sides.
 	virtual bool	AcceptInput( const char *szInputName, CBaseEntity *pActivator, CBaseEntity *pCaller, variant_t Value, int outputID );
 	virtual int		UpdateTransmitState( void );
 
@@ -148,20 +151,56 @@ public:
 
 	virtual void	OnDataChanged( DataUpdateType_t updateType );
 	virtual const char *GetScriptedClassname( void );
+	void SetClientsideAnimName( const char *pszName );
 #endif
 
 private:
 	CBaseScripted( const CBaseScripted & ); // not defined, not accessible
 
 	CNetworkString( m_iScriptedClassname, 255 );
-#ifndef CLIENT_DLL
+	bool m_bLuaScriptBound : 1;
+#ifdef CLIENT_DLL
+	bool m_bClientsideAnim : 1;
+#else
 	CBoneFollowerManager m_BoneFollowerManager;
 #endif
 };
 
+// Bind the instance before returning from either Lua creation entry point.
+bool OPGM_BindCreatedScript( CBaseEntity *pEntity );
+bool OPGM_WeaponHasScriptName( CBaseCombatWeapon *pWeapon );
+bool OPGM_ActorHasScriptName( CBaseEntity *pEntity );
+
+// Invoke the script first. A false result means the native receiver no longer exists.
+bool OPGM_NotifyScriptKeyValue( CBaseEntity *pEntity, const char *pszKey, const char *pszValue );
+
+// The native script name is a 64-byte string on both realms. Updating it
+// never replaces an existing instance or changes the arguments of KeyValue.
+template <class ScriptName>
+inline bool OPGM_ApplyScriptName( ScriptName &name, const char *pszKey, const char *pszValue )
+{
+	if ( !pszKey || Q_stricmp( pszKey, "ScriptName" ) )
+		return false;
+
+	char value[64];
+	Q_strncpy( value, pszValue ? pszValue : "", sizeof( value ) );
+	Q_strlower( value );
+	if ( Q_strcmp( name.Get(), value ) )
+		Q_strncpy( name.GetForModify(), value, sizeof( value ) );
+	return true;
+}
+
+template <class ScriptName>
+inline bool OPGM_ScriptKeyValue( CBaseEntity *pEntity, ScriptName &name, const char *pszKey, const char *pszValue )
+{
+	OPGM_ApplyScriptName( name, pszKey, pszValue );
+	return OPGM_NotifyScriptKeyValue( pEntity, pszKey, pszValue );
+}
+
 void RegisterScriptedEntity( const char *szClassname );
 bool LuaNPCBindTable( CBaseEntity *pEntity, const char *pszClassName );
-bool LuaNPCPrepareTable( CBaseEntity *pEntity, const char *pszClassName );
+bool OPGM_PrepareScriptTable( CBaseEntity *pEntity, const char *pszClassName );
+void OPGM_MergeScriptDefaults( CBaseEntity *pEntity, const char *pszClassName );
 void ResetEntityFactoryDatabase( void );
 
 #endif

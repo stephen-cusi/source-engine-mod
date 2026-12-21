@@ -765,8 +765,15 @@ static int CBaseCombatWeapon_IsPredicted (lua_State *L) {
   return 1;
 }
 
+bool OPGM_WeaponHasScriptName( CBaseCombatWeapon *weapon )
+{
+  // The engine's IsScripted() is a type check. Lua inspects the current name.
+  CHL2MPScriptedWeapon *scripted = dynamic_cast<CHL2MPScriptedWeapon *>( weapon );
+  return scripted ? scripted->OPGM_HasScriptName() : weapon->IsScripted();
+}
+
 static int CBaseCombatWeapon_IsScripted (lua_State *L) {
-  lua_pushboolean(L, luaL_checkweapon(L, 1)->IsScripted());
+  lua_pushboolean(L, OPGM_WeaponHasScriptName( luaL_checkweapon(L, 1) ));
   return 1;
 }
 

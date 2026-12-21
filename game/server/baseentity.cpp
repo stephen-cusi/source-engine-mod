@@ -591,7 +591,9 @@ static int OPGM_AssignClassname( CBaseEntity *entity, string_t &storedName, cons
 	storedName = AllocPooledString( name );
 	if ( !( entity->ObjectCaps() & FCAP_ACROSS_TRANSITION ) )
 		return -1;
-	return HL2SB_AddNetworkString( STRING( storedName ) );
+	// The local string pool folds both NULL and "" into NULL_STRING.
+	// Only an explicitly supplied name belongs in the network string table.
+	return name ? HL2SB_AddNetworkString( STRING( storedName ) ) : 0;
 }
 #endif
 

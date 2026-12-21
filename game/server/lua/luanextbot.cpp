@@ -13,6 +13,7 @@
 								// LUA_API / LUALIB_API without including lua.h itself
 #include "luasrclib.h"
 #include "lbaseanimating.h"
+#include "basescripted.h"
 #include "lbaseentity_shared.h"
 #include "ltakedamageinfo.h"
 #include "lgametrace.h"
@@ -429,6 +430,7 @@ CLuaNextBot::CLuaNextBot( void )
 	m_intention = NULL;
 	m_locomotor = NULL;
 	m_bScriptLoaded = false;
+	m_bTablePrepared = false;
 	m_nUseCaps = FCAP_CONTINUOUS_USE;
 
 	// GMod's defaults for the three values Source's locomotion cannot take; see
@@ -466,6 +468,18 @@ CLuaNextBot::~CLuaNextBot( void )
 	m_nTableReference = LUA_NOREF;
 }
 
+void CLuaNextBot::PostConstructor( const char *pszClassName )
+{
+	BaseClass::PostConstructor( pszClassName );
+	Q_strncpy( m_iScriptedClassname.GetForModify(), GetClassname(), 255 );
+	OPGM_PrepareInstance();
+}
+
+bool CLuaNextBot::KeyValue( const char *pszKey, const char *pszValue )
+{
+	return OPGM_ScriptKeyValue( this, m_iScriptedClassname, pszKey, pszValue ) && BaseClass::KeyValue( pszKey, pszValue );
+}
+
 void CLuaNextBot::Spawn( void )
 {
 	BaseClass::Spawn();
@@ -486,14 +500,6 @@ void CLuaNextBot::Spawn( void )
 	// GMod transmits scripted entities regardless of a model; this is the flag the
 	// engine already provides for precisely that.
 	AddEFlags( EFL_FORCE_CHECK_TRANSMIT );
-
-	// HL2SB GMod compat: tell the client which lua/entities script this bot runs.
-	// The class is networked as NextBotCombatCharacter (no DECLARE_SERVERCLASS of
-	// its own - see the class comment), so without this the client's GetClassname()
-	// is "NextBotCombatCharacter" and scripted_ents.GetStored() misses: none of the
-	// client-side ENT hooks (DrawTranslucent / RenderOverride / Initialize) could
-	// ever be found.  CBaseScripted does the same thing in InitScriptedEntity().
-	Q_strncpy( m_iScriptedClassname.GetForModify(), GetClassname(), 255 );
 
 	// Movement and intention start with the bot. Body and vision are created
 	// on demand by their respective accessors.
@@ -962,6 +968,38 @@ static int PushNextBotInstanceTable( lua_State *L )
 	return 1;
 }
 
+// Keep one table across creation, map keyvalues and Spawn.
+bool CLuaNextBot::OPGM_PrepareInstance()
+{
+	if ( m_bTablePrepared )
+		return true;
+	if ( !L || !lua_checkstack( L, 32 ) )
+		return false;
+
+	const char *pszClassname = GetClassname();
+	if ( !pszClassname || !pszClassname[0] )
+		return false;
+
+	const EHANDLE hSelf( this );
+	lua_pushcfunction( L, PushNextBotInstanceTable );
+	lua_pushstring( L, pszClassname );
+	if ( luasrc_pcall( L, 1, 1, 0 ) != 0 || !lua_istable( L, -1 ) || hSelf.Get() != this )
+	{
+		lua_pop( L, 1 );
+		return false;
+	}
+	OPGM_MergeScriptDefaults( this, pszClassname );
+	lua_pop( L, 1 );
+
+	lua_getref( L, m_nTableReference );
+	lua_pushliteral( L, "Entity" );
+	CBaseEntity::PushLuaInstanceSafe( L, this );
+	lua_rawset( L, -3 );
+	lua_pop( L, 1 );
+	m_bTablePrepared = true;
+	return true;
+}
+
 bool CLuaNextBot::LoadNextBotScript( void )
 {
 	if ( m_bScriptLoaded )
@@ -986,50 +1024,15 @@ bool CLuaNextBot::LoadNextBotScript( void )
 	// idempotent per state, so calling them here is free when they are already in
 	// place.
 	InstallNextBotEntityMethods();
-
-	const char *pszClassname = GetClassname();
-	if ( !pszClassname || !pszClassname[0] )
+	if ( !OPGM_PrepareInstance() )
 		return false;
 
-	lua_pushcfunction( L, PushNextBotInstanceTable );
-	lua_pushstring( L, pszClassname );
-	if ( luasrc_pcall( L, 1, 1, 0 ) != 0 || !lua_istable( L, -1 ) )
-	{
-		lua_pop( L, 1 );
-		return false;					// no lua/entities script for this name
-	}
-
-	// self.loco = <CLuaLocomotion>, before the reference is taken so the script
-	// sees it in ENT:Initialize().
+	// The movement component is only constructed during Spawn.
+	lua_getref( L, m_nTableReference );
+	lua_pushliteral( L, "loco" );
 	LuaNextBot_PushLocomotion( L, this );
-	lua_setfield( L, -2, "loco" );
-
-	// self.Entity = the entity itself - GMod's contract for a scripted entity's
-	// table (GMod's engine sets it; addons use `self.Entity:Foo()` and `self:Foo()`
-	// interchangeably).  It has to be set BEFORE Initialize() runs, because
-	// SCP-096's ENT:Initialize() opens with
-	//
-	//     self.Entity:SetCollisionBounds( Vector(-4,-4,0), Vector(4,4,64) )
-	//
-	// and with Entity nil that raised on its first line, skipping the model, the
-	// collision bounds and everything else the rest of the function sets up.  The
-	// bot then lived on with no model, and the per-frame BodyUpdate ->
-	// SetPoseParameter path crashed on the NULL studiohdr (that was the instant
-	// crash on spawn).  See also CBaseScripted::InitScriptedEntity, which sets the
-	// same field for every other Lua entity.
-	CBaseEntity::PushLuaInstanceSafe( L, this );
-	lua_setfield( L, -2, "Entity" );
-
-	m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
-
-	// ⚠️ The reference can legitimately be LUA_REFNIL (-1) - "no table" - which is
-	// not LUA_NOREF (-2); see the note in CBaseScripted::InitScriptedEntity.
-	if ( m_nTableReference < 0 )
-	{
-		m_bScriptLoaded = false;
-		return false;
-	}
-
+	lua_rawset( L, -3 );
+	lua_pop( L, 1 );
 	m_bScriptLoaded = true;
 
 	// GMod's ENT:SetupDataTables() then ENT:Initialize().  CBaseScripted runs the

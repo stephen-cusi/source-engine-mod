@@ -13,12 +13,32 @@ extern const model_t *OPGM_LoadClientModel( const char *name );
 extern C_PhysPropClientside *HL2SB_CreateClientPhysicsProp( const model_t *model );
 #else
 #include "lua/luanextbot.h"
+#include "weapon_hl2mpbase_scriptedweapon.h"
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
 LUA_REGISTRATION_INIT( Entities );
+
+// Both ents.Create and ents.CreateByName expose instance methods immediately.
+// Leave Initialize until Spawn so the caller can configure the entity first.
+bool OPGM_BindCreatedScript( CBaseEntity *pEntity )
+{
+    if ( CBaseScripted *pScripted = dynamic_cast< CBaseScripted * >( pEntity ) )
+    {
+        pScripted->InitScriptedEntity( false );
+        return true;
+    }
+#ifndef CLIENT_DLL
+    if ( CHL2MPScriptedWeapon *pWeapon = dynamic_cast< CHL2MPScriptedWeapon * >( pEntity ) )
+    {
+        pWeapon->InitScriptedWeapon();
+        return true;
+    }
+#endif
+    return false;
+}
 
 #ifdef CLIENT_DLL
 LUA_BINDING_BEGIN( Entities, CreateClientside, "library", "Creates an unspawned clientside scripted anim entity.", "client" )
@@ -42,7 +62,7 @@ LUA_BINDING_BEGIN( Entities, CreateClientside, "library", "Creates an unspawned 
     if ( isAnim )
     {
         entity = new CBaseScripted;
-        entity->SetClassname( name );
+        entity->SetClientsideAnimName( name );
         if ( entity->InitializeAsClientEntity( NULL, RENDER_GROUP_OPAQUE_ENTITY ) )
         {
             entity->InitScriptedEntity( false );
@@ -218,40 +238,9 @@ LUA_BINDING_BEGIN( Entities, CreateByName, "library", "Creates an entity by the 
         luasrc_LuaErrorMsgF( "[HL2SB] ents.Create('%s'): no entity factory registered\n", pszClassName );
     }
 
-    CBaseScripted *pScripted = dynamic_cast< CBaseScripted * >( pEntity );
-    if ( pScripted != NULL )
-    {
-        // HL2SB GMod compat: bind the Lua class table at CREATE time, not at
-        // Spawn.  GMod's ents.Create returns an entity that already answers its
-        // ENT methods; here the binding happened in CBaseScripted::Spawn, so any
-        // addon that configures the entity between ents.Create and :Spawn()
-        // (the minecraft SWEP's SpawnMinecraftBlock: SetPlayer / SetBlockID /
-        // SetRotation before ent:Spawn()) hit "attempt to call a nil value
-        // (method ...)".  InitScriptedEntity() is idempotent (guards on
-        // m_nTableReference < 0), so the later Spawn is a no-op re-entry.
-        // bCallInitialize=false: ENT:Initialize must run at :Spawn(), after the
-        // script has set a model (GMod semantics) -- running it here made
-        // minecraft_block's PhysicsInit fail with no model set yet.
-        pScripted->InitScriptedEntity( false );
-
-        // GMod ents.Create returns an unspawned entity.  Initialize and the
-        // engine spawn lifecycle run only after the script calls ent:Spawn().
-        // Dispatching here changes the order for every SENT and breaks code
-        // that sets the model, parent or network values between Create and
-        // Spawn.
-    }
-    else if ( pEntity != NULL )
-    {
-        // HL2SB (2026-09-21): a plain ENGINE entity is a perfectly legal
-        // ents.Create target -- GMod's wiki documents exactly this and the
-        // caller still gets a working, unspawned entity (it calls :Spawn()
-        // itself).  npc_bullseye (scp049's hate target), prop_physics and
-        // env_shake (Nuke Pack blasts) all come through here, and each one
-        // printed this Warning once per spawn.  The only interesting failure
-        // is pEntity == NULL above, which already has its own diagnostic.
-    }
-
-    CBaseEntity::PushLuaInstanceSafe( L, pEntity );
+    const EHANDLE hEntity( pEntity );
+    OPGM_BindCreatedScript( pEntity );
+    CBaseEntity::PushLuaInstanceSafe( L, hEntity.Get() );
     return 1;
 }
 LUA_BINDING_END( "Entity", "The created entity" )

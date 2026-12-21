@@ -30,6 +30,7 @@ public:
 	~CHL2MPScriptedWeapon();
 
 	bool			IsScripted( void ) const { return true; }
+	bool OPGM_HasScriptName() const { return m_iScriptedClassname.Get()[0] != '\0'; }
 	
 	DECLARE_NETWORKCLASS(); 
 	DECLARE_PREDICTABLE();
@@ -78,13 +79,14 @@ public:
 	// EXISTING CBaseCombatWeapon::OnRestore virtual, same vtable slot.
 	virtual void			OnRestore( void );
 
+	bool KeyValue( const char *szKeyName, const char *szValue ) OVERRIDE;
+
 	// wiki: WEAPON:AcceptInput( inputName, activator, caller, data ) ->
 	// boolean.  Override of the EXISTING CBaseEntity::AcceptInput virtual
 	// (inherited through CBaseCombatWeapon), same vtable slot.  Server only:
 	// entity I/O never reaches the client.
 #ifndef CLIENT_DLL
 	virtual bool			AcceptInput( const char *szInputName, CBaseEntity *pActivator, CBaseEntity *pCaller, variant_t Value, int outputID );
-	bool                    KeyValue( const char *szKeyName, const char *szValue ) OVERRIDE;
 	bool                    CanBePickedUpByNPCs( void ) OVERRIDE;
 #endif
 

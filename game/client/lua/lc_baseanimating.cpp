@@ -1897,56 +1897,6 @@ static int CBaseAnimating_VPhysicsUpdate (lua_State *L) {
   return 0;
 }
 
-// HL2SB GMod compat: on the CLIENT a Lua nextbot has no per-instance script table
-// (m_nTableReference is taken on the server; the client entity is a plain
-// C_NextBotCombatCharacter built from the network).  So a script that reaches for
-// `self.Entity`, or calls one of its own hooks - base_nextbot's default
-// ENTITY:DrawTranslucent does `self:Draw( flags )` - resolved to nil, and calling
-// that nil aborted the game ("attempt to call a nil value" with an EMPTY traceback,
-// because the lookup happened in C, outside any pcall).
-//
-// Give back the two things GMod's ENTITY tables provide:
-//   "Entity"        -> the entity itself (GMod's ENT.Entity is the same object)
-//   anything else   -> the script's class table, scripted_ents.GetStored( c ).t
-//
-// The class-table read goes through a protected call on purpose: a script table can
-// carry an __index FUNCTION, and an error raised by a bare lua_gettable from C is
-// unprotected - it lands in lua_atpanic and kills the process.
-static int LuaGetTableKey (lua_State *L) {  /* [t][k] -> [t[k]] */
-  lua_gettable(L, 1);
-  return 1;
-}
-
-static void LuaPushScriptedEntityField ( lua_State *L, const char *pszClassname, const char *pszKey )
-{
-  const int top = lua_gettop( L );
-  if ( pszClassname == NULL || pszClassname[0] == '\0' || pszKey == NULL )
-  {
-    lua_pushnil( L );
-    return;
-  }
-
-  lua_getglobal( L, "scripted_ents" );
-  if ( !lua_istable( L, -1 ) ) { lua_pop( L, 1 ); lua_pushnil( L ); return; }
-
-  lua_getfield( L, -1, "GetStored" );
-  if ( !lua_isfunction( L, -1 ) ) { lua_pop( L, 2 ); lua_pushnil( L ); return; }
-
-  lua_pushstring( L, pszClassname );
-  if ( luasrc_pcall( L, 1, 1, 0 ) != 0 || !lua_istable( L, -1 ) ) { lua_settop( L, top ); lua_pushnil( L ); return; }
-
-  lua_getfield( L, -1, "t" );                       // stored.t
-  if ( !lua_istable( L, -1 ) ) { lua_settop( L, top ); lua_pushnil( L ); return; }
-  lua_remove( L, -2 );                              // stored
-  lua_remove( L, -2 );                              // scripted_ents   -> [t]
-
-  lua_pushcfunction( L, LuaGetTableKey );
-  lua_pushvalue( L, -2 );                           // t
-  lua_pushstring( L, pszKey );
-  luasrc_pcall( L, 2, 1, 0 );
-  lua_remove( L, -2 );                              // leave only the value
-}
-
 static int CBaseAnimating___index (lua_State *L) {
   CBaseAnimating *pEntity = lua_toanimating(L, 1);
   if (pEntity == NULL) {  /* avoid extra test when d is not 0 */
@@ -2042,28 +1992,13 @@ static int CBaseAnimating___index (lua_State *L) {
       }
     }
   }
-  // HL2SB GMod compat: nothing in the entity's own table and nothing in the
-  // bindings -> try the script's class table (see LuaPushScriptedEntityField),
-  // and answer GMod's deprecated self-reference fields ("Entity", and the
-  // SWEP spelling "Weapon") with the entity itself, like GMod does.  Reaching
-  // here with a bound table now works too: the script-table-data read above
-  // falls through when it produced nil (2026-09-21).
+  // Script defaults are copied into the instance at bind time, including
+  // NextBots. A removed field must not reappear from the class definition.
   if ( lua_isnil( L, -1 ) )
   {
     const char *pszKey = lua_tostring( L, 2 );
-    lua_pop( L, 1 );
-
-    if ( pszKey != NULL )
-    {
-      if ( Q_strcmp( pszKey, "Entity" ) == 0 || Q_strcmp( pszKey, "Weapon" ) == 0 )
-      {
-        lua_pushvalue( L, 1 );        // self.Entity == self, like GMod's ENT.Entity
-        return 1;
-      }
-
-      LuaPushScriptedEntityField( L, pEntity->GetClassname(), pszKey );
-      return 1;
-    }
+    if ( pszKey && ( !Q_strcmp( pszKey, "Entity" ) || !Q_strcmp( pszKey, "Weapon" ) ) )
+      lua_pushvalue( L, 1 );
   }
   return 1;
 }

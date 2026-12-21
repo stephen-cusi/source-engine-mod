@@ -67,7 +67,7 @@ END_DATADESC()
 static CUtlDict< CEntityFactory<CBaseScripted>*, unsigned short > m_EntityFactoryDatabase;
 #endif
 
-bool LuaNPCPrepareTable( CBaseEntity *pEntity, const char *pszClassName )
+bool OPGM_PrepareScriptTable( CBaseEntity *pEntity, const char *pszClassName )
 {
 	if ( !L || !pEntity || !pszClassName || !*pszClassName || !lua_checkstack( L, 32 ) )
 		return false;
@@ -86,6 +86,14 @@ bool LuaNPCPrepareTable( CBaseEntity *pEntity, const char *pszClassName )
 		return false;
 	}
 
+	OPGM_MergeScriptDefaults( pEntity, pszClassName );
+	lua_settop( L, top );
+	return true;
+}
+
+// The top stack slot holds the script defaults and belongs to the caller.
+void OPGM_MergeScriptDefaults( CBaseEntity *pEntity, const char *pszClassName )
+{
 	// OnEntityCreated may already have stored instance fields. Keep that
 	// table alive for any references held by listeners, filling only gaps.
 	const int defaults = lua_gettop( L );
@@ -121,15 +129,14 @@ bool LuaNPCPrepareTable( CBaseEntity *pEntity, const char *pszClassName )
 	lua_pushliteral( L, "ClassName" );
 	lua_pushstring( L, pszClassName );
 	lua_rawset( L, -3 );
-	lua_settop( L, top );
-	return true;
+	lua_settop( L, defaults );
 }
 
 bool LuaNPCBindTable( CBaseEntity *pEntity, const char *pszClassName )
 {
 	if ( !pEntity || !L || !lua_checkstack( L, 32 ) )
 		return false;
-	if ( pszClassName && !LuaNPCPrepareTable( pEntity, pszClassName ) )
+	if ( pszClassName && !OPGM_PrepareScriptTable( pEntity, pszClassName ) )
 		return false;
 	if ( pEntity->m_nTableReference < 0 )
 		return false;
@@ -209,8 +216,10 @@ CBaseScripted::CBaseScripted( void )
 	// turned out to be a classmap-constant DISPLAY bug (GetClassname() reads
 	// the first registered SENT's name pre-bind), not stale slot data.
 	m_iScriptedClassname.GetForModify()[0] = '\0';
+	m_bLuaScriptBound = false;
 
 #ifdef CLIENT_DLL
+	m_bClientsideAnim = false;
 	// HL2SB: the script's render group is only read once, and "not read yet" has to
 	// be distinguishable from "read and absent" -- uninitialised memory would make
 	// the first GetRenderGroup() answer with garbage.
@@ -443,7 +452,9 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 	else
 		Q_strncpy( className, GetClassname(), sizeof( className ) );
 #else
-	Q_strncpy( m_iScriptedClassname.GetForModify(), GetClassname(), sizeof( className ) );
+	// A map key or a pre-Spawn SetKeyValue can select a different client script.
+	if ( !m_bLuaScriptBound )
+		Q_strncpy( m_iScriptedClassname.GetForModify(), GetClassname(), sizeof( className ) );
  	Q_strncpy( className, GetClassname(), sizeof( className ) );
 #endif
  	Q_strlower( className );
@@ -643,6 +654,7 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 		lua_pop( L, 1 );
 	}
 
+	m_bLuaScriptBound = m_nTableReference >= 0;
 	extern void HL2SB_InstallScriptDataTables(lua_State *, CBaseEntity *);
 	if (!bSeeded && m_nTableReference >= 0)
 		HL2SB_InstallScriptDataTables(L,this);
@@ -989,11 +1001,10 @@ void CBaseScripted::OnDataChanged( DataUpdateType_t updateType )
 {
 	BaseClass::OnDataChanged( updateType );
 
-	// HL2SB: bind on CREATED and RETRY on later datatable updates -- the
-	// networked script class can arrive after the create notification.
-	if ( updateType == DATA_UPDATE_CREATED || updateType == DATA_UPDATE_DATATABLE_CHANGED )
+	// An empty name at creation leaves this instance unbound for its lifetime.
+	if ( updateType == DATA_UPDATE_CREATED )
 	{
-		if ( updateType == DATA_UPDATE_CREATED )
+		if ( hl2sb_dev_msgs.GetBool() )
 		{
 			// HL2SB: probe.  A Lua nextbot's client entity has to be a
 			// C_NextBotCombatCharacter (that is where the RenderGroup/DrawModel hooks
@@ -1012,48 +1023,17 @@ void CBaseScripted::OnDataChanged( DataUpdateType_t updateType )
 				// not the entity's identity.  The networked script class is
 				// the real one.  Cap lowered: this fired per scripted entity
 				// and users read the collapsed constant as addon pollution.
-				if ( hl2sb_dev_msgs.GetBool() )
 				luasrc_LuaWarnMsgF( "[HL2SB] CLIENT scripted entity created (classmap name='%s', real class='%s')",
 					GetClassname(),
 					( m_iScriptedClassname.Get() != NULL ) ? m_iScriptedClassname.Get() : "(syncing)" );
 			}
 		}
 
-		// HL2SB: the networked script class must have ARRIVED before binding
-		// (GMod loads the entity only once its class name is on the wire).
-		// Get() never returns NULL -- an empty string means "not synced yet"
-		// and must NOT fall through to GetClassname(): that is the classmap
-		// constant, i.e. the first registered scripted class, and binding it
-		// burns the wrong name via SetClassname below.
-		//
-		// HL2SB (2026-10-04) GMod-faithful gate: bind = "this entity's table
-		// carries this class", retried on every update.  The old one-shot
-		// (m_nTableReference == LUA_NOREF) was burnable: any Lua field write
-		// between entity creation and OnDataChanged allocates the auto-instance
-		// table (CBaseAnimating___newindex), consumed the one-shot, and
-		// permanently vetoed the bind -- the SP gmod_hands regression (the
-		// entity rendered by the world pass under the classmap name while
-		// hands:DrawModel no-oped).  GMod's bind is a re-runnable content copy
-		// (scripted_ents.Get(name, retval)); mirror that by testing the
-		// ClassName stamp the bind installs.  A plain lua_getfield compare --
-		// no protected call, so the 0080ddd6 nil-fill convention is untouched.
-		bool bBoundToClass = false;
-		if ( m_nTableReference >= 0 && L != NULL && m_iScriptedClassname.Get()[0] != '\0' )
-		{
-			lua_getref( L, m_nTableReference );						// [t]
-			if ( lua_istable( L, -1 ) )
-			{
-				lua_getfield( L, -1, "ClassName" );					// [t][s]
-				const char *pszBound = lua_tostring( L, -1 );
-				bBoundToClass = ( pszBound != NULL &&
-					Q_stricmp( pszBound, m_iScriptedClassname.Get() ) == 0 );
-				lua_pop( L, 1 );
-			}
-			lua_pop( L, 1 );
-		}
-
-		if ( m_iScriptedClassname.Get()[0] != '\0' &&
-			 !bBoundToClass && m_nTableReference != LUA_REFNIL )
+		// A field write before the first update can allocate an empty table.
+		// Only a successful script bind consumes the first script name. Later
+		// ScriptName changes must not replace a live instance or re-run Initialize.
+		if ( !m_bLuaScriptBound && m_iScriptedClassname.Get()[0] &&
+			 m_nTableReference != LUA_REFNIL )
 		{
 			SetClassname( m_iScriptedClassname.Get() );
 
@@ -1081,6 +1061,15 @@ void CBaseScripted::OnDataChanged( DataUpdateType_t updateType )
 			}
 		}
 	}
+}
+
+void CBaseScripted::SetClientsideAnimName( const char *pszName )
+{
+	// ents.CreateClientside has already checked scripted_ents.GetType == "anim".
+	// This entity has no server class name to take precedence over its script.
+	m_bClientsideAnim = true;
+	Q_strncpy( m_iScriptedClassname.GetForModify(), pszName, sizeof( m_iScriptedClassname ) );
+	SetClassname( pszName );
 }
 
 const char *CBaseScripted::GetScriptedClassname( void )
@@ -1169,58 +1158,55 @@ void CBaseScripted::HandleAnimEvent( animevent_t *pEvent )
 		BaseClass::HandleAnimEvent( pEvent );
 }
 
-//-----------------------------------------------------------------------------
-// HL2SB GMod compat (2026-10-08): the map-lifecycle dispatches.  GMod gives
-// every scripted entity ENTITY:KeyValue / ENTITY:AcceptInput /
-// ENTITY:UpdateTransmitState; this fork never did, so a map-placed scripted
-// entity (gm_construct's env_skypaint) could not receive its BSP keyvalues
-// and its colours never reached the client sky proxy.
-//
-// GMod lifecycle note: the instance table (and therefore SetupDataTables and
-// the networked defaults) exists BEFORE map keyvalues are applied, so an
-// entity script sees the defaults and the keyvalues replace them.  This
-// engine binds at Spawn instead, which would leave env_skypaint's KeyValue
-// with no instance at all -- so KeyValue forces the create-time bind
-// (bCallInitialize=false, exactly the ents.Create path); the later Spawn
-// bind sees the seeded table and does not re-run SetupDataTables, so the
-// map values survive.
-//-----------------------------------------------------------------------------
+#endif
+
+bool OPGM_NotifyScriptKeyValue( CBaseEntity *pEntity, const char *pszKey, const char *pszValue )
+{
+#ifdef LUA_SDK
+	if ( L && pszKey && pEntity->m_nTableReference >= 0 && ThreadInMainThread() && lua_checkstack( L, 16 ) )
+	{
+		const EHANDLE hEntity( pEntity );
+		const int top = lua_gettop( L );
+		lua_getref( L, pEntity->m_nTableReference );
+		if ( lua_istable( L, -1 ) && luasrc_PushScriptField( L, -1, "KeyValue" ) && hEntity.Get() == pEntity )
+		{
+			CBaseEntity::PushLuaInstanceSafe( L, pEntity );
+			lua_pushstring( L, pszKey );
+			lua_pushstring( L, pszValue ? pszValue : "" );
+			// A notification has no return value. Native parsing always follows it.
+			luasrc_pcall_named( L, 3, 0, 0, pEntity->IsWeapon() ? "Weapon" : "Entity", "KeyValue" );
+		}
+		lua_settop( L, top );
+		return hEntity.Get() == pEntity && !pEntity->IsMarkedForDeletion();
+	}
+#endif
+	return true;
+}
 
 bool CBaseScripted::KeyValue( const char *szKeyName, const char *szValue )
 {
-#ifdef LUA_SDK
-	// OnEntityCreated can allocate a table before the script class is bound.
-	// Bind before dispatching the first map key, preserving that instance.
-	if ( L != NULL && ( m_nTableReference < 0 || !m_iScriptedClassname.Get()[0] ) )
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	// Map keyvalues arrive before Spawn. Bind without running Initialize,
+	// preserving fields that creation hooks may already have put on the table.
+	if ( L && !m_bLuaScriptBound )
 	{
-		// nextbots bind through CLuaNextBot::LoadNextBotScript instead
-		// (same guard as the bFreshBind branch in InitScriptedEntity).
-		char className[ 255 ];
-		const char *pszClass = GetClassname();
-		Q_strncpy( className, pszClass != NULL ? pszClass : "", sizeof( className ) );
-		Q_strlower( className );
-		if ( !IsLuaNextBot( className ) )
-		{
-			InitScriptedEntity( false );
-		}
-	}
-
-	if ( L != NULL && m_nTableReference >= 0 && lua_isrefvalid( L, m_nTableReference ) )
-	{
-		BEGIN_LUA_CALL_ENTITY_METHOD( "KeyValue" );
-		lua_pushstring( L, szKeyName );
-		lua_pushstring( L, szValue != NULL ? szValue : "" );
-		END_LUA_CALL_ENTITY_METHOD( 2, 1 );
-		// the macro leaves one result (or the nil placeholder) on top
-		bool bHandled = lua_toboolean( L, -1 ) != 0;
-		lua_pop( L, 1 );
-		if ( bHandled )
-			return true;
+		const EHANDLE hSelf( this );
+		InitScriptedEntity( false );
+		if ( hSelf.Get() != this || IsMarkedForDeletion() )
+			return false;
 	}
 #endif
-	return BaseClass::KeyValue( szKeyName, szValue );
+	if ( OPGM_ApplyScriptName( m_iScriptedClassname, szKeyName, szValue ) )
+	{
+#ifdef CLIENT_DLL
+		if ( m_bClientsideAnim )
+			SetClassname( OPGM_HasScriptName() ? m_iScriptedClassname.Get() : "class C_SENT_anim" );
+#endif
+	}
+	return OPGM_NotifyScriptKeyValue( this, szKeyName, szValue ) && BaseClass::KeyValue( szKeyName, szValue );
 }
 
+#ifndef CLIENT_DLL
 bool CBaseScripted::AcceptInput( const char *szInputName, CBaseEntity *pActivator, CBaseEntity *pCaller, variant_t Value, int outputID )
 {
 #ifdef LUA_SDK

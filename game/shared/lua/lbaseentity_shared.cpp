@@ -3653,24 +3653,18 @@ static bool OPGM_EntityKeyMatches( const char *pszKey, const char *pszName )
   return !Q_strnicmp( pszKey, pszName, nLength ) && ( !pszKey[nLength] || pszKey[nLength] == '#' );
 }
 
-static bool OPGM_ApplyEntityKeyValue( lua_State *L, bool bLegacy )
-{
-  CBaseEntity *pEntity = bLegacy ? luaL_checkentity( L, 1 ) : OPGM_CheckEntityReceiver( L );
+static int CBaseEntity_SetKeyValue (lua_State *L) {
+  CBaseEntity *pEntity = OPGM_CheckEntityReceiver( L );
   if ( LuaEntityPendingRemoval( pEntity ) )
-    return false;
+    return 0;
 
   const char *pszKey = luaL_checkstring( L, 2 );
   if ( OPGM_EntityKeyMatches( pszKey, "classname" ) )
-    return false;
+    return 0;
 
-  // Only the KeyValue extension uses typed overloads. For flags, check
-  // exactly the same string the integer field parser will receive.
-  const bool bFlags = OPGM_EntityKeyMatches( pszKey, "m_iEFlags" );
-  const int nType = bLegacy && !bFlags ? lua_type( L, 3 ) : LUA_TSTRING;
-  const Vector *pVector = nType == LUA_TUSERDATA ? &luaL_checkvector( L, 3 ) : NULL;
-  const char *pszValue = nType == LUA_TNUMBER || pVector ? NULL : luaL_checkstring( L, 3 );
-  if ( bFlags && ( atoi( pszValue ) & EFL_KILLME ) )
-    return false;
+  const char *pszValue = luaL_checkstring( L, 3 );
+  if ( OPGM_EntityKeyMatches( pszKey, "m_iEFlags" ) && ( atoi( pszValue ) & EFL_KILLME ) )
+    return 0;
 
   // Let script handlers see the suffix. Base KeyValue strips it in place,
   // so give it a writable copy instead of modifying an interned Lua string.
@@ -3681,35 +3675,17 @@ static bool OPGM_ApplyEntityKeyValue( lua_State *L, bool bLegacy )
     pszKey = keyStorage.GetForModify();
   }
 
-  if ( nType == LUA_TNUMBER )
-    return pEntity->KeyValue( pszKey, (float)lua_tonumber( L, 3 ) );
-  if ( pVector )
-    return pEntity->KeyValue( pszKey, *pVector );
-
 #ifndef CLIENT_DLL
-  if ( !bLegacy )
-  {
-    char szPrevious[256] = {};
-    const bool bChanged = !pEntity->GetKeyValue( pszKey, szPrevious, sizeof( szPrevious ) ) ||
-                          Q_strcmp( szPrevious, pszValue ) != 0;
-    // Even identical writes must reach the handler, which may remove the entity.
-    const EHANDLE hEntity( pEntity );
-    const bool bAccepted = pEntity->KeyValue( pszKey, pszValue );
-    if ( bAccepted && bChanged && hEntity.Get() == pEntity && !LuaEntityPendingRemoval( pEntity ) )
-      pEntity->NetworkStateChanged();
-    return bAccepted;
-  }
+  char szPrevious[256] = {};
+  const bool bChanged = !pEntity->GetKeyValue( pszKey, szPrevious, sizeof( szPrevious ) ) ||
+                        Q_strcmp( szPrevious, pszValue ) != 0;
+  // Even identical writes must reach the handler, which may remove the entity.
+  const EHANDLE hEntity( pEntity );
+  if ( pEntity->KeyValue( pszKey, pszValue ) && bChanged && hEntity.Get() == pEntity && !LuaEntityPendingRemoval( pEntity ) )
+    pEntity->NetworkStateChanged();
+#else
+  pEntity->KeyValue( pszKey, pszValue );
 #endif
-  return pEntity->KeyValue( pszKey, pszValue );
-}
-
-static int CBaseEntity_KeyValue (lua_State *L) {
-  lua_pushboolean( L, OPGM_ApplyEntityKeyValue( L, true ) );
-  return 1;
-}
-
-static int CBaseEntity_SetKeyValue (lua_State *L) {
-  OPGM_ApplyEntityKeyValue( L, false );
   return 0;
 }
 
@@ -4475,17 +4451,12 @@ static int OPGM_EntitySetAttachment( lua_State *L )
 static int OPGM_EntityIsScripted( lua_State *L )
 {
   CBaseEntity *entity = luaL_checkentity( L, 1 );
-  CBaseCombatWeapon *weapon = entity->MyCombatWeaponPointer();
-  const CBaseScripted *scripted = dynamic_cast< const CBaseScripted * >( entity );
-  bool isScripted = scripted != NULL || ( weapon && weapon->IsScripted() );
-#ifdef CLIENT_DLL
-  extern bool LuaNPCDispatchesRenderOverride( C_BaseAnimating *entity );
-  if ( !isScripted && entity->IsNPC() )
-    isScripted = LuaNPCDispatchesRenderOverride( entity->GetBaseAnimating() );
-#else
-  isScripted = isScripted || IsLuaEntityFactory( entity->GetClassname() );
-#endif
-  lua_pushboolean( L, isScripted );
+  if ( CBaseScripted *scripted = dynamic_cast<CBaseScripted *>( entity ) )
+    lua_pushboolean( L, scripted->OPGM_HasScriptName() );
+  else if ( CBaseCombatWeapon *weapon = entity->MyCombatWeaponPointer() )
+    lua_pushboolean( L, OPGM_WeaponHasScriptName( weapon ) );
+  else
+    lua_pushboolean( L, OPGM_ActorHasScriptName( entity ) );
   return 1;
 }
 
@@ -9687,7 +9658,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"IsStandable", CBaseEntity_IsStandable},
   {"IsTransparent", CBaseEntity_IsTransparent},
   {"IsWeapon", CBaseEntity_IsWeapon},
-  {"KeyValue", CBaseEntity_KeyValue},
 #ifndef CLIENT_DLL
   {"Fire", CBaseEntity_Fire},
 #endif
@@ -10043,22 +10013,15 @@ static int luasrc_ents_Create (lua_State *L) {
   }
   else
   {
-    CBaseScripted *pScripted = dynamic_cast< CBaseScripted * >( pEntity );
-    if ( pScripted != NULL )
-    {
-      // Bind the Lua class now, but do NOT dispatch ENT:Initialize -- GMod runs
-      // Initialize inside :Spawn(), after the script has set a model.  Running
-      // it here made minecraft_block's PhysicsInit fail (no model yet) and
-      // GetPhysicsObject() answer nil inside its own Initialize.
-      pScripted->InitScriptedEntity( false );
-    }
-    else
+    const EHANDLE hEntity( pEntity );
+    if ( !OPGM_BindCreatedScript( pEntity ) )
     {
 #ifndef CLIENT_DLL
       if ( hl2sb_dev_msgs.GetBool() && !IsLuaEntityFactory( pszClassName ) ) luasrc_LuaWarnMsgF( "[HL2SB] ents.Create('%s'): created a non-scripted '%s' - no Lua class will be bound\n",
         pszClassName, pEntity->GetClassname() );
 #endif
     }
+    pEntity = hEntity.Get();
   }
 
   /* HL2SB (2026-10-07): deliberately the PLAIN push (CBaseEntity metatable),

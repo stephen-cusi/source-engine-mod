@@ -118,11 +118,12 @@ static INetworkStringTable *Net_NameTable( void )
 	return networkstringtable ? networkstringtable->FindTable( "LuaNetStrings" ) : NULL;
 }
 
-// 0 = not pooled (client realm only sees names the server has added)
+// Zero means unpooled. An explicitly pooled empty string has its own ID,
+// so net.Start("") remains invalid only until the server registers it.
 unsigned short HL2SB_NetStringToID( const char *pszName )
 {
 	INetworkStringTable *pTable = Net_NameTable();
-	if ( !pTable || !pszName || !pszName[0] )
+	if ( !pTable || !pszName )
 		return 0;
 
 	int iIndex = pTable->FindStringIndex( pszName );
@@ -155,7 +156,7 @@ const char *HL2SB_NetworkIDToString( unsigned short nID )
 unsigned short HL2SB_AddNetworkString( const char *pszName )
 {
 	INetworkStringTable *pTable = Net_NameTable();
-	if ( !pTable || !pszName || !pszName[0] )
+	if ( !pTable || !pszName )
 		return 0;
 
 	int iIndex = pTable->FindStringIndex( pszName );
