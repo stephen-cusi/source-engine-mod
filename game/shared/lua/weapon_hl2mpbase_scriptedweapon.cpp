@@ -511,6 +511,12 @@ void CHL2MPScriptedWeapon::InitScriptedWeapon( void )
 		}
 	}
 
+#ifdef CLIENT_DLL
+	// Seed the independent render callback from the merged SWEP class.
+	extern void OPGM_BindRenderOverride( lua_State *state, C_BaseEntity *entity );
+	OPGM_BindRenderOverride( L, this );
+#endif
+
 	// Legacy self aliases belong to the instance before its setup callbacks.
 	lua_pushweapon( L, this );
 	lua_setfield( L, -2, "Weapon" );

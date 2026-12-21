@@ -174,7 +174,11 @@ void OPGM_RestoreFullUpdatePlayer( lua_State *L, CBaseEntity *pEntity, const CBa
 
     lua_rawgeti( L, -1, 3 );
     if ( lua_istable( L, -1 ) && pEntity->m_nTableReference <= 0 )
+    {
+      extern void OPGM_BindRenderOverride( lua_State *state, C_BaseEntity *entity );
+      OPGM_BindRenderOverride( L, pEntity );
       pEntity->m_nTableReference = luaL_ref( L, LUA_REGISTRYINDEX );
+    }
     else
       lua_pop( L, 1 );
   }
@@ -2173,9 +2177,22 @@ static int CBaseEntity_SetTable(lua_State *L)
   int reference = luaL_ref(L, LUA_REGISTRYINDEX);
   if ( entity->m_nTableReference > 0 && entity->m_nTableReference != reference && lua_isrefvalid( L, entity->m_nTableReference ) )
     luaL_unref( L, LUA_REGISTRYINDEX, entity->m_nTableReference );
+  // SetTable adopts the supplied table as-is. Initial class binding owns
+  // the legacy Entity alias, and a replacement may omit it or set its own.
   entity->m_nTableReference = reference;
-  lua_pushvalue(L, 1);
-  lua_setfield(L, 2, "Entity");
+#ifdef CLIENT_DLL
+  const EHANDLE handle( entity );
+  luasrc_PushScriptField( L, 2, "RenderOverride" );
+  if ( handle.Get() == entity && entity->m_nTableReference == reference )
+  {
+    // __index can replace the table more than once, recycling the same ref.
+    lua_getref( L, reference );
+    if ( lua_rawequal( L, 2, -1 ) )
+      entity->UpdateScriptedRenderTransform( L, "RenderOverride", -2 );
+    lua_pop( L, 1 );
+  }
+  lua_pop( L, 1 );
+#endif
   return 0;
 }
 

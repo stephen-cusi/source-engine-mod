@@ -25,6 +25,7 @@
 #include "studio.h"			// HL2SB: studiohdr_t for Entity:GetBoneCount()
 #include "c_baseflex.h"		// HL2SB: C_BaseFlex flex weights (GetFlexWeight/SetFlexWeight)
 #include <climits>
+#include "tier1/utlmap.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "lua/hl2sb_flexmanipulator.h"
@@ -160,11 +161,56 @@ static void HL2SB_PurgeCallbackLists( bool bAll )
 	}
 }
 
+// The engine keeps a separate function slot. The Lua table is still readable
+// and writable, but a raw table write cannot replace the installed callback.
+// C_BaseEntity::Term releases the slot before the object can be reused.
+static CUtlMap<C_BaseEntity *, int> s_RenderOverrides( DefLessFunc( C_BaseEntity * ) );
+
+void OPGM_SetRenderOverride( lua_State *state, C_BaseEntity *entity, int value )
+{
+	// Finalizers can assign fields during lua_close after the map was purged.
+	int reference = LUA_NOREF;
+	if ( g_bLuaInitialized && state && value && lua_isfunction( state, value ) )
+	{
+		lua_pushvalue( state, value );
+		reference = luaL_ref( state, LUA_REGISTRYINDEX );
+	}
+
+	const int index = s_RenderOverrides.Find( entity );
+	if ( index == s_RenderOverrides.InvalidIndex() )
+	{
+		if ( reference != LUA_NOREF )
+			s_RenderOverrides.Insert( entity, reference );
+		return;
+	}
+
+	const int previous = s_RenderOverrides[index];
+	if ( reference == LUA_NOREF )
+		s_RenderOverrides.RemoveAt( index );
+	else
+		s_RenderOverrides[index] = reference;
+	if ( state )
+		luaL_unref( state, LUA_REGISTRYINDEX, previous );
+}
+
+// Class inheritance has already been merged into the instance on top of
+// the stack. Do not invoke user metamethods during construction or restore.
+void OPGM_BindRenderOverride( lua_State *state, C_BaseEntity *entity )
+{
+	lua_pushliteral( state, "RenderOverride" );
+	lua_rawget( state, -2 );
+	OPGM_SetRenderOverride( state, entity, -1 );
+	lua_pop( state, 1 );
+}
+
 // Registry indices are local to a Lua state, even if a handle survives changelevel.
 void HL2SB_ShutdownBoneCallbacks()
 {
 	HL2SB_PurgeCallbackLists( true );
 	s_nNextEntityCallbackID = 1;
+	FOR_EACH_MAP( s_RenderOverrides, index )
+		luaL_unref( L, LUA_REGISTRYINDEX, s_RenderOverrides[index] );
+	s_RenderOverrides.Purge();
 }
 
 // HL2SB (2026-09-24 crash): every bone/flex/pose binding resolves studio data
@@ -375,41 +421,29 @@ static int CBaseAnimating_SetRenderClipPlane (lua_State *L) {
 //-----------------------------------------------------------------------------
 bool HL2SB_RunRenderOverride( C_BaseAnimating *pEntity, int nFlags )
 {
-	extern bool LuaNPCDispatchesRenderOverride( C_BaseAnimating *pEntity );
 	static bool s_bInRenderOverride = false;
-	// These classes already dispatch RenderOverride in their own DrawModel.
-	if ( s_bInRenderOverride || L == NULL || !lua_isrefvalid( L, pEntity->m_nTableReference ) ||
-		 pEntity->IsNextBot() || dynamic_cast<C_BaseScripted *>( pEntity ) != NULL ||
-		 ( pEntity->IsNPC() && LuaNPCDispatchesRenderOverride( pEntity ) ) || !lua_checkstack( L, 8 ) )
+	if ( s_bInRenderOverride || !L || !ThreadInMainThread() || s_RenderOverrides.Count() == 0 )
 		return false;
 
-	const int nTop = lua_gettop( L );
-	lua_getref( L, pEntity->m_nTableReference );
-	if ( !lua_istable( L, -1 ) )
-	{
-		lua_pop( L, 1 );
+	const int index = s_RenderOverrides.Find( pEntity );
+	if ( index == s_RenderOverrides.InvalidIndex() || !lua_checkstack( L, 8 ) )
 		return false;
-	}
-	s_bInRenderOverride = true;
-	// Direct fields are the common case. Protect lookup when the table inherits.
-	lua_pushliteral( L, "RenderOverride" );
-	lua_rawget( L, -2 );
-	if ( lua_isnil( L, -1 ) && lua_getmetatable( L, -2 ) )
-	{
-		lua_pop( L, 2 );
-		luasrc_PushScriptField( L, -1, "RenderOverride" );
-	}
 
-	const bool bFoundOverride = lua_isfunction( L, -1 );
-	if ( bFoundOverride )
+	// Unlike Draw/DrawTranslucent, this guard spans every entity. A callback
+	// may request a different scripted entity's Draw but not a second override.
+	const int top = lua_gettop( L );
+	lua_getref( L, s_RenderOverrides[index] );
+	const bool found = lua_isfunction( L, -1 );
+	if ( found )
 	{
+		s_bInRenderOverride = true;
 		C_BaseEntity::PushLuaInstanceSafe( L, pEntity );
 		lua_pushinteger( L, nFlags );
 		luasrc_pcall_named( L, 2, 0, 0, "Entity", "RenderOverride" );
+		s_bInRenderOverride = false;
 	}
-	s_bInRenderOverride = false;
-	lua_settop( L, nTop );
-	return bFoundOverride;
+	lua_settop( L, top );
+	return found;
 }
 
 /*

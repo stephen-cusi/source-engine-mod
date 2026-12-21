@@ -84,33 +84,37 @@ bool OPGM_ActorHasScriptName( CBaseEntity *pEntity )
 	return pNPC && pNPC->OPGM_HasScriptName();
 }
 
-bool LuaNPCDispatchesRenderOverride( C_BaseAnimating *pEntity )
-{
-	return dynamic_cast<C_LuaNPC *>( pEntity ) != NULL;
-}
-
 IMPLEMENT_CLIENTCLASS_DT( C_LuaNPC, DT_LuaNPC, CLuaNPC )
 	RecvPropString( RECVINFO( m_iScriptedClassname ) ),
 END_RECV_TABLE()
 
 bool C_LuaNPC::CallScript( const char *pszMethod, bool bDraw, bool bRemove )
 {
-	if ( !L || !m_bInitialized || m_nTableReference < 0 || !lua_checkstack( L, 32 ) )
+	if ( !L || !m_bInitialized || m_nTableReference < 0 || !ThreadInMainThread() || !lua_checkstack( L, 32 ) )
 		return false;
 
 	const int nTop = lua_gettop( L );
-	lua_getref( L, m_nTableReference );
-	if ( !lua_istable( L, -1 ) || !luasrc_PushScriptField( L, -1, pszMethod ) )
+	const EHANDLE hSelf( this );
+	const int reference = m_nTableReference;
+	lua_getref( L, reference );
+	if ( !lua_istable( L, -1 ) || !luasrc_PushScriptField( L, -1, pszMethod ) ||
+		 ( bDraw && ( hSelf.Get() != this || reference != m_nTableReference || IsMarkedForDeletion() ) ) )
 	{
 		lua_settop( L, nTop );
 		return false;
 	}
 
-	lua_pushentity( L, this );
 	if ( bDraw )
+	{
+		C_BaseEntity::PushLuaInstanceSafe( L, this );
 		lua_pushinteger( L, m_nDrawFlags );
-	else if ( bRemove )
-		lua_pushboolean( L, m_bFullUpdate );
+	}
+	else
+	{
+		lua_pushentity( L, this );
+		if ( bRemove )
+			lua_pushboolean( L, m_bFullUpdate );
+	}
 	const int nError = luasrc_pcall_named( L, ( bDraw || bRemove ) ? 2 : 1, 0, 0, "Entity", pszMethod );
 	lua_settop( L, nTop );
 	return nError == 0;
@@ -168,25 +172,17 @@ void C_LuaNPC::ClientThink()
 
 int C_LuaNPC::DrawModel( int flags )
 {
-	// ENT:Draw can call self:DrawModel(). Preserve the outer shadow pass.
-	if ( m_bDrawing || !m_bInitialized )
-	{
-		const int depthFlags = STUDIO_SHADOWDEPTHTEXTURE | STUDIO_SSAODEPTHTEXTURE;
-		if ( m_bDrawing )
-			flags |= m_nDrawFlags & depthFlags;
+	// A nested DrawModel request uses the caller's flags unchanged on AI.
+	if ( m_bDrawing )
 		return BaseClass::DrawModel( flags );
-	}
 
+	const EHANDLE hSelf( this );
 	m_bDrawing = true;
 	m_nDrawFlags = flags;
-	const RenderGroup_t group = GetRenderGroup();
-	const bool bTranslucent = group == RENDER_GROUP_TRANSLUCENT_ENTITY ||
-		group == RENDER_GROUP_VIEW_MODEL_TRANSLUCENT ||
-		( group == RENDER_GROUP_TWOPASS && ( flags & STUDIO_TRANSPARENCY ) );
-	const bool bDrew = CallScript( "RenderOverride", true ) ||
-		CallScript( bTranslucent ? "DrawTranslucent" : "Draw", true );
-	m_bDrawing = false;
-	return bDrew ? 1 : BaseClass::DrawModel( flags );
+	CallScript( ( flags & STUDIO_TRANSPARENCY ) ? "DrawTranslucent" : "Draw", true );
+	if ( hSelf.Get() == this )
+		m_bDrawing = false;
+	return 1;
 }
 
 void C_LuaNPC::SetDestroyedOnRecreateEntities()

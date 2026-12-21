@@ -10,7 +10,6 @@
 #include "viewrender.h"
 
 #ifdef LUA_SDK
-// HL2SB: the Lua state and the entity push helper, for ENTITY:RenderOverride.
 #include "luamanager.h"
 #include "lc_baseanimating.h"
 #include "basescripted.h"
@@ -594,136 +593,29 @@ RenderGroup_t C_NextBotCombatCharacter::GetRenderGroup( void )
 
 
 //--------------------------------------------------------------------------------------------------------
-// HL2SB GMod compat: the script draws the entity itself.
-//
-// GMod's order: ENTITY:RenderOverride() first ("Called instead of the engine
-// drawing function of the entity", and it works on any entity at all), then the
-// render group decides between ENTITY:Draw() and ENTITY:DrawTranslucent().  A
-// nextbot always has both of those, because base_nextbot/shared.lua defines them
-// (Draw -> self:DrawModel(), DrawTranslucent -> self:Draw()).
-//
-// Returning 1 means a script hook drew the entity and the engine's own model draw
-// is skipped -- that is what those hooks mean ("instead of"), and it is what lets a
-// model-less sprite entity like npc_verity draw at all.
-//--------------------------------------------------------------------------------------------------------
+// Scripted callbacks own the first pass even when the selected field is nil.
+// A nested DrawModel call on the same bot is the request for its actual model.
 int C_NextBotCombatCharacter::DrawModel( int flags )
 {
 #ifdef LUA_SDK
-	// Re-entry guard: base_nextbot's ENT:Draw() calls self:DrawModel(), which lands
-	// right back here and would recurse for ever.  (GMod documents exactly this:
-	// Entity:DrawModel() "only draws the entity's model itself" when called inside
-	// ENTITY:Draw / ENTITY:DrawTranslucent.)
-	// HL2SB: "the sprite nextbot is invisible" has exactly three places it can go
-	// wrong -- this hook never being called at all, the script table not being
-	// found, or the chosen hook not being there -- so all three are reported, once
-	// per entity, bounded.  Without this the whole path is silent and invisible
-	// entities and unreached code look identical.
-	// HL2SB: report per CLASSNAME, not under one global cap.  A total cap hid every
-	// bot that spawned after the first few seconds of the session -- and "did the
-	// bot that appeared after the level change ever draw?" is precisely what this
-	// probe exists to answer.
-	struct HL2SB_DrawReport_t { const char *pszClass; int nReports; };
-	static HL2SB_DrawReport_t s_DrawReports[8];
-
-	const char *pszScriptClass = GetScriptedClassname();
-	HL2SB_DrawReport_t *pSlot = NULL;
-
-	for ( int i = 0; i < ARRAYSIZE( s_DrawReports ); ++i )
+	if ( m_bInLuaDraw )
+		return BaseClass::DrawModel( flags );
+	if ( !m_bLuaInitialized )
 	{
-		if ( s_DrawReports[i].pszClass == pszScriptClass )
-		{
-			pSlot = &s_DrawReports[i];
-			break;
-		}
-
-		if ( s_DrawReports[i].pszClass == NULL && pSlot == NULL )
-			pSlot = &s_DrawReports[i];
+		// The native simple_bot also uses this network class.
+		return !Q_stricmp( GetClassname(), "simple_bot" ) ? BaseClass::DrawModel( flags ) : 1;
 	}
 
-	const bool bReport = hl2sb_dev_msgs.GetBool() && ( pSlot != NULL && pSlot->nReports < 3 );
-
-	if ( bReport )
-	{
-		pSlot->pszClass = pszScriptClass;
-		++pSlot->nReports;
-	}
-
-	if ( L == NULL || m_bInLuaDraw || !PushLuaScriptTable() )
-	{
-		if ( bReport )
-		{
-			luasrc_LuaWarnMsgF( "[HL2SB] nextbot '%s' DrawModel: ENGINE draw (L=%s inLuaDraw=%d scriptTable=%s) group=%d model='%s'",
-				GetClassname(), ( L != NULL ) ? "set" : "NULL", (int)m_bInLuaDraw,
-				( L == NULL || m_bInLuaDraw ) ? "not-tried" : "MISSING",
-				(int)GetRenderGroup(), GetModelName() );
-		}
-	}
-	else
-	{
-		const int nTable = lua_gettop( L );
-		m_bInLuaDraw = true;
-
-		const char *pszFunc = "RenderOverride";
-		bool bFound = LuaNextBot_GetField( L, nTable, pszFunc );
-
-		if ( !bFound )
-		{
-			lua_pop( L, 1 );
-
-			pszFunc = IsTranslucentRenderGroup( GetRenderGroup() ) ? "DrawTranslucent" : "Draw";
-			bFound = LuaNextBot_GetField( L, nTable, pszFunc );
-
-			if ( !bFound )
-			{
-				lua_pop( L, 1 );
-				pszFunc = NULL;
-			}
-		}
-
-		bool bDrew = false;
-		int nCallError = 0;
-
-		if ( pszFunc != NULL )
-		{
-			// HL2SB GMod compat (2026-10-13): a sprite nextbot draws its own
-			// geometry from the script, and the engine has already set the render
-			// blend to THIS ENTITY's GetFxBlend() before calling us (the
-			// translucent renderable path does render->SetBlend( GetFxBlend()/255 )).
-			// npc_verity runs SetRenderMode(RENDERMODE_TRANSALPHA) + SetColor( 255,
-			// 255, 255, 1 ) purely to suppress its engine shadow, so that blend is
-			// 1/255 -- and the script's render.DrawQuadEasy mesh inherits it, drawing
-			// the sprite at ~0.4% opacity (invisible).  GMod dispatches the draw hook
-			// with the blend left at full; the script's own colours are per-vertex.
-			// Reset both state legs so the engine's per-entity fade cannot leak into
-			// the script draw (the engine restores its own blend after the pass).
-			render->SetBlend( 1.0f );
-			float flWhite[ 3 ] = { 1.0f, 1.0f, 1.0f };
-			render->SetColorModulation( flWhite );
-
-			lua_pushanimating( L, this );	// self
-			lua_pushinteger( L, flags );	// STUDIO_* flags, per the wiki
-			nCallError = luasrc_pcall( L, 2, 0, 0 );
-			bDrew = ( nCallError == 0 );
-		}
-
+	const EHANDLE hSelf( this );
+	m_bInLuaDraw = true;
+	extern void OPGM_RunScriptedDraw( C_BaseAnimating *entity, int flags );
+	OPGM_RunScriptedDraw( this, flags );
+	if ( hSelf.Get() == this )
 		m_bInLuaDraw = false;
-		lua_pop( L, 1 );					// ENT table
-
-		if ( bReport )
-		{
-			luasrc_LuaWarnMsgF( "[HL2SB] nextbot '%s' DrawModel: hook=%s found=%d callError=%d drew=%d group=%d model='%s'",
-				GetClassname(), ( pszFunc != NULL ) ? pszFunc : "NONE", (int)bFound,
-				nCallError, (int)bDrew, (int)GetRenderGroup(), GetModelName() );
-		}
-
-		// Only claim the script drew the entity when the hook actually ran: a
-		// script that errors must leave a visible entity behind, not an invisible one.
-		if ( bDrew )
-			return 1;
-	}
-#endif
-
+	return 1;
+#else
 	return BaseClass::DrawModel( flags );
+#endif
 }
 
 //--------------------------------------------------------------------------------------------------------

@@ -26,6 +26,7 @@
 #include <vgui/IInput.h>
 #include <vgui_controls/Controls.h>
 #include <vgui_controls/lPanel.h>
+#include <climits>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -171,9 +172,22 @@ static int CBaseEntity_UsesFullFrameBufferTexture (lua_State *L) {
   return 1;
 }
 
+static C_BaseEntity *OPGM_CheckRenderEntity( lua_State *L )
+{
+  if ( !HL2SB_IsEntityUserdata( L, 1 ) )
+    luaL_typerror( L, 1, "Entity" );
+  C_BaseEntity *entity = lua_toentity( L, 1 );
+  if ( !entity )
+    luaL_error( L, "Tried to use a NULL entity!" );
+  return entity;
+}
+
 int HL2SB_LuaDrawEntityModel (lua_State *L) {
-  C_BaseEntity *pEntity = luaL_checkentity(L, 1);
-  const int nFlags = luaL_optint(L, 2, STUDIO_RENDER);
+  C_BaseEntity *pEntity = OPGM_CheckRenderEntity( L );
+  // Win64 converts the Lua number directly to signed studio flags. An
+  // out-of-range value yields INT_MIN instead of wrapping via lua_Integer.
+  const double flags = luaL_optnumber( L, 2, STUDIO_RENDER );
+  const int nFlags = flags > -2147483649.0 && flags < 2147483648.0 ? (int)flags : INT_MIN;
   if (pEntity->entindex() == 0) {
     luasrc_LuaErrorMsg("Trying to call DrawModel on the world entity, this will not work.\n");
     return 0;
@@ -181,8 +195,9 @@ int HL2SB_LuaDrawEntityModel (lua_State *L) {
 
   // The renderable decides how to draw, including model-less scripted entities.
   IClientRenderable *pRenderable = pEntity->GetClientRenderable();
-  lua_pushinteger(L, pRenderable ? pRenderable->DrawModel(nFlags) : 0);
-  return 1;
+  if (pRenderable)
+    pRenderable->DrawModel(nFlags);
+  return 0;
 }
 
 extern void HL2SB_SetClientParentPhysicsNumber( C_BaseEntity *entity, int number );
@@ -251,20 +266,10 @@ static int OPGM_EntitySetLegacyTransform( lua_State *L )
   return 0;
 }
 
-static C_BaseEntity *OPGM_RenderBoundsEntity( lua_State *L )
-{
-  if ( !HL2SB_IsEntityUserdata( L, 1 ) )
-    luaL_typerror( L, 1, "Entity" );
-  C_BaseEntity *entity = lua_toentity( L, 1 );
-  if ( !entity )
-    luaL_error( L, "Tried to use a NULL entity!" );
-  return entity;
-}
-
 int OPGM_EntityGetRenderBounds( lua_State *L )
 {
   // Scene and world entities also implement the renderable interface.
-  C_BaseEntity *entity = OPGM_RenderBoundsEntity( L );
+  C_BaseEntity *entity = OPGM_CheckRenderEntity( L );
   Vector mins = vec3_origin, maxs = vec3_origin;
   entity->GetRenderBounds( mins, maxs );
   lua_pushvector( L, mins );
@@ -291,7 +296,7 @@ static int OPGM_ApplyRenderBounds( lua_State *L, C_BaseEntity *entity, const Vec
 
 static int CBaseEntity_SetRenderBounds( lua_State *L )
 {
-  C_BaseEntity *entity = OPGM_RenderBoundsEntity( L );
+  C_BaseEntity *entity = OPGM_CheckRenderEntity( L );
   // The local setter validates the upper corner first.
   const Vector maxs = luaL_checkvector( L, 3 );
   const Vector mins = luaL_checkvector( L, 2 );
@@ -300,7 +305,7 @@ static int CBaseEntity_SetRenderBounds( lua_State *L )
 
 static int CBaseEntity_SetRenderBoundsWS( lua_State *L )
 {
-  C_BaseEntity *entity = OPGM_RenderBoundsEntity( L );
+  C_BaseEntity *entity = OPGM_CheckRenderEntity( L );
   const Vector mins = luaL_checkvector( L, 2 );
   const Vector maxs = luaL_checkvector( L, 3 );
 

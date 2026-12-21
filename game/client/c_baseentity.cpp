@@ -1420,6 +1420,8 @@ void C_BaseEntity::Term()
 
 	RemoveFromAimEntsList();
 #if defined( LUA_SDK )
+	extern void OPGM_SetRenderOverride( lua_State *state, C_BaseEntity *entity, int value );
+	OPGM_SetRenderOverride( L, this, 0 );
 	// C_World::Release terminates the entity but keeps it for the next map.
 	// Its old registry index must not survive the current Lua state.
 	if ( L && m_nTableReference > 0 && lua_isrefvalid( L, m_nTableReference ) )
@@ -1885,7 +1887,12 @@ int C_BaseEntity::GetSoundSourceIndex() const
 // Lua assignment so the render getters never touch the VM or its userdata.
 void C_BaseEntity::UpdateScriptedRenderTransform( lua_State *state, const char *field, int value )
 {
-	if ( !Q_strcmp( field, "m_RenderOrigin" ) )
+	if ( !Q_strcmp( field, "RenderOverride" ) )
+	{
+		extern void OPGM_SetRenderOverride( lua_State *state, C_BaseEntity *entity, int value );
+		OPGM_SetRenderOverride( state, this, value );
+	}
+	else if ( !Q_strcmp( field, "m_RenderOrigin" ) )
 	{
 		m_bScriptedRenderOrigin = luaL_testudata( state, value, "Vector" ) != NULL;
 		if ( m_bScriptedRenderOrigin )

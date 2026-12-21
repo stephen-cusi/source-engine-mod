@@ -67,6 +67,10 @@ END_DATADESC()
 static CUtlDict< CEntityFactory<CBaseScripted>*, unsigned short > m_EntityFactoryDatabase;
 #endif
 
+#ifdef CLIENT_DLL
+extern void OPGM_BindRenderOverride( lua_State *state, C_BaseEntity *entity );
+#endif
+
 bool OPGM_PrepareScriptTable( CBaseEntity *pEntity, const char *pszClassName )
 {
 	if ( !L || !pEntity || !pszClassName || !*pszClassName || !lua_checkstack( L, 32 ) )
@@ -129,6 +133,9 @@ void OPGM_MergeScriptDefaults( CBaseEntity *pEntity, const char *pszClassName )
 	lua_pushliteral( L, "ClassName" );
 	lua_pushstring( L, pszClassName );
 	lua_rawset( L, -3 );
+#ifdef CLIENT_DLL
+	OPGM_BindRenderOverride( L, pEntity );
+#endif
 	lua_settop( L, defaults );
 }
 
@@ -566,6 +573,10 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 	bool bSeeded = false;
 	if ( lua_istable( L, -1 ) )
 	{
+#ifdef CLIENT_DLL
+		if ( !m_bLuaScriptBound )
+			OPGM_BindRenderOverride( L, this );
+#endif
 		lua_getfield( L, -1, "Entity" );
 		bSeeded = !lua_isnil( L, -1 );
 		lua_pop( L, 1 );
@@ -737,15 +748,31 @@ void CBaseScripted::OnRestore()
 #endif
 
 #ifdef CLIENT_DLL
-//-----------------------------------------------------------------------------
-// HL2SB: is this render group drawn in the translucent pass?
-//-----------------------------------------------------------------------------
-static bool CBaseScripted_IsTranslucentGroup( RenderGroup_t group )
+#ifdef LUA_SDK
+// The incoming flags describe this pass, including explicit DrawModel calls.
+// The render group only decides which passes the renderer schedules.
+void OPGM_RunScriptedDraw( C_BaseAnimating *entity, int flags )
 {
-	return group == RENDER_GROUP_TRANSLUCENT_ENTITY
-		|| group == RENDER_GROUP_VIEW_MODEL_TRANSLUCENT
-		|| group == RENDER_GROUP_TWOPASS;
+	if ( !L || entity->m_nTableReference < 0 || !ThreadInMainThread() || !lua_checkstack( L, 16 ) )
+		return;
+
+	const int top = lua_gettop( L );
+	const EHANDLE handle( entity );
+	const int reference = entity->m_nTableReference;
+	const char *method = ( flags & STUDIO_TRANSPARENCY ) ? "DrawTranslucent" : "Draw";
+	lua_getref( L, reference );
+	if ( lua_istable( L, -1 ) && luasrc_PushScriptField( L, -1, method ) &&
+		 handle.Get() == entity && reference == entity->m_nTableReference && !entity->IsMarkedForDeletion() )
+	{
+		// Explicit draws inherit the caller's modulation. Use the same
+		// dynamic metatable as Entity(index), including for NextBots.
+		C_BaseEntity::PushLuaInstanceSafe( L, entity );
+		lua_pushinteger( L, flags );
+		luasrc_pcall_named( L, 2, 0, 0, "Entity", method );
+	}
+	lua_settop( L, top );
 }
+#endif
 
 //-----------------------------------------------------------------------------
 // HL2SB: Entity:GetRenderGroup() answers the script's ENT.RenderGroup field.
@@ -908,93 +935,15 @@ int CBaseScripted::DrawModel( int flags )
 			pRenderContext->PopCustomClipPlane();
 		}
 	} clipScope( bClip, vecClipNormal, flClipDist );
-#endif
 
-#ifdef LUA_SDK
-	// HL2SB: the script decides which of the draw hooks runs, exactly as GMod's
-	// wiki describes it -- ENTITY:RenderOverride() first, then the render group
-	// picks between ENTITY:DrawTranslucent() and ENTITY:Draw().
-	//
-	// Dispatching "Draw" alone was enough for entities that draw a model, because
-	// GMod's ENT:Draw() REPLACES the model draw and the inherited implementation
-	// asks for the model explicitly.  It is not enough for a sprite entity that
-	// defines ONLY DrawTranslucent: npc_verity draws itself with
-	// render.SetMaterial + render.DrawQuadEasy and has no model at all, so it fell
-	// through to the inherited ENT:Draw() -> self:DrawModel() -> nothing to draw,
-	// and the bot was invisible while behaving perfectly.
-	//
-	// The method's PRESENCE decides, because the dispatch macro cannot tell "no
-	// such method" from "the method returned nil".  An explicit `false` is
-	// honoured as "also draw the model".
-	bool bHasOverride = false;
-	bool bHasTranslucent = false;
-	bool bHasDraw = false;
-
-	if ( L != NULL && m_nTableReference >= 0 )
-	{
-		lua_getref( L, m_nTableReference );
-		if ( lua_istable( L, -1 ) )
-		{
-			// Protected: this runs from DrawModel() on every frame, and the script
-			// table can answer through an __index metamethod -- an error there used
-			// to reach lua_atpanic and abort the process with an empty traceback.
-			bHasOverride = luasrc_PushScriptField( L, -1, "RenderOverride" );
-			lua_pop( L, 1 );
-
-			bHasTranslucent = luasrc_PushScriptField( L, -1, "DrawTranslucent" );
-			lua_pop( L, 1 );
-
-			bHasDraw = luasrc_PushScriptField( L, -1, "Draw" );
-			lua_pop( L, 1 );
-		}
-		lua_pop( L, 1 );
-	}
-
-	const char *pszFunc = NULL;
-
-	if ( bHasOverride )
-		pszFunc = "RenderOverride";
-	else if ( CBaseScripted_IsTranslucentGroup( GetRenderGroup() ) && bHasTranslucent &&
-		( GetRenderGroup() != RENDER_GROUP_TWOPASS || ( flags & STUDIO_TRANSPARENCY ) != 0 ) )
-		pszFunc = "DrawTranslucent";
-	else if ( bHasDraw )
-		pszFunc = "Draw";
-
-	if ( pszFunc != NULL )
-	{
-		// HL2SB GMod compat (2026-10-13): the engine set the render blend to THIS
-		// entity's GetFxBlend() before calling DrawModel (translucent renderables
-		// do render->SetBlend( GetFxBlend()/255 )), and a script that draws its own
-		// geometry (a sprite quad, a beam) inherits it -- scripts that suppress
-		// their engine shadow with a tiny entity alpha then draw their own sprite
-		// at that same tiny opacity.  The script's colours are per-vertex, so hand
-		// it full blend/colour state like the reference does.
-		extern IVRenderView *render;
-		render->SetBlend( 1.0f );
-		float flWhite[ 3 ] = { 1.0f, 1.0f, 1.0f };
-		render->SetColorModulation( flWhite );
-
-		BEGIN_LUA_CALL_ENTITY_METHOD( pszFunc );
-			lua_pushinteger( L, flags );
-		END_LUA_CALL_ENTITY_METHOD( 1, 1 );
-
-		if ( !( lua_isboolean( L, -1 ) && lua_toboolean( L, -1 ) == 0 ) )
-		{
-			lua_pop( L, 1 );
-			return 1;
-		}
-
-		lua_pop( L, 1 );
-	}
-
-	BEGIN_LUA_CALL_ENTITY_METHOD( "DrawModel" );
-		lua_pushinteger( L, flags );
-	END_LUA_CALL_ENTITY_METHOD( 1, 1 );
-
-	RETURN_LUA_INTEGER();
-#endif
-
+	if ( m_bLuaScriptBound )
+		OPGM_RunScriptedDraw( this, flags );
+	// Only a nested request draws the native model, regardless of the hook's
+	// presence, return value or error status.
+	return 1;
+#else
 	return BaseClass::DrawModel( flags );
+#endif
 }
 
 void CBaseScripted::OnDataChanged( DataUpdateType_t updateType )
