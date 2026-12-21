@@ -3834,6 +3834,45 @@ static int CBaseEntity_GetParentAttachment (lua_State *L) {
   return 1;
 }
 
+static CBaseEntity *OPGM_CheckTransformEntity( lua_State *L )
+{
+#ifdef CLIENT_DLL
+  if ( !HL2SB_IsEntityUserdata( L, 1 ) )
+  {
+    luaL_typerror( L, 1, "Entity" );
+    return NULL;
+  }
+  CBaseEntity *pEntity = lua_toentity( L, 1 );
+  if ( !pEntity )
+    luaL_error( L, "Tried to use a NULL entity!" );
+  return pEntity;
+#else
+  return luaL_checkentity( L, 1 );
+#endif
+}
+
+#ifdef CLIENT_DLL
+static IPhysicsObject *OPGM_ClientTransformBody( CBaseEntity *pEntity )
+{
+  if ( pEntity->GetMoveType() == MOVETYPE_NONE )
+    return NULL;
+  IPhysicsObject *pObject = pEntity->VPhysicsGetObject();
+  if ( !pObject || dynamic_cast<C_ClientRagdoll *>( pEntity ) )
+    return NULL;
+
+  // Moving the first body alone would break a ragdoll or a wheeled vehicle.
+  ClientClass *pClass = pEntity->GetClientClass();
+  const char *pszName = pClass ? pClass->GetName() : NULL;
+  if ( pszName && ( !Q_strcmp( pszName, "CRagdollProp" ) ||
+                    !Q_strcmp( pszName, "CRagdollPropAttached" ) ||
+                    !Q_strcmp( pszName, "CHL2MPRagdoll" ) ||
+                    !Q_strcmp( pszName, "CPropJeep" ) ||
+                    !Q_strcmp( pszName, "CPropJeepEpisodic" ) ) )
+    return NULL;
+  return pObject;
+}
+#endif
+
 // HL2SB (2026-09-21): GMod's Entity:SetPos moves the entity's PHYSICS OBJECT
 // with it (wiki: everything except ragdolls).  This was a bare SetAbsOrigin,
 // which leaves the vphysics object at the old position -- and for a
@@ -3844,7 +3883,7 @@ static int CBaseEntity_GetParentAttachment (lua_State *L) {
 // HL2SB: non-static - the Vehicle metatable overrides SetPos with this same
 // parent-aware handler (see lvehicle_shared.cpp).
 int CBaseEntity_SetPos (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  CBaseEntity *pEntity = OPGM_CheckTransformEntity( L );
   const Vector &vecOrigin = luaL_checkvector(L, 2);
 #ifdef GAME_DLL
   if ( pEntity->GetMoveParent() )
@@ -3876,7 +3915,26 @@ int CBaseEntity_SetPos (lua_State *L) {
     pEntity->Teleport( &vecOrigin, NULL, NULL );
   }
 #else
+  const float flLimit = k_flMaxEntityPosCoord * 8.0f;
+  for ( int i = 0; i < 3; ++i )
+  {
+    if ( !( vecOrigin[i] > -flLimit && vecOrigin[i] < flLimit ) )
+    {
+      Warning( "%s[%i]:SetPos( %f %f %f ): Ignoring unreasonable position.\n",
+               pEntity->GetDebugName(), pEntity->entindex(), vecOrigin.x, vecOrigin.y, vecOrigin.z );
+      return 0;
+    }
+  }
+
   pEntity->SetAbsOrigin( vecOrigin );
+  // A frozen body still moves explicitly. Its rotation may already differ
+  // from the entity's, so preserve the physics transform's other component.
+  if ( IPhysicsObject *pObject = OPGM_ClientTransformBody( pEntity ) )
+  {
+    QAngle angPhysics;
+    pObject->GetPosition( NULL, &angPhysics );
+    pObject->SetPosition( vecOrigin, angPhysics, true );
+  }
 #endif
   return 0;
 }
@@ -6620,20 +6678,25 @@ static int CBaseEntity_IsVehicle (lua_State *L) {
 //     ent:SetVelocity( fwd * 2000 )
 // so without them the shot still stops before the entity is spawned.
 static int CBaseEntity_SetAngles (lua_State *L) {
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  CBaseEntity *pEntity = OPGM_CheckTransformEntity( L );
   QAngle angWorld = luaL_checkangle(L, 2);
-#ifdef GAME_DLL
   const float limit = 360000.0f * 360000.0f;
   for ( int i = 0; i < 3; ++i )
   {
     if ( !( angWorld[i] > -limit && angWorld[i] < limit ) )
     {
+#ifdef CLIENT_DLL
+      Warning( "%s[%i]:SetAngles( %f %f %f ): Ignoring unreasonable angles.\n",
+               pEntity->GetDebugName(), pEntity->entindex(), angWorld.x, angWorld.y, angWorld.z );
+#else
       Warning( "Entity:SetAngles: ignoring unreasonable angles (%g, %g, %g)\n",
                angWorld.x, angWorld.y, angWorld.z );
+#endif
       return 0;
     }
   }
 
+#ifdef GAME_DLL
   // SetAbsAngles converts to parent-local angles and may run OnAngleChange.
   EHANDLE handle = pEntity;
   pEntity->SetAbsAngles( angWorld );
@@ -6664,6 +6727,12 @@ static int CBaseEntity_SetAngles (lua_State *L) {
   }
 #else
   pEntity->SetAbsAngles( angWorld );
+  if ( IPhysicsObject *pObject = OPGM_ClientTransformBody( pEntity ) )
+  {
+    Vector vecPhysics;
+    pObject->GetPosition( &vecPhysics, NULL );
+    pObject->SetPosition( vecPhysics, angWorld, true );
+  }
 #endif
   return 0;
 }
