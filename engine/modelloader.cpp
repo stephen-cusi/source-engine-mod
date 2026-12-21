@@ -1051,9 +1051,11 @@ bool Map_CheckForHDR( model_t *pModel, const char *pLoadName )
 		bHasHDR = false;
 	}
 	
+	// Use the map's HDR lighting even at lower settings if it has no LDR lighting.
 	bool bEnableHDR = ( IsX360() && bHasHDR ) ||
 		( bHasHDR &&
-		( g_pMaterialSystemHardwareConfig->GetDXSupportLevel() >= 90 ) );
+		  ( mat_hdr_level.GetInt() >= 2 || CMapLoadHelper::LumpSize( LUMP_LIGHTING ) <= 0 ) &&
+		  g_pMaterialSystemHardwareConfig->GetDXSupportLevel() >= 90 );
 	
 	EnableHDR( bEnableHDR );
 

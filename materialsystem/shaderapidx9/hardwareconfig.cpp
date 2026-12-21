@@ -1240,7 +1240,8 @@ int CHardwareConfig::GetMaxVertexTextureDimension() const
 
 HDRType_t CHardwareConfig::GetHDRType() const
 {
-	bool enabled = (mat_hdr_level.GetInt() >= 2) && GetHDREnabled();
+	// Map loading already applies mat_hdr_level and enables HDR for maps with no LDR lighting.
+	const bool enabled = GetHDREnabled();
 	int dxlev = GetDXSupportLevel();
 	int dxsupp = dxlev >= 90;
 	HDRType_t caps_hdr = m_Caps.m_HDRType;
