@@ -1844,6 +1844,8 @@ static const luaL_Reg gameui_menu_funcs[] =
 	};
 	luaL_register( L, "render", menuRender );
 	lua_pop( L, 1 );
+	extern void HL2SB_LuaOpenVideo( lua_State * );
+	HL2SB_LuaOpenVideo( L );
 	lua_newtable( L );
 	lua_pushcfunction( L, HL2SB_MotionSensorUnavailable );
 	lua_setfield( L, -2, "IsAvailable" );

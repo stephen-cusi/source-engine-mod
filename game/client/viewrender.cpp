@@ -880,6 +880,14 @@ bool IsCurrentViewAccessAllowed()
 	return s_bCanAccessCurrentView;
 }
 
+#if defined( LUA_SDK )
+// Current-view parameter access can be disabled while a view is still drawing.
+bool OPGM_IsRenderingView()
+{
+	return g_bRenderingView;
+}
+#endif
+
 void SetupCurrentView( const Vector &vecOrigin, const QAngle &angles, view_id_t viewID )
 {
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );

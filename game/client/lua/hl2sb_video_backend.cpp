@@ -117,7 +117,8 @@ HL2SBVideoBackend *HL2SBVideoBackend_Create(const char *path, int width, int hei
     if (ret < 0 || !b->format) goto fail;
     {
         const bool webm = strstr(b->format->oformat->name, "webm") != NULL;
-        const bool ogg = strcmp(b->format->oformat->name, "ogg") == 0;
+        const bool ogg = strcmp(b->format->oformat->name, "ogg") == 0 ||
+            strcmp(b->format->oformat->name, "ogv") == 0;
         if (!webm && !ogg) { if (error) *error = "Only WebM and Ogg are supported"; goto fail; }
         const AVCodec *videoCodec = avcodec_find_encoder_by_name(webm ? "libvpx" : "libtheora");
         const AVCodec *audioCodec = audio ? avcodec_find_encoder_by_name("libvorbis") : NULL;

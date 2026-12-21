@@ -1440,7 +1440,6 @@ static const LuaMetatableAlias_t s_LuaMetatableAliases[] = {
   { "SurfaceInfo",       "SurfaceInfo" },
   { "PhysCollide",       "PhysCollide" },
   { "IGModAudioChannel", "IGModAudioChannel" },
-  { "IVideoWriter",      "IVideoWriter" },
   { "pixelvis_handle_t", "pixelvis_handle_t" },
   { NULL, NULL }
 };
