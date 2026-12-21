@@ -576,20 +576,24 @@ bool OPGM_IsDispatchingEntityRemoved( C_BaseEntity *pEntity )
 
 void OPGM_DispatchClientEntityRemoved( IHandleEntity *pHandleEntity )
 {
-	if ( !L )
-		return;
-
 	C_BaseEntity *pEntity = static_cast<IClientUnknown *>( pHandleEntity )->GetBaseEntity();
 	if ( !pEntity || s_OPGMNotifiedEntityRemovals.HasElement( pEntity ) )
 		return;
 
 	s_OPGMNotifiedEntityRemovals.AddToTail( pEntity );
-	s_OPGMEntityRemovalCallbacks.AddToTail( pEntity );
-	BEGIN_LUA_CALL_HOOK( "EntityRemoved" );
-		CBaseEntity::PushLuaInstanceSafe( L, pEntity );
-		lua_pushboolean( L, OPGM_IsEntityRemovedByFullUpdate( pEntity ) );
-	END_LUA_CALL_HOOK( 2, 0 );
-	s_OPGMEntityRemovalCallbacks.FastRemove( s_OPGMEntityRemovalCallbacks.Count() - 1 );
+	if ( L )
+	{
+		s_OPGMEntityRemovalCallbacks.AddToTail( pEntity );
+		BEGIN_LUA_CALL_HOOK( "EntityRemoved" );
+			CBaseEntity::PushLuaInstanceSafe( L, pEntity );
+			lua_pushboolean( L, OPGM_IsEntityRemovedByFullUpdate( pEntity ) );
+		END_LUA_CALL_HOOK( 2, 0 );
+		s_OPGMEntityRemovalCallbacks.FastRemove( s_OPGMEntityRemovalCallbacks.Count() - 1 );
+	}
+
+	// C_World skips UpdateOnRemove and can be recreated with the same serial.
+	extern void HL2SB_ClearSpawnEffect( C_BaseEntity *entity );
+	HL2SB_ClearSpawnEffect( pEntity );
 }
 #endif
 
@@ -617,7 +621,8 @@ void CClientTools::OnEntityDeleted( CBaseEntity *pEntity )
 void CClientTools::OnEntityCreated( CBaseEntity *pEntity )
 {
 #if defined ( LUA_SDK )
-	if ( L != NULL )
+	// Client-only objects have no PostDataUpdate; keep their immediate callback.
+	if ( L != NULL && !pEntity->IsServerEntity() )
 	{
 		BEGIN_LUA_CALL_HOOK( "OnEntityCreated" );
 			lua_pushentity( L, pEntity );

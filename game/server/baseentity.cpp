@@ -297,6 +297,11 @@ extern int HL2SB_GetCreationID(CBaseEntity *entity);
 static void SendProxy_CreationID(const SendProp *, const void *entity, const void *, DVariant *out, int, int) {
 	out->m_Int = HL2SB_GetCreationID((CBaseEntity *)entity);
 }
+extern int HL2SB_MapCreationID( CBaseEntity *entity );
+static void OPGM_SendMapCreationID( const SendProp *, const void *entity, const void *, DVariant *out, int, int )
+{
+	out->m_Int = HL2SB_MapCreationID( (CBaseEntity *)entity );
+}
 #endif
 
 // This table encodes the CBaseEntity data.
@@ -304,6 +309,7 @@ IMPLEMENT_SERVERCLASS_ST_NOBASE( CBaseEntity, DT_BaseEntity )
 #ifdef LUA_SDK
 	SendPropInt("m_bLuaCustomCollisionCheck", 0, sizeof(int), 1, SPROP_UNSIGNED, SendProxy_CustomCollisionCheck),
 	SendPropInt("m_iCreationID", 0, sizeof(int), 24, SPROP_UNSIGNED, SendProxy_CreationID),
+	SendPropInt( "m_iMapCreatedID", 0, sizeof(int), 16, 0, OPGM_SendMapCreationID ),
 	SendPropArray3(SENDINFO_ARRAY3(m_GMOD_bool), SendPropInt(SENDINFO_ARRAY(m_GMOD_bool), 1, SPROP_UNSIGNED)),
 	SendPropArray3(SENDINFO_ARRAY3(m_GMOD_float), SendPropFloat(SENDINFO_ARRAY(m_GMOD_float), 0, SPROP_NOSCALE)),
 	SendPropArray3(SENDINFO_ARRAY3(m_GMOD_int), SendPropInt(SENDINFO_ARRAY(m_GMOD_int), 32, 0)),
@@ -2281,9 +2287,6 @@ void CBaseEntity::UpdateOnRemove( void )
 	extern void HL2SB_DriveEntityRemoved(CBaseEntity *entity);
 	HL2SB_DriveEntityRemoved(this);
 #endif
-#ifdef LUA_SDK
-	HL2SB_ClearSpawnEffect(this);
-#endif
 	g_bReceivedChainedUpdateOnRemove = true;
 
 	// Virtual call to shut down any looping sounds.
@@ -2291,6 +2294,10 @@ void CBaseEntity::UpdateOnRemove( void )
 
 	// Notifies entity listeners, etc
 	gEntList.NotifyRemoveEntity( GetRefEHandle() );
+#ifdef LUA_SDK
+	// EntityRemoved can still read the ID, but lookup skips EFL_KILLME.
+	HL2SB_ClearSpawnEffect( this );
+#endif
 
 	if ( edict() )
 	{

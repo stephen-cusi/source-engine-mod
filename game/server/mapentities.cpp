@@ -244,146 +244,14 @@ void RememberInitialEntityPositions( int nEntities, HierarchicalSpawn_t *pSpawnL
 }
 
 
-//-----------------------------------------------------------------------------
-// HL2SB GMod compat: the Entity:CreatedByMap() marker list (see the comment in
-// SpawnAllEntities).  The list lives here because the BSP entity spawn loop is
-// the one place that sees every map-spawned entity.  Cleared at the top of
-// MapEntity_ParseAllEntities, i.e. once per level load.  Defined before its
-// first use and shared with the Lua binding in lbaseentity_shared.cpp through
-// mapentities.h-free local externs (touching a widely included header would
-// force a whole-tree rebuild).
-//-----------------------------------------------------------------------------
-static CUtlVector<CBaseHandle> s_HL2SBMapSpawnedHandles;
-
-CUtlVector<CBaseHandle> &HL2SB_MapSpawnedHandles( void )
-{
-	return s_HL2SBMapSpawnedHandles;
-}
-
-bool HL2SB_IsEntityCreatedByMap( CBaseEntity *pEntity )
-{
-	if ( pEntity == NULL )
-		return false;
-
-	const CBaseHandle &handle = pEntity->GetRefEHandle();
-	CUtlVector<CBaseHandle> &list = s_HL2SBMapSpawnedHandles;
-	for ( int i = 0; i < list.Count(); ++i )
-	{
-		if ( list[i] == handle )
-			return true;
-	}
-	return false;
-}
-
-// Reserve IDs while parsing, before spawn hierarchy sorting or callbacks.
-// Filtered map entries keep their slot so cleanup preserves surviving IDs.
-static CUtlVector<CBaseHandle> s_HL2SBMapCreationOrder;
-#ifdef HL2SB
-struct HL2SBRespawnedMapEntity_t
-{
-	EHANDLE hEntity;
-	int nMapCreationID;
-};
-static CUtlVector<HL2SBRespawnedMapEntity_t> s_HL2SBRespawnedMapEntities;
-#endif
-static const int HL2SB_FIRST_MAP_CREATION_ID = 1235;
-static int s_nHL2SBMapCreationID = HL2SB_FIRST_MAP_CREATION_ID - 1;
-
-class CHL2SBMapCreationSystem : public CAutoGameSystem
-{
-public:
-	void LevelInitPreEntity()
-	{
-		s_HL2SBMapCreationOrder.RemoveAll();
-		s_nHL2SBMapCreationID = HL2SB_FIRST_MAP_CREATION_ID - 1;
-	}
-	void LevelShutdownPostEntity()
-	{
-		s_HL2SBMapCreationOrder.RemoveAll();
-#ifdef HL2SB
-		s_HL2SBRespawnedMapEntities.RemoveAll();
-#endif
-	}
-};
-static CHL2SBMapCreationSystem s_HL2SBMapCreationSystem;
-
-static void HL2SB_RecordMapCreationID( CBaseEntity *pEntity )
-{
-	const int index = ++s_nHL2SBMapCreationID - HL2SB_FIRST_MAP_CREATION_ID;
-	while ( s_HL2SBMapCreationOrder.Count() <= index )
-		s_HL2SBMapCreationOrder.AddToTail( CBaseHandle() );
-	s_HL2SBMapCreationOrder[index] = pEntity->GetRefEHandle();
-}
-
+// Map IDs are assigned in BSP order, before keyvalues and spawn hierarchy sorting.
+static const int OPGM_FIRST_MAP_CREATION_ID = 1235;
 static const char *HL2SB_ParseMapEntity( CBaseEntity *&pEntity, const char *pEntData,
-	IMapEntityFilter *pFilter, bool bRecordMapCreationID );
+	IMapEntityFilter *pFilter, int mapCreationID );
 
-CBaseEntity *OPGM_FindMapCreatedEntity( int mapID )
-{
-	if ( mapID < HL2SB_FIRST_MAP_CREATION_ID )
-		return NULL;
-
-	const int index = mapID - HL2SB_FIRST_MAP_CREATION_ID;
-	if ( index < s_HL2SBMapCreationOrder.Count() )
-	{
-		CBaseEntity *entity = gEntList.GetBaseEntity( s_HL2SBMapCreationOrder[index] );
-		if ( entity && !entity->IsMarkedForDeletion() )
-			return entity;
-	}
-#ifdef HL2SB
-	FOR_EACH_VEC( s_HL2SBRespawnedMapEntities, i )
-	{
-		if ( s_HL2SBRespawnedMapEntities[i].nMapCreationID != mapID )
-			continue;
-		CBaseEntity *entity = s_HL2SBRespawnedMapEntities[i].hEntity.Get();
-		if ( entity && !entity->IsMarkedForDeletion() )
-			return entity;
-	}
+#ifdef LUA_SDK
+extern void OPGM_SetMapCreationID( CBaseEntity *entity, int mapID );
 #endif
-	return NULL;
-}
-
-int HL2SB_MapCreationID( CBaseEntity *pEntity )
-{
-	if ( pEntity == NULL )
-		return -1;
-
-	const CBaseHandle &handle = pEntity->GetRefEHandle();
-	CUtlVector<CBaseHandle> &list = s_HL2SBMapCreationOrder;
-	for ( int i = 0; i < list.Count(); ++i )
-	{
-		if ( list[i] == handle )
-			return HL2SB_FIRST_MAP_CREATION_ID + i;
-	}
-#ifdef HL2SB
-	FOR_EACH_VEC( s_HL2SBRespawnedMapEntities, i )
-	{
-		if ( s_HL2SBRespawnedMapEntities[i].hEntity.Get() == pEntity )
-			return s_HL2SBRespawnedMapEntities[i].nMapCreationID;
-	}
-#endif
-	return -1;
-}
-
-#ifdef HL2SB
-void HL2SB_InheritMapCreationID( CBaseEntity *pOriginal, CBaseEntity *pReplacement )
-{
-	const int nMapCreationID = HL2SB_MapCreationID( pOriginal );
-	if ( nMapCreationID == -1 )
-		return;
-
-	// The held original and its replacement both retain the map pickup's ID.
-	for ( int i = s_HL2SBRespawnedMapEntities.Count() - 1; i >= 0; --i )
-	{
-		if ( !s_HL2SBRespawnedMapEntities[i].hEntity.Get() )
-			s_HL2SBRespawnedMapEntities.FastRemove( i );
-	}
-	HL2SBRespawnedMapEntity_t &entry = s_HL2SBRespawnedMapEntities[s_HL2SBRespawnedMapEntities.AddToTail()];
-	entry.hEntity = pReplacement;
-	entry.nMapCreationID = nMapCreationID;
-}
-#endif
-
 
 void SpawnAllEntities( int nEntities, HierarchicalSpawn_t *pSpawnList, bool bActivateEntities )
 {
@@ -423,19 +291,6 @@ void SpawnAllEntities( int nEntities, HierarchicalSpawn_t *pSpawnList, bool bAct
 				// Remove the entity from the spawn list
 				pSpawnList[nEntity].m_pEntity = NULL;
 			}
-			else
-			{
-				// HL2SB GMod compat: Entity:CreatedByMap().  GMod marks every
-				// entity spawned out of the BSP's entity lump so scripts can tell
-				// map-placed items from runtime spawns (hl1sweps' respawn logic
-				// only respawns map-placed pickups).  This engine has no such
-				// marker, so record the handle of every successfully spawned map
-				// entity here; the Lua binding queries it.  Keyed by the full
-				// handle (index + serial), so a recycled edict slot can never
-				// answer "yes" for an entity spawned later through ents.Create.
-				HL2SB_MapSpawnedHandles().AddToTail( pEntity->GetRefEHandle() );
-
-			}
 		}
 	}
 
@@ -465,9 +320,9 @@ void MapEntity_ParseAllEntities(const char *pMapData, IMapEntityFilter *pFilter,
 {
 	VPROF("MapEntity_ParseAllEntities");
 
-	// HL2SB GMod compat: a fresh level means a fresh Entity:CreatedByMap set.
-	s_HL2SBMapSpawnedHandles.RemoveAll();
-	s_nHL2SBMapCreationID = HL2SB_FIRST_MAP_CREATION_ID - 1;
+	// World precaching calls LevelInitPreEntity partway through this pass.
+	// Keep the cursor local so that neither it nor another parse can reset it.
+	int nextMapCreationID = OPGM_FIRST_MAP_CREATION_ID;
 
 	HierarchicalSpawnMapData_t *pSpawnMapData = new HierarchicalSpawnMapData_t[NUM_ENT_ENTRIES];
 	HierarchicalSpawn_t *pSpawnList = new HierarchicalSpawn_t[NUM_ENT_ENTRIES];
@@ -509,7 +364,8 @@ void MapEntity_ParseAllEntities(const char *pMapData, IMapEntityFilter *pFilter,
 		//
 		CBaseEntity *pEntity;
 		const char *pCurMapData = pMapData;
-		pMapData = HL2SB_ParseMapEntity(pEntity, pMapData, pFilter, true);
+		// Preserved entities and missing factories also consume their slot.
+		pMapData = HL2SB_ParseMapEntity( pEntity, pMapData, pFilter, nextMapCreationID++ );
 		if (pEntity == NULL)
 			continue;
 
@@ -704,7 +560,7 @@ void MapEntity_PrecacheEntity( const char *pEntData, int &nStringSize )
 // Output : Returns the current position in the entity data block.
 //-----------------------------------------------------------------------------
 static const char *HL2SB_ParseMapEntity(CBaseEntity *&pEntity, const char *pEntData,
-	IMapEntityFilter *pFilter, bool bRecordMapCreationID)
+	IMapEntityFilter *pFilter, int mapCreationID )
 {
 	CEntityMapData entData( (char*)pEntData );
 	char className[MAPKEY_MAXLENGTH];
@@ -730,8 +586,10 @@ static const char *HL2SB_ParseMapEntity(CBaseEntity *&pEntity, const char *pEntD
 		//
 		if (pEntity != NULL)
 		{
-			if ( bRecordMapCreationID )
-				HL2SB_RecordMapCreationID( pEntity );
+#ifdef LUA_SDK
+			if ( mapCreationID != -1 )
+				OPGM_SetMapCreationID( pEntity, mapCreationID );
+#endif
 			pEntity->ParseMapData(&entData);
 		}
 		else
@@ -741,8 +599,6 @@ static const char *HL2SB_ParseMapEntity(CBaseEntity *&pEntity, const char *pEntD
 	}
 	else
 	{
-		if ( bRecordMapCreationID )
-			++s_nHL2SBMapCreationID;
 		// Just skip past all the keys.
 		char keyName[MAPKEY_MAXLENGTH];
 		char value[MAPKEY_MAXLENGTH];
@@ -764,7 +620,7 @@ static const char *HL2SB_ParseMapEntity(CBaseEntity *&pEntity, const char *pEntD
 const char *MapEntity_ParseEntity(CBaseEntity *&pEntity, const char *pEntData,
 	IMapEntityFilter *pFilter)
 {
-	return HL2SB_ParseMapEntity( pEntity, pEntData, pFilter, false );
+	return HL2SB_ParseMapEntity( pEntity, pEntData, pFilter, -1 );
 }
 
 

@@ -2976,7 +2976,17 @@ static int CBaseEntity_SetTrigger (lua_State *L) {
 }
 
 // Keep the networked spawn and creation state outside the entity layout.
-struct HL2SBSpawnEffectState { bool enabled; float created; int creationID; bool serverRagdoll; bool hasRagdollOverride; };
+struct HL2SBSpawnEffectState
+{
+  bool enabled;
+  float created;
+  int creationID;
+  bool serverRagdoll;
+  bool hasRagdollOverride;
+  bool networkCreationNotified;
+  int mapCreationID;
+  EHANDLE nextMapEntity;
+};
 static CUtlDict<HL2SBSpawnEffectState, unsigned short> s_SpawnEffects;
 #ifndef CLIENT_DLL
 static int s_nHL2SBCreationID = 0;
@@ -2996,7 +3006,7 @@ static HL2SBSpawnEffectState *HL2SB_SpawnEffectState(CBaseEntity *entity, bool c
       s_nHL2SBCreationID = 1;
     creationID = s_nHL2SBCreationID;
 #endif
-    HL2SBSpawnEffectState initial = {false, static_cast<float>(gpGlobals->curtime), creationID, false, false};
+    HL2SBSpawnEffectState initial = {false, static_cast<float>(gpGlobals->curtime), creationID, false, false, false, -1, EHANDLE()};
     index = s_SpawnEffects.Insert(key, initial);
   }
   return &s_SpawnEffects[index];
@@ -3072,8 +3082,128 @@ void HL2SB_ReceiveCreationID(CBaseEntity *entity, int creationID) {
   if (state) state->creationID = creationID;
 }
 
+// Index only IDs supplied by the map parser or the network. Most IDs have one
+// live handle. A respawned pickup can share an ID with its held predecessor.
+static CUtlVector<EHANDLE> s_OPGMMapEntities;
+
+static int OPGM_MapEntityIndex( int mapID )
+{
+#ifdef CLIENT_DLL
+  // The wire value is a signed short. Do not wrap out-of-range Lua queries.
+  if ( mapID < SHRT_MIN || mapID > SHRT_MAX || mapID == -1 )
+    return -1;
+  return static_cast<unsigned short>( mapID );
+#else
+  return mapID;
+#endif
+}
+
+int HL2SB_MapCreationID( CBaseEntity *entity )
+{
+  const HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, false );
+  return state ? state->mapCreationID : -1;
+}
+
+CBaseEntity *OPGM_FindMapCreatedEntity( int mapID )
+{
+  const int index = OPGM_MapEntityIndex( mapID );
+  if ( !s_OPGMMapEntities.IsValidIndex( index ) )
+    return NULL;
+
+  CBaseEntity *entity = s_OPGMMapEntities[index].Get();
+  while ( entity )
+  {
+    const HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, false );
+    if ( !state || state->mapCreationID != mapID )
+      return NULL;
+    if ( !entity->IsMarkedForDeletion() )
+      return entity;
+    entity = state->nextMapEntity.Get();
+  }
+  return NULL;
+}
+
+static void OPGM_UnlinkMapCreatedEntity( CBaseEntity *entity )
+{
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, false );
+  if ( !state || state->mapCreationID == -1 )
+    return;
+
+  const int index = OPGM_MapEntityIndex( state->mapCreationID );
+  if ( !s_OPGMMapEntities.IsValidIndex( index ) )
+    return;
+
+  EHANDLE *link = &s_OPGMMapEntities[index];
+  while ( CBaseEntity *current = link->Get() )
+  {
+    if ( current == entity )
+    {
+      *link = state->nextMapEntity;
+      state->nextMapEntity = NULL;
+      break;
+    }
+    HL2SBSpawnEffectState *previous = HL2SB_SpawnEffectState( current, false );
+    if ( !previous || previous->mapCreationID != state->mapCreationID )
+      break;
+    link = &previous->nextMapEntity;
+  }
+}
+
+void OPGM_SetMapCreationID( CBaseEntity *entity, int mapID )
+{
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, true );
+  if ( !state || state->mapCreationID == mapID )
+    return;
+
+  if ( state->mapCreationID != -1 )
+    OPGM_UnlinkMapCreatedEntity( entity );
+  state->mapCreationID = mapID;
+  const int index = OPGM_MapEntityIndex( mapID );
+  if ( index >= 0 )
+  {
+    while ( s_OPGMMapEntities.Count() <= index )
+      s_OPGMMapEntities.AddToTail( EHANDLE() );
+    EHANDLE *link = &s_OPGMMapEntities[index];
+    while ( CBaseEntity *current = link->Get() )
+    {
+      HL2SBSpawnEffectState *previous = HL2SB_SpawnEffectState( current, false );
+      if ( !previous || previous == state || previous->mapCreationID != mapID )
+        break;
+      link = &previous->nextMapEntity;
+    }
+    *link = entity;
+  }
+#ifndef CLIENT_DLL
+  entity->NetworkStateChanged();
+#endif
+}
+
+#ifdef CLIENT_DLL
+void OPGM_NotifyNetworkEntityCreated( CBaseEntity *entity )
+{
+  HL2SBSpawnEffectState *state = HL2SB_SpawnEffectState( entity, true );
+  if ( !state || state->networkCreationNotified )
+    return;
+  state->networkCreationNotified = true;
+  if ( L )
+  {
+    BEGIN_LUA_CALL_HOOK( "OnEntityCreated" );
+      lua_pushentity( L, entity );
+    END_LUA_CALL_HOOK( 1, 0 );
+  }
+}
+#else
+void HL2SB_InheritMapCreationID( CBaseEntity *original, CBaseEntity *replacement )
+{
+  const int mapID = HL2SB_MapCreationID( original );
+  if ( mapID != -1 )
+    OPGM_SetMapCreationID( replacement, mapID );
+}
+#endif
+
 void HL2SB_ClearSpawnEffect(CBaseEntity *entity) {
   if (!entity) return;
+  OPGM_UnlinkMapCreatedEntity( entity );
   char key[32];
   Q_snprintf(key, sizeof(key), "%u", entity->GetRefEHandle().ToInt());
   s_SpawnEffects.Remove(key);
@@ -3293,36 +3423,26 @@ static int CBaseEntity_UseTriggerBounds (lua_State *L) {
   return 0;
 }
 
-/* HL2SB GMod compat: Entity:CreatedByMap() -- "whether the entity was created
-** by map or not" (GMod wiki).  Server realm answers through the map-spawn
-** marker list kept in mapentities.cpp; the client carries no such marker in
-** this engine and answers false (every hl1sweps consumer is server-side). */
-LUA_API bool HL2SB_IsEntityCreatedByMap (CBaseEntity *pEntity);
+static CBaseEntity *OPGM_CheckMapEntity( lua_State *L )
+{
+  if ( !HL2SB_IsEntityUserdata( L, 1 ) )
+  {
+    luaL_typerror( L, 1, "Entity" );
+    return NULL;
+  }
+  CBaseEntity *entity = lua_toentity( L, 1 );
+  if ( !entity )
+    luaL_error( L, "Tried to use a NULL entity!" );
+  return entity;
+}
+
 static int CBaseEntity_CreatedByMap (lua_State *L) {
-#ifndef CLIENT_DLL
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  lua_pushboolean(L, HL2SB_IsEntityCreatedByMap(pEntity));
-#else
-  luaL_checkentity(L, 1);
-  lua_pushboolean(L, false);
-#endif
+  lua_pushboolean( L, HL2SB_MapCreationID( OPGM_CheckMapEntity( L ) ) != -1 );
   return 1;
 }
 
-/* Map IDs follow the BSP parse order, independently of spawn order and cleanup
-** filters. Runtime entities have no map ID. Client replication is not supplied
-** by this server-side map registry. */
-#ifndef CLIENT_DLL
-extern int HL2SB_MapCreationID (CBaseEntity *pEntity);
-#endif
 static int CBaseEntity_MapCreationID (lua_State *L) {
-#ifndef CLIENT_DLL
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  lua_pushinteger(L, HL2SB_MapCreationID(pEntity));
-#else
-  luaL_checkentity(L, 1);
-  lua_pushinteger(L, -1);
-#endif
+  lua_pushinteger( L, HL2SB_MapCreationID( OPGM_CheckMapEntity( L ) ) );
   return 1;
 }
 

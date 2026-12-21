@@ -434,7 +434,6 @@ void RecvProxy_EffectFlags( const CRecvProxyData *pData, void *pStruct, void *pO
 #ifdef LUA_SDK
 extern void HL2SB_ReceiveSpawnEffect(C_BaseEntity *entity, bool enabled);
 extern void HL2SB_ReceiveSpawnEffectTime(C_BaseEntity *entity, float created);
-extern void HL2SB_ClearSpawnEffect(C_BaseEntity *entity);
 extern void HL2SB_SetCustomCollisionCheck(C_BaseEntity *entity, bool enabled);
 static void RecvProxy_CustomCollisionCheck(const CRecvProxyData *data, void *entity, void *) {
 	HL2SB_SetCustomCollisionCheck((C_BaseEntity *)entity, data->m_Value.m_Int != 0);
@@ -453,6 +452,11 @@ static void RecvProxy_SpawnEffectTime(const CRecvProxyData *data, void *entity, 
 extern void HL2SB_ReceiveCreationID(C_BaseEntity *entity, int creationID);
 static void RecvProxy_CreationID(const CRecvProxyData *data, void *entity, void *) {
 	HL2SB_ReceiveCreationID((C_BaseEntity *)entity, data->m_Value.m_Int);
+}
+extern void OPGM_SetMapCreationID( C_BaseEntity *entity, int mapID );
+static void OPGM_ReceiveMapCreationID( const CRecvProxyData *data, void *entity, void * )
+{
+	OPGM_SetMapCreationID( (C_BaseEntity *)entity, data->m_Value.m_Int );
 }
 #endif
 
@@ -568,6 +572,7 @@ BEGIN_RECV_TABLE_NOBASE(C_BaseEntity, DT_BaseEntity)
 #ifdef LUA_SDK
 	RecvPropInt("m_bLuaCustomCollisionCheck", 0, sizeof(int), 0, RecvProxy_CustomCollisionCheck),
 	RecvPropInt("m_iCreationID", 0, sizeof(int), 0, RecvProxy_CreationID),
+	RecvPropInt( "m_iMapCreatedID", 0, sizeof(int), 0, OPGM_ReceiveMapCreationID ),
 	RecvPropInt( "m_bOPGMServerRagdoll", 0, sizeof(int), 0, OPGM_ReceiveServerRagdoll ),
 	RecvPropInt("m_bSpawnEffect", 0, sizeof(int), 0, RecvProxy_SpawnEffect),
 	RecvPropFloat("m_flSpawnEffectCreationTime", 0, sizeof(float), 0, RecvProxy_SpawnEffectTime),
@@ -2918,6 +2923,14 @@ void C_BaseEntity::PostDataUpdate( DataUpdateType_t updateType )
 	{
 		UpdateVisibility();
 	}
+#ifdef LUA_SDK
+	// Network fields, including the BSP ID, are ready before the Lua creation hook.
+	if ( updateType == DATA_UPDATE_CREATED && IsServerEntity() && GetRefEHandle().IsValid() )
+	{
+		extern void OPGM_NotifyNetworkEntityCreated( C_BaseEntity *entity );
+		OPGM_NotifyNetworkEntityCreated( this );
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -5577,7 +5590,6 @@ void C_BaseEntity::UpdateOnRemove( void )
 {
 #ifdef LUA_SDK
 	HL2SB_StopEntitySoundPatches( this );
-	HL2SB_ClearSpawnEffect(this);
 #endif
 	VPhysicsDestroyObject(); 
 

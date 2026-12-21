@@ -619,6 +619,21 @@ LUA_BINDING_BEGIN( Entities, FindByModel, "library", "Finds all entities whose m
 }
 LUA_BINDING_END( "table", "A sequential table of entities with matching models." )
 
+extern CBaseEntity *OPGM_FindMapCreatedEntity( int mapID );
+
+LUA_BINDING_BEGIN( Entities, GetMapCreatedEntity, "library", "Finds a live entity by its map creation ID." )
+{
+    const lua_Number mapID = luaL_checknumber( L, 1 );
+    if ( !( mapID >= INT_MIN && mapID <= INT_MAX ) )
+        return 0;
+    CBaseEntity *entity = OPGM_FindMapCreatedEntity( static_cast<int>( mapID ) );
+    if ( !entity )
+        return 0;
+    CBaseEntity::PushLuaInstanceSafe( L, entity );
+    return 1;
+}
+LUA_BINDING_END( "Entity", "The entity with that map creation ID, if it exists." )
+
 // GAME_DLL resumes: everything below (nearest/within/by-model finders) is
 // server-side gEntList work, tagged "server" in its binding docs.
 #ifdef GAME_DLL
@@ -663,21 +678,6 @@ LUA_BINDING_BEGIN( Entities, FindByName, "library", "Finds all entities whose ta
     return 1;
 }
 LUA_BINDING_END( "table", "A table of every entity whose name matches." )
-
-extern CBaseEntity *OPGM_FindMapCreatedEntity( int mapID );
-
-LUA_BINDING_BEGIN( Entities, GetMapCreatedEntity, "library", "Finds a live entity by its map creation ID.", "server" )
-{
-    const lua_Number mapID = luaL_checknumber( L, 1 );
-    if ( !( mapID >= 0 && mapID <= INT_MAX ) )
-        return 0;
-    CBaseEntity *entity = OPGM_FindMapCreatedEntity( static_cast<int>( mapID ) );
-    if ( !entity )
-        return 0;
-    CBaseEntity::PushLuaInstanceSafe( L, entity );
-    return 1;
-}
-LUA_BINDING_END( "Entity", "The entity with that map creation ID, if it exists." )
 
 LUA_BINDING_BEGIN( Entities, FireTargets, "library", "Fires a use event on entities matching a target name.", "server" )
 {
