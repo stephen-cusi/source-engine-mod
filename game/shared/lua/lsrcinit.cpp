@@ -3937,6 +3937,7 @@ static void HL2SB_CSNormalizeDots (const char *pszIn, char *pszOut, int nOutSize
   pszOut[nOut] = '\0';
 }
 
+#ifdef CLIENT_DLL
 // UI storage uses the same KeyValues files as the Sandbox content scripts.
 static void HL2SB_UIPushKV(lua_State *L, KeyValues *pKV, int depth = 0)
 {
@@ -3976,6 +3977,7 @@ static void HL2SB_UIBuildKV(lua_State *L, int table, KeyValues *pKV, int depth =
     lua_pop(L, 2);
   }
 }
+#endif // CLIENT_DLL
 
 // Validate before allocating native trees so Lua errors cannot leak them.
 static bool HL2SB_ValidateKVTable(lua_State *L, int table, CUtlVector<const void *> &ancestors)
@@ -4260,7 +4262,6 @@ static void OPGM_QueueSpawnlistIcons(KeyValues *list)
                           item->GetInt("wide", 64), item->GetInt("tall", 64), priorityCount-- > 0);
   }
 }
-#endif
 
 static int HL2SB_UIPopulateSpawnlists(lua_State *L)
 {
@@ -4289,9 +4290,7 @@ static int HL2SB_UIPopulateSpawnlists(lua_State *L)
             filesystem->FindClose(handle);
             return lua_error(L);
           }
-#ifdef CLIENT_DLL
           OPGM_QueueSpawnlistIcons(pKV);
-#endif
           ++loaded;
         }
         pKV->deleteThis();
@@ -4436,6 +4435,7 @@ static int HL2SB_UISavePresets(lua_State *L)
   }
   return 0;
 }
+#endif // CLIENT_DLL
 
 static void HL2SB_PushGlobalValues(lua_State *L) {
   lua_getglobal(L, "__HL2SB_GLOBALS");
@@ -4928,7 +4928,6 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
     else lua_pop(L, 1);
   }
   lua_pop(L, 1);
-#endif
 
   lua_pushcfunction(L, HL2SB_UILoadPresets); lua_setglobal(L, "LoadPresets");
   lua_pushcfunction(L, HL2SB_UISavePresets); lua_setglobal(L, "SavePresets");
@@ -4936,6 +4935,8 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
   lua_pushcfunction(L, HL2SB_UIPopulateSpawnlists); lua_setfield(L, -2, "PopulateFromTextFiles");
   lua_pushcfunction(L, HL2SB_UISaveSpawnlists); lua_setfield(L, -2, "SaveToTextFiles");
   lua_setglobal(L, "spawnmenu");
+#endif
+
   lua_getglobal(L, "util");
   lua_pushcfunction(L, HL2SB_UITableToKeyValues); lua_setfield(L, -2, "TableToKeyValues");
   lua_pushcfunction(L, HL2SB_UIKeyValuesToTable); lua_setfield(L, -2, "KeyValuesToTable");
@@ -5021,7 +5022,7 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
   usermessages->HookMessage( "OPGMEntityGibs", OPGM_ReceiveEntityGibs );
 #endif
 
-  /* HL2SB: four GMod globals this engine never had.  All four are LOAD-TIME
+  /* HL2SB: three GMod globals this engine never had.  All three are LOAD-TIME
   ** prerequisites of files imported verbatim from GMod, and every one of them is
   ** needed on BOTH realms (client.dll and server.dll compile this file), so they
   ** are stamped here rather than in a Lua shim that would only exist in one:
@@ -5032,7 +5033,6 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
   **                         client download; this engine has no download list, so
   **                         it records nothing and returns the path like GMod.
   **   IncludeCS( path )     the client-side twin of the above; same reasoning.
-  **   LoadPresets()         lua/includes/modules/presets.lua:6 calls it at load.
   **   SENSORBONE            lua/includes/modules/motionsensor.lua:16 indexes it.
   */
   lua_pushcfunction(L, luasrc_MsgAll);
@@ -5097,7 +5097,6 @@ LUALIB_API void luasrc_openlibs (lua_State *L) {
     // is what GMod's own extensions/player.lua then fills in.
     //---------------------------------------------------------------------
     "player = player or {}\n"
-    "LoadPresets = LoadPresets or function() end\n"
     "SENSORBONE = SENSORBONE or {}\n"
     // sql used to be a dostring stub here (IsStub, swallow-everything Query).
     // It is the real SQLite-backed library now: C side registered above in

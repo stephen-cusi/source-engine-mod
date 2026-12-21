@@ -418,7 +418,8 @@ enum LuaFileLoadMode
 {
   LUA_FILE_EXECUTE,
   LUA_FILE_COMPILE,
-  LUA_FILE_REQUIRE,
+  LUA_FILE_REQUIRE,       // Return a loader for package.searchers.
+  LUA_FILE_GAME_MODULE,   // Execute a mounted GLua module with no arguments or results.
 };
 // FileExists opens and closes the file. Keep the winning handle from the
 // include search instead, together with its actual addon for policy checks.
@@ -457,6 +458,22 @@ struct LuaScriptFile
 
 static int HL2SB_LoadLuaFile( lua_State *L, const char *filename, LuaFileLoadMode mode, LuaScriptFile *opened = NULL );
 static int HL2SB_LoadBootstrapModule( lua_State *state, const char *filename, const char *name, LuaScriptFile *opened = NULL );
+
+static int HL2SB_GameRequire( lua_State *state );
+
+// luaL_register publishes these native globals in package.loaded too.
+// GLua only adds the entry when the corresponding Lua module runs.
+static void HL2SB_UncacheNativeGlobals( lua_State *state )
+{
+  luaL_getsubtable( state, LUA_REGISTRYINDEX, LUA_LOADED_TABLE );
+  lua_pushnil( state );
+  lua_setfield( state, -2, "timer" );
+#ifndef CLIENT_DLL
+  lua_pushnil( state );
+  lua_setfield( state, -2, "effects" );
+#endif
+  lua_pop( state, 1 );
+}
 
 static int HL2SB_MountedLuaModuleSearcher( lua_State *L )
 {
@@ -813,6 +830,12 @@ void luasrc_setmodulepaths(lua_State *L) {
     lua_getfield( L, -1, "loaders" );
   }
   lua_remove( L, -2 );
+  // Keep the engine's binary loader, including its per-state close callbacks.
+  // Only game states have GLua require semantics. Leave LuaJIT's package
+  // implementation and its searcher list available to other hosts.
+  lua_rawgeti( L, -1, 3 );
+  lua_pushcclosure( L, HL2SB_GameRequire, 1 );
+  lua_setglobal( L, "require" );
   lua_pushinteger( L, 4 ); // After the GMod binary searcher at index 3.
   lua_pushcfunction( L, HL2SB_MountedLuaModuleSearcher );
   lua_call( L, 3, 0 );
@@ -1019,7 +1042,7 @@ void luasrc_init_gameui (void) {
   luasrc_register_metatable_globals( LGameUI );
   if ( HL2SB_LoadBootstrapModule( LGameUI, LUA_PATH_INCLUDES "/util.lua", "util.lua" ) != 0 )
     luasrc_LuaWarnMsgF( "HL2SB: menu type helpers failed to load\n" );
-  if ( luasrc_dofile( LGameUI, LUA_PATH_MODULES "/utf8.lua" ) != 0 )
+  if ( HL2SB_LoadBootstrapModule( LGameUI, LUA_PATH_MODULES "/utf8.lua", "utf8.lua" ) != 0 )
     luasrc_LuaWarnMsgF( "HL2SB: menu UTF-8 module failed to load\n" );
   // Both menu presentations and early gameui scripts share the same MarkupObject.
   if ( HL2SB_LoadBootstrapModule( LGameUI, LUA_PATH_MODULES "/markup.lua", "markup.lua" ) != 0 )
@@ -1052,6 +1075,9 @@ void luasrc_init_gameui (void) {
     { LUA_PATH_EXTENSIONS "/panel.lua", true },
     { LUA_PATH_MODULES "/hook.lua", false },
     { LUA_PATH_MODULES "/concommand.lua", false },
+    { LUA_PATH_MODULES "/list.lua", false },
+    { LUA_PATH_MODULES "/http.lua", false },
+    { LUA_PATH_MODULES "/cvars.lua", false },
     { LUA_PATH_EXTENSIONS "/util.lua", false },
     { LUA_ROOT "/includes/util/sql.lua", false },
     { LUA_PATH_MODULES "/draw.lua", false },
@@ -1061,7 +1087,10 @@ void luasrc_init_gameui (void) {
     const char *path = menuFiles[i].path;
     if (menuFiles[i].optional && !LuaFileExists(path))
       continue;
-    if (luasrc_dofile(LGameUI, path) != 0)
+    const int status = Q_stristr( path, "/includes/modules/" )
+      ? HL2SB_LoadBootstrapModule( LGameUI, path, Q_UnqualifiedFileName( path ) )
+      : luasrc_dofile( LGameUI, path );
+    if ( status != 0 )
       luasrc_LuaWarnMsgF("HL2SB: main menu module failed to load: %s\n", path);
   }
 
@@ -1075,7 +1104,8 @@ void luasrc_init_gameui (void) {
 
   extern void HL2SB_MenuInstallTimer( lua_State *state );
   HL2SB_MenuInstallTimer( LGameUI );
-  if (luasrc_dofile(LGameUI, LUA_PATH_MODULES "/cookie.lua") != 0)
+  HL2SB_UncacheNativeGlobals( LGameUI );
+  if ( HL2SB_LoadBootstrapModule( LGameUI, LUA_PATH_MODULES "/cookie.lua", "cookie.lua" ) != 0 )
     luasrc_LuaWarnMsgF("HL2SB: menu cookie initialization failed\n");
 
   // ---------------------------------------------------------------------------
@@ -1110,7 +1140,7 @@ void luasrc_init_gameui (void) {
   // GMod's DEFINE_BASECLASS is a PREPROCESSOR keyword here (see the rewrite pass
   // below): it expands to `local BaseClass = baseclass.Get( "X" )`, so the
   // module has to exist in whatever realm runs such a file.
-  if (luasrc_dofile(LGameUI, LUA_ROOT "/includes/modules/baseclass.lua") != 0)
+  if ( HL2SB_LoadBootstrapModule( LGameUI, LUA_PATH_MODULES "/baseclass.lua", "baseclass.lua" ) != 0 )
     luasrc_LuaWarnMsgF("HL2SB: menu realm: baseclass module failed to load\n");
 
   // The GMod menu realm pulls in the full panel extension, not just the
@@ -1673,6 +1703,7 @@ void luasrc_init (void) {
   luasrc_setmodulepaths(L);
 
   luasrc_openlibs(L);
+  HL2SB_UncacheNativeGlobals( L );
 
   // Original dispatch modules capture the type helpers when first loaded.
   if ( HL2SB_LoadBootstrapModule( L, LUA_ROOT "/includes/util.lua", "util.lua" ) != 0 ||
@@ -2939,7 +2970,8 @@ static bool HL2SB_LuaMatchesServerManifest( const char *filename, char *contents
 #endif
 
 static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMode mode, LuaScriptFile *opened) {
-  const bool execute = mode == LUA_FILE_EXECUTE;
+  const bool module = mode == LUA_FILE_GAME_MODULE;
+  const bool execute = mode == LUA_FILE_EXECUTE || module;
 
 	// HL2SB: an ABSOLUTE path cannot be opened with pathID "MOD" (see
 	// LuaMakeRelative) -- several loaders hand us RelativePathToFullPath output,
@@ -2964,7 +2996,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 		source.Close();
 		if ( hl2sb_dev_msgs.GetBool() )
 		luasrc_LuaInfoMsgF( "[Lua] %s: addon is DISABLED - skipped\n", filename );
-		if ( mode == LUA_FILE_REQUIRE )
+		if ( mode == LUA_FILE_REQUIRE || module )
 			return HL2SB_LUA_FILE_SKIPPED;
 		if ( !execute )
 			luaL_loadstring( L, "" );
@@ -2985,7 +3017,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 	// file is not visible through the engine filesystem.
 	if ( !source.handle )
 	{
-		if ( mode == LUA_FILE_REQUIRE )
+		if ( mode == LUA_FILE_REQUIRE || module )
 			return HL2SB_LUA_FILE_SKIPPED;
 #ifdef CLIENT_DLL
 		// Don't fall back to the process filesystem while a remote server
@@ -3060,7 +3092,7 @@ static int HL2SB_LoadLuaFile (lua_State *L, const char *filename, LuaFileLoadMod
 
 	int iError = luaL_loadbuffer( L, pOut, o, chunkname );
 	if ( iError == 0 && execute )
-		iError = mode == LUA_FILE_REQUIRE ? lua_pcall( L, 0, LUA_MULTRET, 0 ) : HL2SB_CallLuaChunk( L, LUA_MULTRET );
+		iError = HL2SB_CallLuaChunk( L, module ? 0 : LUA_MULTRET );
 	if ( iError != 0 && mode != LUA_FILE_REQUIRE ) {
 		luasrc_LuaErrorMsgF( "[Lua] FAILED %s: %s", filename, lua_tostring(L, -1) );
 		HL2SB_DispatchLuaErrorHooks( L, lua_tostring( L, -1 ), NULL );
@@ -3219,30 +3251,118 @@ static int HL2SB_LoadFolderModule( lua_State *state, const char *filename, const
     return HL2SB_LoadBootstrapModule( state, filename, name, &source );
 }
 
-// Original modules execute once per Lua state and follow their owning realm.
-static bool HL2SB_ShouldLoadModule( lua_State *state, const char *name )
+// The early dependency pass covers the modules required by includes/init.lua.
+// Leave any other files, including loose third-party modules, for require().
+// Client notification is loaded separately once Derma is ready.
+static bool HL2SB_ShouldLoadModule( const char *name )
 {
-    // This module registers Derma controls and is required after Derma initialization.
-    if ( !Q_stricmp( name, "notification.lua" ) )
-        return false;
+    static const char *const modules[] = {
+        "baseclass.lua", "concommand.lua", "saverestore.lua", "hook.lua",
+        "gamemode.lua", "weapons.lua", "scripted_ents.lua", "player_manager.lua",
+        "numpad.lua", "team.lua", "undo.lua", "cleanup.lua", "duplicator.lua",
+        "constraint.lua", "construct.lua", "usermessage.lua", "list.lua",
+        "cvars.lua", "http.lua", "properties.lua", "widget.lua", "cookie.lua",
+        "utf8.lua", "drive.lua",
 #ifdef CLIENT_DLL
-    // A client-side early return would still cache true for this server module.
-    if ( !Q_stricmp( name, "ai_schedule.lua" ) )
-        return false;
-#endif
-    static const char *const clientOnly[] = {
         "draw.lua", "markup.lua", "effects.lua", "halo.lua", "killicon.lua",
         "spawnmenu.lua", "controlpanel.lua", "presets.lua", "menubar.lua",
-        "matproxy.lua", "notification.lua", "search.lua", NULL
+        "matproxy.lua", "search.lua",
+#else
+        "ai_task.lua", "ai_schedule.lua",
+#endif
     };
-    lua_getglobal( state, "CLIENT" );
-    const bool client = lua_toboolean( state, -1 ) != 0;
+    for ( int i = 0; i < ARRAYSIZE( modules ); ++i )
+        if ( !Q_stricmp( name, modules[i] ) )
+            return true;
+    return false;
+}
+
+// The GLua cache belongs to this realm and is visible to scripts. module()
+// and explicit writes by a script remain responsible for package.loaded.
+static void HL2SB_PushGameModules( lua_State *state )
+{
+    lua_pushglobaltable( state );
+    lua_pushliteral( state, "_MODULES" );
+    lua_rawget( state, -2 );
+    if ( !lua_istable( state, -1 ) )
+    {
+        lua_pop( state, 1 );
+        lua_createtable( state, 0, 40 );
+        lua_pushliteral( state, "_MODULES" );
+        lua_pushvalue( state, -2 );
+        lua_rawset( state, -4 );
+    }
+    lua_remove( state, -2 );
+}
+
+static void HL2SB_MarkGameModuleLoaded( lua_State *state, const char *name )
+{
+    HL2SB_PushGameModules( state );
+    lua_pushstring( state, name );
+    lua_pushboolean( state, true );
+    lua_rawset( state, -3 );
     lua_pop( state, 1 );
-    if ( !client )
-        for ( int i = 0; clientOnly[i]; ++i )
-            if ( !Q_stricmp( name, clientOnly[i] ) )
-                return false;
-    return true;
+}
+
+static int HL2SB_LoadGameModule( lua_State *state, const char *filename, const char *name, LuaScriptFile *opened )
+{
+    const int top = lua_gettop( state );
+    HL2SB_PushGameModules( state );
+    lua_pushstring( state, name );
+    lua_rawget( state, -2 );
+    const bool loaded = !lua_isnil( state, -1 );
+    lua_settop( state, top );
+    if ( loaded )
+        return 0;
+
+    // The script can require itself while it runs. Only a completed load is
+    // recorded, so a failed load can also be retried.
+    const int status = HL2SB_LoadLuaFile( state, filename, LUA_FILE_GAME_MODULE, opened );
+    lua_settop( state, top );
+    if ( status == 0 )
+        HL2SB_MarkGameModuleLoaded( state, name );
+    return status;
+}
+
+static int HL2SB_GameRequire( lua_State *state )
+{
+    size_t length;
+    const char *input = luaL_checklstring( state, 1, &length );
+    char filename[MAX_PATH];
+    char name[MAX_PATH];
+    if ( length && length <= sizeof( filename ) - sizeof( LUA_PATH_MODULES "/.lua" ) &&
+         !memchr( input, '\0', length ) && !strchr( input, ':' ) && !strstr( input, ".." ) )
+    {
+        Q_strncpy( name, input, sizeof( name ) );
+        Q_strlower( name );
+        Q_FixSlashes( name, '/' );
+        if ( !Q_strcmp( name, "timer" ) )
+            return 0;
+        if ( name[0] != '/' && name[length - 1] != '/' && !strstr( name, "//" ) )
+        {
+            // A GLua name is a literal path below includes/modules. Dotted
+            // names and directory init.lua expansion belong to Lua's loader.
+            Q_snprintf( filename, sizeof( filename ), LUA_PATH_MODULES "/%s.lua", name );
+            const int status = HL2SB_LoadGameModule( state, filename, name, NULL );
+            if ( status == 0 )
+                return 0;
+            if ( status == HL2SB_LUA_FILE_SKIPPED && !strchr( name, '/' ) )
+            {
+                lua_pushvalue( state, lua_upvalueindex( 1 ) );
+                lua_pushstring( state, name );
+                lua_call( state, 1, 1 );
+                if ( lua_isfunction( state, -1 ) )
+                {
+                    lua_pushstring( state, name );
+                    lua_call( state, 1, 0 );
+                    HL2SB_MarkGameModuleLoaded( state, name );
+                    return 0;
+                }
+            }
+        }
+    }
+    lua_pushliteral( state, "Module not found!" );
+    return lua_error( state );
 }
 
 static int HL2SB_LoadBootstrapModule( lua_State *state, const char *filename, const char *name, LuaScriptFile *opened )
@@ -3250,6 +3370,13 @@ static int HL2SB_LoadBootstrapModule( lua_State *state, const char *filename, co
     const int top = lua_gettop( state );
     char moduleName[128];
     Q_FileBase( name, moduleName, sizeof( moduleName ) );
+    if ( Q_stristr( filename, "/includes/modules/" ) )
+    {
+        Q_strlower( moduleName );
+        return HL2SB_LoadGameModule( state, filename, moduleName, opened );
+    }
+
+    // Utility and net includes have separate bootstrap guards.
     luaL_getsubtable( state, LUA_REGISTRYINDEX, LUA_LOADED_TABLE );
     lua_getfield( state, -1, moduleName );
     bool loaded = false;
@@ -3373,7 +3500,7 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 		Q_snprintf( relative, sizeof( relative ), "%s/%s", path, s_pHL2SBFirst[ k ] );
 
 		LuaScriptFile source;
-		if ( ( moduleFolder && !HL2SB_ShouldLoadModule( L, s_pHL2SBFirst[k] ) ) ||
+		if ( ( moduleFolder && !HL2SB_ShouldLoadModule( s_pHL2SBFirst[k] ) ) ||
 		     !source.Open( relative ) )
 			continue;
 
@@ -3416,7 +3543,7 @@ LUA_API void luasrc_dofolder (lua_State *L, const char *path)
 				}
 			}
 
-			if ( bAlreadyLoaded || ( moduleFolder && !HL2SB_ShouldLoadModule( L, fn ) ) )
+			if ( bAlreadyLoaded || ( moduleFolder && !HL2SB_ShouldLoadModule( fn ) ) )
 			{
 				fn = g_pFullFileSystem->FindNext( fh );
 				continue;
@@ -3553,6 +3680,9 @@ LUA_API int luasrc_dofile_includes (lua_State *L, const char *pszName)
 
 	if ( hl2sb_dev_msgs.GetBool() )
 		Msg( "[Lua]   %s\n", relative );
+	if ( !Q_strnicmp( pszName, "modules/", sizeof( "modules/" ) - 1 ) )
+		return HL2SB_LoadBootstrapModule( L, relative, Q_UnqualifiedFileName( pszName ), &source );
+
 	if ( Q_stricmp( pszName, "init.lua" ) )
 	{
 		const int top = lua_gettop( L );
