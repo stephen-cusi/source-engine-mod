@@ -77,6 +77,8 @@ void C_SceneEntity::OnResetClientTime()
 
 char const *C_SceneEntity::GetSceneFileName()
 {
+	if ( m_bClientOnly )
+		return m_pScene ? m_pScene->GetFilename() : "";
 	return g_pStringTableClientSideChoreoScenes->GetString( m_nSceneStringIndex );
 }
 
@@ -203,110 +205,47 @@ void C_SceneEntity::SetupClientOnlyScene( const char *pszFilename, C_BaseFlex *p
 	m_bMultiplayer = bMultiplayer;
 	m_hOwner = pOwner;
 	m_bClientOnly = true;
+	m_bPaused = false;
+	m_flCurrentTime = 0.0f;
+	m_flForceClientTime = 0.0f;
 
-	char szFilename[128];
-	Assert( V_strlen( pszFilename ) < 128 );
-	V_strcpy( szFilename, pszFilename );
+	// A missing VCD leaves a usable, idle client entity. The scene cache
+	// normalizes the file extension before looking up a MAX_PATH-sized name.
+	if ( !pszFilename || !pszFilename[0] || V_strlen( pszFilename ) >= MAX_PATH )
+		return;
+	char szSceneHWM[MAX_PATH];
+	const char *szFilename = GetHWMorphSceneFileName( pszFilename, szSceneHWM ) ? szSceneHWM : pszFilename;
+	if ( V_strlen( szFilename ) + 4 >= MAX_PATH )
+		return;
 
-	char szSceneHWM[128];
-	if ( GetHWMorphSceneFileName( szFilename, szSceneHWM ) )
-	{
-		V_strcpy( szFilename, szSceneHWM );
-	}
+	LoadSceneFromFile( szFilename );
+	if ( !m_pScene )
+		return;
 
-	Assert( szFilename && szFilename[ 0 ] );
-	if (  szFilename && szFilename[ 0 ] )
-	{
-		LoadSceneFromFile( szFilename );
-		
-		if (!CommandLine()->FindParm("-hushasserts"))
-		{
-			Assert( m_pScene );
-		}
+	int types[] = {
+		CChoreoEvent::FLEXANIMATION, CChoreoEvent::EXPRESSION,
+		CChoreoEvent::GESTURE, CChoreoEvent::SEQUENCE,
+		CChoreoEvent::SPEAK, CChoreoEvent::LOOP
+	};
+	m_pScene->RemoveEventsExceptTypes( types, m_bMultiplayer ? ARRAYSIZE( types ) : 2 );
+	if ( m_bMultiplayer )
+		PrefetchAnimBlocks( m_pScene );
 
-		// Should handle gestures and sequences client side.
-		if ( m_bMultiplayer )
-		{
-			if ( m_pScene )
-			{
-				int types[6];
-				types[0] = CChoreoEvent::FLEXANIMATION;
-				types[1] = CChoreoEvent::EXPRESSION;
-				types[2] = CChoreoEvent::GESTURE;
-				types[3] = CChoreoEvent::SEQUENCE;
-				types[4] = CChoreoEvent::SPEAK;
-				types[5] = CChoreoEvent::LOOP;
-				m_pScene->RemoveEventsExceptTypes( types, 6 );
-			}
-
-			PrefetchAnimBlocks( m_pScene );
-		}
-		else
-		{
-			if ( m_pScene )
-			{
-				int types[ 2 ];
-				types[ 0 ] =  CChoreoEvent::FLEXANIMATION;
-				types[ 1 ] =  CChoreoEvent::EXPRESSION;
-				m_pScene->RemoveEventsExceptTypes( types, 2 );
-			}
-		}
-
-		SetNextClientThink( CLIENT_THINK_ALWAYS );
-	}
-
+	SetNextClientThink( CLIENT_THINK_ALWAYS );
+	ClearSceneEvents( m_pScene, false );
+	m_pScene->ResetSimulation();
 	if ( m_hOwner.Get() )
 	{
-		if (!CommandLine()->FindParm("-hushasserts"))
-		{
-			Assert( m_pScene );
-		}
-
-		if ( m_pScene )
-		{
-			ClearSceneEvents( m_pScene, false );
-
-			if ( m_bIsPlayingBack )
-			{
-				m_pScene->ResetSimulation();
-				m_hOwner->StartChoreoScene( m_pScene );
-			}
-			else
-			{
-				m_pScene->ResetSimulation();
-				m_hOwner->RemoveChoreoScene( m_pScene );
-			}
-
-			// Reset the flex weights when we start a new scene.  This is normally done on the player model, but since
-			// we don't have a player here yet - we need to do this!
-			ResetActorFlexesForScene();
-		}
+		m_hOwner->StartChoreoScene( m_pScene );
+		ResetActorFlexesForScene();
 	}
 	else
 	{
-		for( int i = 0; i < m_hActorList.Count() ; ++i )
+		for ( int i = 0; i < m_hActorList.Count(); ++i )
 		{
-			C_BaseFlex *actor = m_hActorList[ i ].Get();
-			if ( !actor )
-				continue;
-
-			Assert( m_pScene );
-
-			if ( m_pScene )
-			{
-				ClearSceneEvents( m_pScene, false );
-
-				if ( m_bIsPlayingBack )
-				{
-					m_pScene->ResetSimulation();
-					actor->StartChoreoScene( m_pScene );
-				}
-				else
-				{
-					m_pScene->ResetSimulation();
-					actor->RemoveChoreoScene( m_pScene );
-				}
-			}
+			C_BaseFlex *actor = m_hActorList[i].Get();
+			if ( actor )
+				actor->StartChoreoScene( m_pScene );
 		}
 	}
 }
@@ -815,7 +754,7 @@ CChoreoScene *C_SceneEntity::LoadScene( const char *filename )
 		return NULL;
 
 	pBuffer = new char[ bufsize ];
-	if ( !scenefilecache->GetSceneData( filename, (byte *)pBuffer, bufsize ) )
+	if ( !scenefilecache->GetSceneData( loadfile, (byte *)pBuffer, bufsize ) )
 	{
 		delete[] pBuffer;
 		return NULL;
@@ -890,14 +829,17 @@ void C_SceneEntity::UnloadScene( void )
 	if ( m_pScene )
 	{
 		ClearSceneEvents( m_pScene, false );
-		for ( int i = 0 ; i < m_pScene->GetNumActors(); i++ )
+		// A client owner is registered even if this scene has no actor tracks.
+		if ( m_bClientOnly && m_hOwner.Get() )
+			m_hOwner->RemoveChoreoScene( m_pScene );
+		else
 		{
-			C_BaseFlex *pTestActor = FindNamedActor( m_pScene->GetActor( i ) );
-
-			if ( !pTestActor )
-				continue;
-		
-			pTestActor->RemoveChoreoScene( m_pScene );
+			for ( int i = 0; i < m_pScene->GetNumActors(); ++i )
+			{
+				C_BaseFlex *actor = FindNamedActor( m_pScene->GetActor( i ) );
+				if ( actor )
+					actor->RemoveChoreoScene( m_pScene );
+			}
 		}
 	}
 	delete m_pScene;

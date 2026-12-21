@@ -1429,7 +1429,6 @@ static const LuaMetatableAlias_t s_LuaMetatableAliases[] = {
   { "NPC",               "NPC" },
   { "Vehicle",           "Vehicle" },
   { "NextBot",           "NextBot" },
-  { "CSEnt",             "CSEnt" },
   { "Tool",              "Tool" },
   { "ISave",             "ISave" },
   { "IRestore",          "IRestore" },

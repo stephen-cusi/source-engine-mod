@@ -348,6 +348,17 @@ ISaveRestoreBlockHandler *GetViewEffectsRestoreBlockHandler();
 CUtlLinkedList<CDataChangedEvent, unsigned short> g_DataChangedEvents;
 ClientFrameStage_t g_CurFrameStage = FRAME_UNDEFINED;
 
+#if defined( LUA_SDK )
+// Scene creation is blocked between the frame notifications, including
+// PreRender and PostRenderVGUI. A standalone RenderView has no such lock.
+static int s_OPGMRenderFrameDepth = 0;
+
+bool OPGM_IsRenderingFrame()
+{
+	return s_OPGMRenderFrameDepth > 0;
+}
+#endif
+
 
 class IMoveHelper;
 
@@ -2382,6 +2393,7 @@ void CHLClient::LevelShutdown( void )
 #endif
 
 #if defined( LUA_SDK )
+	s_OPGMRenderFrameDepth = 0;
 	luasrc_shutdown();
 #endif
 
@@ -2975,6 +2987,9 @@ void CHLClient::FrameStageNotify( ClientFrameStage_t curStage )
 
 			// Last thing before rendering, run simulation.
 			OnRenderStart();
+#if defined( LUA_SDK )
+			++s_OPGMRenderFrameDepth;
+#endif
 		}
 		break;
 		
@@ -2982,6 +2997,10 @@ void CHLClient::FrameStageNotify( ClientFrameStage_t curStage )
 		{
 			VPROF( "CHLClient::FrameStageNotify FRAME_RENDER_END" );
 			OnRenderEnd();
+#if defined( LUA_SDK )
+			if ( s_OPGMRenderFrameDepth > 0 )
+				--s_OPGMRenderFrameDepth;
+#endif
 
 			PREDICTION_SPEWVALUECHANGES();
 		}
@@ -3034,6 +3053,10 @@ void CHLClient::FrameStageNotify( ClientFrameStage_t curStage )
 		break;
 	case FRAME_START:
 		{
+#if defined( LUA_SDK )
+			// Recover if a screen update was abandoned before its end.
+			s_OPGMRenderFrameDepth = 0;
+#endif
 			// Mark the frame as open for client fx additions
 			SetFXCreationAllowed( true );
 			SetBeamCreationAllowed( true );

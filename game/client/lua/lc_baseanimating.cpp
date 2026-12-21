@@ -2140,6 +2140,10 @@ static int CBaseAnimating___tostring (lua_State *L) {
   CBaseAnimating *pEntity = lua_toanimating(L, 1);
   if (pEntity == NULL)
     lua_pushstring(L, "NULL");
+  else if (pEntity->entindex() == -1) {
+    extern void OPGM_PushLocalEntityString( lua_State *L, C_BaseEntity *entity );
+    OPGM_PushLocalEntityString( L, pEntity );
+  }
   else
     lua_pushfstring(L, "CBaseAnimating: %d \"%s\"", pEntity->entindex(), pEntity->GetClassname());
   return 1;

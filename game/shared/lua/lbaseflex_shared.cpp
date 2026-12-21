@@ -7,6 +7,11 @@
 #include "lbaseplayer_shared.h"
 #include "mathlib/lvector.h"
 #include "lvphysics_interface.h"
+#ifdef CLIENT_DLL
+#include "c_sceneentity.h"
+#include "igamesystem.h"
+#include "vcollide.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "lua/hl2sb_flexmanipulator.h"
@@ -25,70 +30,46 @@ CClientSideEntityManager::~CClientSideEntityManager()
 {
 }
 
+static const model_t *OPGM_LoadClientModel( const char *name )
+{
+    if ( !name || !name[0] )
+        return NULL;
+
+    // A precache entry can survive a map change without a live studio model.
+    // Check the pointer before querying its studio header, then load on demand.
+    const int index = modelinfo->GetModelIndex( name );
+    const model_t *model = index != -1 ? modelinfo->GetModel( index ) : NULL;
+    if ( model && modelinfo->GetStudiomodel( model ) )
+        return model;
+
+    model = engine->LoadModel( name, true );
+    if ( !model || modelinfo->RegisterDynamicModel( name, true ) == -1 )
+        return NULL;
+    return model;
+}
+
+// An OnEntityCreated hook can request removal before the constructor has
+// installed the CSEnt metatable. The entity list is still initializing it.
+static CUtlVector<C_BaseEntity *> s_OPGMInitializingClientEntities;
+
+static bool OPGM_InitializeClientEntity( C_BaseEntity *entity, const char *model, RenderGroup_t group )
+{
+    s_OPGMInitializingClientEntities.AddToTail( entity );
+    const bool initialized = entity->InitializeAsClientEntity( model, group );
+    s_OPGMInitializingClientEntities.RemoveMultipleFromTail( 1 );
+    return initialized;
+}
+
 lua_CBaseFlex *CClientSideEntityManager::CreateClientSideEntity( const char *pszModelName, RenderGroup_t renderGroup )
 {
-    if ( pszModelName == nullptr || pszModelName[0] == 0 )
-    {
-        DevWarning( "ClientsideModel: NULL or empty model name" );
+    const model_t *pModel = OPGM_LoadClientModel( pszModelName );
+    if ( !pModel )
         return NULL;
-    }
 
     lua_CBaseFlex *pClientSideEntity = new lua_CBaseFlex();
-
-    // HL2SB: upstream asks IModelInfo for a clientside model index
-    // (GetModelClientSideIndex, an Experiment addition).  The closest thing the
-    // shared IModelInfo has is GetModelIndex, and the studiomodel check below turns
-    // a stale precache hit into a reload -- which is the behaviour that is wanted.
-    int nModelIndex = modelinfo->GetModelIndex( pszModelName );
-
-    model_t *pModel = nullptr;
-
-    // First try get the existing model
-    if ( nModelIndex != -1 )
-    {
-        pModel = ( model_t * )modelinfo->GetModel( nModelIndex );
-
-        // After a map change, the pointer to the model may give an invalid studio model
-        // in that case, we need to force the model to be loaded again
-        //
-        // HL2SB (2026-09-25 crash fix): GetModel() itself answers NULL for a
-        // dead index, and feeding that NULL into GetStudiomodel is a guaranteed
-        // AV READ 0x20 in engine.dll!CModelInfo::GetStudiomodel.  First Person
-        // Body's Think/Tick hooks call ClientsideModel() the moment a map
-        // finishes loading - exactly the stale-index window - and took the
-        // process down every spawn.  Guard the NULL before dereferencing.
-        if ( pModel == nullptr || modelinfo->GetStudiomodel( pModel ) == nullptr )
-        {
-            pModel = nullptr;
-        }
-    }
-
-    if ( pModel == nullptr )
-    {
-        // Force loading of the model into memory immediately
-        pModel = ( model_t * )engine->LoadModel( pszModelName, true );
-        modelinfo->RegisterDynamicModel( pszModelName, true );
-
-        // HL2SB (2026-09-25 crash fix): the fallback can still fail (missing
-        // model, not precached, bad path).  InitClientEntity stores the
-        // pointer raw, so a NULL here surfaces later as a NULL model_t in
-        // bone/render paths - fail the creation instead, like GMod's
-        // ClientsideModel does with its error.mdl fallback.
-        if ( pModel == nullptr )
-        {
-            // HL2SB: delete, NOT Remove() - this entity has not gone through
-            // InitializeAsClientEntity yet and is in no client entity list;
-            // Remove() on it walked into CModelLoader::FindModel with a NULL
-            // name (Engine Error dialog at spawn, 2026-09-25).
-            delete pClientSideEntity;
-            DevWarning( "ClientsideModel: model '%s' failed to load", pszModelName );
-            return NULL;
-        }
-    }
-
     InitClientEntity( pClientSideEntity, pModel, renderGroup );
 
-    if ( pClientSideEntity->InitializeAsClientEntity( pszModelName, renderGroup ) == false )
+    if ( !OPGM_InitializeClientEntity( pClientSideEntity, pszModelName, renderGroup ) )
     {
         delete pClientSideEntity;
         DevWarning( "Failed to initialize clientside entity for model %s\n", pszModelName );
@@ -148,6 +129,16 @@ bool HL2SB_PushClientsideFlex( lua_State *L, CBaseEntity *pEntity )
 {
     if ( !pEntity || pEntity->IsServerEntity() )
         return false;
+
+    // A death ragdoll stays an Entity. Only ClientsideRagdoll promotes it
+    // to CSEnt, and both lua_pushentity and lua_pushanimating reuse it.
+    if ( dynamic_cast<C_ClientRagdoll *>( pEntity ) )
+    {
+        CBaseHandle handle;
+        handle.Set( pEntity );
+        HL2SB_PushCachedTypedEntityHandle( L, handle, LUA_BASEENTITYLIBNAME );
+        return true;
+    }
 
     lua_CBaseFlex *pFlex = dynamic_cast<lua_CBaseFlex *>( pEntity );
     if ( !pFlex )
@@ -245,6 +236,206 @@ LUA_BINDING_END( "boolean", "True if the entity has flex manipulator." )
 LUA_REGISTRATION_INIT( Entities )
 
 #ifdef CLIENT_DLL
+extern bool HL2SB_IsEntityUserdata( lua_State *L, int index );
+extern bool OPGM_IsDispatchingEntityRemoved( C_BaseEntity *entity );
+extern bool PhysIsInCallback();
+extern bool OPGM_IsRenderingFrame();
+
+// Keep the client handle and script table live through the next Think.
+// EntityRemoved may queue more entities, including children of this one.
+class COPGMCSEntRemovals : public CAutoGameSystemPerFrame
+{
+    struct Entry
+    {
+        EHANDLE entity;
+        int frame;
+        bool deferSolidFlag;
+    };
+    CUtlVector<Entry> m_pending;
+
+public:
+    COPGMCSEntRemovals() : CAutoGameSystemPerFrame( "CSEntRemovals" ) {}
+
+    void Queue( C_BaseEntity *entity )
+    {
+        if ( entity->IsMarkedForDeletion() || OPGM_IsDispatchingEntityRemoved( entity ) )
+            return;
+
+        // Changing solidity on a live physics body rechecks its collision
+        // filter. VPhysics cannot do that from inside PhysicsCollide.
+        Entry entry = { EHANDLE( entity ), gpGlobals->framecount, entity->VPhysicsGetObject() && PhysIsInCallback() };
+        m_pending.AddToTail( entry );
+        entity->SetRemovalFlag( true );
+        if ( !entry.deferSolidFlag )
+            entity->AddSolidFlags( FSOLID_NOT_SOLID );
+        entity->SetMoveType( MOVETYPE_NONE );
+    }
+
+    void Update( float ) OVERRIDE
+    {
+        if ( !m_pending.Count() || PhysIsInCallback() )
+            return;
+        int count = 0;
+        while ( count < m_pending.Count() && m_pending[count].frame != gpGlobals->framecount )
+        {
+            const Entry entry = m_pending[count++];
+            C_BaseEntity *entity = entry.entity.Get();
+            if ( !entity || entity->entindex() != -1 )
+                continue;
+            if ( entry.deferSolidFlag )
+                entity->AddSolidFlags( FSOLID_NOT_SOLID );
+            entity->SetRemovalFlag( false );
+            entity->Release();
+        }
+        if ( count )
+            m_pending.RemoveMultiple( 0, count );
+    }
+
+    void LevelShutdownPostEntity() OVERRIDE
+    {
+        m_pending.Purge();
+    }
+};
+
+static COPGMCSEntRemovals s_OPGMCSEntRemovals;
+
+static C_BaseEntity *OPGM_CSEntArgument( lua_State *L, int index, bool allowNull )
+{
+    if ( allowNull && lua_isnoneornil( L, index ) )
+        return NULL;
+    if ( !HL2SB_IsEntityUserdata( L, index ) )
+        luaL_typerror( L, index, "Entity" );
+    C_BaseEntity *entity = lua_toentity( L, index );
+    if ( !entity && !allowNull )
+        luaL_error( L, "Tried to use a NULL entity!" );
+    return entity;
+}
+
+bool OPGM_DeferCSEntRemoval( lua_State *L, C_BaseEntity *entity )
+{
+    if ( entity->entindex() != -1 || ( !luaL_testudata( L, 1, "CSEnt" ) &&
+         !s_OPGMInitializingClientEntities.HasElement( entity ) ) )
+        return false;
+
+    s_OPGMCSEntRemovals.Queue( entity );
+    return true;
+}
+
+static int OPGM_CSEntRemove( lua_State *L )
+{
+    C_BaseEntity *entity = OPGM_CSEntArgument( L, 1, true );
+    if ( !entity )
+        return 0;
+    if ( entity->entindex() != -1 )
+        luasrc_LuaErrorMsgF( "Trying to remove server entity %s#%d on client!", entity->GetClassname(), entity->entindex() );
+    else
+        s_OPGMCSEntRemovals.Queue( entity );
+    return 0;
+}
+
+static int OPGM_CSEntGC( lua_State *L )
+{
+    C_BaseEntity *entity = OPGM_CSEntArgument( L, 1, true );
+    if ( entity && entity->entindex() == -1 )
+    {
+        s_OPGMCSEntRemovals.Queue( entity );
+        static_cast<CBaseHandle *>( lua_touserdata( L, 1 ) )->Term();
+    }
+    return 0;
+}
+
+static int OPGM_CSEntToString( lua_State *L )
+{
+    C_BaseEntity *entity = OPGM_CSEntArgument( L, 1, true );
+    if ( !entity )
+        lua_pushliteral( L, "[NULL CSEntity]" );
+    else
+        lua_pushfstring( L, "CSEntity [%s]", dynamic_cast<C_ClientRagdoll *>( entity ) ?
+            "class C_ClientRagdoll" : entity->GetClassname() );
+    return 1;
+}
+
+static int OPGM_CSEntIndex( lua_State *L )
+{
+    luaL_getmetatable( L, "CSEnt" );
+    lua_pushvalue( L, 2 );
+    lua_rawget( L, -2 );
+    if ( !lua_isnil( L, -1 ) )
+        return 1;
+    lua_pop( L, 2 );
+
+    luaL_getmetatable( L, LUA_BASEENTITYLIBNAME );
+    lua_pushvalue( L, 2 );
+    lua_rawget( L, -2 );
+    if ( !lua_isnil( L, -1 ) || !OPGM_CSEntArgument( L, 1, true ) )
+        return 1;
+    lua_pop( L, 1 );
+
+    // Preserve the Entity extension's instance table and legacy Owner lookup.
+    lua_getfield( L, -1, "__index" );
+    if ( !lua_isfunction( L, -1 ) || lua_tocfunction( L, -1 ) == OPGM_CSEntIndex )
+        return 0;
+    lua_pushvalue( L, 1 );
+    lua_pushvalue( L, 2 );
+    lua_call( L, 2, 1 );
+    return 1;
+}
+
+static void OPGM_RegisterCSEnt( lua_State *L )
+{
+    luaL_newmetatable( L, "CSEnt" );
+    lua_pushnil( L );
+    lua_setfield( L, -2, "__name" );
+    lua_pushliteral( L, "CSEnt" );
+    lua_setfield( L, -2, "MetaName" );
+    lua_pushinteger( L, 9 );
+    lua_setfield( L, -2, "MetaID" );
+    luaL_getmetatable( L, LUA_BASEENTITYLIBNAME );
+    lua_getfield( L, -1, "__newindex" );
+    lua_setfield( L, -3, "__newindex" );
+    lua_setfield( L, -2, "MetaBaseClass" );
+    lua_pushcfunction( L, OPGM_CSEntIndex );
+    lua_setfield( L, -2, "__index" );
+    lua_pushcfunction( L, OPGM_CSEntToString );
+    lua_setfield( L, -2, "__tostring" );
+    lua_pushcfunction( L, OPGM_CSEntGC );
+    lua_setfield( L, -2, "__gc" );
+    lua_pushcfunction( L, OPGM_CSEntRemove );
+    lua_setfield( L, -2, "Remove" );
+    lua_pop( L, 1 );
+}
+
+static int OPGM_PushCSEnt( lua_State *L, C_BaseEntity *entity )
+{
+    CBaseHandle handle;
+    handle.Set( entity );
+    HL2SB_PushCachedTypedEntityHandle( L, handle, "CSEnt" );
+    return 1;
+}
+
+static int OPGM_ClientsideScene( lua_State *L )
+{
+    if ( OPGM_IsRenderingFrame() )
+    {
+        luasrc_LuaErrorMsg( "ClientsideScene cannot be called while rendering" );
+        return 0;
+    }
+
+    CHandle<C_BaseFlex> actor = dynamic_cast<C_BaseFlex *>( OPGM_CSEntArgument( L, 2, false ) );
+    if ( !actor.Get() )
+        return 0;
+    const char *filename = luaL_checkstring( L, 1 );
+    C_SceneEntity *scene = new C_SceneEntity();
+    if ( !OPGM_InitializeClientEntity( scene, NULL, RENDER_GROUP_OTHER ) || !actor.Get() )
+    {
+        scene->Release();
+        return 0;
+    }
+
+    scene->SetupClientOnlyScene( filename, actor.Get(), true );
+    return OPGM_PushCSEnt( L, scene );
+}
+
 static int OPGM_ClientsideRagdoll( lua_State *L )
 {
     const char *model = luaL_checkstring( L, 1 );
@@ -260,41 +451,78 @@ static int OPGM_ClientsideRagdoll( lua_State *L )
             group = RENDER_GROUP_OPAQUE_ENTITY;
     }
 
-    int index = modelinfo->GetModelIndex( model );
-    if ( index == -1 )
-    {
-        if ( !engine->LoadModel( model, true ) )
-            return 0;
-        index = modelinfo->RegisterDynamicModel( model, true );
-    }
-    if ( index == -1 || !modelinfo->GetVCollide( index ) )
+    const model_t *loaded = OPGM_LoadClientModel( model );
+    if ( !loaded )
         return 0;
 
     C_ClientRagdoll *ragdoll = new C_ClientRagdoll( false );
-    if ( !ragdoll->InitializeAsClientEntity( model, (RenderGroup_t)group ) || !ragdoll->GetModelPtr() )
+    // A freshly registered dynamic index can still be pending. Initialize
+    // the studio state from the synchronous model just as ClientsideModel does.
+    ragdoll->SetModelPointer( loaded );
+    if ( !OPGM_InitializeClientEntity( ragdoll, model, (RenderGroup_t)group ) )
     {
         ragdoll->Release();
         return 0;
     }
 
     ragdoll->SetModelName( AllocPooledString( model ) );
+    ragdoll->SetCollisionGroup( COLLISION_GROUP_DEBRIS );
     ragdoll->AddEffects( EF_NODRAW | EF_NOSHADOW );
     ragdoll->m_nRenderFX = kRenderFxRagdoll;
-    ragdoll->SetNextClientThink( CLIENT_THINK_ALWAYS );
 
-    // A standalone ragdoll starts at rest, without a source entity or a death hook.
-    matrix3x4_t previous[MAXSTUDIOBONES], current[MAXSTUDIOBONES], pose[MAXSTUDIOBONES];
+    // Props and missing models still expose a client ragdoll, without a
+    // physics body. Its ClientThink requires an initialized ragdoll.
+    const vcollide_t *collision = modelinfo->GetVCollide( ragdoll->GetModel() );
+    if ( collision && collision->solidCount > 1 && ragdoll->GetModelPtr() )
     {
-        C_BaseAnimating::AutoAllowBoneAccess access( true, false );
-        ragdoll->GetRagdollInitBoneArrays( previous, current, pose, 0.0f );
+        matrix3x4_t previous[MAXSTUDIOBONES], current[MAXSTUDIOBONES], pose[MAXSTUDIOBONES];
+        {
+            C_BaseAnimating::AutoAllowBoneAccess access( true, false );
+            ragdoll->GetRagdollInitBoneArrays( previous, current, pose, 0.0f );
+        }
+        if ( ragdoll->InitAsClientRagdoll( previous, current, pose, 0.0f ) )
+            ragdoll->SetNextClientThink( CLIENT_THINK_ALWAYS );
     }
-    if ( !ragdoll->InitAsClientRagdoll( previous, current, pose, 0.0f ) )
+    if ( !ragdoll->IsRagdoll() )
     {
-        ragdoll->Release();
-        return 0;
+        ragdoll->SetSequence( -1 );
+        ragdoll->SetPlaybackRate( 0.0f );
     }
-    lua_pushentity( L, ragdoll );
-    return 1;
+    return OPGM_PushCSEnt( L, ragdoll );
+}
+
+static void OPGM_UpdateClientModelBounds( C_BaseEntity *entity )
+{
+    if ( !entity->GetModel() )
+        return;
+    Vector mins, maxs;
+    modelinfo->GetModelBounds( entity->GetModel(), mins, maxs );
+    entity->SetCollisionBounds( mins, maxs );
+}
+
+bool OPGM_SetClientsideModel( C_BaseEntity *entity, const char *name )
+{
+    if ( !dynamic_cast<C_BaseFlex *>( entity ) )
+        return false;
+
+    const model_t *model = OPGM_LoadClientModel( name );
+    if ( !model )
+        return true;
+
+    if ( entity->GetModel() != model )
+    {
+        // Do not carry the previous dynamic index into OnNewModel. As in
+        // construction, install the loaded studio data before its index so
+        // the new sequence bounds are available to Lua in this same call.
+        entity->SetModelByIndex( -1 );
+        entity->SetModelPointer( model );
+    }
+    if ( entity->SetModel( name ) )
+    {
+        entity->SetModelName( AllocPooledString( name ) );
+        OPGM_UpdateClientModelBounds( entity );
+    }
+    return true;
 }
 
 static int HL2SB_ClientsideModel( lua_State *L )
@@ -319,8 +547,10 @@ static int HL2SB_ClientsideModel( lua_State *L )
     lua_CBaseFlex *entity = g_pClientSideEntityManager->CreateClientSideEntity( model, (RenderGroup_t)group );
     if ( !entity )
         return 0;
-    lua_pushbaseflex( L, entity );
-    return 1;
+    entity->SetModelName( AllocPooledString( model ) );
+    entity->SetCollisionGroup( COLLISION_GROUP_DEBRIS );
+    OPGM_UpdateClientModelBounds( entity );
+    return OPGM_PushCSEnt( L, entity );
 }
 
 LUA_BINDING_BEGIN( Entities, CreateClientEntity, "library", "Create a clientside entity with the specified model.", "client" )
@@ -455,6 +685,9 @@ LUALIB_API int luaopen_CBaseFlex_shared( lua_State *L )
     luaL_register_entity_library( L, Entities_luaRegistry );
 
 #ifdef CLIENT_DLL
+    OPGM_RegisterCSEnt( L );
+    lua_pushcfunction( L, OPGM_ClientsideScene );
+    lua_setglobal( L, "ClientsideScene" );
     lua_pushcfunction( L, HL2SB_ClientsideModel );
     lua_setglobal( L, "ClientsideModel" );
     lua_pushcfunction( L, OPGM_ClientsideRagdoll );

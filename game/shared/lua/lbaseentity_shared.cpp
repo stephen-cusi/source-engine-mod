@@ -120,7 +120,6 @@ LUA_API lua_CBaseEntity *lua_toentity (lua_State *L, int idx) {
 // Keyed by serial so a recycled edict slot gets a fresh entry.
 static int s_iEntityCacheKey = 0;
 #ifdef CLIENT_DLL
-static int s_iClientsideFlexCacheKey = 0;
 static int s_OPGMFullUpdatePlayerCacheKey = 0;
 
 static bool OPGM_PushFullUpdatePlayerCache( lua_State *L, bool create )
@@ -181,32 +180,6 @@ void OPGM_RestoreFullUpdatePlayer( lua_State *L, CBaseEntity *pEntity, const CBa
   }
   lua_pop( L, 1 );
 }
-
-static bool HL2SB_PromoteCachedClientsideFlex( lua_State *L, int key )
-{
-  lua_pushlightuserdata(L, &s_iEntityCacheKey);
-  lua_rawget(L, LUA_REGISTRYINDEX);
-  if (!lua_istable(L, -1)) {
-    lua_pop(L, 1);
-    return false;
-  }
-
-  lua_rawgeti(L, -1, key);
-  if (!luaL_testudata(L, -1, LUA_BASEENTITYLIBNAME)) {
-    lua_pop(L, 2);
-    return false;
-  }
-
-  // A generic push before flex registration may already own the handle.
-  luaL_getmetatable(L, LUA_CBASEFLEXLIBNAME);
-  lua_setmetatable(L, -2);
-  lua_pushvalue(L, -1);
-  lua_rawseti(L, -4, key);
-  lua_pushnil(L);
-  lua_rawseti(L, -3, key);
-  lua_remove(L, -2);
-  return true;
-}
 #endif
 
 // Keep one handle userdata across generic and typed Lua lookups.
@@ -220,26 +193,14 @@ void HL2SB_PushCachedTypedEntityHandle( lua_State *L, const CBaseHandle &handle,
   }
 
   const int key = handle.ToInt();
+  // OnEntityCreated can expose a model before its constructor returns.
+  // Keep that userdata alive until the client entity list releases its handle.
   void *cacheKey = &s_iEntityCacheKey;
-  bool bWeakValues = false;
-#ifdef CLIENT_DLL
-  // Temporary client models can be recreated repeatedly in one map. Keep
-  // their identity while Lua holds them without pinning every old handle.
-  bWeakValues = Q_strcmp(metatable, LUA_CBASEFLEXLIBNAME) == 0;
-  if (bWeakValues)
-    cacheKey = &s_iClientsideFlexCacheKey;
-#endif
   lua_pushlightuserdata(L, cacheKey);
   lua_rawget(L, LUA_REGISTRYINDEX);
   if (lua_isnil(L, -1)) {
     lua_pop(L, 1);
     lua_newtable(L);
-    if (bWeakValues) {
-      lua_newtable(L);
-      lua_pushliteral(L, "v");
-      lua_setfield(L, -2, "__mode");
-      lua_setmetatable(L, -2);
-    }
     lua_pushlightuserdata(L, cacheKey);
     lua_rawget(L, LUA_REGISTRYINDEX);
     if (lua_isnil(L, -1)) {
@@ -255,20 +216,15 @@ void HL2SB_PushCachedTypedEntityHandle( lua_State *L, const CBaseHandle &handle,
   lua_rawgeti(L, -1, key);
   if (lua_isnil(L, -1)) {
     lua_pop(L, 1);
-#ifdef CLIENT_DLL
-    if (bWeakValues && HL2SB_PromoteCachedClientsideFlex(L, key)) {
-      lua_remove(L, -2);
-      return;
-    }
-#endif
     CopyConstruct((CBaseHandle *)lua_newuserdata(L, sizeof(CBaseHandle)), handle);
-    luaL_getmetatable(L, metatable);
-    lua_setmetatable(L, -2);
 
-    // A finalizer may have pushed this handle during the userdata allocation.
+    // A finalizer may have pushed this handle during allocation. Only the
+    // adopted userdata may own the CSEnt finalizer.
     lua_rawgeti(L, -2, key);
     if (lua_isnil(L, -1)) {
       lua_pop(L, 1);
+      luaL_getmetatable(L, metatable);
+      lua_setmetatable(L, -2);
       if (handle.Get()) {
         lua_pushvalue(L, -1);
         lua_rawseti(L, -3, key);
@@ -278,7 +234,13 @@ void HL2SB_PushCachedTypedEntityHandle( lua_State *L, const CBaseHandle &handle,
     }
     lua_remove(L, -2);
   }
-  if (!bWeakValues && Q_strcmp(metatable, LUA_BASEENTITYLIBNAME) != 0 && luaL_testudata(L, -1, LUA_BASEENTITYLIBNAME)) {
+  bool promote = Q_strcmp(metatable, LUA_BASEENTITYLIBNAME) != 0 && luaL_testudata(L, -1, LUA_BASEENTITYLIBNAME);
+#ifdef CLIENT_DLL
+  // Only the explicit model, ragdoll and scene constructors request CSEnt.
+  if (!Q_strcmp(metatable, "CSEnt") && luaL_testudata(L, -1, LUA_CBASEFLEXLIBNAME))
+    promote = true;
+#endif
+  if (promote) {
     // Preserve a handle first seen before its typed metatable was available.
     luaL_getmetatable(L, metatable);
     lua_setmetatable(L, -2);
@@ -489,6 +451,10 @@ void CBaseEntity::PushLuaInstanceSafe (lua_State *L, CBaseEntity *pEntity) {
 
 LUALIB_API lua_CBaseEntity *luaL_checkentity (lua_State *L, int narg) {
   lua_CBaseEntity *d = lua_toentity(L, narg);
+#ifdef CLIENT_DLL
+  if (!d && luaL_testudata(L, narg, "CSEnt"))
+    luaL_error(L, "Tried to use a NULL entity!");
+#endif
   if (d == NULL)  /* avoid extra test when d is not 0 */
     luaL_argerror(L, narg, "CBaseEntity expected, got NULL entity");
   return d;
@@ -3678,7 +3644,8 @@ static int CBaseEntity_Remove (lua_State *L) {
   CBaseEntity *entity = luaL_checkentity(L, 1);
 #ifdef CLIENT_DLL
   extern bool HL2SB_RequestLuaEffectRemoval( C_BaseEntity *entity );
-  if ( HL2SB_RequestLuaEffectRemoval( entity ) ) return 0;
+  extern bool OPGM_DeferCSEntRemoval( lua_State *L, C_BaseEntity *entity );
+  if ( OPGM_DeferCSEntRemoval( L, entity ) || HL2SB_RequestLuaEffectRemoval( entity ) ) return 0;
   if (entity->entindex() == 0 || entity->IsPlayer())
 #else
   if (entity == GetWorldEntity() || entity->IsPlayer())
@@ -4070,15 +4037,18 @@ static int CBaseEntity_SetLocalVelocity (lua_State *L) {
 
 static int CBaseEntity_SetModel (lua_State *L) {
 #ifdef CLIENT_DLL
+  CBaseEntity *pEntity = luaL_checkentity(L, 1);
+  const char *pszModel = luaL_checkstring(L, 2);
+  extern bool OPGM_SetClientsideModel( C_BaseEntity *entity, const char *name );
+  if (luaL_testudata(L, 1, "CSEnt") && OPGM_SetClientsideModel(pEntity, pszModel))
+    return 0;
+
   // HL2SB: make the model actually loadable first.  The minecraft SWEP
   // re-models its viewmodel in the same frame the weapon deploys -- the server
   // already precached the block model, but the client's model dictionary may
   // not have the string-table entry yet, GetModelIndex() is -1 and
   // C_BaseAnimating::SetModel fails, leaving the VM modelless. Load on demand like
   // the ClientsideModel path (lbaseflex_shared.cpp) does.
-  CBaseEntity *pEntity = luaL_checkentity(L, 1);
-  const char *pszModel = luaL_checkstring(L, 2);
-
   if ( pszModel != NULL && pszModel[0] != '\0' && modelinfo->GetModelIndex( pszModel ) == -1 )
   {
     model_t *pModel = ( model_t * )engine->LoadModel( pszModel, true );
@@ -6475,10 +6445,23 @@ static int CBaseEntity___eq (lua_State *L) {
   return 1;
 }
 
+#ifdef CLIENT_DLL
+// OnEntityCreated sees the ordinary Entity wrapper before CSEnt promotion.
+void OPGM_PushLocalEntityString( lua_State *L, C_BaseEntity *entity )
+{
+  const char *name = dynamic_cast<C_ClientRagdoll *>( entity ) ? "class C_ClientRagdoll" : entity->GetClassname();
+  lua_pushfstring( L, "Entity [-1][%s]", name );
+}
+#endif
+
 static int CBaseEntity___tostring (lua_State *L) {
   CBaseEntity *pEntity = lua_toentity(L, 1);
   if (pEntity == NULL)
     lua_pushstring(L, "NULL");
+#ifdef CLIENT_DLL
+  else if (pEntity->entindex() == -1)
+    OPGM_PushLocalEntityString( L, pEntity );
+#endif
   else
     lua_pushfstring(L, "CBaseEntity: %d %s", pEntity->entindex(), pEntity->GetClassname());
   return 1;
@@ -6802,8 +6785,8 @@ static int CBaseEntity_AddRelationship (lua_State *L) {
 // group and reports it to the server, whose line-of-sight check then tells
 // "watched through a window" from "watched through a wall".  Scripted
 // entities answer ENT.RenderGroup (CBaseScripted::GetRenderGroup already
-// resolves it, both realms); everything else -- world props, doors -- answers
-// the opaque group, GMod's usual answer for solid non-scripted geometry.
+// resolves it, both realms). CSEnt models use their live material group.
+// World props and doors retain the usual opaque group for solid geometry.
 // The one lie: a translucent-material prop also reads opaque here, which
 // makes the statue more conservative (it freezes), never less.
 //-----------------------------------------------------------------------------
@@ -6811,7 +6794,8 @@ static int CBaseEntity_GetRenderGroup (lua_State *L) {
   CBaseEntity *pEntity = luaL_checkentity( L, 1 );
   CBaseScripted *pScripted = dynamic_cast< CBaseScripted * >( pEntity );
 #ifdef CLIENT_DLL
-  lua_pushinteger( L, pScripted ? (int)pScripted->GetRenderGroup() : RENDER_GROUP_OPAQUE_ENTITY );
+  const bool useModelGroup = luaL_testudata( L, 1, "CSEnt" ) && pEntity->GetModel();
+  lua_pushinteger( L, pScripted || useModelGroup ? (int)pEntity->GetRenderGroup() : RENDER_GROUP_OPAQUE_ENTITY );
 #else
   // Only the client ever asks (scp173's settings coroutine is autorun/client),
   // and CBaseScripted::GetRenderGroup / RenderGroup_t are client-only too.
@@ -8580,6 +8564,9 @@ static int CBaseEntity_GetParentWorldTransformMatrix (lua_State *L) {
 bool HL2SB_IsEntityUserdata(lua_State *L, int index) {
   if (lua_type(L,index) != LUA_TUSERDATA || lua_rawlen(L,index) != sizeof(CBaseHandle)) return false;
   static const char *const metatables[] = {
+#ifdef CLIENT_DLL
+    "CSEnt",
+#endif
     "CBaseEntity", "CBaseAnimating", "CBaseFlex", "CBaseCombatCharacter",
     "CBasePlayer", "CHL2MP_Player", "CBaseCombatWeapon", "Vehicle", "NPC", "NextBot"
   };
