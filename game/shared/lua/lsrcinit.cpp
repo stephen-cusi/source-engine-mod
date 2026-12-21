@@ -961,6 +961,7 @@ static int lua_game_AddDecal( lua_State *state )
 // touch there would force a full-tree rebuild (waf has no header dependency
 // propagation), and only lsrcinit.cpp needs to see this.
 LUALIB_API int (luaopen_CSEmitter) (lua_State *L);
+LUALIB_API int luaopen_PhysCollide ( lua_State *L );
 #ifdef CLIENT_DLL
 // HL2SB: GMod's .pcf engine-particle surface (game/client/lua/lnewparticle.cpp).
 LUALIB_API int (luaopen_CNewParticleEffect) (lua_State *L);
@@ -1234,6 +1235,7 @@ static const luaL_Reg luasrclibs[] = {
   {LUA_INPUTLIBNAME, luaopen_input},
 #endif
   {LUA_PHYSICSOBJECTLIBNAME, luaopen_IPhysicsObject},
+  {"PhysCollide", luaopen_PhysCollide},
   {LUA_PHYSICSSURFACEPROPSLIBNAME, luaopen_IPhysicsSurfaceProps},
   {LUA_PREDICTIONSYSTEMLIBNAME, luaopen_IPredictionSystem},
 #ifdef CLIENT_DLL
@@ -1591,6 +1593,7 @@ static void luasrc_install_metatable_aliases (lua_State *L) {
 #define LUA_TYPE_MATRIX       29
 #define LUA_TYPE_FILE         34
 #define LUA_TYPE_PROJTEX      41
+#define LUA_TYPE_PHYSCOLLIDE  42
 #define LUA_TYPE_USERDATA      7
 // GMod's Color metatable reports MetaID 44, not the TYPE_COLOR = 255 constant --
 // 255 is a networking hack for net.WriteType (see the TYPE enum), while the
@@ -1649,6 +1652,7 @@ static const LuaTypeInfo_t s_LuaTypeInfo[] = {
   { LUA_MATERIALLIBNAME,        "IMaterial",       LUA_TYPE_MATERIAL,   NULL },
   { LUA_ITEXTUREMETANAME,       "ITexture",        LUA_TYPE_TEXTURE,    NULL },
   { "ProjectedTexture",        "ProjectedTexture",LUA_TYPE_PROJTEX,    NULL },
+  { "PhysCollide",              "PhysCollide",     LUA_TYPE_PHYSCOLLIDE,NULL },
   { LUA_CONVARLIBNAME,          "ConVar",          LUA_TYPE_CONVAR,     NULL },
   { LUA_CONCOMMANDLIBNAME,      "ConCommand",      LUA_TYPE_CONVAR,     NULL },
   { LUA_PHYSICSOBJECTLIBNAME,   "PhysObj",         LUA_TYPE_PHYSOBJ,    NULL },
