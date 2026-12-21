@@ -9,7 +9,6 @@
 #include "lvphysics_interface.h"
 #ifdef CLIENT_DLL
 #include "c_sceneentity.h"
-#include "igamesystem.h"
 #include "vcollide.h"
 #endif
 
@@ -48,18 +47,6 @@ static const model_t *OPGM_LoadClientModel( const char *name )
     return model;
 }
 
-// An OnEntityCreated hook can request removal before the constructor has
-// installed the CSEnt metatable. The entity list is still initializing it.
-static CUtlVector<C_BaseEntity *> s_OPGMInitializingClientEntities;
-
-static bool OPGM_InitializeClientEntity( C_BaseEntity *entity, const char *model, RenderGroup_t group )
-{
-    s_OPGMInitializingClientEntities.AddToTail( entity );
-    const bool initialized = entity->InitializeAsClientEntity( model, group );
-    s_OPGMInitializingClientEntities.RemoveMultipleFromTail( 1 );
-    return initialized;
-}
-
 lua_CBaseFlex *CClientSideEntityManager::CreateClientSideEntity( const char *pszModelName, RenderGroup_t renderGroup )
 {
     const model_t *pModel = OPGM_LoadClientModel( pszModelName );
@@ -69,7 +56,7 @@ lua_CBaseFlex *CClientSideEntityManager::CreateClientSideEntity( const char *psz
     lua_CBaseFlex *pClientSideEntity = new lua_CBaseFlex();
     InitClientEntity( pClientSideEntity, pModel, renderGroup );
 
-    if ( !OPGM_InitializeClientEntity( pClientSideEntity, pszModelName, renderGroup ) )
+    if ( !pClientSideEntity->InitializeAsClientEntity( pszModelName, renderGroup ) )
     {
         delete pClientSideEntity;
         DevWarning( "Failed to initialize clientside entity for model %s\n", pszModelName );
@@ -237,67 +224,8 @@ LUA_REGISTRATION_INIT( Entities )
 
 #ifdef CLIENT_DLL
 extern bool HL2SB_IsEntityUserdata( lua_State *L, int index );
-extern bool OPGM_IsDispatchingEntityRemoved( C_BaseEntity *entity );
-extern bool PhysIsInCallback();
+extern void OPGM_QueueClientEntityRemoval( C_BaseEntity *entity, bool bCSEnt );
 extern bool OPGM_IsRenderingFrame();
-
-// Keep the client handle and script table live through the next Think.
-// EntityRemoved may queue more entities, including children of this one.
-class COPGMCSEntRemovals : public CAutoGameSystemPerFrame
-{
-    struct Entry
-    {
-        EHANDLE entity;
-        int frame;
-        bool deferSolidFlag;
-    };
-    CUtlVector<Entry> m_pending;
-
-public:
-    COPGMCSEntRemovals() : CAutoGameSystemPerFrame( "CSEntRemovals" ) {}
-
-    void Queue( C_BaseEntity *entity )
-    {
-        if ( entity->IsMarkedForDeletion() || OPGM_IsDispatchingEntityRemoved( entity ) )
-            return;
-
-        // Changing solidity on a live physics body rechecks its collision
-        // filter. VPhysics cannot do that from inside PhysicsCollide.
-        Entry entry = { EHANDLE( entity ), gpGlobals->framecount, entity->VPhysicsGetObject() && PhysIsInCallback() };
-        m_pending.AddToTail( entry );
-        entity->SetRemovalFlag( true );
-        if ( !entry.deferSolidFlag )
-            entity->AddSolidFlags( FSOLID_NOT_SOLID );
-        entity->SetMoveType( MOVETYPE_NONE );
-    }
-
-    void Update( float ) OVERRIDE
-    {
-        if ( !m_pending.Count() || PhysIsInCallback() )
-            return;
-        int count = 0;
-        while ( count < m_pending.Count() && m_pending[count].frame != gpGlobals->framecount )
-        {
-            const Entry entry = m_pending[count++];
-            C_BaseEntity *entity = entry.entity.Get();
-            if ( !entity || entity->entindex() != -1 )
-                continue;
-            if ( entry.deferSolidFlag )
-                entity->AddSolidFlags( FSOLID_NOT_SOLID );
-            entity->SetRemovalFlag( false );
-            entity->Release();
-        }
-        if ( count )
-            m_pending.RemoveMultiple( 0, count );
-    }
-
-    void LevelShutdownPostEntity() OVERRIDE
-    {
-        m_pending.Purge();
-    }
-};
-
-static COPGMCSEntRemovals s_OPGMCSEntRemovals;
 
 static C_BaseEntity *OPGM_CSEntArgument( lua_State *L, int index, bool allowNull )
 {
@@ -311,25 +239,11 @@ static C_BaseEntity *OPGM_CSEntArgument( lua_State *L, int index, bool allowNull
     return entity;
 }
 
-bool OPGM_DeferCSEntRemoval( lua_State *L, C_BaseEntity *entity )
-{
-    if ( entity->entindex() != -1 || ( !luaL_testudata( L, 1, "CSEnt" ) &&
-         !s_OPGMInitializingClientEntities.HasElement( entity ) ) )
-        return false;
-
-    s_OPGMCSEntRemovals.Queue( entity );
-    return true;
-}
-
 static int OPGM_CSEntRemove( lua_State *L )
 {
     C_BaseEntity *entity = OPGM_CSEntArgument( L, 1, true );
-    if ( !entity )
-        return 0;
-    if ( entity->entindex() != -1 )
-        luasrc_LuaErrorMsgF( "Trying to remove server entity %s#%d on client!", entity->GetClassname(), entity->entindex() );
-    else
-        s_OPGMCSEntRemovals.Queue( entity );
+    if ( entity )
+        OPGM_QueueClientEntityRemoval( entity, true );
     return 0;
 }
 
@@ -338,7 +252,7 @@ static int OPGM_CSEntGC( lua_State *L )
     C_BaseEntity *entity = OPGM_CSEntArgument( L, 1, true );
     if ( entity && entity->entindex() == -1 )
     {
-        s_OPGMCSEntRemovals.Queue( entity );
+        OPGM_QueueClientEntityRemoval( entity, true );
         static_cast<CBaseHandle *>( lua_touserdata( L, 1 ) )->Term();
     }
     return 0;
@@ -426,7 +340,7 @@ static int OPGM_ClientsideScene( lua_State *L )
         return 0;
     const char *filename = luaL_checkstring( L, 1 );
     C_SceneEntity *scene = new C_SceneEntity();
-    if ( !OPGM_InitializeClientEntity( scene, NULL, RENDER_GROUP_OTHER ) || !actor.Get() )
+    if ( !scene->InitializeAsClientEntity( NULL, RENDER_GROUP_OTHER ) || !actor.Get() )
     {
         scene->Release();
         return 0;
@@ -459,7 +373,7 @@ static int OPGM_ClientsideRagdoll( lua_State *L )
     // A freshly registered dynamic index can still be pending. Initialize
     // the studio state from the synchronous model just as ClientsideModel does.
     ragdoll->SetModelPointer( loaded );
-    if ( !OPGM_InitializeClientEntity( ragdoll, model, (RenderGroup_t)group ) )
+    if ( !ragdoll->InitializeAsClientEntity( model, (RenderGroup_t)group ) )
     {
         ragdoll->Release();
         return 0;

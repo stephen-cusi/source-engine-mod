@@ -521,6 +521,10 @@ LUA_BINDING_BEGIN( Entities, FindAllByClass, "library", "Finds all entities whos
     while ( ( pEnt = gEntList.NextEnt( pEnt ) ) != NULL )
 #endif
     {
+#ifdef CLIENT_DLL
+        if ( pEnt->IsMarkedForDeletion() )
+            continue;
+#endif
         if ( HL2SB_ClassPatternMatch( pEnt->GetClassname(), pszPattern ) )
         {
             lua_pushinteger( L, ++i );

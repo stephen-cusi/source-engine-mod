@@ -52,6 +52,11 @@ void CClientThinkList::LevelShutdownPreEntity()
 
 void CClientThinkList::LevelShutdownPostEntity()
 {
+	m_aDeleteList.Purge();
+#if defined( LUA_SDK )
+	extern void HL2SB_ClearLuaEntityRemovals();
+	HL2SB_ClearLuaEntityRemovals();
+#endif
 }
 
 
@@ -399,6 +404,9 @@ void CClientThinkList::CleanUpDeleteList()
 		}
 	}
 
-	m_aDeleteList.RemoveAll();
+	// Release callbacks can queue other thinkables, including Lua effects.
+	// Leave those entries and their removal flags for the next pass.
+	if ( nThinkCount )
+		m_aDeleteList.RemoveMultipleFromHead( nThinkCount );
 }
 

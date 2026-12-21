@@ -959,6 +959,8 @@ void ClientModeShared::Update()
 	// GMod runs client Think once per rendered frame while in game.
 	if ( L != NULL && engine->IsInGame() )
 	{
+		extern void OPGM_TransferClientEntityRemovals();
+		OPGM_TransferClientEntityRemovals();
 		BEGIN_LUA_CALL_HOOK( "Think" );
 		END_LUA_CALL_HOOK( 0, 0 );
 	}

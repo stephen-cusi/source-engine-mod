@@ -529,9 +529,8 @@ bool HL2SB_LuaEntityEmitSound( HL2SB_SoundHookData &sound ) {
   return proceed;
 }
 
-#ifndef CLIENT_DLL
-// Lua removals leave the handle and instance table usable until the server
-// frame drains the list. Never keep raw pointers across callbacks.
+// Keep handles live for script callbacks until each realm drains its queue.
+// In particular, OnEntityCreated can request removal during initialization.
 static CUtlVector<EHANDLE> s_LuaEntityRemovals;
 
 void HL2SB_ClearLuaEntityRemovals()
@@ -539,6 +538,20 @@ void HL2SB_ClearLuaEntityRemovals()
   s_LuaEntityRemovals.Purge();
 }
 
+#ifdef CLIENT_DLL
+// Transfer before Think so requests from Think and EntityRemoved stay pending
+// until the next pass. The think list owns EFL_KILLME and clears it on release.
+void OPGM_TransferClientEntityRemovals()
+{
+  FOR_EACH_VEC( s_LuaEntityRemovals, i )
+  {
+    CBaseEntity *entity = s_LuaEntityRemovals[i].Get();
+    if ( entity && entity->entindex() == -1 )
+      ClientThinkList()->AddToDeleteList( entity->GetClientHandle() );
+  }
+  s_LuaEntityRemovals.RemoveAll();
+}
+#else
 void HL2SB_ProcessLuaEntityRemovals()
 {
   // OnRemove can append more entities. Read the count again after each call.
@@ -556,13 +569,11 @@ static bool LuaEntityPendingRemoval( CBaseEntity *pEntity )
 {
   if ( pEntity->IsMarkedForDeletion() )
     return true;
-#ifndef CLIENT_DLL
   for ( int i = 0; i < s_LuaEntityRemovals.Count(); ++i )
   {
     if ( s_LuaEntityRemovals[i].Get() == pEntity )
       return true;
   }
-#endif
   return false;
 }
 
@@ -3640,14 +3651,57 @@ static int CBaseEntity_RegisterThinkContext (lua_State *L) {
   return 1;
 }
 
-static int CBaseEntity_Remove (lua_State *L) {
-  CBaseEntity *entity = luaL_checkentity(L, 1);
 #ifdef CLIENT_DLL
+void OPGM_QueueClientEntityRemoval( CBaseEntity *entity, bool bCSEnt )
+{
+  extern bool OPGM_IsDispatchingEntityRemoved( C_BaseEntity *entity );
+  extern bool OPGM_DetectCrazyPhysics( C_BaseEntity *entity, IPhysicsObject *object );
+  if ( entity->IsMarkedForDeletion() || OPGM_IsDispatchingEntityRemoved( entity ) )
+    return;
+  if ( entity->entindex() != -1 )
+  {
+    luasrc_LuaErrorMsgF( "Trying to remove server entity %s#%d on client!", entity->GetClassname(), entity->entindex() );
+    return;
+  }
+
+  // CSEnt:Remove still stops a staged entity until the engine sets EFL_KILLME.
+  // Entity:Remove only changes visibility on the initial request.
+  if ( !LuaEntityPendingRemoval( entity ) )
+    s_LuaEntityRemovals.AddToTail( EHANDLE( entity ) );
+  else if ( !bCSEnt )
+    return;
+
+  // Solid flags trigger a collision filter update on a live body. Avoid
+  // re-entering VPhysics in callbacks or touching a malformed body.
+  IPhysicsObject *object = entity->VPhysicsGetObject();
+  if ( !object || ( !PhysIsInCallback() && ( bCSEnt || !OPGM_DetectCrazyPhysics( entity, object ) ) ) )
+    entity->AddSolidFlags( FSOLID_NOT_SOLID );
+
+  // The method invoked selects the behavior, even on a borrowed receiver.
+  if ( bCSEnt )
+    entity->SetMoveType( MOVETYPE_NONE );
+  else
+    entity->AddEffects( EF_NODRAW );
+}
+#endif
+
+static int CBaseEntity_Remove (lua_State *L) {
+#ifdef CLIENT_DLL
+  extern bool OPGM_IsRenderingFrame();
   extern bool HL2SB_RequestLuaEffectRemoval( C_BaseEntity *entity );
-  extern bool OPGM_DeferCSEntRemoval( lua_State *L, C_BaseEntity *entity );
-  if ( OPGM_DeferCSEntRemoval( L, entity ) || HL2SB_RequestLuaEffectRemoval( entity ) ) return 0;
-  if (entity->entindex() == 0 || entity->IsPlayer())
+  if ( OPGM_IsRenderingFrame() )
+  {
+    luasrc_LuaErrorMsg( "Entity:Remove cannot be called while rendering" );
+    return 0;
+  }
+  if ( !HL2SB_IsEntityUserdata( L, 1 ) )
+    return luaL_typerror( L, 1, "Entity" );
+  CBaseEntity *entity = lua_toentity( L, 1 );
+  if ( !entity )
+    return luaL_error( L, "Tried to use a NULL entity!" );
+  if ( HL2SB_RequestLuaEffectRemoval( entity ) || entity->entindex() == 0 || entity->IsPlayer() )
 #else
+  CBaseEntity *entity = luaL_checkentity(L, 1);
   if (entity == GetWorldEntity() || entity->IsPlayer())
 #endif
     return 0;
@@ -3660,7 +3714,7 @@ static int CBaseEntity_Remove (lua_State *L) {
     if (Q_strcmp(entity->GetClassname(), protectedClasses[i]) == 0)
       return 0;
 #ifdef CLIENT_DLL
-  entity->Remove();
+  OPGM_QueueClientEntityRemoval( entity, false );
 #else
   if ( !LuaEntityPendingRemoval( entity ) )
   {

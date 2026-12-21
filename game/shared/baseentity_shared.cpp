@@ -1206,19 +1206,8 @@ static bool OPGM_PhysicsComponentsWithin( const Vector &vec, float flLimit )
 		vec.z > -flLimit && vec.z < flLimit;
 }
 
-// Called after simulation, before the entity consumes the active object's transform.
-bool OPGM_HandleCrazyPhysics( CBaseEntity *pEntity, IPhysicsObject *pObject )
+static bool OPGM_EvaluateCrazyPhysics( CBaseEntity *pEntity, IPhysicsObject *pObject, bool bDetectOnly )
 {
-	if ( pEntity->GetMoveType() != MOVETYPE_VPHYSICS || pEntity->IsPlayer() || pEntity->IsMarkedForDeletion() )
-		return false;
-
-#ifdef CLIENT_DLL
-	if ( !sv_crazyphysics_vehicles.GetBool() && pEntity->GetClientVehicle() )
-		return false;
-#else
-	if ( !sv_crazyphysics_vehicles.GetBool() && pEntity->GetServerVehicle() )
-		return false;
-#endif
 	if ( !sv_crazyphysics_wheels.GetBool() && (pObject->GetCallbackFlags() & CALLBACK_IS_VEHICLE_WHEEL) )
 		return false;
 
@@ -1252,6 +1241,8 @@ bool OPGM_HandleCrazyPhysics( CBaseEntity *pEntity, IPhysicsObject *pObject )
 	const bool bBadAngularVelocity = !OPGM_PhysicsComponentsWithin( vecAngularVelocity, 72000.0f );
 	if ( !( bBadOrigin || bBadAngles || bBadVelocity || bBadAngularVelocity ) )
 		return false;
+	if ( bDetectOnly )
+		return true;
 
 	EHANDLE hEntity( pEntity );
 	if ( L )
@@ -1315,6 +1306,29 @@ bool OPGM_HandleCrazyPhysics( CBaseEntity *pEntity, IPhysicsObject *pObject )
 	UTIL_Remove( pEntity );
 	return true;
 #endif
+}
+
+#ifdef CLIENT_DLL
+// Entity:Remove needs the safety check without firing hooks or repairing the body.
+bool OPGM_DetectCrazyPhysics( CBaseEntity *pEntity, IPhysicsObject *pObject )
+{
+	return !pEntity->IsPlayer() && OPGM_EvaluateCrazyPhysics( pEntity, pObject, true );
+}
+#endif
+
+// Called after simulation, before the entity consumes the active object's transform.
+bool OPGM_HandleCrazyPhysics( CBaseEntity *pEntity, IPhysicsObject *pObject )
+{
+	if ( pEntity->GetMoveType() != MOVETYPE_VPHYSICS || pEntity->IsPlayer() || pEntity->IsMarkedForDeletion() )
+		return false;
+#ifdef CLIENT_DLL
+	if ( !sv_crazyphysics_vehicles.GetBool() && pEntity->GetClientVehicle() )
+		return false;
+#else
+	if ( !sv_crazyphysics_vehicles.GetBool() && pEntity->GetServerVehicle() )
+		return false;
+#endif
+	return OPGM_EvaluateCrazyPhysics( pEntity, pObject, false );
 }
 #endif
 
