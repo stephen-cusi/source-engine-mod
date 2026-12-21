@@ -57,10 +57,6 @@ void CPlayerMove::StartCommand( CBasePlayer *player, CUserCmd *cmd )
 #endif
 
 	player->m_pCurrentCommand = cmd;
-#if defined( LUA_SDK )
-	extern void OPGM_BeginPlayerUserCmd( CUserCmd * );
-	OPGM_BeginPlayerUserCmd( cmd );
-#endif
 	// HL2SB (sbrust): accumulate this command's mouse wheel for the tick's
 	// consumers (the vehicle third person camera state update runs in
 	// ItemPostFrame, after this command's scope ends).  GMod's GM:VehicleMove
@@ -98,10 +94,6 @@ void CPlayerMove::FinishCommand( CBasePlayer *player )
 {
 	VPROF( "CPlayerMove::FinishCommand" );
 
-#if defined( LUA_SDK )
-	extern void OPGM_EndPlayerUserCmd( CUserCmd * );
-	OPGM_EndPlayerUserCmd( player->m_pCurrentCommand );
-#endif
 	player->m_pCurrentCommand = NULL;
 	CBaseEntity::SetPredictionRandomSeed( NULL );
 	CBaseEntity::SetPredictionPlayer( NULL );
@@ -225,8 +217,8 @@ void CPlayerMove::SetupMove( CBasePlayer *player, CUserCmd *ucmd, IMoveHelper *p
 	// edits themselves are the contract.  Local extern on purpose: waf has no
 	// header dependency propagation.
 	{
-		extern int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszHook );
-		HL2SB_LuaMoveHooks( player, move, "SetupMove" );
+		extern void OPGM_LuaSetupMove( CBasePlayer *, CMoveData *, CUserCmd * );
+		OPGM_LuaSetupMove( player, move, ucmd );
 	}
 #endif
 }

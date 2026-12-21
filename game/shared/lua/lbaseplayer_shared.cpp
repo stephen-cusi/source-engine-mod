@@ -192,56 +192,28 @@ static int CBasePlayer_ClearZoomOwner (lua_State *L) {
 }
 
 //-----------------------------------------------------------------------------
-// Command handles live only for their active scope. The input hooks may edit
-// the command before prediction exposes it through Player:GetCurrentCommand.
+// Hook arguments borrow the engine command. GetCurrentCommand instead returns
+// a fresh handle to the last snapshot taken in this realm.
 //-----------------------------------------------------------------------------
 struct OPGM_UserCmdHandle {
   CUserCmd *command;
-  bool writable;
+  const OPGM_UserCmdHandle *identity;
 };
 
-struct HL2SB_UserCmdScope {
-  lua_State *state;
-  OPGM_UserCmdHandle *handle;
-  int ref;
-  bool previousWritable;
-};
-
-static CUtlVector<HL2SB_UserCmdScope> s_UserCmdScopes;
-
-void HL2SB_BeginUserCmdScope(lua_State *L, CUserCmd *command, int index, bool writable) {
-  OPGM_UserCmdHandle *handle = static_cast<OPGM_UserCmdHandle *>(lua_touserdata(L, index));
-  lua_pushvalue(L, index);
-  HL2SB_UserCmdScope scope = { L, handle, luaL_ref(L, LUA_REGISTRYINDEX), handle->writable };
-  s_UserCmdScopes.AddToTail(scope);
-  handle->command = command;
-  handle->writable = writable;
-}
-
-void HL2SB_EndUserCmdScope(lua_State *L) {
-  const int i = s_UserCmdScopes.Count() - 1;
-  Assert(i >= 0 && s_UserCmdScopes[i].state == L);
-  if (i < 0 || s_UserCmdScopes[i].state != L) return;
-  const HL2SB_UserCmdScope scope = s_UserCmdScopes[i];
-  s_UserCmdScopes.Remove(i);
-  scope.handle->writable = scope.previousWritable;
-  bool retained = false;
-  for (int j = i - 1; j >= 0; --j) {
-    if (s_UserCmdScopes[j].handle == scope.handle) {
-      retained = true;
-      break;
-    }
-  }
-  if (!retained) scope.handle->command = NULL;
-  luaL_unref(L, LUA_REGISTRYINDEX, scope.ref);
-}
-
-static CUserCmd *OPGM_GetScopedUserCmd(lua_State *L, bool write = false) {
+static CUserCmd *OPGM_GetUserCmd(lua_State *L) {
   const OPGM_UserCmdHandle *handle = static_cast<const OPGM_UserCmdHandle *>(
       luaL_checkudata(L, 1, "CUserCmd"));
-  if (lua_objlen(L, 1) != sizeof(OPGM_UserCmdHandle))
+  // A foreign userdata with a replaced metatable must not be read as a command.
+  if (lua_objlen(L, 1) != sizeof(*handle) || handle->identity != handle)
     return NULL;
-  return write && !handle->writable ? NULL : handle->command;
+  return handle->command;
+}
+
+static CUserCmd *OPGM_CheckUserCmd(lua_State *L) {
+  CUserCmd *command = OPGM_GetUserCmd(L);
+  if (!command)
+    luaL_error(L, "Tried to use a NULL CUserCmd!");
+  return command;
 }
 
 // Match the native truncation without an out-of-range floating-point cast.
@@ -252,8 +224,7 @@ static int OPGM_CheckUserCmdInt(lua_State *L, int index) {
 
 #define OPGM_USERCMD_GET(Name, field) \
   static int CBasePlayer_Cmd##Name(lua_State *L) { \
-    const CUserCmd *command = OPGM_GetScopedUserCmd(L); \
-    if (!command) return 0; \
+    const CUserCmd *command = OPGM_CheckUserCmd(L); \
     lua_pushnumber(L, command->field); \
     return 1; \
   }
@@ -271,8 +242,7 @@ OPGM_USERCMD_GET(TickCount, tick_count)
 
 #define OPGM_USERCMD_SET(Name, field, type, check) \
   static int CBasePlayer_Cmd##Name(lua_State *L) { \
-    CUserCmd *command = OPGM_GetScopedUserCmd(L, true); \
-    if (!command) return 0; \
+    CUserCmd *command = OPGM_CheckUserCmd(L); \
     command->field = static_cast<type>(check(L, 2)); \
     return 0; \
   }
@@ -287,71 +257,61 @@ OPGM_USERCMD_SET(SetUpMove, upmove, float, luaL_checknumber)
 #undef OPGM_USERCMD_SET
 
 static int CBasePlayer_CmdSetMouseWheel(lua_State *L) {
-  CUserCmd *command = OPGM_GetScopedUserCmd(L, true);
-  if (!command) return 0;
+  CUserCmd *command = OPGM_CheckUserCmd(L);
   command->m_mouseWheel = static_cast<signed char>(OPGM_CheckUserCmdInt(L, 2));
   return 0;
 }
 
 static int CBasePlayer_CmdGetMouseWheel(lua_State *L) {
-  const CUserCmd *command = OPGM_GetScopedUserCmd(L);
-  if (!command) return 0;
+  const CUserCmd *command = OPGM_CheckUserCmd(L);
   lua_pushinteger(L, static_cast<signed char>(command->m_mouseWheel));
   return 1;
 }
 
 static int CBasePlayer_CmdGetViewAngles(lua_State *L) {
-  const CUserCmd *command = OPGM_GetScopedUserCmd(L);
-  if (!command) return 0;
+  const CUserCmd *command = OPGM_CheckUserCmd(L);
   lua_pushangle(L, command->viewangles);
   return 1;
 }
 
 static int CBasePlayer_CmdSetViewAngles(lua_State *L) {
-  CUserCmd *command = OPGM_GetScopedUserCmd(L, true);
-  if (!command) return 0;
+  CUserCmd *command = OPGM_CheckUserCmd(L);
   command->viewangles = luaL_checkangle(L, 2);
   return 0;
 }
 
 static int CBasePlayer_CmdClearButtons(lua_State *L) {
-  if (CUserCmd *command = OPGM_GetScopedUserCmd(L, true)) {
-    command->buttons = 0;
-  }
+  CUserCmd *command = OPGM_CheckUserCmd(L);
+  command->buttons = 0;
   return 0;
 }
 
 static int CBasePlayer_CmdClearMovement(lua_State *L) {
-  if (CUserCmd *command = OPGM_GetScopedUserCmd(L, true)) {
-    command->forwardmove = command->sidemove = command->upmove = 0;
-  }
+  CUserCmd *command = OPGM_CheckUserCmd(L);
+  command->forwardmove = command->sidemove = command->upmove = 0;
   return 0;
 }
 
 static int CBasePlayer_CmdKeyDown(lua_State *L) {
-  const CUserCmd *command = OPGM_GetScopedUserCmd(L);
-  if (!command) return 0;
+  const CUserCmd *command = OPGM_CheckUserCmd(L);
   lua_pushboolean(L, (command->buttons & OPGM_CheckUserCmdInt(L, 2)) != 0);
   return 1;
 }
 
 static int CBasePlayer_CmdAddKey(lua_State *L) {
-  if (CUserCmd *command = OPGM_GetScopedUserCmd(L, true)) {
-    command->buttons |= OPGM_CheckUserCmdInt(L, 2);
-  }
+  CUserCmd *command = OPGM_CheckUserCmd(L);
+  command->buttons |= OPGM_CheckUserCmdInt(L, 2);
   return 0;
 }
 
 static int CBasePlayer_CmdRemoveKey(lua_State *L) {
-  if (CUserCmd *command = OPGM_GetScopedUserCmd(L, true)) {
-    command->buttons &= ~OPGM_CheckUserCmdInt(L, 2);
-  }
+  CUserCmd *command = OPGM_CheckUserCmd(L);
+  command->buttons &= ~OPGM_CheckUserCmdInt(L, 2);
   return 0;
 }
 
 static int CBasePlayer_CmdSelectWeapon(lua_State *L) {
-  CUserCmd *command = OPGM_GetScopedUserCmd(L, true);
-  if (!command) return 0;
+  CUserCmd *command = OPGM_CheckUserCmd(L);
   CBaseCombatWeapon *weapon = luaL_checkweapon(L, 2);
   command->weaponselect = weapon->entindex();
   command->weaponsubtype = weapon->GetSubType();
@@ -359,23 +319,22 @@ static int CBasePlayer_CmdSelectWeapon(lua_State *L) {
 }
 
 static int CBasePlayer_CmdIsValid(lua_State *L) {
-  lua_pushboolean(L, OPGM_GetScopedUserCmd(L) != NULL);
+  lua_pushboolean(L, OPGM_GetUserCmd(L) != NULL);
   return 1;
 }
 
 static int CBasePlayer_CmdIsForced(lua_State *L) {
-  const CUserCmd *command = OPGM_GetScopedUserCmd(L);
-  if (!command) return 0;
 #ifdef CLIENT_DLL
+  OPGM_CheckUserCmd(L);
   lua_pushboolean(L, false);
 #else
-  lua_pushboolean(L, command->m_bOPGMForced);
+  lua_pushboolean(L, OPGM_CheckUserCmd(L)->m_bOPGMForced);
 #endif
   return 1;
 }
 
 static int CBasePlayer_CmdToString(lua_State *L) {
-  if (const CUserCmd *command = OPGM_GetScopedUserCmd(L))
+  if (const CUserCmd *command = OPGM_GetUserCmd(L))
     lua_pushfstring(L, "CUserCmd [%d]", command->command_number);
   else
     lua_pushliteral(L, "CUserCmd [NULL]");
@@ -429,37 +388,23 @@ static void HL2SB_EnsureUserCmdMeta (lua_State *L) {
   /* leave the metatable on top: lua_setmetatable() consumes it */
 }
 
-void OPGM_PushUserCmd(lua_State *L, const CUserCmd *command) {
-  for (int i = s_UserCmdScopes.Count() - 1; i >= 0; --i) {
-    const HL2SB_UserCmdScope &scope = s_UserCmdScopes[i];
-    if (scope.handle->command == command &&
-        lua_topointer(scope.state, LUA_REGISTRYINDEX) == lua_topointer(L, LUA_REGISTRYINDEX)) {
-      lua_rawgeti(L, LUA_REGISTRYINDEX, scope.ref);
-      return;
-    }
-  }
-
+int OPGM_PushUserCmd(lua_State *L, CUserCmd *command) {
+  luaL_checkstack(L, 4, "CUserCmd");
   OPGM_UserCmdHandle *handle = static_cast<OPGM_UserCmdHandle *>(
       lua_newuserdata(L, sizeof(OPGM_UserCmdHandle)));
-  handle->command = NULL;
-  handle->writable = false;
+  handle->command = command;
+  handle->identity = handle;
   HL2SB_EnsureUserCmdMeta(L);
   lua_setmetatable(L, -2);
+  return lua_gettop(L);
 }
 
-void OPGM_BeginPlayerUserCmd(CUserCmd *command) {
-  if (L && command) {
-    OPGM_PushUserCmd(L, command);
-    HL2SB_BeginUserCmdScope(L, command, -1, false);
-    lua_pop(L, 1);
-  }
-}
-
-void OPGM_EndPlayerUserCmd(CUserCmd *command) {
-  if (!L || !command || !s_UserCmdScopes.Count()) return;
-  const HL2SB_UserCmdScope &scope = s_UserCmdScopes.Tail();
-  if (scope.state == L && scope.handle->command == command)
-    HL2SB_EndUserCmdScope(L);
+// Keep a copy below the protected call's arguments. Each nested call owns
+// its own stack slot, which remains reachable even if the hook collects.
+void OPGM_ReleaseBorrowedUserCmd(lua_State *L, int index) {
+  OPGM_UserCmdHandle *handle = static_cast<OPGM_UserCmdHandle *>(lua_touserdata(L, index));
+  handle->command = NULL;
+  lua_remove(L, index);
 }
 
 static const CUserCmd *OPGM_PredictionCommand(CBasePlayer *player) {
@@ -490,7 +435,11 @@ static int CBasePlayer_GetCurrentCommand (lua_State *L) {
     luasrc_LuaErrorMsgF( "Player:GetCurrentCommand called outside of command/prediction\n" );
     return 0;
   }
-  OPGM_PushUserCmd(L, command);
+  // All players share this copy. A subsequent successful lookup refreshes
+  // every outstanding wrapper without ever exposing the live command.
+  static CUserCmd snapshot;
+  snapshot = *command;
+  OPGM_PushUserCmd(L, &snapshot);
   return 1;
 }
 
@@ -4162,13 +4111,16 @@ LUALIB_API int luaopen_CBasePlayer_shared (lua_State *L) {
 #include "igamemovement.h"
 
 static CMoveData **OPGM_GetMoveDataHandle (lua_State *L, int narg) {
-  return static_cast<CMoveData **>(luaL_testudata(L, narg, "MoveData"));
+  CMoveData **handle = static_cast<CMoveData **>(luaL_testudata(L, narg, "MoveData"));
+  return handle && lua_objlen(L, narg) == sizeof(*handle) ? handle : NULL;
 }
 
 static CMoveData *HL2SB_CheckMoveData (lua_State *L, int narg) {
   CMoveData **ppMove = OPGM_GetMoveDataHandle(L, narg);
-  if (!ppMove || !*ppMove)
+  if (!ppMove)
     luaL_argerror(L, narg, "invalid CMoveData");
+  if (!*ppMove)
+    luaL_error(L, "Tried to use a NULL CMoveData!");
   return *ppMove;
 }
 
@@ -4193,7 +4145,8 @@ static int OPGM_MoveDataToString (lua_State *L) {
     return 1;                                                        \
   }                                                                  \
   static int MoveData_Set##name (lua_State *L) {                     \
-    HL2SB_CheckMoveData(L, 1)->field = luaL_checkint(L, 2);          \
+    CMoveData *move = HL2SB_CheckMoveData(L, 1);                     \
+    move->field = luaL_checkint(L, 2);                               \
     return 0;                                                        \
   }
 
@@ -4203,7 +4156,8 @@ static int OPGM_MoveDataToString (lua_State *L) {
     return 1;                                                        \
   }                                                                  \
   static int MoveData_Set##name (lua_State *L) {                     \
-    HL2SB_CheckMoveData(L, 1)->field = luaL_checknumber(L, 2);       \
+    CMoveData *move = HL2SB_CheckMoveData(L, 1);                     \
+    move->field = luaL_checknumber(L, 2);                            \
     return 0;                                                        \
   }
 
@@ -4213,7 +4167,8 @@ static int OPGM_MoveDataToString (lua_State *L) {
     return 1;                                                        \
   }                                                                  \
   static int MoveData_Set##name (lua_State *L) {                     \
-    HL2SB_CheckMoveData(L, 1)->setter(luaL_checkvector(L, 2));       \
+    CMoveData *move = HL2SB_CheckMoveData(L, 1);                     \
+    move->setter(luaL_checkvector(L, 2));                            \
     return 0;                                                        \
   }
 
@@ -4223,7 +4178,8 @@ static int OPGM_MoveDataToString (lua_State *L) {
     return 1;                                                        \
   }                                                                  \
   static int MoveData_Set##name (lua_State *L) {                     \
-    HL2SB_CheckMoveData(L, 1)->field = luaL_checkangle(L, 2);        \
+    CMoveData *move = HL2SB_CheckMoveData(L, 1);                     \
+    move->field = luaL_checkangle(L, 2);                             \
     return 0;                                                        \
   }
 
@@ -4236,7 +4192,6 @@ HL2SB_MOVEDATA_NUM_GETSET( UpMove, m_flUpMove )
 HL2SB_MOVEDATA_NUM_GETSET( MaxSpeed, m_flMaxSpeed )
 HL2SB_MOVEDATA_NUM_GETSET( ClientMaxSpeed, m_flClientMaxSpeed )
 HL2SB_MOVEDATA_VEC_GETSET( Origin, GetAbsOrigin, SetAbsOrigin )
-HL2SB_MOVEDATA_ANG_GETSET( ViewAngles, m_vecViewAngles )
 HL2SB_MOVEDATA_ANG_GETSET( Angles, m_vecAngles )
 HL2SB_MOVEDATA_ANG_GETSET( AbsMoveAngles, m_vecAbsViewAngles )
 HL2SB_MOVEDATA_ANG_GETSET( OldAngles, m_vecOldAngles )
@@ -4251,7 +4206,8 @@ HL2SB_MOVEDATA_NUM_GETSET( FinalStepHeight, m_outStepHeight )
     return 1;                                                       \
   }                                                                 \
   static int MoveData_Set##name (lua_State *L) {                    \
-    HL2SB_CheckMoveData(L, 1)->field = luaL_checkvector(L, 2);        \
+    CMoveData *move = HL2SB_CheckMoveData(L, 1);                      \
+    move->field = luaL_checkvector(L, 2);                             \
     return 0;                                                       \
   }
 
@@ -4265,7 +4221,8 @@ static int MoveData_GetVelocity (lua_State *L) {
   return 1;
 }
 static int MoveData_SetVelocity (lua_State *L) {
-  HL2SB_CheckMoveData(L, 1)->m_vecVelocity = luaL_checkvector(L, 2);
+  CMoveData *move = HL2SB_CheckMoveData(L, 1);
+  move->m_vecVelocity = luaL_checkvector(L, 2);
   return 0;
 }
 
@@ -4274,12 +4231,14 @@ static int MoveData_GetMoveAngles (lua_State *L) {
   return 1;
 }
 static int MoveData_KeyDown (lua_State *L) {
-  lua_pushboolean(L, (HL2SB_CheckMoveData(L, 1)->m_nButtons & luaL_checkint(L, 2)) != 0);
+  CMoveData *move = HL2SB_CheckMoveData(L, 1);
+  lua_pushboolean(L, (move->m_nButtons & luaL_checkint(L, 2)) != 0);
   return 1;
 }
 
 static int MoveData_KeyWasDown (lua_State *L) {
-  lua_pushboolean(L, (HL2SB_CheckMoveData(L, 1)->m_nOldButtons & luaL_checkint(L, 2)) != 0);
+  CMoveData *move = HL2SB_CheckMoveData(L, 1);
+  lua_pushboolean(L, (move->m_nOldButtons & luaL_checkint(L, 2)) != 0);
   return 1;
 }
 
@@ -4297,16 +4256,19 @@ static int MoveData_KeyReleased (lua_State *L) {
   return 1;
 }
 static int MoveData_SetMoveAngles (lua_State *L) {
-  HL2SB_CheckMoveData(L, 1)->m_vecViewAngles = luaL_checkangle(L, 2);
+  CMoveData *move = HL2SB_CheckMoveData(L, 1);
+  move->m_vecViewAngles = luaL_checkangle(L, 2);
   return 0;
 }
 static int MoveData_AddKey (lua_State *L) {
-  HL2SB_CheckMoveData(L, 1)->m_nButtons |= luaL_checkint(L, 2);
+  CMoveData *move = HL2SB_CheckMoveData(L, 1);
+  move->m_nButtons |= luaL_checkint(L, 2);
   return 0;
 }
 
 static int OPGM_MoveDataRemoveKey (lua_State *L) {
-  HL2SB_CheckMoveData(L, 1)->m_nButtons &= ~luaL_checkint(L, 2);
+  CMoveData *move = HL2SB_CheckMoveData(L, 1);
+  move->m_nButtons &= ~luaL_checkint(L, 2);
   return 0;
 }
 
@@ -4340,24 +4302,14 @@ static const luaL_Reg HL2SB_MoveDatameta[] = {
   {"SetOldButtons",       MoveData_SetOldButtons},
   {"GetImpulseCommand",   MoveData_GetImpulseCommand},
   {"SetImpulseCommand",   MoveData_SetImpulseCommand},
-  {"GetForwardMove",      MoveData_GetForwardMove},
-  {"SetForwardMove",      MoveData_SetForwardMove},
-  {"GetSideMove",         MoveData_GetSideMove},
-  {"SetSideMove",         MoveData_SetSideMove},
-  {"GetUpMove",           MoveData_GetUpMove},
-  {"SetUpMove",           MoveData_SetUpMove},
   {"GetMaxSpeed",         MoveData_GetMaxSpeed},
   {"SetMaxSpeed",         MoveData_SetMaxSpeed},
-  {"GetClientMaxSpeed",   MoveData_GetClientMaxSpeed},
   {"GetMaxClientSpeed",   MoveData_GetClientMaxSpeed},
-  {"SetClientMaxSpeed",   MoveData_SetClientMaxSpeed},
   {"SetMaxClientSpeed",   MoveData_SetClientMaxSpeed},
   {"GetOrigin",           MoveData_GetOrigin},
   {"SetOrigin",           MoveData_SetOrigin},
   {"GetVelocity",         MoveData_GetVelocity},
   {"SetVelocity",         MoveData_SetVelocity},
-  {"GetViewAngles",       MoveData_GetViewAngles},
-  {"SetViewAngles",       MoveData_SetViewAngles},
   {"GetAngles",           MoveData_GetAngles},
   {"SetAngles",           MoveData_SetAngles},
   {"GetForwardSpeed",     MoveData_GetForwardMove},
@@ -4439,56 +4391,37 @@ void HL2SB_LuaVehicleMove( CBasePlayer *player, CBaseEntity *vehicle, CMoveData 
     END_LUA_CALL_HOOK( 3, 0 );
 }
 
-// HL2SB: fires one GMod movement hook and answers whether the hook TAKES
-// OVER that movement stage (wiki Game_Movement: each of SetupMove/Move/
-// FinishMove returns true to suppress only its own default engine step --
-// drive.Move returning true must still let GM:SetupMove/GM:FinishMove run,
-// which the old early-return dispatch got wrong and wedged the drive exit).
+// Move and FinishMove may take over their respective engine stages.
 int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszHook )
 {
 	if ( L == NULL || pPlayer == NULL || pMove == NULL )
 		return 0;
 
 	OPGM_MoveDataScope scope(L);
-	if (Q_strcmp(pszHook, "SetupMove") != 0)
-	{
-		BEGIN_LUA_CALL_HOOK( pszHook );
-			lua_pushplayer( L, pPlayer );
-			scope.Push(pMove);
-		END_LUA_CALL_HOOK( 2, 1 );
-		const int handled = lua_toboolean( L, -1 ) != 0 ? 1 : 0;
-		lua_pop( L, 1 );
-		return handled;
-	}
-
-	const CUserCmd *pCmd = OPGM_PredictionCommand(pPlayer);
-	CUserCmd fallbackCmd;
-	if ( pCmd == NULL )
-	{
-		fallbackCmd.Reset();
-		fallbackCmd.viewangles = pMove->m_vecViewAngles;
-		fallbackCmd.buttons = pMove->m_nButtons;
-		fallbackCmd.impulse = static_cast<byte>( pMove->m_nImpulseCommand );
-		fallbackCmd.forwardmove = pMove->m_flForwardMove;
-		fallbackCmd.sidemove = pMove->m_flSideMove;
-		fallbackCmd.upmove = pMove->m_flUpMove;
-		fallbackCmd.tick_count = gpGlobals->tickcount;
-		pCmd = &fallbackCmd;
-	}
-
-	bool bCommandScope = false;
 	BEGIN_LUA_CALL_HOOK( pszHook );
 		lua_pushplayer( L, pPlayer );
 		scope.Push(pMove);
-		OPGM_PushUserCmd( L, pCmd );
-		HL2SB_BeginUserCmdScope( L, const_cast<CUserCmd *>( pCmd ), -1, false );
-		bCommandScope = true;
-	END_LUA_CALL_HOOK( 3, 1 );
-	const int handled = lua_toboolean( L, -1 ) ? 1 : 0;
+	END_LUA_CALL_HOOK( 2, 1 );
+	const int handled = lua_toboolean( L, -1 ) != 0 ? 1 : 0;
 	lua_pop( L, 1 );
-	if ( bCommandScope )
-		HL2SB_EndUserCmdScope( L );
 	return handled;
+}
+
+// The engine has already copied the input into move. Changes to the command
+// remain visible to GetCurrentCommand but do not rebuild the movement data.
+void OPGM_LuaSetupMove(CBasePlayer *player, CMoveData *move, CUserCmd *command)
+{
+	if (!L || !player || !move || !command)
+		return;
+
+	OPGM_MoveDataScope scope(L);
+	const int slot = OPGM_PushUserCmd(L, command);
+	BEGIN_LUA_CALL_HOOK("SetupMove");
+		lua_pushplayer(L, player);
+		scope.Push(move);
+		lua_pushvalue(L, slot);
+	END_LUA_CALL_HOOK(3, 0);
+	OPGM_ReleaseBorrowedUserCmd(L, slot);
 }
 
 void HL2SB_LuaStartCommand(CBasePlayer *player, CUserCmd *command)
@@ -4496,15 +4429,12 @@ void HL2SB_LuaStartCommand(CBasePlayer *player, CUserCmd *command)
 	if (!L || !player || !command)
 		return;
 
-	bool scoped = false;
+	const int slot = OPGM_PushUserCmd(L, command);
 	BEGIN_LUA_CALL_HOOK("StartCommand");
 		lua_pushplayer(L, player);
-		OPGM_PushUserCmd(L, command);
-		HL2SB_BeginUserCmdScope(L, command, -1, true);
-		scoped = true;
+		lua_pushvalue(L, slot);
 	END_LUA_CALL_HOOK(2, 0);
-	if (scoped)
-		HL2SB_EndUserCmdScope(L);
+	OPGM_ReleaseBorrowedUserCmd(L, slot);
 }
 
 #ifdef CLIENT_DLL
@@ -4516,16 +4446,13 @@ bool OPGM_LuaCreateMove(CBasePlayer *player, CUserCmd *command)
 	// Both hooks edit the same command, with separate userdata lifetimes.
 	HL2SB_LuaStartCommand(player, command);
 
-	bool scoped = false;
+	const int slot = OPGM_PushUserCmd(L, command);
 	BEGIN_LUA_CALL_HOOK("CreateMove");
-		OPGM_PushUserCmd(L, command);
-		HL2SB_BeginUserCmdScope(L, command, -1, true);
-		scoped = true;
+		lua_pushvalue(L, slot);
 	END_LUA_CALL_HOOK(1, 1);
 	const bool handled = lua_isboolean(L, -1) && lua_toboolean(L, -1);
 	lua_pop(L, 1);
-	if (scoped)
-		HL2SB_EndUserCmdScope(L);
+	OPGM_ReleaseBorrowedUserCmd(L, slot);
 	return handled;
 }
 #endif

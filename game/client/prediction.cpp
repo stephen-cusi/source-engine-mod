@@ -722,8 +722,8 @@ void CPrediction::SetupMove( C_BasePlayer *player, CUserCmd *ucmd, IMoveHelper *
 	// prediction frames.  Dispatched after the cmd->move copy, matching the
 	// server-side position.
 	{
-		extern int HL2SB_LuaMoveHooks( CBasePlayer *pPlayer, CMoveData *pMove, const char *pszHook );
-		HL2SB_LuaMoveHooks( player, move, "SetupMove" );
+		extern void OPGM_LuaSetupMove( CBasePlayer *, CMoveData *, CUserCmd * );
+		OPGM_LuaSetupMove( player, move, ucmd );
 	}
 #endif
 #endif
@@ -806,11 +806,6 @@ void CPrediction::StartCommand( C_BasePlayer *player, CUserCmd *cmd )
 	player->m_pCurrentCommand = cmd;
 	C_BaseEntity::SetPredictionRandomSeed( cmd );
 	C_BaseEntity::SetPredictionPlayer( player );
-
-#if defined( LUA_SDK )
-	extern void OPGM_BeginPlayerUserCmd( CUserCmd * );
-	OPGM_BeginPlayerUserCmd( cmd );
-#endif
 #endif
 }
 
@@ -823,10 +818,6 @@ void CPrediction::FinishCommand( C_BasePlayer *player )
 #if !defined( NO_ENTITY_PREDICTION )
 	VPROF( "CPrediction::FinishCommand" );
 
-#if defined( LUA_SDK )
-	extern void OPGM_EndPlayerUserCmd( CUserCmd * );
-	OPGM_EndPlayerUserCmd( player->m_pCurrentCommand );
-#endif
 	player->m_pCurrentCommand = NULL;
 	C_BaseEntity::SetPredictionRandomSeed( NULL );
 	C_BaseEntity::SetPredictionPlayer( NULL );
