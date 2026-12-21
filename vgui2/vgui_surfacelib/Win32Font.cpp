@@ -7,6 +7,7 @@
 #pragma warning( disable : 4244 ) // conversion from 'double' to 'float', possible loss of data
 
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -15,6 +16,7 @@
 #include <tier0/dbg.h>
 #include <vgui/ISurface.h>
 #include <tier0/mem.h>
+#include <tier1/utlmemory.h>
 #include <utlbuffer.h>
 #include "FontEffects.h"
 
@@ -266,9 +268,10 @@ void CWin32Font::GetCharRGBA(wchar_t ch, int rgbaWide, int rgbaTall, unsigned ch
 	}
 
 	int tall = m_iHeight;
-	GLYPHMETRICS glyphMetrics;
+	GLYPHMETRICS glyphMetrics = {};
 	MAT2 mat2 = { { 0, 1}, { 0, 0}, { 0, 0}, { 0, 1}};
-	int bytesNeeded = 0;
+	CUtlMemoryFixedGrowable<unsigned char, 1024> glyphData;
+	DWORD glyphStride = 0;
 
 	bool bShouldAntialias = m_bAntiAliased;
 	// filter out 
@@ -295,26 +298,27 @@ void CWin32Font::GetCharRGBA(wchar_t ch, int rgbaWide, int rgbaTall, unsigned ch
 	// only antialias latin characters, since it essentially always fails for asian characters
 	if (bShouldAntialias)
 	{
-		// try and get the glyph directly
-		::SelectObject(m_hDC, m_hFont);
-		bytesNeeded = ::GetGlyphOutline(m_hDC, ch, GGO_GRAY8_BITMAP, &glyphMetrics, 0, NULL, &mat2);
+		// The character is already UTF-16. The ANSI entry point can replace
+		// accented letters with '?' depending on the Windows code page.
+		const DWORD bytes = ::GetGlyphOutlineW( m_hDC, ch, GGO_GRAY8_BITMAP, &glyphMetrics, 0, NULL, &mat2 );
+		if ( bytes > 0 && bytes != GDI_ERROR && bytes <= INT_MAX )
+		{
+			glyphData.EnsureCapacity( static_cast<int>( bytes ) );
+			const DWORD copied = ::GetGlyphOutlineW( m_hDC, ch, GGO_GRAY8_BITMAP, &glyphMetrics, bytes, glyphData.Base(), &mat2 );
+			if ( copied <= bytes && glyphMetrics.gmBlackBoxX > 0 && glyphMetrics.gmBlackBoxX <= copied )
+			{
+				// Grayscale rows are DWORD-aligned. Invalid data falls back to Unicode text below.
+				const DWORD stride = ( glyphMetrics.gmBlackBoxX + 3u ) & ~3u;
+				if ( glyphMetrics.gmBlackBoxY > 0 && glyphMetrics.gmBlackBoxY <= copied / stride )
+					glyphStride = stride;
+			}
+		}
 	}
 
-	if (bytesNeeded > 0)
+	if ( glyphStride )
 	{
-		// take it
-		unsigned char *lpbuf = (unsigned char *)_alloca(bytesNeeded);
-		::GetGlyphOutline(m_hDC, ch, GGO_GRAY8_BITMAP, &glyphMetrics, bytesNeeded, lpbuf, &mat2);
-
-		// rows are on DWORD boundaries
-		wide = glyphMetrics.gmBlackBoxX;
-		while (wide % 4 != 0)
-		{
-			wide++;
-		}
-
 		// see where we should start rendering
-		int pushDown = m_iAscent - glyphMetrics.gmptGlyphOrigin.y;
+		const int64 pushDown = static_cast<int64>( m_iAscent ) - glyphMetrics.gmptGlyphOrigin.y;
 
 		// set where we start copying from
 		int xstart = 0;
@@ -328,13 +332,16 @@ void CWin32Font::GetCharRGBA(wchar_t ch, int rgbaWide, int rgbaTall, unsigned ch
 		// iterate through copying the generated dib into the texture
 		for (unsigned int j = 0; j < glyphMetrics.gmBlackBoxY; j++)
 		{
+			const int64 y = j + pushDown;
+			if ( y < 0 || y >= rgbaTall )
+				continue;
+
 			for (unsigned int i = xstart; i < glyphMetrics.gmBlackBoxX; i++)
 			{
 				int x = i - xstart + m_iBlur + m_iOutlineSize;
-				int y = j + pushDown;
-				if ((x < rgbaWide) && (y < rgbaTall))
+				if ( x >= 0 && x < rgbaWide )
 				{
-					unsigned char grayscale = lpbuf[(j*wide+i)];
+					unsigned char grayscale = glyphData[j * glyphStride + i];
 
 					float r, g, b, a;
 					if (grayscale)
