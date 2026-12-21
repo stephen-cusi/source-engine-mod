@@ -2026,7 +2026,11 @@ static int CBaseEntity_GetModel (lua_State *L) {
     return 0;
   char normalizedModelName[512];
   Q_strncpy( normalizedModelName, pszModelName ? pszModelName : "", sizeof( normalizedModelName ) );
-  Q_FixSlashes( normalizedModelName, '/' );
+#ifdef CLIENT_DLL
+  // SetModel stores an explicit Lua name, including the caller's separators.
+  if ( pWeapon || pEntity->GetModelName() == NULL_STRING )
+#endif
+    Q_FixSlashes( normalizedModelName, '/' );
   Q_strlower( normalizedModelName );
   lua_pushstring(L, normalizedModelName);
   return 1;
@@ -4151,8 +4155,15 @@ static int CBaseEntity_SetModel (lua_State *L) {
 #ifdef CLIENT_DLL
   CBaseEntity *pEntity = luaL_checkentity(L, 1);
   const char *pszModel = luaL_checkstring(L, 2);
-  extern bool OPGM_SetClientsideModel( C_BaseEntity *entity, const char *name );
-  if (luaL_testudata(L, 1, "CSEnt") && OPGM_SetClientsideModel(pEntity, pszModel))
+  // Never pass map filenames or unknown inline brush indices to LoadModel.
+  if ( !pszModel[0] || pszModel[0] == ' ' || !pszModel[1] || V_stristr( pszModel, ".bsp" ) ||
+       ( pszModel[0] == '*' && modelinfo->GetModelIndex( pszModel ) == -1 ) )
+    return 0;
+
+  extern bool OPGM_SetClientsideModel( C_BaseEntity *entity, const char *name, bool bClientProp );
+  const bool bClientProp = dynamic_cast<C_PhysPropClientside *>( pEntity ) != NULL;
+  if ( ( bClientProp || luaL_testudata( L, 1, "CSEnt" ) ) &&
+       OPGM_SetClientsideModel( pEntity, pszModel, bClientProp ) )
     return 0;
 
   // HL2SB: make the model actually loadable first.  The minecraft SWEP

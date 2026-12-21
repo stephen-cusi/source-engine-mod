@@ -331,29 +331,39 @@ bool C_PhysPropClientside::Initialize()
 	return true;
 }
 
-C_PhysPropClientside *HL2SB_CreateClientPhysicsProp( const char *modelName )
+C_PhysPropClientside *HL2SB_CreateClientPhysicsProp( const model_t *model )
 {
 	C_PhysPropClientside *prop = C_PhysPropClientside::CreateNew( true );
 	if ( !prop ) return NULL;
 	prop->SetPhysicsMode( PHYSICS_MULTIPLAYER_CLIENTSIDE );
-	prop->SetModelName( AllocPooledString( modelName ) );
-	engine->LoadModel( modelName, true );
-	modelinfo->RegisterDynamicModel( modelName, true );
-	if ( !prop->InitializeAsClientEntity( modelName, RENDER_GROUP_OPAQUE_ENTITY ) )
+
+	// The studio data must be ready when Spawn and CreateShadow run. A later
+	// dynamic load callback would leave the prop without its initial shadow.
+	const char *modelName = model ? modelinfo->GetModelName( model ) : NULL;
+	const bool indexed = modelName && modelinfo->GetModelIndex( modelName ) != -1;
+	if ( model )
+	{
+		if ( !indexed )
+			prop->m_nModelIndex = -1;
+		prop->SetModelPointer( model );
+	}
+	if ( !prop->InitializeAsClientEntity( indexed ? modelName : NULL, RENDER_GROUP_OPAQUE_ENTITY ) )
 	{
 		delete prop;
 		return NULL;
 	}
 
-	const model_t *model = prop->GetModel();
-	if ( model )
+	// OnEntityCreated can replace the model while the prop joins the list.
+	// Use the resulting model and index for both collision and physics.
+	if ( prop->GetModel() )
 	{
 		Vector mins, maxs;
-		modelinfo->GetModelBounds( model, mins, maxs );
+		modelinfo->GetModelBounds( prop->GetModel(), mins, maxs );
 		prop->SetCollisionBounds( mins, maxs );
 	}
 	solid_t solid;
-	if ( PhysModelParseSolid( solid, prop, prop->GetModelIndex() ) )
+	const int index = prop->GetModelIndex();
+	if ( index != -1 && PhysModelParseSolid( solid, prop, index ) )
 	{
 		IPhysicsObject *physics = prop->VPhysicsInitNormal( SOLID_VPHYSICS, 0, false, &solid );
 		if ( physics )
@@ -380,9 +390,9 @@ void C_PhysPropClientside::Spawn()
 	BaseClass::Spawn();
 
 	// we don't really precache models here, just checking how many we have:
-	m_iNumBreakableChunks = PropBreakablePrecacheAll( GetModelIndex() );
-
-	ParsePropData();
+	m_iNumBreakableChunks = GetModel() ? PropBreakablePrecacheAll( GetModelIndex() ) : 0;
+	if ( GetModel() )
+		ParsePropData();
 
 	// If we have no custom breakable chunks, see if we're breaking into generic ones
 	if ( !m_iNumBreakableChunks )

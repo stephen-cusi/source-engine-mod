@@ -29,22 +29,56 @@ CClientSideEntityManager::~CClientSideEntityManager()
 {
 }
 
-static const model_t *OPGM_LoadClientModel( const char *name )
+const model_t *OPGM_LoadClientModel( const char *name )
 {
-    if ( !name || !name[0] )
+    if ( !name || !name[0] || V_stristr( name, ".bsp" ) )
         return NULL;
 
-    // A precache entry can survive a map change without a live studio model.
-    // Check the pointer before querying its studio header, then load on demand.
+    // Inline brush models are already indexed by the current map. An invalid
+    // index must never reach the file loader, which treats it as a fatal error.
+    if ( name[0] == '*' )
+    {
+        const int index = modelinfo->GetModelIndex( name );
+        return index != -1 ? modelinfo->GetModel( index ) : NULL;
+    }
+
+    // Dynamic model indices use normalized paths in a 256-byte buffer.
+    char path[256];
+    if ( Q_strlen( name ) >= sizeof( path ) )
+        return NULL;
+    Q_strncpy( path, name, sizeof( path ) );
+    Q_FixSlashes( path, '/' );
+    Q_strlower( path );
+    name = path;
+
+    // Only reuse live map precaches. A dynamic model may lose its last owner
+    // during the level, so even a cache hit needs LoadModel's level reference.
     const int index = modelinfo->GetModelIndex( name );
-    const model_t *model = index != -1 ? modelinfo->GetModel( index ) : NULL;
+    const model_t *model = index >= 0 ? modelinfo->GetModel( index ) : NULL;
     if ( model && modelinfo->GetStudiomodel( model ) )
         return model;
 
     model = engine->LoadModel( name, true );
-    if ( !model || modelinfo->RegisterDynamicModel( name, true ) == -1 )
+    if ( !model )
+        return NULL;
+
+    // The prop factory also accepts names outside the studio model namespace.
+    // Keep the loader's result, but don't register them as dynamic MDLs.
+    if ( index == -1 && !Q_strncmp( name, "models/", 7 ) && V_stristr( name, ".mdl" ) &&
+         modelinfo->RegisterDynamicModel( name, true ) == -1 )
         return NULL;
     return model;
+}
+
+// InitializeAsClientEntity only accepts indexed names. Loose models still
+// have a loaded pointer that must survive until the creation callback.
+static const char *OPGM_ClientModelInitName( C_BaseEntity *entity, const model_t *model )
+{
+    const char *name = modelinfo->GetModelName( model );
+    if ( modelinfo->GetModelIndex( name ) != -1 )
+        return name;
+    entity->m_nModelIndex = -1;
+    return NULL;
 }
 
 lua_CBaseFlex *CClientSideEntityManager::CreateClientSideEntity( const char *pszModelName, RenderGroup_t renderGroup )
@@ -54,9 +88,10 @@ lua_CBaseFlex *CClientSideEntityManager::CreateClientSideEntity( const char *psz
         return NULL;
 
     lua_CBaseFlex *pClientSideEntity = new lua_CBaseFlex();
+    const char *initName = OPGM_ClientModelInitName( pClientSideEntity, pModel );
     InitClientEntity( pClientSideEntity, pModel, renderGroup );
 
-    if ( !pClientSideEntity->InitializeAsClientEntity( pszModelName, renderGroup ) )
+    if ( !pClientSideEntity->InitializeAsClientEntity( initName, renderGroup ) )
     {
         delete pClientSideEntity;
         DevWarning( "Failed to initialize clientside entity for model %s\n", pszModelName );
@@ -372,14 +407,14 @@ static int OPGM_ClientsideRagdoll( lua_State *L )
     C_ClientRagdoll *ragdoll = new C_ClientRagdoll( false );
     // A freshly registered dynamic index can still be pending. Initialize
     // the studio state from the synchronous model just as ClientsideModel does.
+    const char *initName = OPGM_ClientModelInitName( ragdoll, loaded );
     ragdoll->SetModelPointer( loaded );
-    if ( !ragdoll->InitializeAsClientEntity( model, (RenderGroup_t)group ) )
+    if ( !ragdoll->InitializeAsClientEntity( initName, (RenderGroup_t)group ) )
     {
         ragdoll->Release();
         return 0;
     }
 
-    ragdoll->SetModelName( AllocPooledString( model ) );
     ragdoll->SetCollisionGroup( COLLISION_GROUP_DEBRIS );
     ragdoll->AddEffects( EF_NODRAW | EF_NOSHADOW );
     ragdoll->m_nRenderFX = kRenderFxRagdoll;
@@ -414,10 +449,12 @@ static void OPGM_UpdateClientModelBounds( C_BaseEntity *entity )
     entity->SetCollisionBounds( mins, maxs );
 }
 
-bool OPGM_SetClientsideModel( C_BaseEntity *entity, const char *name )
+bool OPGM_SetClientsideModel( C_BaseEntity *entity, const char *name, bool bClientProp )
 {
-    if ( !dynamic_cast<C_BaseFlex *>( entity ) )
+    if ( !bClientProp && !dynamic_cast<C_BaseFlex *>( entity ) )
         return false;
+    if ( name[0] != '*' && !V_stristr( name, ".mdl" ) )
+        return true;
 
     const model_t *model = OPGM_LoadClientModel( name );
     if ( !model )
@@ -425,17 +462,17 @@ bool OPGM_SetClientsideModel( C_BaseEntity *entity, const char *name )
 
     if ( entity->GetModel() != model )
     {
-        // Do not carry the previous dynamic index into OnNewModel. As in
-        // construction, install the loaded studio data before its index so
-        // the new sequence bounds are available to Lua in this same call.
-        entity->SetModelByIndex( -1 );
+        // Clear only the stale index before OnNewModel. Installing a null
+        // pointer in between would remove the renderable and its shadow.
+        entity->m_nModelIndex = -1;
         entity->SetModelPointer( model );
     }
-    if ( entity->SetModel( name ) )
-    {
-        entity->SetModelName( AllocPooledString( name ) );
-        OPGM_UpdateClientModelBounds( entity );
-    }
+    // Keep the name supplied to Lua distinct from the normalized cache key.
+    const int index = modelinfo->GetModelIndex( modelinfo->GetModelName( model ) );
+    if ( index != -1 )
+        entity->SetModelByIndex( index );
+    entity->SetModelName( AllocPooledString( name ) );
+    OPGM_UpdateClientModelBounds( entity );
     return true;
 }
 
@@ -461,7 +498,6 @@ static int HL2SB_ClientsideModel( lua_State *L )
     lua_CBaseFlex *entity = g_pClientSideEntityManager->CreateClientSideEntity( model, (RenderGroup_t)group );
     if ( !entity )
         return 0;
-    entity->SetModelName( AllocPooledString( model ) );
     entity->SetCollisionGroup( COLLISION_GROUP_DEBRIS );
     OPGM_UpdateClientModelBounds( entity );
     return OPGM_PushCSEnt( L, entity );

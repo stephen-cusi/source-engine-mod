@@ -1305,8 +1305,10 @@ bool C_BaseEntity::InitializeAsClientEntityByIndex( int iIndex, RenderGroup_t re
 {
 	index = -1;
 
-	// Setup model data.
-	SetModelByIndex( iIndex );
+	// A client prop can already have a loaded model without a precache
+	// index. Keep its pointer visible to OnEntityCreated in that case.
+	if ( iIndex != -1 || m_nModelIndex != -1 )
+		SetModelByIndex( iIndex );
 
 	// Add the client entity to the master entity list.
 	if ( !cl_entitylist->AddNonNetworkableEntity( GetIClientUnknown() ).IsValid() )

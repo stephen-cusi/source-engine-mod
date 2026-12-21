@@ -9,7 +9,8 @@
 #include "c_rope.h"
 #include "collisionutils.h"
 #include "physpropclientside.h"
-extern C_PhysPropClientside *HL2SB_CreateClientPhysicsProp( const char *modelName );
+extern const model_t *OPGM_LoadClientModel( const char *name );
+extern C_PhysPropClientside *HL2SB_CreateClientPhysicsProp( const model_t *model );
 #else
 #include "lua/luanextbot.h"
 #endif
@@ -61,8 +62,8 @@ LUA_BINDING_END( "Entity", "The clientside entity or NULL." )
 
 LUA_BINDING_BEGIN( Entities, CreateClientProp, "library", "Creates a clientside physics prop.", "client" )
 {
-    const char *model = luaL_optstring( L, 1, "models/error.mdl" );
-    if ( !model[0] ) model = "models/error.mdl";
+    const char *name = luaL_optstring( L, 1, NULL );
+    const model_t *model = OPGM_LoadClientModel( name );
     C_PhysPropClientside *prop = HL2SB_CreateClientPhysicsProp( model );
     if ( !prop ) return 0;
     lua_pushentity( L, prop );
@@ -585,15 +586,31 @@ LUA_BINDING_BEGIN( Entities, FindByModel, "library", "Finds all entities whose m
         CBaseCombatWeapon *weapon = entity->MyCombatWeaponPointer();
         const char *modelName = weapon ? weapon->GetWorldModel() : STRING( entity->GetModelName() );
 #ifdef CLIENT_DLL
-        if ( !weapon && ( !modelName || !*modelName ) && entity->GetModel() )
-            modelName = modelinfo->GetModelName( entity->GetModel() );
-#endif
+        char studioName[512];
+        if ( !weapon && ( !modelName || !*modelName ) )
+        {
+            // Client-only constructors have no explicit SetModel name. The
+            // studio header may name a fallback while GetModel reports the request.
+            C_BaseAnimating *animating = entity->IsServerEntity() ? NULL : entity->GetBaseAnimating();
+            CStudioHdr *header = animating ? animating->GetModelPtr() : NULL;
+            if ( header && header->pszName() && header->pszName()[0] )
+            {
+                Q_snprintf( studioName, sizeof( studioName ), "models/%s", header->pszName() );
+                Q_FixSlashes( studioName, '/' );
+                modelName = studioName;
+            }
+            else
+                modelName = entity->GetModel() ? modelinfo->GetModelName( entity->GetModel() ) : "";
+        }
+#else
         if ( !modelName || !*modelName )
             continue;
         char normalizedName[MAX_PATH];
         Q_strncpy( normalizedName, modelName, sizeof( normalizedName ) );
         Q_FixSlashes( normalizedName, '/' );
-        if ( !HL2SB_ClassPatternMatch( normalizedName, name ) )
+        modelName = normalizedName;
+#endif
+        if ( !modelName || !HL2SB_ClassPatternMatch( modelName, name ) )
             continue;
         CBaseEntity::PushLuaInstanceSafe( L, entity );
         lua_rawseti( L, -2, ++result );
