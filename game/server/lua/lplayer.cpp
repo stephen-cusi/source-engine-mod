@@ -225,11 +225,6 @@ static int CBasePlayer_DrawDebugGeometryOverlays (lua_State *L) {
   return 0;
 }
 
-static int CBasePlayer_UpdateTransmitState (lua_State *L) {
-  luaL_checkplayer(L, 1)->UpdateTransmitState();
-  return 0;
-}
-
 static int CBasePlayer_ForceRespawn (lua_State *L) {
   luaL_checkplayer(L, 1)->ForceRespawn();
   return 0;
@@ -1159,7 +1154,6 @@ static const luaL_Reg CBasePlayermeta[] = {
   {"LockPlayerInPlace", CBasePlayer_LockPlayerInPlace},
   {"UnlockPlayer", CBasePlayer_UnlockPlayer},
   {"DrawDebugGeometryOverlays", CBasePlayer_DrawDebugGeometryOverlays},
-  {"UpdateTransmitState", CBasePlayer_UpdateTransmitState},
   {"ForceRespawn", CBasePlayer_ForceRespawn},
 {"LagCompensation", CBasePlayer_LagCompensation},
   {"InitialSpawn", CBasePlayer_InitialSpawn},

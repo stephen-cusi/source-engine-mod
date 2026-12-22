@@ -232,6 +232,8 @@ CBaseScripted::CBaseScripted( void )
 	// the first GetRenderGroup() answer with garbage.
 	m_bLuaRenderGroupRead = false;
 	m_nLuaRenderGroup = -1;
+#else
+	m_bScriptedAnim = false;
 #endif
 }
 
@@ -582,31 +584,19 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 		lua_pop( L, 1 );
 	}
 #ifndef CLIENT_DLL
-	// CSENT_anim leaves movement and solidity to the caller or PhysicsInit.
-	// A parented EF_BONEMERGE child needs MOVETYPE_NONE to follow its parent.
-	if ( !bRestoring && bCallInitialize && lua_istable( L, -1 ) )
+	// Several server entity types share this class. Their native behavior
+	// must survive changes to the instance table or to ScriptName.
+	if ( !m_bLuaScriptBound && lua_istable( L, -1 ) )
 	{
 		luasrc_PushScriptField( L, -1, "Type" );
 		const bool hasType = lua_type( L, -1 ) == LUA_TSTRING;
-		bool isAnimating = hasType && !Q_stricmp( lua_tostring( L, -1 ), "anim" );
+		m_bScriptedAnim = hasType && !Q_stricmp( lua_tostring( L, -1 ), "anim" );
 		lua_pop( L, 1 );
 		if ( !hasType )
 		{
 			luasrc_PushScriptField( L, -1, "Base" );
-			isAnimating = lua_type( L, -1 ) == LUA_TSTRING && !Q_stricmp( lua_tostring( L, -1 ), "base_anim" );
+			m_bScriptedAnim = lua_type( L, -1 ) == LUA_TSTRING && !Q_stricmp( lua_tostring( L, -1 ), "base_anim" );
 			lua_pop( L, 1 );
-		}
-
-		// CSENT_anim prepares its model at Spawn, before the Lua Initialize
-		// callback. Keep models assigned by the caller, including dynamic ones.
-		if ( isAnimating && ( GetModelIndex() == 0 || GetModelIndex() == -1 ) )
-		{
-			const char *pszModel = STRING( GetModelName() );
-			if ( !pszModel || !*pszModel )
-				pszModel = "models/error.mdl";
-			if ( modelinfo->GetModelIndex( pszModel ) == -1 )
-				PrecacheModel( pszModel );
-			SetModel( pszModel );
 		}
 	}
 #endif
@@ -678,8 +668,18 @@ void CBaseScripted::InitScriptedEntity( bool bCallInitialize, bool bRestoring )
 	// keeps the default true.
 	if ( bCallInitialize )
 	{
+#ifndef CLIENT_DLL
+		const bool scriptedAnim = m_bScriptedAnim;
+		const bool allowPrecache = IsPrecacheAllowed();
+		if ( scriptedAnim )
+			SetAllowPrecache( true );
+#endif
 		BEGIN_LUA_CALL_ENTITY_METHOD( "Initialize" );
 		END_LUA_CALL_ENTITY_METHOD( 0, 0 );
+#ifndef CLIENT_DLL
+		if ( scriptedAnim )
+			SetAllowPrecache( allowPrecache );
+#endif
 	}
 #endif
 }
@@ -1029,8 +1029,44 @@ const char *CBaseScripted::GetScriptedClassname( void )
 }
 #endif
 
+#ifndef CLIENT_DLL
+void OPGM_EnsureScriptedModel( CBaseAnimating *entity )
+{
+	if ( entity->GetModelPtr() )
+		return;
+
+	const char *fallback = "models/error.mdl";
+	if ( modelinfo->GetModelIndex( fallback ) == -1 )
+		entity->PrecacheModel( fallback );
+	entity->SetModel( fallback );
+}
+#endif
+
 void CBaseScripted::Spawn( void )
 {
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	// Map creation can bypass both Lua creation and KeyValue.
+	const EHANDLE self( this );
+	if ( L && !m_bLuaScriptBound )
+		InitScriptedEntity( false );
+	if ( self.Get() != this || IsMarkedForDeletion() )
+		return;
+
+	if ( m_bScriptedAnim )
+	{
+		// CSENT_anim reapplies even an empty or already assigned model.
+		// Setting its name and index both dispatch UpdateTransmitState.
+		const char *model = STRING( GetModelName() );
+		if ( model && *model && modelinfo->GetModelIndex( model ) == -1 )
+			PrecacheModel( model );
+		SetModel( model ? model : "" );
+		if ( self.Get() != this || IsMarkedForDeletion() )
+			return;
+		OPGM_EnsureScriptedModel( this );
+		if ( self.Get() != this || IsMarkedForDeletion() )
+			return;
+	}
+#endif
 	BaseClass::Spawn();
 
 #ifdef CLIENT_DLL
@@ -1041,16 +1077,8 @@ void CBaseScripted::Spawn( void )
 		END_LUA_CALL_ENTITY_METHOD( 0, 0 );
 	}
 #else
-	// HL2SB GMod compat: a scripted entity reaches the client even with no model.
-	//
-	// CBaseEntity::UpdateTransmitState() drops anything without a model index or
-	// model name unless it carries EFL_FORCE_CHECK_TRANSMIT, and plenty of Lua
-	// entities are model-less by design: windgrin_npc's attack spawns
-	// ent_windgrin_blaster / ent_windgrin_throw, which draw themselves from a script
-	// the client never got to run because the entity was never sent -- the attack
-	// simply did nothing on screen.  (CLuaNextBot::Spawn() sets the same flag for
-	// nextbots.)  GMod transmits scripted entities regardless of a model.
-	AddEFlags( EFL_FORCE_CHECK_TRANSMIT );
+	if ( !m_bScriptedAnim )
+		AddEFlags( EFL_FORCE_CHECK_TRANSMIT );
 
 	// Scripted entities receive damage events by default; Initialize may
 	// replace the mode when the entity needs built-in health handling.
@@ -1189,6 +1217,44 @@ bool CBaseScripted::AcceptInput( const char *szInputName, CBaseEntity *pActivato
 	return BaseClass::AcceptInput( szInputName, pActivator, pCaller, Value, outputID );
 }
 
+int OPGM_UpdateScriptedTransmitState( CBaseEntity *entity, int fallback )
+{
+#ifdef LUA_SDK
+	if ( L && g_bLuaInitialized && entity->m_nTableReference >= 0 &&
+		ThreadInMainThread() && lua_checkstack( L, 32 ) )
+	{
+		const EHANDLE self( entity );
+		const int top = lua_gettop( L );
+		// The caller may still need this entity after updating its model name.
+		// Both __index and the callback can request immediate removal.
+		UTIL_DisableRemoveImmediate();
+		lua_getref( L, entity->m_nTableReference );
+		if ( lua_istable( L, -1 ) && luasrc_PushScriptField( L, -1, "UpdateTransmitState" ) &&
+			self.Get() == entity )
+		{
+			CBaseEntity::PushLuaInstanceSafe( L, entity );
+			if ( luasrc_pcall_named( L, 1, 1, 0, "Entity", "UpdateTransmitState" ) == 0 )
+			{
+				// GetInt treats non-numbers as zero. Only truncated 0 and 1
+				// are special, so avoid casting non-finite or out-of-range values.
+				const double value = lua_type( L, -1 ) == LUA_TNUMBER ? lua_tonumber( L, -1 ) : 0.0;
+				if ( value > -1.0 && value < 1.0 )
+					fallback = FL_EDICT_ALWAYS;
+				else if ( value >= 1.0 && value < 2.0 )
+					fallback = FL_EDICT_DONTSEND;
+				else
+					fallback = FL_EDICT_PVSCHECK;
+			}
+		}
+		lua_settop( L, top );
+		UTIL_EnableRemoveImmediate();
+		if ( self.Get() != entity )
+			return 0;
+	}
+#endif
+	return entity->SetTransmitState( fallback );
+}
+
 int CBaseScripted::UpdateTransmitState( void )
 {
 	// Parent visibility and recipient ownership must be checked together.
@@ -1196,6 +1262,9 @@ int CBaseScripted::UpdateTransmitState( void )
 	// transmission without requiring a new model or parent assignment.
 	if ( HL2SB_GetTransmitWithParent( this ) )
 		return SetTransmitState( FL_EDICT_FULLCHECK );
+
+	if ( m_bScriptedAnim )
+		return OPGM_UpdateScriptedTransmitState( this, FL_EDICT_ALWAYS );
 
 #ifdef LUA_SDK
 	if ( L != NULL && m_nTableReference >= 0 && lua_isrefvalid( L, m_nTableReference ) )

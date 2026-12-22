@@ -482,24 +482,12 @@ bool CLuaNextBot::KeyValue( const char *pszKey, const char *pszValue )
 
 void CLuaNextBot::Spawn( void )
 {
+	BaseClass::Precache();
 	BaseClass::Spawn();
 
-	// HL2SB GMod compat: a model-less Lua nextbot still has to reach the client.
-	//
-	// CBaseEntity::UpdateTransmitState() refuses to send anything that has neither
-	// a model index nor a model name (baseentity.cpp: "if ( !GetModelIndex() ||
-	// !GetModelName() ) return SetTransmitState( FL_EDICT_DONTSEND )"), unless the
-	// entity carries EFL_FORCE_CHECK_TRANSMIT.
-	//
-	// npc_verity is exactly that case: it has no ENT.Model at all -- its
-	// ENT:DrawTranslucent draws a sprite (render.DrawQuadEasy) -- so the server
-	// silently dropped it, the client never built a C_NextBotCombatCharacter for
-	// it, and the bot walked around the map being completely invisible while every
-	// client-side hook (Initialize, GetRenderGroup, DrawTranslucent) never ran.
-	//
-	// GMod transmits scripted entities regardless of a model; this is the flag the
-	// engine already provides for precisely that.
-	AddEFlags( EFL_FORCE_CHECK_TRANSMIT );
+	// NextBots use native transmission. Initialize sees a usable model
+	// even if the script only draws sprites and never assigns one.
+	OPGM_EnsureScriptedModel( this );
 
 	// Movement and intention start with the bot. Body and vision are created
 	// on demand by their respective accessors.
@@ -1039,8 +1027,11 @@ bool CLuaNextBot::LoadNextBotScript( void )
 	// same pair in that order (basescripted.cpp:228 and :348), but a nextbot's
 	// ENT table cannot use NetworkVar - the entity is networked as
 	// NextBotCombatCharacter - so only Initialize() is dispatched here.
+	const bool allowPrecache = IsPrecacheAllowed();
+	SetAllowPrecache( true );
 	if ( BeginLuaCall( "Initialize" ) )
 		EndLuaCall( 0 );
+	SetAllowPrecache( allowPrecache );
 
 	return true;
 }

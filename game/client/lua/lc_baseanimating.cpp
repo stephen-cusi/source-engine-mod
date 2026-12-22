@@ -1559,11 +1559,6 @@ static int CBaseAnimating_LookupSequence (lua_State *L) {
   return 2;
 }
 
-static int CBaseAnimating_NotifyShouldTransmit (lua_State *L) {
-  luaL_checkanimating(L, 1)->NotifyShouldTransmit((ShouldTransmitState_t)luaL_checkint(L, 2));
-  return 0;
-}
-
 static int CBaseAnimating_OnDataChanged (lua_State *L) {
   luaL_checkanimating(L, 1)->OnDataChanged((DataUpdateType_t)luaL_checkint(L, 2));
   return 0;
@@ -2244,7 +2239,6 @@ static const luaL_Reg CBaseAnimatingmeta[] = {
   {"LookupPoseParameter", CBaseAnimating_LookupPoseParameter},
   {"LookupRandomAttachment", CBaseAnimating_LookupRandomAttachment},
   {"LookupSequence", CBaseAnimating_LookupSequence},
-  {"NotifyShouldTransmit", CBaseAnimating_NotifyShouldTransmit},
   {"OnDataChanged", CBaseAnimating_OnDataChanged},
   {"OnPreDataChanged", CBaseAnimating_OnPreDataChanged},
   {"PopBoneAccess", CBaseAnimating_PopBoneAccess},

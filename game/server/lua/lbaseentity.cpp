@@ -255,31 +255,6 @@ static int CBaseEntity_IsNavIgnored (lua_State *L) {
   return 1;
 }
 
-static int CBaseEntity_SetTransmitState (lua_State *L) {
-  lua_pushinteger(L, luaL_checkentity(L, 1)->SetTransmitState(luaL_checkinteger(L, 2)));
-  return 1;
-}
-
-static int CBaseEntity_GetTransmitState (lua_State *L) {
-  lua_pushinteger(L, luaL_checkentity(L, 1)->GetTransmitState());
-  return 1;
-}
-
-static int CBaseEntity_UpdateTransmitState (lua_State *L) {
-  lua_pushinteger(L, luaL_checkentity(L, 1)->UpdateTransmitState());
-  return 1;
-}
-
-static int CBaseEntity_IncrementTransmitStateOwnedCounter (lua_State *L) {
-  luaL_checkentity(L, 1)->IncrementTransmitStateOwnedCounter();
-  return 0;
-}
-
-static int CBaseEntity_DecrementTransmitStateOwnedCounter (lua_State *L) {
-  luaL_checkentity(L, 1)->DecrementTransmitStateOwnedCounter();
-  return 0;
-}
-
 static int CBaseEntity_TestPVS (lua_State *L) {
   CBaseEntity *pViewEntity = luaL_checkentity( L, 1 );
   CBasePlayer *pPlayer = ToBasePlayer( pViewEntity );
@@ -1364,11 +1339,6 @@ static const luaL_Reg CBaseEntitymeta[] = {
   {"SetNavIgnore", CBaseEntity_SetNavIgnore},
   {"ClearNavIgnore", CBaseEntity_ClearNavIgnore},
   {"IsNavIgnored", CBaseEntity_IsNavIgnored},
-  {"SetTransmitState", CBaseEntity_SetTransmitState},
-  {"GetTransmitState", CBaseEntity_GetTransmitState},
-  {"UpdateTransmitState", CBaseEntity_UpdateTransmitState},
-  {"IncrementTransmitStateOwnedCounter", CBaseEntity_IncrementTransmitStateOwnedCounter},
-  {"DecrementTransmitStateOwnedCounter", CBaseEntity_DecrementTransmitStateOwnedCounter},
   {"TestPVS", CBaseEntity_TestPVS},
   {"DetectInSkybox", CBaseEntity_DetectInSkybox},
   {"GetEntitySkybox", CBaseEntity_GetEntitySkybox},

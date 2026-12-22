@@ -162,9 +162,15 @@ private:
 #ifdef CLIENT_DLL
 	bool m_bClientsideAnim : 1;
 #else
+	bool m_bScriptedAnim : 1;
 	CBoneFollowerManager m_BoneFollowerManager;
 #endif
 };
+
+#ifndef CLIENT_DLL
+void OPGM_EnsureScriptedModel( CBaseAnimating *entity );
+int OPGM_UpdateScriptedTransmitState( CBaseEntity *entity, int fallback );
+#endif
 
 // Bind the instance before returning from either Lua creation entry point.
 bool OPGM_BindCreatedScript( CBaseEntity *pEntity );

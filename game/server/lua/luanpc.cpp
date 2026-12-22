@@ -214,30 +214,65 @@ public:
 		}
 	}
 
+	int UpdateTransmitState() override
+	{
+		if ( !m_bBound )
+			return SetTransmitState( FL_EDICT_PVSCHECK );
+		return OPGM_UpdateScriptedTransmitState( this, FL_EDICT_PVSCHECK );
+	}
+
 	void Spawn() override
 	{
-		Precache();
-		BaseClass::Spawn();
+		// Lua Remove queues the entity for a later frame. Native setup still
+		// completes until the handle expires or the engine marks it for deletion.
+		const EHANDLE self( this );
+		const auto removed = [this, &self]() {
+			return self.Get() != this || IsMarkedForDeletion();
+		};
+
+		BaseClass::Precache();
+		if ( removed() )
+			return;
 		SetBloodColor( DONT_BLEED );
 		if ( !m_bBound )
-			m_bBound = LuaNPCBindTable( this, GetClassname() );
-		Call( "CreateSchedulesInternal" );
-		if ( IsMarkedForDeletion() || !Begin( "Initialize" ) || luasrc_pcall( L, 1, 0, 0 ) != 0 ||
-			IsMarkedForDeletion() || !GetModelPtr() )
 		{
-			UTIL_Remove( this );
-			return;
+			const bool bound = LuaNPCBindTable( this, GetClassname() );
+			if ( removed() )
+				return;
+			if ( !bound )
+			{
+				UTIL_Remove( this );
+				return;
+			}
+			m_bBound = true;
 		}
+
+		Call( "CreateSchedulesInternal" );
+		if ( removed() )
+			return;
+		// A missing or failed Initialize does not cancel native AI setup.
+		const bool allowPrecache = IsPrecacheAllowed();
+		SetAllowPrecache( true );
+		Call( "Initialize" );
+		SetAllowPrecache( allowPrecache );
+		if ( removed() )
+			return;
+
+		BaseClass::Spawn();
 		// Scripted NPCs start with a 120-degree cone before sensing begins.
 		m_flFieldOfView = 0.5f;
 		NPCInit();
-		if ( IsMarkedForDeletion() )
+		if ( removed() )
 			return;
 
 		// Scripted AI owns its spawn position. The native NPCInitThink would
 		// run StartNPC and drop even stationary entities to the floor.
 		SetThink( &CLuaNPC::ScriptThink );
 		SetNextThink( gpGlobals->curtime + 0.1f );
+
+		// Unlike anim and NextBot, AI gives Initialize the first chance
+		// to assign a model, then supplies a fallback after NPCInit.
+		OPGM_EnsureScriptedModel( this );
 	}
 
 	void Precache() override
