@@ -297,6 +297,9 @@ CClientState::CClientState()
 	m_tickRemainder = 0;
 	m_frameTime = 0;
 	m_pAreaBits = NULL;
+	memset( m_chAreaBits, 0, sizeof( m_chAreaBits ) );
+	memset( m_chAreaPortalBits, 0, sizeof( m_chAreaPortalBits ) );
+	m_bAreaBitsValid = false;
 	m_hWaitForResourcesHandle = NULL;
 	m_bUpdateSteamResources = false;
 	m_bPrepareClientDLL = false;
@@ -921,6 +924,9 @@ void CClientState::Clear( void )
 	m_pServerStartupTable = NULL;
 	m_pDynamicModelsTable = NULL;
 	m_pAreaBits = NULL;
+	memset( m_chAreaBits, 0, sizeof( m_chAreaBits ) );
+	memset( m_chAreaPortalBits, 0, sizeof( m_chAreaPortalBits ) );
+	m_bAreaBitsValid = false;
 
 	// Clear all download vars.
 	m_pDownloadableFileTable = NULL;
