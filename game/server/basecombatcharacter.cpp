@@ -3085,21 +3085,45 @@ CBaseEntity *CBaseCombatCharacter::Weapon_FindUsable( const Vector &range )
 //-----------------------------------------------------------------------------
 int CBaseCombatCharacter::GiveAmmo( int iCount, int iAmmoIndex, bool bSuppressSound)
 {
-#if defined(LUA_SDK)
-    extern bool HL2SB_IsGiveAmmoSuppressed(CBaseCombatCharacter *recipient);
-    if (HL2SB_IsGiveAmmoSuppressed(this)) return 0;
-#endif
-	if (iCount <= 0)
+	if ( iCount <= 0 || iAmmoIndex < 0 || iAmmoIndex >= MAX_AMMO_SLOTS )
 		return 0;
+
+#if defined( LUA_SDK )
+	extern bool HL2SB_IsGiveAmmoSuppressed( CBaseCombatCharacter *recipient );
+	if ( HL2SB_IsGiveAmmoSuppressed( this ) )
+		return 0;
+
+#ifdef HL2SB
+	extern bool OPGM_IsSpawningAmmoRecipient( CBaseCombatCharacter *recipient );
+	if ( OPGM_IsSpawningAmmoRecipient( this ) )
+		bSuppressSound = true;
+#endif
+
+	// The pickup preference is a boolean on the instance table, default true.
+	// A scripted __index can throw or remove the recipient during this read.
+	if ( L && g_bLuaInitialized && m_nTableReference >= 0 && ThreadInMainThread() && lua_checkstack( L, 32 ) )
+	{
+		const EHANDLE self( this );
+		const int top = lua_gettop( L );
+		UTIL_DisableRemoveImmediate();
+		lua_getref( L, m_nTableReference );
+		luasrc_PushScriptField( L, -1, "m_bPlayPickupSound" );
+		if ( lua_isboolean( L, -1 ) && !lua_toboolean( L, -1 ) )
+			bSuppressSound = true;
+		lua_settop( L, top );
+		UTIL_EnableRemoveImmediate();
+		if ( self.Get() != this )
+			return 0;
+	}
+	if ( IsNPC() )
+		bSuppressSound = true;
+#endif
 
 	if ( !g_pGameRules->CanHaveAmmo( this, iAmmoIndex ) )
 	{
 		// game rules say I can't have any more of this ammo type.
 		return 0;
 	}
-
-	if ( iAmmoIndex < 0 || iAmmoIndex >= MAX_AMMO_SLOTS )
-		return 0;
 
 	int iMax = GetAmmoDef()->MaxCarry(iAmmoIndex);
 	int iAdd = MIN( iCount, iMax - m_iAmmo[iAmmoIndex] );

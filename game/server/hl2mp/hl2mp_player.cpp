@@ -581,6 +581,20 @@ void CHL2MP_Player::PickDefaultSpawnTeam( void )
 	}
 }
 
+#ifdef LUA_SDK
+// A loadout can give ammo to another player or trigger a nested spawn.
+// Keep the sound gate independent of SetSuppressPickupNotices and Give(noAmmo).
+static CUtlVector<EHANDLE> s_SpawningAmmoRecipients;
+
+bool OPGM_IsSpawningAmmoRecipient( CBaseCombatCharacter *recipient )
+{
+	for ( int i = s_SpawningAmmoRecipients.Count() - 1; i >= 0; --i )
+		if ( s_SpawningAmmoRecipients[i].Get() == recipient )
+			return true;
+	return false;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: Sets HL2 specific defaults.
 //-----------------------------------------------------------------------------
@@ -602,6 +616,15 @@ void CHL2MP_Player::Spawn(void)
 	m_flNextTeamChangeTime = 0.0f;
 
 	PickDefaultSpawnTeam();
+
+#ifdef LUA_SDK
+	// BaseClass::Spawn dispatches PlayerSpawn, including the Lua loadout.
+	struct SpawnAmmoScope
+	{
+		explicit SpawnAmmoScope( CBasePlayer *player ) { s_SpawningAmmoRecipients.AddToTail( EHANDLE( player ) ); }
+		~SpawnAmmoScope() { s_SpawningAmmoRecipients.RemoveMultipleFromTail( 1 ); }
+	} spawnAmmoScope( this );
+#endif
 
 	BaseClass::Spawn();
 

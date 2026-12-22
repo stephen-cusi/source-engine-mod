@@ -37,6 +37,7 @@
 #include "c_recipientfilter.h"
 #include "client_factorylist.h"
 #include "engine/iopgmgeneratedsound.h"
+#include "engine/iopgmsentencefiles.h"
 #include "lc_recipientfilter.h"
 #include <cmath>
 #else
@@ -50,10 +51,6 @@
 #include "tier0/memdbgon.h"
 
 extern ISoundEmitterSystemBase *soundemitterbase;
-
-// HL2SB: the "precache each raw wave once" helper from game/shared/lua/lutil_shared.cpp.
-// sound.Play needs it for the same reason Entity:EmitSound does (see below).
-extern bool HL2SB_PrecacheOnce( const char *pszName );
 
 // The recipient-filter argument of Sounds.Play is optional: accept either filter
 // type, and anything else means "build a PAS attenuation filter around origin".
@@ -333,20 +330,6 @@ LUA_BINDING_BEGIN( Sounds, Play, "library", "Plays a sound emitting from a place
         filter = CPASAttenuationFilter( vecOrigin, soundLevel );
     }
 
-#ifndef CLIENT_DLL
-    // HL2SB GMod compat: a GMod script plays a raw wave by name without ever
-    // precaching it, and SV_StartSound then drops it ("SV_StartSound: <wave> not
-    // precached (0)") with no Lua-visible error -- exactly the trap Entity:EmitSound
-    // already works around (see lbaseentity_shared.cpp).  sent_ball plays
-    // sound/garrysmod/balloon_pop_cute.wav this way, so register it once here.
-    if ( pszSoundName[0] != '!' && pszSoundName[0] != '?' && HL2SB_PrecacheOnce( pszSoundName ) )
-    {
-        CBaseEntity::PrecacheScriptSound( pszSoundName );
-        CBaseEntity::PrecacheSound( pszSoundName );
-        enginesound->PrecacheSound( pszSoundName );
-    }
-#endif
-
     EmitSound_t params;
     params.m_pSoundName = pszSoundName;
     params.m_pOrigin = &vecOrigin;
@@ -386,11 +369,6 @@ static int luasrc_GlobalEmitSound( lua_State *L )
     params.m_bWarnOnDirectWaveReference = false;
 #ifndef CLIENT_DLL
     if ( entity < 0 ) entity = 0;
-    if ( params.m_pSoundName[0] != '!' && params.m_pSoundName[0] != '?' &&
-         HL2SB_PrecacheOnce( params.m_pSoundName ) )
-    {
-        enginesound->PrecacheSound( params.m_pSoundName );
-    }
 #endif
     lua_CRecipientFilter filter;
     if ( lua_issoundsrecipientfilter( L, 10 ) )
@@ -424,6 +402,40 @@ bool OPGM_IsGeneratedSound( const char *pName )
         return false;
     IOPGMGeneratedSound *pGeneratedSound = OPGM_GetGeneratedSoundInterface();
     return pGeneratedSound && pGeneratedSound->HasGeneratedSound( pName );
+}
+#endif
+
+static int OPGM_PrecacheSentenceFile( lua_State *L )
+{
+    size_t length;
+    const char *path = luaL_checklstring( L, 1, &length );
+    // Only load relative game paths, including files created under data/.
+    if ( !length || length >= MAX_PATH || strlen( path ) != length ||
+         path[0] == '/' || path[0] == '\\' || strstr( path, "\\\\" ) ||
+         strstr( path, ".." ) || strpbrk( path, ":\n\r\t?|><\"" ) )
+        return 0;
+
+#ifdef CLIENT_DLL
+    factorylist_t factories;
+    FactoryList_Retrieve( factories );
+    if ( factories.appSystemFactory )
+    {
+        IOPGMSentenceFiles *files = static_cast<IOPGMSentenceFiles *>(
+            factories.appSystemFactory( OPGM_SENTENCE_FILES_VERSION, NULL ) );
+        if ( files )
+            files->LoadSentenceFile( path );
+    }
+#else
+    engine->PrecacheSentenceFile( path, false );
+#endif
+    return 0;
+}
+
+#ifndef CLIENT_DLL
+static int OPGM_PrecacheSentenceGroup( lua_State *L )
+{
+    enginesound->PrecacheSentenceGroup( luaL_checkstring( L, 1 ) );
+    return 0;
 }
 #endif
 
@@ -574,6 +586,13 @@ LUALIB_API int luaopen_Sounds( lua_State *L )
 
     lua_pushcfunction( L, luasrc_GlobalSoundDuration );
     lua_setglobal( L, "SoundDuration" );
+
+    lua_pushcfunction( L, OPGM_PrecacheSentenceFile );
+    lua_setglobal( L, "PrecacheSentenceFile" );
+#ifndef CLIENT_DLL
+    lua_pushcfunction( L, OPGM_PrecacheSentenceGroup );
+    lua_setglobal( L, "PrecacheSentenceGroup" );
+#endif
 
     return 1;
 }

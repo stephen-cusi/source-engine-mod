@@ -471,6 +471,8 @@ LUALIB_API lua_CBaseEntity *luaL_optentity (lua_State *L, int narg,
 }
 
 
+bool HL2SB_IsEntityUserdata(lua_State *L, int index);
+
 static void HL2SB_SoundTableField( lua_State *L, const char *name ) {
   lua_pushstring( L, name );
   lua_rawget( L, -2 );
@@ -486,9 +488,11 @@ bool HL2SB_LuaEntityEmitSound( HL2SB_SoundHookData &sound ) {
   const int top = lua_gettop( L );
   lua_checkstack( L, 32 );
   lua_newtable( L );
+  lua_pushboolean( L, sound.ambient ); lua_setfield( L, -2, "Ambient" );
   lua_pushstring( L, sound.soundName.Get() ); lua_setfield( L, -2, "SoundName" );
   lua_pushstring( L, sound.originalSoundName.Get() ); lua_setfield( L, -2, "OriginalSoundName" );
-  lua_pushentity( L, sound.entity ); lua_setfield( L, -2, "Entity" );
+  CBaseEntity *pSource = CBaseEntity::Instance( sound.entityIndex );
+  lua_pushentity( L, pSource ); lua_setfield( L, -2, "Entity" );
   lua_pushinteger( L, sound.channel ); lua_setfield( L, -2, "Channel" );
   lua_pushinteger( L, sound.soundLevel ); lua_setfield( L, -2, "SoundLevel" );
   lua_pushinteger( L, sound.flags ); lua_setfield( L, -2, "Flags" );
@@ -506,6 +510,13 @@ bool HL2SB_LuaEntityEmitSound( HL2SB_SoundHookData &sound ) {
   const bool proceed = !isBoolean || lua_toboolean( L, -1 );
   lua_pop( L, 1 );
   if ( apply ) {
+    HL2SB_SoundTableField( L, "Entity" );
+    if ( HL2SB_IsEntityUserdata( L, -1 ) ) {
+      CBaseEntity *pNewSource = lua_toentity( L, -1 );
+      if ( pNewSource != pSource )
+        sound.entityIndex = pNewSource ? pNewSource->GetSoundSourceIndex() : SOUND_FROM_WORLD;
+    }
+    lua_pop( L, 1 );
     HL2SB_SoundTableField( L, "SoundName" );
     if ( lua_type( L, -1 ) == LUA_TSTRING ) sound.soundName = lua_tostring( L, -1 );
     lua_pop( L, 1 );
@@ -820,7 +831,6 @@ static int CBaseEntity_DestroyDataObject (lua_State *L) {
   return 0;
 }
 
-bool HL2SB_IsEntityUserdata(lua_State *L, int index);
 
 static CBaseEntity *OPGM_CheckEntityReceiver( lua_State *L )
 {
@@ -1054,10 +1064,6 @@ static CBaseEntity *GetLuaEntitySoundSource( CBaseEntity *pEntity, CBaseCombatWe
     return pOwner ? pOwner : pEntity;
 }
 
-#ifndef CLIENT_DLL
-bool HL2SB_PrecacheLuaSoundFile( const char *soundName );
-#endif
-
 static int CBaseEntity_StartLoopingSound (lua_State *L) {
   CBaseEntity *entity = luaL_checkentity(L, 1);
   const char *name = luaL_checkstring(L, 2);
@@ -1066,10 +1072,6 @@ static int CBaseEntity_StartLoopingSound (lua_State *L) {
     return 1;
   }
 
-#ifndef CLIENT_DLL
-  if (!HL2SB_PrecacheLuaSoundFile(name) && HL2SB_PrecacheOnce(name))
-    CBaseEntity::PrecacheScriptSound(name);
-#endif
   CPASAttenuationFilter filter(entity, ATTN_NORM);
   CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
   CSoundPatch *patch = controller.SoundCreate(filter, entity->entindex(), CHAN_STATIC, name, ATTN_NORM);
@@ -1132,15 +1134,6 @@ static int CBaseEntity_EmitSound (lua_State *L) {
 	lua_CRecipientFilter soundFilter;
 	if ( bHasFilter )
 		soundFilter.CopyFrom( luaL_checkrecipientfilter( L, 9 ) );
-
-#ifndef CLIENT_DLL
-	if ( pszSoundName[0] != '!' && pszSoundName[0] != '?' &&
-	     !HL2SB_PrecacheLuaSoundFile( pszSoundName ) && HL2SB_PrecacheOnce( pszSoundName ) )
-	{
-		CBaseEntity::PrecacheScriptSound( pszSoundName );
-		enginesound->PrecacheSound( pszSoundName, true );
-	}
-#endif
 
 	// A predicted weapon uses prediction rules for its default recipient filter.
 	CSoundParameters params;

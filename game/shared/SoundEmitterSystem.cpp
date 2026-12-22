@@ -44,9 +44,10 @@ static ConVar sv_soundemitter_trace( "sv_soundemitter_trace", "0", FCVAR_REPLICA
 #if defined( LUA_SDK )
 static void HL2SB_InitEmitSoundHook( HL2SB_SoundHookData &sound, int entindex,
 	const char *name, const char *original, int channel, float volume,
-	int level, int flags, int pitch, int dsp, const Vector *origin, float time )
+	int level, int flags, int pitch, int dsp, const Vector *origin, float time, bool ambient = false )
 {
-	sound.entity = CBaseEntity::Instance( entindex );
+	sound.entityIndex = entindex;
+	sound.ambient = ambient;
 	sound.soundName = name ? name : "";
 	sound.originalSoundName = original ? original : "";
 	sound.channel = channel;
@@ -94,17 +95,26 @@ static bool IsDirectSoundFile( const char *name )
 }
 
 #if defined( LUA_SDK ) && !defined( CLIENT_DLL )
-bool HL2SB_PrecacheLuaSoundFile( const char *soundName )
+static bool OPGM_PreloadSoundWaves()
 {
-	if ( !IsDirectSoundFile( soundName ) )
+	// Save restores and level transitions can resume sounds during entity load.
+	return gpGlobals->eLoadType == MapLoad_LoadGame || gpGlobals->eLoadType == MapLoad_Transition;
+}
+#endif
+
+#if defined( LUA_SDK )
+static bool OPGM_RegisterSoundForPlayback( const char *pSample )
+{
+	if ( !pSample || !*pSample )
 		return false;
 
-	// Use the level's network sound table instead of the shared Lua cache,
-	// which can be full before an addon first plays this file.
-	if ( soundName[0] > ' ' && soundName[0] != '?' && !enginesound->IsSoundPrecached( soundName ) )
-		enginesound->PrecacheSound( soundName, true );
-
+#ifndef CLIENT_DLL
+	// Only the final wave goes on the wire, after script selection and hook
+	// overrides. The engine deduplicates per level and handles sentence IDs.
+	return enginesound->PrecacheSound( pSample, false );
+#else
 	return true;
+#endif
 }
 #endif
 
@@ -393,6 +403,10 @@ public:
 #endif
 
 #if !defined( CLIENT_DLL )
+#ifdef LUA_SDK
+		if ( !OPGM_PreloadSoundWaves() )
+			return;
+#endif
 		for ( int i=soundemitterbase->First(); i != soundemitterbase->InvalidIndex(); i=soundemitterbase->Next( i ) )
 		{
 			CSoundParametersInternal *pParams = soundemitterbase->InternalGetParametersForSound( i );
@@ -495,6 +509,10 @@ public:
 		}
 #if !defined( CLIENT_DLL )
 		LogPrecache( soundname );
+#ifdef LUA_SDK
+		if ( !OPGM_PreloadSoundWaves() )
+			return (HSOUNDSCRIPTHANDLE)soundIndex;
+#endif
 #endif
 
 		InternalPrecacheWaves( soundIndex );
@@ -569,16 +587,33 @@ public:
 		float st = ep.m_flSoundTime;
 		if ( !st && params.delay_msec != 0 )
 			st = gpGlobals->curtime + (float)params.delay_msec / 1000.f;
+		const char *soundName = params.soundname;
 		int soundFlags = ep.m_nFlags;
 		int soundDSP = ep.m_nSpecialDSP;
 		const Vector *soundOrigin = ep.m_pOrigin;
+#if !defined( CLIENT_DLL )
+		bool bSwallowed = CEnvMicrophone::OnSoundPlayed(
+			entindex,
+			params.soundname,
+			params.soundlevel,
+			params.volume,
+			soundFlags,
+			params.pitch,
+			soundOrigin,
+			st,
+			ep.m_UtlVecSoundOrigin );
+		if ( bSwallowed )
+			return;
+#endif
+
 #if defined( LUA_SDK )
 		HL2SB_SoundHookData hookSound;
 		HL2SB_InitEmitSoundHook( hookSound, entindex, params.soundname, ep.m_pSoundName,
 			params.channel, params.volume, params.soundlevel, soundFlags, params.pitch,
 			soundDSP, soundOrigin, st );
 		if ( !HL2SB_LuaEntityEmitSound( hookSound ) ) return;
-		Q_strncpy( params.soundname, hookSound.soundName.Get(), sizeof( params.soundname ) );
+		entindex = hookSound.entityIndex;
+		soundName = hookSound.soundName.Get();
 		params.channel = hookSound.channel;
 		params.volume = hookSound.volume;
 		params.soundlevel = (soundlevel_t)hookSound.soundLevel;
@@ -587,27 +622,12 @@ public:
 		soundDSP = hookSound.dsp;
 		st = hookSound.soundTime;
 		soundOrigin = hookSound.hasPosition ? &hookSound.position : NULL;
-#endif
-
-#if !defined( CLIENT_DLL )
-		bool bSwallowed = CEnvMicrophone::OnSoundPlayed( 
-			entindex, 
-			params.soundname, 
-			params.soundlevel, 
-			params.volume, 
-			soundFlags,
-			params.pitch, 
-			soundOrigin,
-			st,
-			ep.m_UtlVecSoundOrigin );
-		if ( bSwallowed )
+		if ( !OPGM_RegisterSoundForPlayback( soundName ) )
 			return;
-#endif
-
-#if defined( _DEBUG ) && !defined( CLIENT_DLL )
-		if ( !enginesound->IsSoundPrecached( params.soundname ) )
+#elif defined( _DEBUG ) && !defined( CLIENT_DLL )
+		if ( !enginesound->IsSoundPrecached( soundName ) )
 		{
-			Msg( "Sound %s:%s was not precached\n", ep.m_pSoundName, params.soundname );
+			Msg( "Sound %s:%s was not precached\n", ep.m_pSoundName, soundName );
 		}
 #endif
 
@@ -615,7 +635,7 @@ public:
 			filter, 
 			entindex, 
 			params.channel, 
-			params.soundname,
+			soundName,
 			params.volume,
 			(soundlevel_t)params.soundlevel,
 			soundFlags,
@@ -629,17 +649,17 @@ public:
 			ep.m_nSpeakerEntity );
 		if ( ep.m_pflSoundDuration )
 		{
-			*ep.m_pflSoundDuration = enginesound->GetSoundDuration( params.soundname );
+			*ep.m_pflSoundDuration = enginesound->GetSoundDuration( soundName );
 		}
 
 		TraceEmitSound( "EmitSound:  '%s' emitted as '%s' (ent %i)\n",
-			ep.m_pSoundName, params.soundname, entindex );
+			ep.m_pSoundName, soundName, entindex );
 
 
 		// Don't caption modulations to the sound
 		if ( !( soundFlags & ( SND_STOP | SND_CHANGE_PITCH | SND_CHANGE_VOL ) ) )
 		{
-			EmitCloseCaption( filter, entindex, params, ep );
+			EmitCloseCaption( filter, entindex, soundName, ep );
 		}
 #if defined( WIN32 ) && !defined( _X360 )
 		// NVNT notify the haptics system of this sound
@@ -669,25 +689,9 @@ public:
 			int soundDSP = ep.m_nSpecialDSP;
 			const Vector *soundOrigin = ep.m_pOrigin;
 			float soundTime = ep.m_flSoundTime;
-#if defined( LUA_SDK )
-			HL2SB_SoundHookData hookSound;
-			HL2SB_InitEmitSoundHook( hookSound, entindex, soundName, soundName,
-				soundChannel, soundVolume, soundLevel, soundFlags, soundPitch,
-				soundDSP, soundOrigin, soundTime );
-			if ( !HL2SB_LuaEntityEmitSound( hookSound ) ) return;
-			soundName = hookSound.soundName.Get();
-			soundChannel = hookSound.channel;
-			soundVolume = hookSound.volume;
-			soundLevel = (soundlevel_t)hookSound.soundLevel;
-			soundFlags = hookSound.flags;
-			soundPitch = hookSound.pitch;
-			soundDSP = hookSound.dsp;
-			soundOrigin = hookSound.hasPosition ? &hookSound.position : NULL;
-			soundTime = hookSound.soundTime;
-#endif
 #if !defined( CLIENT_DLL )
-			bool bSwallowed = CEnvMicrophone::OnSoundPlayed( 
-				entindex, 
+			bool bSwallowed = CEnvMicrophone::OnSoundPlayed(
+				entindex,
 				soundName,
 				soundLevel,
 				soundVolume,
@@ -700,13 +704,34 @@ public:
 				return;
 #endif
 
+#if defined( LUA_SDK )
+			HL2SB_SoundHookData hookSound;
+			HL2SB_InitEmitSoundHook( hookSound, entindex, soundName, soundName,
+				soundChannel, soundVolume, soundLevel, soundFlags, soundPitch,
+				soundDSP, soundOrigin, soundTime );
+			if ( !HL2SB_LuaEntityEmitSound( hookSound ) ) return;
+			entindex = hookSound.entityIndex;
+			soundName = hookSound.soundName.Get();
+			soundChannel = hookSound.channel;
+			soundVolume = hookSound.volume;
+			soundLevel = (soundlevel_t)hookSound.soundLevel;
+			soundFlags = hookSound.flags;
+			soundPitch = hookSound.pitch;
+			soundDSP = hookSound.dsp;
+			soundOrigin = hookSound.hasPosition ? &hookSound.position : NULL;
+			soundTime = hookSound.soundTime;
+#endif
+
 			if ( ep.m_bWarnOnDirectWaveReference && 
 				Q_stristr( ep.m_pSoundName, ".wav" ) )
 			{
 				WaveTrace( ep.m_pSoundName, "Emitsound" );
 			}
 
-#if defined( _DEBUG ) && !defined( CLIENT_DLL )
+#if defined( LUA_SDK )
+			if ( !OPGM_RegisterSoundForPlayback( soundName ) )
+				return;
+#elif defined( _DEBUG ) && !defined( CLIENT_DLL )
 			if ( !enginesound->IsSoundPrecached( ep.m_pSoundName ) )
 			{
 				Msg( "Sound %s was not precached\n", ep.m_pSoundName );
@@ -860,7 +885,7 @@ public:
 		}
 	}
 
-	void EmitCloseCaption( IRecipientFilter& filter, int entindex, const CSoundParameters & params, const EmitSound_t & ep )
+	void EmitCloseCaption( IRecipientFilter& filter, int entindex, const char *soundName, const EmitSound_t & ep )
 	{
 		// No close captions in multiplayer...
 		if ( gpGlobals->maxClients > 1 || (gpGlobals->maxClients==1 && !g_pClosecaption->GetBool()))
@@ -894,7 +919,7 @@ public:
 		}
 		else
 		{
-			duration = enginesound->GetSoundDuration( params.soundname );
+			duration = enginesound->GetSoundDuration( soundName );
 		}
 
 		// Script sounds do not inherit the player flag from their owner.
@@ -928,29 +953,50 @@ public:
 			params.volume = flVolume;
 		}
 
+		OPGM_EmitAmbientWave( entindex, origin, soundname, params.soundname, params.volume,
+			params.soundlevel, iFlags, params.pitch, soundtime, duration, true );
+	}
+
+	void OPGM_EmitAmbientWave( int entindex, const Vector &origin, const char *original, const char *sample,
+		float volume, soundlevel_t level, int flags, int pitch, float soundtime, float *duration, bool scripted )
+	{
+		const Vector *position = &origin;
+#ifdef LUA_SDK
+		HL2SB_SoundHookData hookSound;
+		HL2SB_InitEmitSoundHook( hookSound, entindex, sample, original, CHAN_STATIC, volume,
+			level, flags, pitch, 0, position, soundtime, true );
+		if ( !HL2SB_LuaEntityEmitSound( hookSound ) )
+			return;
+
+		sample = hookSound.soundName.Get();
+		if ( !OPGM_RegisterSoundForPlayback( sample ) )
+			return;
+		entindex = hookSound.entityIndex;
+		volume = hookSound.volume;
+		level = (soundlevel_t)hookSound.soundLevel;
+		flags = hookSound.flags;
+		pitch = hookSound.pitch;
+		soundtime = hookSound.soundTime;
+		position = &hookSound.position;
+#endif
 #if defined( CLIENT_DLL )
-		enginesound->EmitAmbientSound( params.soundname, params.volume, params.pitch, iFlags, soundtime );
+		enginesound->EmitAmbientSound( sample, volume, pitch, flags, soundtime );
 #else
-		engine->EmitAmbientSound(entindex, origin, params.soundname, params.volume, params.soundlevel, iFlags, params.pitch, soundtime );
+		engine->EmitAmbientSound( entindex, *position, sample, volume, level, flags, pitch, soundtime );
 #endif
 
-		bool needsCC = !( iFlags & ( SND_STOP | SND_CHANGE_VOL | SND_CHANGE_PITCH ) );
-
+		const bool needsCC = scripted && !( flags & ( SND_STOP | SND_CHANGE_VOL | SND_CHANGE_PITCH ) );
 		float soundduration = 0.0f;
-		
 		if ( duration || needsCC )
 		{
-			soundduration = enginesound->GetSoundDuration( params.soundname );
+			soundduration = enginesound->GetSoundDuration( sample );
 			if ( duration )
-			{
 				*duration = soundduration;
-			}
 		}
 
 		TraceEmitSound( "EmitAmbientSound:  '%s' emitted as '%s' (ent %i)\n",
-			soundname, params.soundname, entindex );
+			original, sample, entindex );
 
-		// We only want to trigger the CC on the start of the sound, not on any changes or halting of the sound
 		if ( needsCC )
 		{
 			CRecipientFilter filter;
@@ -958,9 +1004,8 @@ public:
 			filter.MakeReliable();
 
 			CUtlVector< Vector > dummy;
-			EmitCloseCaption( filter, entindex, false, soundname, dummy, soundduration, false );
+			EmitCloseCaption( filter, entindex, false, original, dummy, soundduration, false );
 		}
-
 	}
 
 	void StopSoundByHandle( int entindex, const char *soundname, HSOUNDSCRIPTHANDLE& handle )
@@ -987,6 +1032,10 @@ public:
 		{
 			char const *wavename = soundemitterbase->GetWaveName( params->GetSoundNames()[ i ].symbol );
 			Assert( wavename );
+#ifdef LUA_SDK
+			if ( !OPGM_RegisterSoundForPlayback( wavename ) )
+				continue;
+#endif
 
 			enginesound->StopSound( 
 				entindex, 
@@ -1014,6 +1063,10 @@ public:
 	{
 		if ( pSample && ( IsDirectSoundFile( pSample ) || pSample[0] == '!' ) )
 		{
+#ifdef LUA_SDK
+			if ( !OPGM_RegisterSoundForPlayback( pSample ) )
+				return;
+#endif
 			enginesound->StopSound( iEntIndex, iChannel, pSample );
 
 			TraceEmitSound( "StopSound:  Raw wave stopped '%s' (ent %i)\n",
@@ -1056,19 +1109,8 @@ public:
 
 		if ( IsDirectSoundFile( pSample ) )
 		{
-#if defined( CLIENT_DLL )
-			enginesound->EmitAmbientSound( pSample, volume, pitch, flags, soundtime );
-#else
-			engine->EmitAmbientSound( entindex, origin, pSample, volume, soundlevel, flags, pitch, soundtime );
-#endif
-
-			if ( duration )
-			{
-				*duration = enginesound->GetSoundDuration( pSample );
-			}
-
-			TraceEmitSound( "EmitAmbientSound:  Raw wave emitted '%s' (ent %i)\n",
-				pSample, entindex );
+			OPGM_EmitAmbientWave( entindex, origin, pSample, pSample, volume, soundlevel,
+				flags, pitch, soundtime, duration, false );
 		}
 		else
 		{
@@ -1585,6 +1627,10 @@ void CBaseEntity::EmitCloseCaption( IRecipientFilter& filter, int entindex, char
 //-----------------------------------------------------------------------------
 bool CBaseEntity::PrecacheSound( const char *name )
 {
+#if defined( LUA_SDK ) && !defined( CLIENT_DLL )
+	if ( !OPGM_PreloadSoundWaves() )
+		return true;
+#endif
 	if ( IsPC() && !g_bPermitDirectSoundPrecache )
 	{
 		Warning( "Direct precache of %s\n", name );

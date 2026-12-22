@@ -37,6 +37,10 @@ public:
 	CMissile();
 	~CMissile();
 
+#ifdef LUA_SDK
+	virtual void StopLoopingSounds( void );
+#endif
+
 #ifdef HL1_DLL
 	Class_T Classify(void) { return CLASS_NONE; }
 #else

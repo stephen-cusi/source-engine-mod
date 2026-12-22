@@ -4,11 +4,9 @@
 #include "tier1/utlstring.h"
 #include "mathlib/vector.h"
 
-class CBaseEntity;
-
 struct HL2SB_SoundHookData
 {
-	CBaseEntity *entity;
+	int entityIndex;
 	CUtlString soundName;
 	CUtlString originalSoundName;
 	int channel;
@@ -18,6 +16,7 @@ struct HL2SB_SoundHookData
 	int dsp;
 	float volume;
 	float soundTime;
+	bool ambient;
 	bool hasPosition;
 	Vector position;
 };

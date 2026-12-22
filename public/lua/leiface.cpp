@@ -252,11 +252,6 @@ static int engine_PrecacheModel (lua_State *L) {
   return 1;
 }
 
-static int engine_PrecacheSentenceFile (lua_State *L) {
-  lua_pushinteger(L, engine->PrecacheSentenceFile(luaL_checkstring(L, 1), luaL_checkboolean(L, 2)));
-  return 1;
-}
-
 static int engine_SentenceGroupIndexFromName (lua_State *L) {
   lua_pushinteger(L, engine->SentenceGroupIndexFromName(luaL_checkstring(L, 1)));
   return 1;
@@ -374,7 +369,6 @@ static const luaL_Reg enginelib[] = {
   {"PrecacheDecal", engine_PrecacheDecal},
   {"PrecacheGeneric", engine_PrecacheGeneric},
   {"PrecacheModel", engine_PrecacheModel},
-  {"PrecacheSentenceFile", engine_PrecacheSentenceFile},
   {"SentenceGroupIndexFromName", engine_SentenceGroupIndexFromName},
   {"SentenceGroupNameFromIndex", engine_SentenceGroupNameFromIndex},
   {"SentenceIndexFromName", engine_SentenceIndexFromName},

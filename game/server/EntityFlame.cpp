@@ -66,6 +66,21 @@ void CEntityFlame::UpdateOnRemove()
 		m_bPlayingSound = false;
 	}
 
+#ifdef LUA_SDK
+	// Removal sends its own channel reset even if the flame never attached
+	// or FlameThink has already stopped the active burning sound.
+	EmitSound( "General.StopBurning" );
+
+	// A prop can lose its flame without Extinguish. Resolve the handle
+	// after both sound callbacks and leave a replacement flame alone.
+	if ( CBaseEntity *pTarget = m_hEntAttached.Get() )
+	{
+		CBaseEntity *pEffect = pTarget->GetEffectEntity();
+		if ( pEffect == this || !dynamic_cast<CEntityFlame *>( pEffect ) )
+			pTarget->RemoveFlag( FL_ONFIRE );
+	}
+#endif
+
 	BaseClass::UpdateOnRemove();
 }
 

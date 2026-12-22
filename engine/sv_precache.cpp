@@ -344,7 +344,9 @@ int CGameServer::PrecacheSound( char const *name, int flags )
 	m_pSoundPrecacheTable->SetStringUserData( idx, sizeof( p ), &p );
 
 	CPrecacheItem *slot = &sound_precache[ idx ];
-	slot->SetName( name );
+	// A playback request can supply a transient script buffer. The network
+	// table owns the canonical spelling for the lifetime of this level.
+	slot->SetName( m_pSoundPrecacheTable->GetString( idx ) );
 
 	return idx;
 }

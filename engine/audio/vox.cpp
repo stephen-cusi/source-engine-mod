@@ -70,7 +70,7 @@ const char *COM_Parse (const char *data);
 extern	char		com_token[1024];
 
 // Module Locals
-static char		*rgpparseword[CVOXWORDMAX];	// array of pointers to parsed words
+static char		*rgpparseword[CVOXWORDMAX + 1];	// Keep a NULL sentinel even for a full sentence.
 static char		voxperiod[] = "_period";				// vocal pause
 static char		voxcomma[] = "_comma";				// vocal pause
 
@@ -238,7 +238,7 @@ char **VOX_ParseString(char *psz)
 	char c;
 	characterset_t nextWord, skip;
 
-	memset(rgpparseword, 0, sizeof(char *) * CVOXWORDMAX);
+	memset( rgpparseword, 0, sizeof( rgpparseword ) );
 
 	if (!psz)
 		return NULL;
@@ -263,6 +263,8 @@ char **VOX_ParseString(char *psz)
 			else if ( c == '{' )
 				pszscan = ScanForwardUntil( pszscan, '}' );
 
+			if ( !*pszscan )
+				break;
 			c = *(++pszscan);
 			if (!c)
 				fdone = 1;
@@ -1098,10 +1100,10 @@ void VOX_InsertWords( int ireplace, int cnew, char *pszNew, char *pszNew1, char 
 
 		rgpparseword[ireplace] = pszNew;
 
-		if ( cnew == 2 || cnew == 3)
+		if ( ( cnew == 2 || cnew == 3 ) && ireplace + 1 < CVOXWORDMAX )
 			rgpparseword[ireplace+1] = pszNew1;
 
-		if ( cnew == 3 )
+		if ( cnew == 3 && ireplace + 2 < CVOXWORDMAX )
 			rgpparseword[ireplace+2] = pszNew2;
 	}
 }
@@ -2189,8 +2191,9 @@ void VOX_ParseLineCommands( char *pSentenceData, int sentenceIndex )
 				pSentenceData++;
 			}
 
-			// Simple comparison of string commands:
-			switch( tolower( *pSentenceData ) )
+			// Unknown commands must also advance to the next token.
+			const char *pCommand = pSentenceData;
+			switch( tolower( (unsigned char)*pSentenceData ) )
 			{
 			case 'l':
 				// All commands starting with the letter 'l' here
@@ -2199,7 +2202,9 @@ void VOX_ParseLineCommands( char *pSentenceData, int sentenceIndex )
 					g_Sentences[sentenceIndex].length = atof( pSentenceData + 3 ) ;
 
 					// "len " len + space
-					pSentenceData += 4;
+					pSentenceData += 3;
+					if ( *pSentenceData && *pSentenceData != '}' )
+						++pSentenceData;
 
 					// Skip until next } or whitespace character
 					while ( *pSentenceData && ( *pSentenceData != '}' && !( *pSentenceData <= 32 ) ) )
@@ -2215,6 +2220,8 @@ void VOX_ParseLineCommands( char *pSentenceData, int sentenceIndex )
 					pSentenceData += 12;
 
 					pSentenceData = (char *)COM_Parse( pSentenceData );
+					if ( !pSentenceData )
+						return;
 
 					// Skip until next } or whitespace character
 					while ( *pSentenceData && ( *pSentenceData != '}' && !( *pSentenceData <= 32 ) ) )
@@ -2239,6 +2246,10 @@ void VOX_ParseLineCommands( char *pSentenceData, int sentenceIndex )
 				}
 				break;
 			}
+
+			if ( pSentenceData == pCommand )
+				while ( *pSentenceData > 32 && *pSentenceData != '}' )
+					++pSentenceData;
 
 			// Done?
 			if ( !*pSentenceData || *pSentenceData == '}' )
@@ -2708,7 +2719,7 @@ void VOX_ReadSentenceFile( const char *psentenceFileName )
 	pch = (char *)pFileData;
 	pchlast = pch + fileSize;
 	CharacterSetBuild( &whitespace, "\n\r\t " );
-	const char *pName = 0;
+	char *pName = NULL;
 	while (pch < pchlast)
 	{
 		// Only process this pass on sentences
@@ -2727,24 +2738,24 @@ void VOX_ReadSentenceFile( const char *psentenceFileName )
 		// skip entire line if first char is /
 		if (*pch != '/')
 		{
+			// Compact storage needs a terminated name followed by a terminated
+			// value. Never consume the next line to complete a bare name.
+			pName = pch;
+			while ( pch < pchlast && *pch && *pch != ' ' && *pch != '\n' && *pch != '\r' )
+				++pch;
+			if ( pch == pchlast || !*pch )
+				break;
+			if ( *pch != ' ' )
+				continue;
+			*pch++ = 0;
+
 			int addIndex = g_Sentences.AddToTail();
 			sentence_t *pSentence = &g_Sentences[addIndex];
-			pName = pch;
-			pSentence->pName = pch;
+			pSentence->pName = pName;
 			pSentence->length = 0;
 			pSentence->closecaption = false;
 			pSentence->isPrecached = false;
 			pSentence->caption = UTL_INVAL_SYMBOL;
-
-			// scan forward to first space, insert null terminator
-			// after sentence name
-
-			c = *pch;
-			while (pch < pchlast && c != ' ')
-				c = *(++pch);
-
-			if (pch < pchlast)
-				*pch++ = 0;
 
 			// A sentence may have some line commands, make an extra pass
 			pSentenceData = pch;

@@ -982,9 +982,16 @@ void C_BasePlayer::OnDataChanged( DataUpdateType_t updateType )
 		// Reset engine areabits pointer
 		render->SetAreaState( m_Local.m_chAreaBits, m_Local.m_chAreaPortalBits );
 
-		// Check for Ammo pickups.
 		for ( int i = 0; i < MAX_AMMO_TYPES; i++ )
 		{
+#if defined( HL2SB ) && defined( LUA_SDK )
+			// Report both directions of the local network delta. Pickup notices
+			// have their own message and can be suppressed independently.
+			extern void HL2SB_LuaPlayerAmmoChanged( C_BasePlayer *player, int type, int oldCount, int newCount );
+			const int current = GetAmmoCount( i );
+			if ( current != m_iOldAmmo[i] )
+				HL2SB_LuaPlayerAmmoChanged( this, i, m_iOldAmmo[i], current );
+#else
 			if ( GetAmmoCount(i) > m_iOldAmmo[i] )
 			{
 				// Don't add to ammo pickup if the ammo doesn't do it
@@ -1000,6 +1007,7 @@ void C_BasePlayer::OnDataChanged( DataUpdateType_t updateType )
 					}
 				}
 			}
+#endif
 		}
 
 		Soundscape_Update( m_Local.m_audio );

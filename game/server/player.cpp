@@ -5520,7 +5520,9 @@ void CBasePlayer::Precache( void )
 	PrecacheScriptSound( "Player.DrownContinue" );
 	PrecacheScriptSound( "Player.Wade" );
 	PrecacheScriptSound( "Player.AmbientUnderWater" );
+#ifndef LUA_SDK
 	enginesound->PrecacheSentenceGroup( "HEV" );
+#endif
 
 	// These are always needed
 #ifndef TF_DLL

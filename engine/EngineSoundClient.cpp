@@ -6,6 +6,7 @@
 //=============================================================================//
 
 #include "engine/IEngineSound.h"
+#include "engine/iopgmsentencefiles.h"
 #include "tier0/dbg.h"
 #include "sound.h"
 #include "client.h"
@@ -96,6 +97,18 @@ private:
 static CEngineSoundClient s_EngineSoundClient;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CEngineSoundClient, IEngineSound, 
 	IENGINESOUND_CLIENT_INTERFACE_VERSION, s_EngineSoundClient );
+
+// Keep the stock engine sound and client interfaces ABI-compatible.
+class COPGMSentenceFiles : public IOPGMSentenceFiles
+{
+public:
+	virtual void LoadSentenceFile( const char *pName )
+	{
+		VOX_ReadSentenceFile( pName );
+	}
+};
+
+EXPOSE_SINGLE_INTERFACE( COPGMSentenceFiles, IOPGMSentenceFiles, OPGM_SENTENCE_FILES_VERSION );
 
 IEngineSound *EngineSoundClient()
 {

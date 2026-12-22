@@ -155,6 +155,14 @@ CMissile::~CMissile()
 {
 }
 
+#ifdef LUA_SDK
+void CMissile::StopLoopingSounds( void )
+{
+	// Missiles can also disappear without exploding.
+	StopSound( "Missile.Ignite" );
+}
+#endif
+
 
 //-----------------------------------------------------------------------------
 // Purpose: 

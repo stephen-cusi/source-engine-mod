@@ -159,9 +159,10 @@ bool CEngineSoundServer::PrecacheSound( const char *pSample, bool bPreload, bool
 		return true;
 	}
 
-	if ( pSample[0] <= ' ' )
+	if ( !pSample || (unsigned char)pSample[0] <= ' ' )
 	{
-		Host_Error( "CEngineSoundServer::PrecacheSound:  Bad string: %s", pSample );
+		Warning( "CEngineSoundServer::PrecacheSound:  Bad string: %s\n", pSample ? pSample : "" );
+		return false;
 	}
 	
 	// add the sound to the precache list
@@ -170,7 +171,7 @@ bool CEngineSoundServer::PrecacheSound( const char *pSample, bool bPreload, bool
 	if ( i >= 0 )
 		return true;
 
-	Host_Error( "CEngineSoundServer::PrecacheSound: '%s' overflow", pSample );
+	Warning( "CEngineSoundServer::PrecacheSound: '%s' overflow\n", pSample );
 	return false;
 }
 

@@ -918,41 +918,10 @@ static int luasrc_UTIL_PlayerByIndex (lua_State *L) {
 }
 
 
-// HL2SB GMod SWEP compat: stock SWEP Initialize calls util.PrecacheSound.
-//
-// HL2SB: script-sound names must go through PrecacheScriptSound(), because that
-// is the table the server's SV_StartSound validation checks, and the raw-wave
-// path has to be idempotent: CBaseEntity::PrecacheSound() warns
-// ("Direct precache of %s", SoundEmitterSystem.cpp:1494) every time it is called
-// outside the precache phase, and a weapon that is re-created (every pickup,
-// every map reload) ran this on each spawn.
-#ifndef CLIENT_DLL
-bool HL2SB_PrecacheLuaSoundFile( const char *soundName );
-#endif
-
 static int luasrc_util_PrecacheSound (lua_State *L) {
   const char *pszName = luaL_checkstring(L, 1);
-  if ( !*pszName )
-    return 0;
-
-#ifndef CLIENT_DLL
-  if ( HL2SB_PrecacheLuaSoundFile( pszName ) )
-    return 0;
-#endif
-
-  // HL2SB: ask once per name per session (see HL2SB_PrecacheOnce).
-  if ( !HL2SB_PrecacheOnce( pszName ) )
-    return 0;
-
-  if ( CBaseEntity::PrecacheScriptSound( pszName ) <= 0
-       && !enginesound->IsSoundPrecached( pszName ) ) {
-    // Neither the sound script nor the raw wave registered.  Most often the
-    // script tables are not loaded yet (a weapon script runs this at load time);
-    // forget the entry so a later map load can retry instead of leaving the
-    // sound permanently unregistered for the whole process.
-    HL2SB_PrecacheForget( pszName );
-    CBaseEntity::PrecacheSound( pszName );
-  }
+  if ( *pszName )
+    CBaseEntity::PrecacheScriptSound( pszName );
   return 0;
 }
 
@@ -3167,20 +3136,6 @@ static CSoundPatch *HL2SB_ChannelEnsurePatch( lua_State *L, int nIndex, IRecipie
 
   if ( pszSound == NULL || pszSound[0] == '\0' )
     return NULL;
-
-  // The server refuses to start a wave SV_StartSound has not been told about
-  // (the log is full of "SV_StartSound: weapons/nyan/nya2.wav not precached"),
-  // so a raw wave name has to be registered before the patch can start.  This
-  // is the same call EmitSound makes, hence the same once-per-channel
-  // "Direct precache of ..." line the first cut produced.
-#ifndef CLIENT_DLL
-  // HL2SB: same "ask once per name" cache as util.PrecacheSound -- the addon
-  // creates this channel on every deploy and every first shot, and each create
-  // used to re-run the engine's precache query.
-  if ( !HL2SB_PrecacheLuaSoundFile( pszSound ) && !enginesound->IsSoundPrecached( pszSound ) &&
-       HL2SB_PrecacheOnce( pszSound ) )
-    CBaseEntity::PrecacheScriptSound( pszSound );
-#endif
 
   CPASAttenuationFilter soundFilter( pEntity, pszSound );
 #ifdef CLIENT_DLL

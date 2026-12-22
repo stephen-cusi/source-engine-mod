@@ -592,7 +592,9 @@ void CNPC_MetroPolice::Precache( void )
 	PrecacheScriptSound( "NPC_Metropolice.Shove" );
 	PrecacheScriptSound( "NPC_MetroPolice.WaterSpeech" );
 	PrecacheScriptSound( "NPC_MetroPolice.HidingSpeech" );
+#ifndef LUA_SDK
 	enginesound->PrecacheSentenceGroup( "METROPOLICE" );
+#endif
 
 	BaseClass::Precache();
 }

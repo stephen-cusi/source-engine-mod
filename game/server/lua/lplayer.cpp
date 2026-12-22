@@ -155,7 +155,7 @@ static int CBasePlayer_GiveAmmo (lua_State *L) {
       // lua_isstring gate could never fire here (lua_isstring is true for
       // numbers too), leaving pszAmmoName NULL and numeric GiveAmmo calls
       // permanently silent on the HUD.  pName lives as long as the ammo def.
-      Ammo_t *pAmmo = GetAmmoDef()->GetAmmoOfIndex( iAmmoId );
+      Ammo_t *pAmmo = nGiven > 0 ? GetAmmoDef()->GetAmmoOfIndex( iAmmoId ) : NULL;
       if ( pAmmo != NULL && pAmmo->pName != NULL )
         pszAmmoName = pAmmo->pName;
       break;
@@ -171,7 +171,7 @@ static int CBasePlayer_GiveAmmo (lua_State *L) {
 
 #ifndef CLIENT_DLL
   if ( !bHidePopup && nGiven > 0 && pszAmmoName != NULL &&
-       pszAmmoName[ 0 ] != '\0' ) {
+       pszAmmoName[ 0 ] != '\0' && !HL2SB_IsPickupNoticeSuppressed( pPlayer ) ) {
     CSingleUserRecipientFilter filter( pPlayer );
     UserMessageBegin( filter, "HL2SB_AMMO" );
       WRITE_STRING( pszAmmoName );
