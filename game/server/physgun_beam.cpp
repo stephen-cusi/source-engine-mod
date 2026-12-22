@@ -64,6 +64,13 @@ void CPhysBeam::Spawn( void )
 	// EF_NODRAW would have been suppressing.
 }
 
+int CPhysBeam::ObjectCaps( void )
+{
+	// Never save or transition the transient beam entity across maps;
+	// the owning weapon recreates it on deploy/restore.
+	return ( BaseClass::ObjectCaps() & ~FCAP_ACROSS_TRANSITION ) | FCAP_DONT_SAVE;
+}
+
 int CPhysBeam::UpdateTransmitState( void )
 {
 	// The beam follows its holder everywhere; send it whenever the player

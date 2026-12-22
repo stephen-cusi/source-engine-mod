@@ -479,10 +479,14 @@ public:
 	void PlayAttackAnimation( void );
 	void ItemPreFrame( void );
 	void ItemPostFrame( void );
+	virtual bool Deploy( void );
 	virtual bool Holster( CBaseCombatWeapon *pSwitchingTo )
 	{
 		EffectDestroy();
 		SoundDestroy();
+#ifndef CLIENT_DLL
+		RemoveBeam();
+#endif
 		return BaseClass::Holster( pSwitchingTo );
 	}
 
@@ -518,6 +522,7 @@ public:
 	void EffectCreate( void );
 #ifndef CLIENT_DLL
 	CPhysBeam *EnsureBeam( CBasePlayer *pOwner );
+	void RemoveBeam( void );
 #endif
 	void EffectUpdate( void );
 	void EffectDestroy( void );
@@ -765,14 +770,7 @@ void CWeaponGravityGun::UpdateOnRemove(void)
 	SoundDestroy();
 
 #ifndef CLIENT_DLL
-	// HL2SB (2026-10-03): the weapon is gone - take the beam entity with it.
-	if ( m_hBeam != NULL )
-	{
-		CBaseEntity *pBeamEnt = (CBaseEntity *)m_hBeam;
-		if ( pBeamEnt != NULL )
-			UTIL_Remove( pBeamEnt );
-		m_hBeam = NULL;
-	}
+	RemoveBeam();
 #endif
 
 	BaseClass::UpdateOnRemove();
@@ -808,6 +806,17 @@ void CWeaponGravityGun::Spawn( )
 #endif
 }
 
+bool CWeaponGravityGun::Deploy( void )
+{
+	EffectDestroy();
+#ifndef CLIENT_DLL
+	RemoveBeam();
+	if ( CBasePlayer *pOwner = ToBasePlayer( GetOwner() ) )
+		EnsureBeam( pOwner );
+#endif
+	return BaseClass::Deploy();
+}
+
 void CWeaponGravityGun::OnRestore( void )
 {
 	BaseClass::OnRestore();
@@ -815,8 +824,27 @@ void CWeaponGravityGun::OnRestore( void )
 	if ( m_gravCallback.m_controller )
 	{
 		m_gravCallback.m_pAttachedObject = GetPhysObjFromPhysicsBone( m_hObject, m_physicsBone );
-		m_gravCallback.m_controller->SetEventHandler( &m_gravCallback );
+		if ( m_hObject.Get() != NULL && m_gravCallback.m_pAttachedObject != NULL )
+		{
+			m_gravCallback.m_controller->SetEventHandler( &m_gravCallback );
+		}
+		else
+		{
+			EffectDestroy();
+		}
 	}
+	else if ( m_active && m_hObject.Get() == NULL )
+	{
+		EffectDestroy();
+	}
+
+#ifndef CLIENT_DLL
+	if ( CBasePlayer *pOwner = ToBasePlayer( GetOwner() ) )
+	{
+		if ( pOwner->GetActiveWeapon() == this )
+			EnsureBeam( pOwner );
+	}
+#endif
 }
 
 //=========================================================
@@ -833,6 +861,16 @@ void CWeaponGravityGun::Precache( void )
 }
 
 #ifndef CLIENT_DLL
+void CWeaponGravityGun::RemoveBeam( void )
+{
+	if ( m_hBeam != NULL )
+	{
+		if ( CBaseEntity *pBeamEnt = m_hBeam.Get() )
+			UTIL_Remove( pBeamEnt );
+		m_hBeam = NULL;
+	}
+}
+
 CPhysBeam *CWeaponGravityGun::EnsureBeam( CBasePlayer *pOwner )
 {
 	CPhysBeam *pBeam = dynamic_cast<CPhysBeam *>( m_hBeam.Get() );
@@ -844,7 +882,7 @@ CPhysBeam *CWeaponGravityGun::EnsureBeam( CBasePlayer *pOwner )
 		pBeam->Spawn();
 		m_hBeam = pBeam;
 	}
-	if ( pBeam->GetMoveParent() != pOwner )
+	if ( pBeam->GetMoveParent() != pOwner || pBeam->GetHolder() != pOwner )
 	{
 		pBeam->TurnOff();
 		pBeam->SetHolder( pOwner );
@@ -1597,8 +1635,9 @@ void CWeaponGravityGun::ItemPostFrame( void )
 
 #ifndef CLIENT_DLL
 	pOwner->SetPhysicsFlag( PFLAG_DIROVERRIDE, m_hObject != NULL && ( pOwner->m_nButtons & IN_USE ) != 0 );
-	// Idle glow is visible immediately, including after an ownership change.
-	if ( !m_hBeam.Get() || m_hBeam->GetMoveParent() != pOwner )
+	// Idle glow is visible immediately, including after an ownership change or restore.
+	CPhysBeam *pBeam = dynamic_cast<CPhysBeam *>( m_hBeam.Get() );
+	if ( !pBeam || pBeam->GetMoveParent() != pOwner || pBeam->GetHolder() != pOwner )
 		EnsureBeam( pOwner );
 #endif
 
