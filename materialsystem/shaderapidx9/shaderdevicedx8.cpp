@@ -144,15 +144,34 @@ static ConVar mat_supports_d3d9ex( "mat_supports_d3d9ex", "0", FCVAR_HIDDEN );
 #if !defined(RECORDING) && !defined(DX_TO_GL_ABSTRACTION)
 static HMODULE s_hDXVKD3D9 = NULL;
 
+static void FormatDXVKPathA( const wchar_t *pWidePath, char *pOut, size_t outSize )
+{
+	if ( !pOut || outSize == 0 )
+		return;
+	if ( !pWidePath || WideCharToMultiByte( CP_ACP, 0, pWidePath, -1, pOut, static_cast<int>( outSize ), NULL, NULL ) == 0 )
+	{
+		strncpy_s( pOut, outSize, "dxvk_d3d9.dll", _TRUNCATE );
+	}
+}
+
 // Resolve the backend beside shaderapidx9.dll, independently of the process
 // working directory and of the system d3d9.dll loaded by the normal renderer.
-static IDirect3D9 *CreateDXVKD3D9( bool forceDisableD3D9Ex, bool &d3d9ExAvailable )
+static IDirect3D9 *CreateDXVKD3D9( bool forceDisableD3D9Ex, bool &d3d9ExAvailable, char *pszError, size_t errorSize )
 {
+#if defined( USE_DXVK )
+	const char *pszFallbackHint = "Pass -nodxvk to use the default Direct3D 9 renderer.";
+	const char *pszMissingHint = "Place dxvk_d3d9.dll next to shaderapidx9.dll, or pass -nodxvk to use Direct3D 9.";
+#else
+	const char *pszFallbackHint = "Remove -vulkan to use the default Direct3D 9 renderer.";
+	const char *pszMissingHint = "Place dxvk_d3d9.dll next to shaderapidx9.dll, or remove -vulkan to use Direct3D 9.";
+#endif
+
 	HMODULE shaderModule = NULL;
 	if ( !GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 		reinterpret_cast<LPCWSTR>( &g_ShaderDeviceMgrDx8 ), &shaderModule ) )
 	{
-		Warning( "DXVK: could not locate the shader API module.\n" );
+		sprintf_s( pszError, errorSize, "DXVK: could not locate the shader API module.\n\n%s", pszFallbackHint );
+		Warning( "%s\n", pszError );
 		return NULL;
 	}
 
@@ -160,28 +179,48 @@ static IDirect3D9 *CreateDXVKD3D9( bool forceDisableD3D9Ex, bool &d3d9ExAvailabl
 	DWORD length = GetModuleFileNameW( shaderModule, path, ARRAYSIZE( path ) );
 	if ( !length || length >= ARRAYSIZE( path ) )
 	{
-		Warning( "DXVK: could not determine the shader API directory.\n" );
+		sprintf_s( pszError, errorSize, "DXVK: could not determine the shader API directory.\n\n%s", pszFallbackHint );
+		Warning( "%s\n", pszError );
 		return NULL;
 	}
 	wchar_t *fileName = wcsrchr( path, L'\\' );
 	if ( !fileName )
 	{
-		Warning( "DXVK: could not determine the shader API directory.\n" );
+		sprintf_s( pszError, errorSize, "DXVK: could not determine the shader API directory.\n\n%s", pszFallbackHint );
+		Warning( "%s\n", pszError );
 		return NULL;
 	}
 	++fileName;
 	const wchar_t backendName[] = L"dxvk_d3d9.dll";
 	if ( ARRAYSIZE( path ) - ( fileName - path ) < ARRAYSIZE( backendName ) )
 	{
-		Warning( "DXVK: the backend path is too long.\n" );
+		sprintf_s( pszError, errorSize, "DXVK: the backend path is too long.\n\n%s", pszFallbackHint );
+		Warning( "%s\n", pszError );
 		return NULL;
 	}
 	wcscpy_s( fileName, ARRAYSIZE( path ) - ( fileName - path ), backendName );
 
+	char pathA[MAX_PATH * 2];
+	FormatDXVKPathA( path, pathA, ARRAYSIZE( pathA ) );
+
+	DWORD attrs = GetFileAttributesW( path );
+	if ( attrs == INVALID_FILE_ATTRIBUTES || ( attrs & FILE_ATTRIBUTE_DIRECTORY ) != 0 )
+	{
+		sprintf_s( pszError, errorSize,
+			"DXVK backend (dxvk_d3d9.dll) was not found:\n%s\n\n%s",
+			pathA, pszMissingHint );
+		Warning( "%s\n", pszError );
+		return NULL;
+	}
+
 	s_hDXVKD3D9 = LoadLibraryExW( path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
 	if ( !s_hDXVKD3D9 )
 	{
-		Warning( "DXVK: could not load dxvk_d3d9.dll from the shader API directory (Windows error %lu).\n", GetLastError() );
+		DWORD lastError = GetLastError();
+		sprintf_s( pszError, errorSize,
+			"DXVK: could not load %s (Windows error %lu).\n\n%s",
+			pathA, lastError, pszFallbackHint );
+		Warning( "%s\n", pszError );
 		return NULL;
 	}
 
@@ -213,7 +252,10 @@ static IDirect3D9 *CreateDXVKD3D9( bool forceDisableD3D9Ex, bool &d3d9ExAvailabl
 	}
 	if ( !d3d )
 	{
-		Warning( "DXVK: failed to create a Direct3D 9 interface.\n" );
+		sprintf_s( pszError, errorSize,
+			"DXVK: failed to create a Direct3D 9 interface from %s.\n\n%s",
+			pathA, pszFallbackHint );
+		Warning( "%s\n", pszError );
 		FreeLibrary( s_hDXVKD3D9 );
 		s_hDXVKD3D9 = NULL;
 		return NULL;
@@ -297,12 +339,14 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 #endif
 	if ( bUseDXVK )
 	{
+		char szDXVKError[1024] = {};
 		g_ShaderDeviceUsingD3D9Ex = false;
-		m_pD3D = CreateDXVKD3D9( bD3D9ExForceDisable, bD3D9ExAvailable );
+		m_pD3D = CreateDXVKD3D9( bD3D9ExForceDisable, bD3D9ExAvailable, szDXVKError, ARRAYSIZE( szDXVKError ) );
 		mat_supports_d3d9ex.SetValue( bD3D9ExAvailable ? 1 : 0 );
 		if ( !m_pD3D )
 		{
 			BaseClass::Disconnect();
+			Error( "%s", szDXVKError[0] ? szDXVKError : "DXVK: failed to initialize dxvk_d3d9.dll." );
 			return false;
 		}
 		return true;
