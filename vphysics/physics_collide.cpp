@@ -705,6 +705,8 @@ CPhysConvex *CPhysicsCollision::RebuildConvexFromPlanes( CPhysConvex *pConvex, f
 CPhysConvex	*CPhysicsCollision::ConvexFromVerts( Vector **pVerts, int vertCount )
 {
 	CPhysConvex	*pConvex = ConvexFromVertsFast( pVerts, vertCount );
+	if ( !pConvex )
+		return NULL;
 	CPhysConvex	*pReturn = RebuildConvexFromPlanes( pConvex, 0.01f );	// remove interior coplanar verts!
 	if ( pReturn )
 	{

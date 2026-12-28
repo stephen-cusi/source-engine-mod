@@ -6104,16 +6104,27 @@ bool UTIL_CreateScaledPhysObject( CBaseAnimating *pInstance, float flScale )
 
 		// Create a container to hold all the convexes we'll create
 		const int nNumConvex = pQuery->ConvexCount();
-		CPhysConvex **pConvexes = (CPhysConvex **) stackalloc( sizeof(CPhysConvex *) * nNumConvex );
+		if ( nNumConvex <= 0 )
+		{
+			physcollision->DestroyQueryModel( pQuery );
+			return false;
+		}
+
+		CUtlVector<CPhysConvex *> convexes;
+		convexes.SetCount( nNumConvex );
+
+		CUtlVector<Vector> verts;
+		CUtlVector<Vector *> vertPtrs;
 
 		// For each convex, collect the verts and create a convex from it we'll retain for later
 		for ( int i = 0; i < nNumConvex; i++ )
 		{
 			int nNumTris = pQuery->TriangleCount( i );
 			int nNumVerts = nNumTris * 3;
-			// FIXME: Really?  stackalloc?
-			Vector *pVerts = (Vector *) stackalloc( sizeof(Vector) * nNumVerts );
-			Vector **ppVerts = (Vector **) stackalloc( sizeof(Vector *) * nNumVerts );
+			verts.EnsureCount( nNumVerts );
+			vertPtrs.EnsureCount( nNumVerts );
+			Vector *pVerts = verts.Base();
+			Vector **ppVerts = vertPtrs.Base();
 			for ( int j = 0; j < nNumTris; j++ )
 			{
 				// Get all the verts for this triangle and scale them up
@@ -6129,17 +6140,24 @@ bool UTIL_CreateScaledPhysObject( CBaseAnimating *pInstance, float flScale )
 			}
 
 			// Convert it back to a convex
-			pConvexes[i] = physcollision->ConvexFromVerts( ppVerts, nNumVerts );
-			Assert( pConvexes[i] != NULL );
-			if ( pConvexes[i] == NULL )
+			convexes[i] = physcollision->ConvexFromVerts( ppVerts, nNumVerts );
+			Assert( convexes[i] != NULL );
+			if ( convexes[i] == NULL )
+			{
+				for ( int k = 0; k < i; k++ )
+				{
+					physcollision->ConvexFree( convexes[k] );
+				}
+				physcollision->DestroyQueryModel( pQuery );
 				return false;
+			}
 		}
 
 		// Clean up
 		physcollision->DestroyQueryModel( pQuery );
 
 		// Create a collision model from all the convexes
-		pNewCollide = physcollision->ConvertConvexToCollide( pConvexes, nNumConvex );
+		pNewCollide = physcollision->ConvertConvexToCollide( convexes.Base(), nNumConvex );
 		if ( pNewCollide == NULL )
 			return false;
 	}
