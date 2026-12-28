@@ -1088,8 +1088,9 @@ bool CVTFTexture::UnserializeFromFile( CUtlBuffer &buf, int nFileSize, bool bHea
 	if ( !ReadHeader( buf, header ) )
 		return false;
 
-	// Treat disk textures without mipmaps as full-resolution, single-mip sources.
-	header.flags &= ~TEXTUREFLAGS_VERTEXTEXTURE;
+	// Treat disk textures without mipmaps as full-resolution, single-mip sources,
+	// and never trust render-target or vertex-texture flags from disk files.
+	header.flags &= ~( TEXTUREFLAGS_VERTEXTEXTURE | TEXTUREFLAGS_RENDERTARGET | TEXTUREFLAGS_DEPTHRENDERTARGET );
 	if ( header.numMipLevels <= 1 && ( header.width > 1 || header.height > 1 ) )
 	{
 		header.flags |= TEXTUREFLAGS_NOLOD | TEXTUREFLAGS_NOMIP;
@@ -1113,18 +1114,51 @@ bool CVTFTexture::UnserializeFromFile( CUtlBuffer &buf, int nFileSize, bool bHea
 		Warning( "*** Encountered VTF invalid texture size!\n" );
 		return false;
 	}
+	if ( header.numFrames == 0 || header.numFrames > 4096 )
+	{
+		Warning( "*** Encountered VTF invalid frame number %d!\n", header.numFrames );
+		return false;
+	}
+	if ( header.numMipLevels == 0 || header.numMipLevels > 32 )
+	{
+		Warning( "*** Encountered VTF invalid mip level number %d!\n", header.numMipLevels );
+		return false;
+	}
 	if ( ( header.imageFormat < IMAGE_FORMAT_UNKNOWN ) || ( header.imageFormat >= NUM_IMAGE_FORMATS ) )
 	{
 		Warning( "*** Encountered VTF invalid image format!\n" );
 		return false;
 	}
 	
-	// If the header says we should be doing a texture allocation of more than 32M, just tell the caller we failed.
-	const int cMaxImageSizeLog2 = Q_log2( 32 * 1024 * 1024 );
-	if ( ( Q_log2( header.width ) + Q_log2( header.height ) + Q_log2( header.depth ) + Q_log2( header.numFrames ) > cMaxImageSizeLog2 ) || ( header.numResources > MAX_RSRC_DICTIONARY_ENTRIES ) )
+	if ( header.numResources > MAX_RSRC_DICTIONARY_ENTRIES )
 	{
-		STAGING_ONLY_EXEC( DevWarning( "Asked for a large texture to be created (%d h x %d w x %d d x %d f). Nope.\n", header.width, header.height, header.depth, header.numFrames ) );
+		Warning( "*** Encountered VTF with a silly resource count %u!\n", header.numResources );
 		return false;
+	}
+	if ( header.imageFormat != IMAGE_FORMAT_UNKNOWN )
+	{
+		const bool bCompressed = ImageLoader::IsCompressed( header.imageFormat );
+		const int64 nBasePixels = static_cast<int64>( header.width ) * header.height * header.depth;
+		const int64 nPaddedPixels = bCompressed
+			? ( static_cast<int64>( header.width < 4 ? 4 : header.width ) *
+				( header.height < 4 ? 4 : header.height ) *
+				( ( header.depth < 4 && header.depth > 1 ) ? 4 : header.depth ) )
+			: nBasePixels;
+		const int64 nBytesPerPixel = bCompressed ? 1 : MAX( 1, ImageLoader::SizeInBytes( header.imageFormat ) );
+		if ( nPaddedPixels > ( INT_MAX / 16 ) || nPaddedPixels * nBytesPerPixel > ( INT_MAX / 2 ) )
+		{
+			Warning( "*** Encountered VTF texture too large (%dx%dx%d, %d frames)!\n", header.width, header.height, header.depth, header.numFrames );
+			return false;
+		}
+		const int64 nFaceBytes = ImageLoader::GetMemRequired( header.width, header.height, header.depth, header.imageFormat, true );
+		const int64 nFaceCount = ( header.flags & TEXTUREFLAGS_ENVMAP ) ? CUBEMAP_FACE_COUNT : 1;
+		const int64 nTotalBytes = nFaceBytes * nFaceCount * header.numFrames;
+		const int64 nMaxImageBytes = static_cast<int64>( INT_MAX ) - MAX( header.headerSize, 0 );
+		if ( nFaceBytes <= 0 || nTotalBytes <= 0 || nTotalBytes > nMaxImageBytes )
+		{
+			Warning( "*** Encountered VTF texture too large (%dx%dx%d, %d frames)!\n", header.width, header.height, header.depth, header.numFrames );
+			return false;
+		}
 	}
 
 	m_nWidth = header.width;
