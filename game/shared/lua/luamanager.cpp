@@ -4435,6 +4435,9 @@ static void luasrc_LoadOneEntity (const char *filename, const char *className, L
 	Q_snprintf( entDir, sizeof( entDir ), "entities/%s", className );
 	lua_pushstring( L, entDir );
 	lua_setfield( L, -2, "__folder" );
+	// GMod stamps ENT.Folder = "entities/<class>" before running the entity script.
+	lua_pushstring( L, entDir );
+	lua_setfield( L, -2, "Folder" );
 	lua_pushstring( L, LUA_BASE_ENTITY_CLASS );
 	lua_setfield( L, -2, "__base" );
 	lua_pushstring( L, LUA_BASE_ENTITY_FACTORY );
@@ -5052,6 +5055,8 @@ void luasrc_LoadEffects (const char *path)
 					Q_snprintf( effDir, sizeof( effDir ), "effects/%s", fn );
 					lua_pushstring( L, effDir );
 					lua_setfield( L, -2, "__folder" );
+					lua_pushstring( L, effDir );
+					lua_setfield( L, -2, "Folder" );
 					lua_setglobal( L, "EFFECT" );
 
 					const int result = HL2SB_LoadLuaFile( L, filename, LUA_FILE_EXECUTE, &source );
@@ -5112,6 +5117,8 @@ void luasrc_LoadEffects (const char *path)
 				Q_snprintf( effDir, sizeof( effDir ), "effects/%s", className );
 				lua_pushstring( L, effDir );
 				lua_setfield( L, -2, "__folder" );
+				lua_pushstring( L, effDir );
+				lua_setfield( L, -2, "Folder" );
 				lua_setglobal( L, "EFFECT" );
 
 				if ( HL2SB_LoadLuaFile( L, filename, LUA_FILE_EXECUTE, &source ) == 0 )

@@ -679,8 +679,17 @@ static int FileHandle_ReadLine (lua_State *L) {
 
 static int FileHandle_Skip (lua_State *L) {
   const FileHandle_t hFile = lua_tofilehandle(L, 1);
-  if (hFile != FILESYSTEM_INVALID_HANDLE)
-    filesystem->Seek(hFile, OPGM_FileInteger(L, 2), FILESYSTEM_SEEK_CURRENT);
+  if (hFile != FILESYSTEM_INVALID_HANDLE) {
+    // Use Tell() + FILESYSTEM_SEEK_HEAD rather than FILESYSTEM_SEEK_CURRENT:
+    // CPackedStoreFileHandle::Seek in public/vpklib/packedstore.h uses
+    // m_nFileOffset instead of m_nCurrentFileOffset for SEEK_CUR, jumping VPK
+    // reads straight to EOF on every File:Skip().
+    const int64 cur = static_cast<int64>(filesystem->Tell(hFile));
+    const int64 delta = static_cast<int64>(OPGM_FileInteger(L, 2));
+    const int64 target = cur + delta;
+    const int clamped = target <= 0 ? 0 : (target >= INT_MAX ? INT_MAX : static_cast<int>(target));
+    filesystem->Seek(hFile, clamped, FILESYSTEM_SEEK_HEAD);
+  }
   return 0;
 }
 
@@ -1688,22 +1697,13 @@ static int HL2SB_ResolveFindPathID( const char *pRequest, char *pPrefix, int nPr
 	{
 		V_strncpy( pPrefix, pEntry->pPrefix, nPrefixSize );
 
-		if ( !V_stricmp( pEntry->pPathID, "DEFAULT_WRITE_PATH" ) )
-		{
-			s_pFindPathID[0] = pEntry->pPathID;
-			return 1;
-		}
-
-		// GAME and MOD are searched as a pair: gameinfo.txt mounts the mod tree
-		// as "game+mod" but garrysmod.vpk as "mod" only, so neither one alone is
-		// everything.
-		// MOD-first for the IDs whose writable side is the mod tree (DATA,
-		// THIRDPARTY); GAME-first otherwise, so the game's copy of a file wins
-		// over a mounted addon's -- the priority order gameinfo.txt sets up.
-		bool bModFirst = ( !V_stricmp( pEntry->pPathID, "MOD" ) );
-		s_pFindPathID[ 0 ] = bModFirst ? "MOD"  : "GAME";
-		s_pFindPathID[ 1 ] = bModFirst ? "GAME" : "MOD";
-		return 2;
+		// Match HL2SB_ResolveFilePathID and vanilla GMod file.Find (which passes
+		// the single requested path ID straight to IFileSystem::FindFirstEx).
+		// Pairing MOD with GAME caused file.Find("particles/*", "garrysmod")
+		// to return GAME-only HL2 VPK files that file.Read(..., "garrysmod")
+		// could not read, returning nil.
+		s_pFindPathID[ 0 ] = pEntry->pPathID;
+		return 1;
 	}
 
 	// A path ID this engine registered under GMod's own name: a mounted game

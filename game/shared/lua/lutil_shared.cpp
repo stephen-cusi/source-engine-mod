@@ -1753,10 +1753,12 @@ static void JSON_KVToLua( lua_State *L, KeyValues *pNode, const char *&pJson, bo
 		const char *value = pNode->GetString();
 		float x, y, z;
 		int end = 0;
-		if ( !ignoreConversions && value[0] == '[' &&
+		// In vanilla GMod, ignoreConvert only disables object key conversion;
+		// "[x y z]" and "{p y r}" string values always deserialize to Vector/Angle.
+		if ( value[0] == '[' &&
 		     sscanf( value, "[ %f %f %f ]%n", &x, &y, &z, &end ) == 3 && end > 0 && value[end] == '\0' )
 			lua_pushvector( L, Vector( x, y, z ) );
-		else if ( !ignoreConversions && value[0] == '{' &&
+		else if ( value[0] == '{' &&
 		          sscanf( value, "{ %f %f %f }%n", &x, &y, &z, &end ) == 3 && end > 0 && value[end] == '\0' )
 			lua_pushangle( L, QAngle( x, y, z ) );
 		else
