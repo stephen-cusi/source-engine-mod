@@ -891,13 +891,19 @@ CON_COMMAND_F( connect, "Connect to specified server.", FCVAR_DONTRECORD )
 	V_SplitString( args.ArgS(), " ", vecArgs );
 
 	// How many arguments?
-	if ( vecArgs.Count() == 1  )
+	if ( vecArgs.Count() == 1 || vecArgs.Count() == 2 )
 	{
-		CL_Connect( vecArgs[0], "" );
-	}
-	else if ( vecArgs.Count() == 2 )
-	{
-		CL_Connect( vecArgs[0], vecArgs[1] );
+		// Strip optional surrounding double quotes so manual `connect "ip:port"` works.
+		char szAddr[256];
+		V_strncpy( szAddr, vecArgs[0], sizeof( szAddr ) );
+		size_t nLen = V_strlen( szAddr );
+		if ( nLen >= 2 && szAddr[0] == '"' && szAddr[nLen - 1] == '"' )
+		{
+			memmove( szAddr, szAddr + 1, nLen - 2 );
+			szAddr[nLen - 2] = '\0';
+		}
+
+		CL_Connect( szAddr, ( vecArgs.Count() == 2 ) ? vecArgs[1] : "" );
 	}
 	else
 	{

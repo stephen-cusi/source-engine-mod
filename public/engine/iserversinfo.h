@@ -48,6 +48,16 @@ public:
 
 	/// Game server name
 	char m_szServerName[MAX_SERVER_NAME];
+
+	/// Source A2S_INFO metadata
+	uint16 m_nAppID;
+	uint16 m_nQueryPort;
+	uint64 m_ulSteamID;
+	int m_nServerVersion;
+	char m_szVersion[32];
+	char m_cServerType;		///< 'd' = dedicated, 'l' = listen, 'p' = SourceTV
+	char m_cEnvironment;	///< 'l' = Linux, 'w' = Windows, 'm'/'o' = macOS
+	bool m_bSecure;
 };
 
 class IServerListResponse

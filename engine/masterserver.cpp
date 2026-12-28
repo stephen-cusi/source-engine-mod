@@ -20,6 +20,19 @@
 #include "eiface.h"
 #include "server.h"
 #include "utlmap.h"
+#ifdef _WIN32
+#include "winlite.h"
+#include <winsock2.h>
+#include <iphlpapi.h>
+#ifdef SetPort
+#undef SetPort
+#endif
+#pragma comment( lib, "iphlpapi.lib" )
+#else
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#endif
 
 extern ConVar sv_tags;
 extern ConVar sv_lan;
@@ -30,12 +43,130 @@ extern ConVar sv_lan;
 
 // LAN list: how long we keep listening for broadcast replies, and how long the
 // list may stay quiet before we consider the sweep finished
-#define LAN_REFRESH_TIMEOUT 1.2 // seconds
-#define LAN_QUIET_TIMEOUT 0.35 // seconds
+#define LAN_REFRESH_TIMEOUT 2.0 // seconds
+#define LAN_QUIET_TIMEOUT 0.5 // seconds
 
 // Address list (favorites/history/direct queries): retry delay and total window
 #define ADDR_REFRESH_TIMEOUT 3.0 // seconds
 #define ADDR_QUIET_TIMEOUT 0.6 // seconds
+
+// Valve Source S2A_INFO_SRC ('I') Extra Data Flag (EDF) wire bitmask.
+// Kept distinct from S2A_EXTRA_DATA_HAS_GAMETAG_DATA (0x01) in iserversinfo.h.
+#define SOURCE_A2S_EDF_PORT      0x80
+#define SOURCE_A2S_EDF_STEAMID   0x10
+#define SOURCE_A2S_EDF_SOURCETV  0x40
+#define SOURCE_A2S_EDF_KEYWORDS  0x20
+#define SOURCE_A2S_EDF_GAMEID    0x01
+#define S2A_PLAYER               'D'
+
+static const uint16 s_LANQueryPorts[] =
+{
+	27015, 27016, 27017, 27018, 27019, 27020,
+	26900, 26901, 26902, 26903, 26904, 26905,
+	4242 // RDKF
+};
+
+static int ParseSourceServerVersion( const char *pszVersion )
+{
+	if ( !pszVersion || !pszVersion[0] )
+		return 0;
+
+	char szDigits[16];
+	int nOut = 0;
+	for ( const char *p = pszVersion; *p && nOut < (int)sizeof( szDigits ) - 1; ++p )
+	{
+		if ( *p >= '0' && *p <= '9' )
+			szDigits[nOut++] = *p;
+		else if ( *p != '.' )
+			break;
+	}
+	szDigits[nOut] = '\0';
+	return nOut > 0 ? V_atoi( szDigits ) : 0;
+}
+
+static void AddUniqueBroadcastAdr( CUtlVector<netadr_t> &out, const netadr_t &adr )
+{
+	for ( int i = 0; i < out.Count(); ++i )
+	{
+		if ( out[i].GetType() == adr.GetType() &&
+			 out[i].GetIPNetworkByteOrder() == adr.GetIPNetworkByteOrder() &&
+			 out[i].GetPort() == adr.GetPort() )
+		{
+			return;
+		}
+	}
+	out.AddToTail( adr );
+}
+
+static void CollectLANBroadcastAddresses( CUtlVector<netadr_t> &out, uint16 port )
+{
+	// Always include limited broadcast (255.255.255.255)
+	netadr_t limited;
+	limited.SetType( NA_BROADCAST );
+	limited.SetIP( 0xFFFFFFFF );
+	limited.SetPort( port );
+	AddUniqueBroadcastAdr( out, limited );
+
+#ifdef _WIN32
+	ULONG ulSize = 0;
+	if ( GetIpAddrTable( NULL, &ulSize, FALSE ) == ERROR_INSUFFICIENT_BUFFER && ulSize > 0 )
+	{
+		CUtlMemory<byte> mem;
+		mem.EnsureCapacity( ulSize );
+		PMIB_IPADDRTABLE pTable = reinterpret_cast<PMIB_IPADDRTABLE>( mem.Base() );
+		if ( GetIpAddrTable( pTable, &ulSize, FALSE ) == NO_ERROR )
+		{
+			for ( DWORD i = 0; i < pTable->dwNumEntries; ++i )
+			{
+				const MIB_IPADDRROW &row = pTable->table[i];
+				if ( row.dwAddr == 0 || row.dwMask == 0 || row.dwMask == 0xFFFFFFFF )
+					continue;
+				uint32 ipHost = ntohl( row.dwAddr );
+				if ( ( ipHost >> 24 ) == 127 )
+					continue;
+				uint32 bcastNet = ( row.dwAddr & row.dwMask ) | ~row.dwMask;
+				uint32 bcastHost = ntohl( bcastNet );
+				if ( bcastHost == 0 || bcastHost == 0xFFFFFFFF )
+					continue;
+
+				netadr_t directed;
+				directed.SetType( NA_IP );
+				directed.SetIP( bcastHost );
+				directed.SetPort( port );
+				AddUniqueBroadcastAdr( out, directed );
+			}
+		}
+	}
+#else
+	struct ifaddrs *ifap = NULL;
+	if ( getifaddrs( &ifap ) == 0 && ifap )
+	{
+		for ( struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next )
+		{
+			if ( !ifa->ifa_addr || !ifa->ifa_netmask )
+				continue;
+			if ( ifa->ifa_addr->sa_family != AF_INET )
+				continue;
+			if ( !( ifa->ifa_flags & IFF_UP ) || ( ifa->ifa_flags & IFF_LOOPBACK ) )
+				continue;
+			uint32 addrNet = reinterpret_cast<struct sockaddr_in *>( ifa->ifa_addr )->sin_addr.s_addr;
+			uint32 maskNet = reinterpret_cast<struct sockaddr_in *>( ifa->ifa_netmask )->sin_addr.s_addr;
+			if ( addrNet == 0 || maskNet == 0 || maskNet == 0xFFFFFFFF )
+				continue;
+			uint32 bcastHost = ntohl( ( addrNet & maskNet ) | ~maskNet );
+			if ( bcastHost == 0 || bcastHost == 0xFFFFFFFF )
+				continue;
+
+			netadr_t directed;
+			directed.SetType( NA_IP );
+			directed.SetIP( bcastHost );
+			directed.SetPort( port );
+			AddUniqueBroadcastAdr( out, directed );
+		}
+		freeifaddrs( ifap );
+	}
+#endif
+}
 
 static char g_MasterServers[][64] =
 {
@@ -99,7 +230,11 @@ public:
 	void RetryServersInfoRequest();
 
 	void ReplyInfo( const netadr_t &adr, uint sequence );
+	void ReplySourceInfo( const netadr_t &adr );
 	newgameserver_t &ProcessInfo( bf_read &buf );
+	newgameserver_t *ProcessSourceInfo( bf_read &buf, uint16 *pOutGamePort );
+	void SendA2SInfoQuery( const netadr_t &adr, bool bHasChallenge = false, int32 nChallenge = 0 );
+	bool MatchesGameFilter( const newgameserver_t &server ) const;
 
 	// SeversInfo
 	void RequestInternetServerList( const char *gamedir, IServerListResponse *response );
@@ -166,6 +301,11 @@ private:
 	CUtlMap<netadr_t, bool> m_serverAddresses;
 	CUtlMap<uint, double> m_serversRequestTime;
 
+	// A2S_INFO / S2C_CHALLENGE tracking
+	CUtlMap<netadr_t, double> m_a2sRequestTime;
+	CUtlMap<netadr_t, bool> m_a2sChallenged;
+	CUtlMap<netadr_t, bool> m_lanResponded;
+
 	IServerListResponse *m_serverListResponse;
 };
 
@@ -191,6 +331,9 @@ CMaster::CMaster( void )
 	m_serverListResponse = NULL;
 	SetDefLessFunc( m_serverAddresses );
 	SetDefLessFunc( m_serversRequestTime );
+	SetDefLessFunc( m_a2sRequestTime );
+	SetDefLessFunc( m_a2sChallenged );
+	SetDefLessFunc( m_lanResponded );
 	m_bRefreshing = false;
 	m_iInfoSequence = 1;
 
@@ -348,11 +491,14 @@ void CMaster::StopRefresh()
 
 	m_bLANRefreshing = false;
 	m_flLANLastResponseTime = 0.0;
+	m_lanResponded.RemoveAll();
 
 	m_bAddrRefreshing = false;
 	m_iAddrServersResponded = 0;
 	m_addrServers.RemoveAll();
 	m_addrRequestTime.RemoveAll();
+	m_a2sRequestTime.RemoveAll();
+	m_a2sChallenged.RemoveAll();
 
 	m_serverListResponse = NULL;
 }
@@ -396,6 +542,148 @@ void CMaster::ReplyInfo( const netadr_t &adr, uint sequence )
 		buf.PutString( pchTags );
 
 	NET_SendPacket( NULL, NS_SERVER, adr, (unsigned char *)buf.Base(), buf.TellPut() );
+}
+
+void CMaster::ReplySourceInfo( const netadr_t &adr )
+{
+	if ( !sv.IsActive() )
+		return;
+
+	static char gamedir[MAX_OSPATH];
+	Q_FileBase( com_gamedir, gamedir, sizeof( gamedir ) );
+
+	CUtlBuffer buf;
+	buf.EnsureCapacity( 2048 );
+
+	buf.PutUnsignedInt( LittleDWord( CONNECTIONLESS_HEADER ) );
+	buf.PutUnsignedChar( S2A_INFO_SRC );
+	buf.PutUnsignedChar( PROTOCOL_VERSION );
+	buf.PutString( sv.GetName() );
+	buf.PutString( sv.GetMapName() );
+	buf.PutString( gamedir );
+	buf.PutString( serverGameDLL ? serverGameDLL->GetGameDescription() : gamedir );
+	buf.PutShort( 4000 ); // Garry's Mod AppID
+	buf.PutUnsignedChar( sv.GetNumClients() );
+	buf.PutUnsignedChar( sv.GetMaxClients() );
+	buf.PutUnsignedChar( sv.GetNumFakeClients() );
+	buf.PutUnsignedChar( sv.IsDedicated() ? 'd' : 'l' );
+#if defined( _WIN32 )
+	buf.PutUnsignedChar( 'w' );
+#elif defined( OSX )
+	buf.PutUnsignedChar( 'm' );
+#else
+	buf.PutUnsignedChar( 'l' );
+#endif
+	buf.PutUnsignedChar( sv.GetPassword() != NULL ? 1 : 0 );
+	buf.PutUnsignedChar( 0 ); // VAC insecure by default
+	buf.PutString( "2020.01.01" );
+
+	const char *pchTags = sv_tags.GetString();
+	if ( pchTags && pchTags[0] != '\0' )
+	{
+		buf.PutUnsignedChar( SOURCE_A2S_EDF_KEYWORDS );
+		buf.PutString( pchTags );
+	}
+
+	NET_SendPacket( NULL, NS_SERVER, adr, (unsigned char *)buf.Base(), buf.TellPut() );
+}
+
+void CMaster::SendA2SInfoQuery( const netadr_t &adr, bool bHasChallenge, int32 nChallenge )
+{
+	ALIGN4 char string[256] ALIGN4_POST;
+	bf_write msg( string, sizeof( string ) );
+
+	msg.WriteLong( CONNECTIONLESS_HEADER );
+	msg.WriteByte( A2S_INFO );
+	msg.WriteString( A2S_KEY_STRING );
+	if ( bHasChallenge )
+	{
+		msg.WriteLong( nChallenge );
+	}
+
+	NET_SendPacket( NULL, NS_CLIENT, adr, msg.GetData(), msg.GetNumBytesWritten() );
+}
+
+bool CMaster::MatchesGameFilter( const newgameserver_t &server ) const
+{
+	if ( m_szGameDir[0] == '\0' )
+		return true;
+	if ( server.m_szGameDir[0] != '\0' && Q_stricmp( server.m_szGameDir, m_szGameDir ) == 0 )
+		return true;
+	if ( Q_stricmp( m_szGameDir, "garrysmod" ) == 0 && server.m_nAppID == 4000 )
+		return true;
+	return false;
+}
+
+newgameserver_t *CMaster::ProcessSourceInfo( bf_read &buf, uint16 *pOutGamePort )
+{
+	static newgameserver_t s;
+	memset( &s, 0, sizeof( s ) );
+	if ( pOutGamePort )
+		*pOutGamePort = 0;
+
+	if ( buf.GetNumBytesLeft() < 1 )
+		return NULL;
+
+	s.m_nProtocolVersion = buf.ReadByte();
+	buf.ReadString( s.m_szServerName, sizeof( s.m_szServerName ) );
+	buf.ReadString( s.m_szMap, sizeof( s.m_szMap ) );
+	buf.ReadString( s.m_szGameDir, sizeof( s.m_szGameDir ) );
+	buf.ReadString( s.m_szGameDescription, sizeof( s.m_szGameDescription ) );
+	if ( buf.IsOverflowed() || buf.GetNumBytesLeft() < 9 )
+		return NULL;
+
+	s.m_nAppID = (uint16)buf.ReadWord();
+	s.m_nPlayers = buf.ReadByte();
+	s.m_nMaxPlayers = buf.ReadByte();
+	s.m_nBotPlayers = buf.ReadByte();
+	s.m_cServerType = (char)buf.ReadByte();
+	s.m_cEnvironment = (char)buf.ReadByte();
+	s.m_bPassword = ( buf.ReadByte() != 0 );
+	s.m_bSecure = ( buf.ReadByte() != 0 );
+	buf.ReadString( s.m_szVersion, sizeof( s.m_szVersion ) );
+	if ( buf.IsOverflowed() )
+		return NULL;
+
+	s.m_nServerVersion = ParseSourceServerVersion( s.m_szVersion );
+
+	// Optional Source Extra Data Flag (EDF) trailer
+	if ( buf.GetNumBytesLeft() >= 1 )
+	{
+		int nEDF = buf.ReadByte();
+		if ( ( nEDF & SOURCE_A2S_EDF_PORT ) && buf.GetNumBytesLeft() >= 2 )
+		{
+			uint16 nGamePort = (uint16)buf.ReadWord();
+			if ( pOutGamePort )
+				*pOutGamePort = nGamePort;
+		}
+		if ( ( nEDF & SOURCE_A2S_EDF_STEAMID ) && buf.GetNumBytesLeft() >= 8 )
+		{
+			s.m_ulSteamID = (uint64)buf.ReadLongLong();
+		}
+		if ( ( nEDF & SOURCE_A2S_EDF_SOURCETV ) && buf.GetNumBytesLeft() >= 2 )
+		{
+			buf.ReadWord(); // SourceTV port
+			char szSTVName[256];
+			buf.ReadString( szSTVName, sizeof( szSTVName ) );
+		}
+		if ( ( nEDF & SOURCE_A2S_EDF_KEYWORDS ) && buf.GetNumBytesLeft() >= 1 )
+		{
+			buf.ReadString( s.m_szGameTags, sizeof( s.m_szGameTags ) );
+			if ( s.m_szGameTags[0] != '\0' )
+				s.m_iFlags |= S2A_EXTRA_DATA_HAS_GAMETAG_DATA;
+		}
+		if ( ( nEDF & SOURCE_A2S_EDF_GAMEID ) && buf.GetNumBytesLeft() >= 8 )
+		{
+			uint64 ulGameID = (uint64)buf.ReadLongLong();
+			if ( s.m_nAppID == 0 )
+				s.m_nAppID = (uint16)( ulGameID & 0xFFFFFFULL );
+		}
+		if ( buf.IsOverflowed() )
+			return NULL;
+	}
+
+	return &s;
 }
 
 newgameserver_t &CMaster::ProcessInfo(bf_read &buf)
@@ -480,6 +768,148 @@ void CMaster::ProcessConnectionlessPacket( netpacket_t *packet )
 			ReplyInfo(packet->from, msg.ReadLong());
 			break;
 		}
+		case A2S_INFO:
+		{
+			if ( !sv.IsActive() )
+				break;
+			char szQuery[64];
+			if ( msg.ReadString( szQuery, sizeof( szQuery ) ) && Q_strcmp( szQuery, A2S_KEY_STRING ) == 0 )
+			{
+				ReplySourceInfo( packet->from );
+			}
+			break;
+		}
+		case S2C_CHALLENGE:
+		{
+			// Only intercept A2S anti-DDoS challenge replies (exact 4-byte payload)
+			// while a serverlist/ping/player query is active so normal game-connect
+			// S2C_CHALLENGE packets (which start with S2C_MAGICVERSION) are untouched.
+			const bool bExpectingA2SChallenge =
+				m_bLANRefreshing || m_bAddrRefreshing || m_bRefreshing ||
+				( m_pingResponse != NULL ) || ( m_playerResponse != NULL );
+			if ( !bExpectingA2SChallenge || msg.GetNumBytesLeft() != 4 )
+				break;
+
+			int32 nChallenge = msg.ReadLong();
+			if ( m_a2sChallenged.Find( packet->from ) != m_a2sChallenged.InvalidIndex() )
+				break;
+
+			m_a2sChallenged.Insert( packet->from, true );
+
+			if ( m_playerResponse && packet->from.CompareAdr( m_playerAdr ) )
+			{
+				ALIGN4 char reqBuf[64] ALIGN4_POST;
+				bf_write req( reqBuf, sizeof( reqBuf ) );
+				req.WriteLong( CONNECTIONLESS_HEADER );
+				req.WriteByte( A2S_PLAYER );
+				req.WriteLong( nChallenge );
+				NET_SendPacket( NULL, NS_CLIENT, packet->from, req.GetData(), req.GetNumBytesWritten() );
+				break;
+			}
+
+			double flNow = Plat_FloatTime();
+			unsigned short reqIdx = m_a2sRequestTime.Find( packet->from );
+			if ( reqIdx != m_a2sRequestTime.InvalidIndex() )
+				m_a2sRequestTime[reqIdx] = flNow;
+			else
+				m_a2sRequestTime.Insert( packet->from, flNow );
+
+			if ( m_bLANRefreshing )
+				m_flLANLastResponseTime = flNow;
+
+			SendA2SInfoQuery( packet->from, true, nChallenge );
+			break;
+		}
+		case S2A_INFO_SRC:
+		{
+			if ( !m_pingResponse && !m_bAddrRefreshing && !m_bRefreshing && !m_bLANRefreshing )
+				break;
+
+			uint16 nGamePort = 0;
+			newgameserver_t *pServer = ProcessSourceInfo( msg, &nGamePort );
+			if ( !pServer )
+				break;
+
+			double flNow = Plat_FloatTime();
+			double flSentTime = flNow;
+			unsigned short reqIdx = m_a2sRequestTime.Find( packet->from );
+			if ( reqIdx != m_a2sRequestTime.InvalidIndex() )
+				flSentTime = m_a2sRequestTime[reqIdx];
+			else if ( m_bLANRefreshing && m_flStartRequestTime > 0.0 )
+				flSentTime = m_flStartRequestTime;
+
+			int nPingMs = (int)( ( flNow - flSentTime ) * 1000.0 );
+			if ( nPingMs < 0 )
+				nPingMs = 0;
+
+			pServer->m_nQueryPort = packet->from.GetPort();
+			pServer->m_NetAdr = packet->from;
+			if ( nGamePort != 0 )
+				pServer->m_NetAdr.SetPort( nGamePort );
+			pServer->m_nPing = nPingMs;
+			pServer->m_bHadSuccessfulResponse = true;
+
+			// Single-server ping (game info dialog)
+			if ( m_pingResponse && packet->from.CompareAdr( m_pingAdr ) )
+			{
+				IServerPingResponse *pResponse = m_pingResponse;
+				m_pingResponse = NULL;
+				pServer->m_nPing = (int)( ( flNow - m_flPingStartTime ) * 1000.0 );
+				if ( pServer->m_nPing < 0 )
+					pServer->m_nPing = 0;
+				pResponse->ServerResponded( *pServer );
+				break;
+			}
+
+			// Address-list session (favorites/history/direct connect)
+			if ( m_bAddrRefreshing )
+			{
+				unsigned short addrIndex = m_addrServers.Find( packet->from );
+				if ( addrIndex != m_addrServers.InvalidIndex() )
+				{
+					if ( !m_addrServers[addrIndex] )
+					{
+						m_addrServers[addrIndex] = true;
+						m_iAddrServersResponded++;
+						m_flAddrLastResponseTime = flNow;
+						if ( m_addrListResponse )
+							m_addrListResponse->ServerResponded( *pServer );
+					}
+					break;
+				}
+			}
+
+			// Internet refresh
+			if ( m_bRefreshing )
+			{
+				unsigned short index = m_serverAddresses.Find( packet->from );
+				if ( index != m_serverAddresses.InvalidIndex() && !m_serverAddresses[index] )
+				{
+					if ( !MatchesGameFilter( *pServer ) )
+						break;
+					m_serverAddresses[index] = true;
+					m_iServersResponded++;
+					if ( m_serverListResponse )
+						m_serverListResponse->ServerResponded( *pServer );
+					break;
+				}
+			}
+
+			// LAN sweep: accept any matching Source server reply, deduplicated by resolved address
+			if ( m_bLANRefreshing )
+			{
+				if ( !MatchesGameFilter( *pServer ) )
+					break;
+				if ( m_lanResponded.Find( pServer->m_NetAdr ) == m_lanResponded.InvalidIndex() )
+				{
+					m_lanResponded.Insert( pServer->m_NetAdr, true );
+					m_flLANLastResponseTime = flNow;
+					if ( m_serverListResponse )
+						m_serverListResponse->ServerResponded( *pServer );
+				}
+			}
+			break;
+		}
 		case S2C_INFOREPLY:
 		{
 			// The stream now starts at the sequence number (caller stripped the
@@ -557,10 +987,16 @@ void CMaster::ProcessConnectionlessPacket( netpacket_t *packet )
 				newgameserver_t &lanServer = ProcessInfo( msg );
 				lanServer.m_NetAdr = packet->from;
 				lanServer.m_bHadSuccessfulResponse = true;
-				lanServer.m_nPing = 0;
-				m_flLANLastResponseTime = Plat_FloatTime();
-				if( m_serverListResponse )
-					m_serverListResponse->ServerResponded( lanServer );
+				lanServer.m_nPing = (int)( ( Plat_FloatTime() - m_flStartRequestTime ) * 1000.0 );
+				if ( lanServer.m_nPing < 0 )
+					lanServer.m_nPing = 0;
+				if ( m_lanResponded.Find( lanServer.m_NetAdr ) == m_lanResponded.InvalidIndex() )
+				{
+					m_lanResponded.Insert( lanServer.m_NetAdr, true );
+					m_flLANLastResponseTime = Plat_FloatTime();
+					if( m_serverListResponse )
+						m_serverListResponse->ServerResponded( lanServer );
+				}
 			}
 			break;
 		}
@@ -579,6 +1015,32 @@ void CMaster::ProcessConnectionlessPacket( netpacket_t *packet )
 				msg.ReadByte(); // slot index
 				char szPlayerName[64];
 				msg.ReadString( szPlayerName, sizeof( szPlayerName ) );
+				int score = msg.ReadLong();
+				float duration = msg.ReadFloat();
+				m_playerResponse->AddPlayerToList( szPlayerName, score, duration );
+			}
+
+			IServerPlayersResponse *pResponse = m_playerResponse;
+			m_playerResponse = NULL;
+			pResponse->PlayersRefreshComplete();
+			break;
+		}
+		case S2A_PLAYER:
+		{
+			if ( !m_playerResponse || !packet->from.CompareAdr( m_playerAdr ) )
+				break;
+
+			if ( msg.GetNumBytesLeft() < 1 )
+				break;
+
+			int nPlayers = msg.ReadByte();
+			for ( int i = 0; i < nPlayers && !msg.IsOverflowed() && msg.GetNumBytesLeft() >= 1; ++i )
+			{
+				msg.ReadByte(); // player index
+				char szPlayerName[128];
+				msg.ReadString( szPlayerName, sizeof( szPlayerName ) );
+				if ( msg.IsOverflowed() || msg.GetNumBytesLeft() < 8 )
+					break;
 				int score = msg.ReadLong();
 				float duration = msg.ReadFloat();
 				m_playerResponse->AddPlayerToList( szPlayerName, score, duration );
@@ -608,16 +1070,26 @@ void CMaster::RequestServerInfo( const netadr_t &adr )
 
 void CMaster::RequestServerInfoByAddress( const netadr_t &adr )
 {
+	double flNow = Plat_FloatTime();
+
 	static ALIGN4 char string[256] ALIGN4_POST;
 	bf_write msg( string, sizeof(string) );
 
 	msg.WriteLong( CONNECTIONLESS_HEADER );
 	msg.WriteByte( C2S_INFOREQUEST );
 	msg.WriteLong( m_iInfoSequence );
-	m_addrRequestTime.Insert( m_iInfoSequence, Plat_FloatTime() );
+	m_addrRequestTime.Insert( m_iInfoSequence, flNow );
 
 	m_iInfoSequence++;
 	NET_SendPacket( NULL, NS_CLIENT, adr, msg.GetData(), msg.GetNumBytesWritten() );
+
+	// Also query using standard Valve Source A2S_INFO so vanilla GMod servers reply
+	unsigned short reqIdx = m_a2sRequestTime.Find( adr );
+	if ( reqIdx != m_a2sRequestTime.InvalidIndex() )
+		m_a2sRequestTime[reqIdx] = flNow;
+	else
+		m_a2sRequestTime.Insert( adr, flNow );
+	SendA2SInfoQuery( adr );
 }
 
 void CMaster::RetryServersInfoRequest()
@@ -1057,33 +1529,32 @@ void CMaster::RequestLANServerList(const char *gamedir, IServerListResponse *res
 	m_bLANRefreshing = true;
 	m_flLANLastResponseTime = 0.0;
 	m_flStartRequestTime = Plat_FloatTime();
+	m_lanResponded.RemoveAll();
+	m_a2sRequestTime.RemoveAll();
+	m_a2sChallenged.RemoveAll();
 
-	// Broadcast the info query to the common ports.  The server answers the
-	// broadcast query directly to the sender, so replies arrive on this
-	// socket with no port knowledge on our side beyond the broadcast set.
-	uint16 portsToTry[] =
+	// Broadcast both legacy C2S_INFOREQUEST ('v') and standard Valve Source
+	// A2S_INFO ('T') to limited broadcast (255.255.255.255) and each active
+	// non-loopback IPv4 subnet's directed broadcast address (e.g. 192.168.5.255).
+	for ( int i = 0; i < ARRAYSIZE( s_LANQueryPorts ); i++ )
 	{
-		27015, 27016, 27017, 27018, 27019, 27020,
-		26900, 26901, 26902, 26903, 26904, 26905,
-		4242 // RDKF
-	};
+		CUtlVector<netadr_t> bcastAdrs;
+		CollectLANBroadcastAddresses( bcastAdrs, s_LANQueryPorts[i] );
 
-	for( int i = 0; i < ARRAYSIZE( portsToTry ); i++ )
-	{
-		netadr_t adr;
-		adr.SetType( NA_BROADCAST );
-		adr.SetIP( 0xFFFFFFFF );
-		adr.SetPort( portsToTry[i] );
+		for ( int j = 0; j < bcastAdrs.Count(); ++j )
+		{
+			const netadr_t &adr = bcastAdrs[j];
 
-		ALIGN4 char buf[256] ALIGN4_POST;
-		bf_write msg(buf, sizeof(buf));
+			ALIGN4 char buf[256] ALIGN4_POST;
+			bf_write msg( buf, sizeof( buf ) );
+			msg.WriteLong( CONNECTIONLESS_HEADER );
+			msg.WriteByte( C2S_INFOREQUEST );
+			msg.WriteLong( m_iInfoSequence );
+			m_iInfoSequence++;
+			NET_SendPacket( NULL, NS_CLIENT, adr, msg.GetData(), msg.GetNumBytesWritten() );
 
-		msg.WriteLong( CONNECTIONLESS_HEADER );
-		msg.WriteByte( C2S_INFOREQUEST );
-		msg.WriteLong( m_iInfoSequence );
-
-		m_iInfoSequence++;
-		NET_SendPacket(NULL, NS_CLIENT, adr, msg.GetData(), msg.GetNumBytesWritten() );
+			SendA2SInfoQuery( adr );
+		}
 	}
 }
 
@@ -1112,6 +1583,8 @@ void CMaster::RequestServerListByAddress( const netadr_t *pAdrs, int nCount, ISe
 	m_flAddrStartTime = m_flAddrRetryTime = m_flAddrLastResponseTime = Plat_FloatTime();
 	m_addrServers.RemoveAll();
 	m_addrRequestTime.RemoveAll();
+	m_a2sRequestTime.RemoveAll();
+	m_a2sChallenged.RemoveAll();
 
 	for( int i = 0; i < nCount; i++ )
 	{
@@ -1141,6 +1614,15 @@ void CMaster::PingServer( const netadr_t &adr, IServerPingResponse *response )
 	m_flPingStartTime = Plat_FloatTime();
 	m_iPingSequence = m_iInfoSequence++;
 
+	unsigned short chalIdx = m_a2sChallenged.Find( adr );
+	if ( chalIdx != m_a2sChallenged.InvalidIndex() )
+		m_a2sChallenged.RemoveAt( chalIdx );
+	unsigned short reqIdx = m_a2sRequestTime.Find( adr );
+	if ( reqIdx != m_a2sRequestTime.InvalidIndex() )
+		m_a2sRequestTime[reqIdx] = m_flPingStartTime;
+	else
+		m_a2sRequestTime.Insert( adr, m_flPingStartTime );
+
 	static ALIGN4 char string[256] ALIGN4_POST;
 	bf_write msg( string, sizeof(string) );
 
@@ -1148,6 +1630,8 @@ void CMaster::PingServer( const netadr_t &adr, IServerPingResponse *response )
 	msg.WriteByte( C2S_INFOREQUEST );
 	msg.WriteLong( m_iPingSequence );
 	NET_SendPacket( NULL, NS_CLIENT, adr, msg.GetData(), msg.GetNumBytesWritten() );
+
+	SendA2SInfoQuery( adr );
 }
 
 void CMaster::RequestPlayerList( const netadr_t &adr, IServerPlayersResponse *response )
@@ -1166,6 +1650,10 @@ void CMaster::RequestPlayerList( const netadr_t &adr, IServerPlayersResponse *re
 	m_flPlayerStartTime = Plat_FloatTime();
 	m_iPlayerSequence = m_iInfoSequence++;
 
+	unsigned short chalIdx = m_a2sChallenged.Find( adr );
+	if ( chalIdx != m_a2sChallenged.InvalidIndex() )
+		m_a2sChallenged.RemoveAt( chalIdx );
+
 	static ALIGN4 char string[256] ALIGN4_POST;
 	bf_write msg( string, sizeof(string) );
 
@@ -1173,6 +1661,14 @@ void CMaster::RequestPlayerList( const netadr_t &adr, IServerPlayersResponse *re
 	msg.WriteByte( C2S_PLAYERREQUEST );
 	msg.WriteLong( m_iPlayerSequence );
 	NET_SendPacket( NULL, NS_CLIENT, adr, msg.GetData(), msg.GetNumBytesWritten() );
+
+	static ALIGN4 char a2sBuf[64] ALIGN4_POST;
+	bf_write a2sMsg( a2sBuf, sizeof(a2sBuf) );
+
+	a2sMsg.WriteLong( CONNECTIONLESS_HEADER );
+	a2sMsg.WriteByte( A2S_PLAYER );
+	a2sMsg.WriteLong( -1 );
+	NET_SendPacket( NULL, NS_CLIENT, adr, a2sMsg.GetData(), a2sMsg.GetNumBytesWritten() );
 }
 
 void CMaster::CancelPlayerRequest()
@@ -1193,6 +1689,8 @@ void CMaster::StopAddressRefresh()
 	m_iAddrServersResponded = 0;
 	m_addrServers.RemoveAll();
 	m_addrRequestTime.RemoveAll();
+	m_a2sRequestTime.RemoveAll();
+	m_a2sChallenged.RemoveAll();
 }
 
 void CMaster::AddServerAddresses( netadr_t **adr, int count )

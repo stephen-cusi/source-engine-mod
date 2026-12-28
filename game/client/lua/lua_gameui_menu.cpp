@@ -596,26 +596,103 @@ IServersInfo *MenuServerBackend()
 		factories.appSystemFactory( SERVERLIST_INTERFACE_VERSION, NULL ) ) : NULL;
 }
 
+static std::string ExtractGameTagValue( const std::string &tags, const char *prefix, size_t maxLen = std::string::npos )
+{
+	const size_t pos = tags.find( prefix );
+	if ( pos == std::string::npos )
+		return "";
+	const size_t start = pos + strlen( prefix );
+	size_t end = tags.find_first_of( " ,;", start );
+	size_t len = ( end == std::string::npos ) ? ( tags.size() - start ) : ( end - start );
+	if ( maxLen != std::string::npos && len > maxLen )
+		len = maxLen;
+	return tags.substr( start, len );
+}
+
 void PushServerDetails( lua_State *state, const newgameserver_t &server )
 {
+	// Match vanilla menusystem.dll (ServerList::ServerResponded @ 0x180048e50)
+	int maxPlayers = server.m_nMaxPlayers;
+	if ( maxPlayers <= 1 )
+		maxPlayers = 2;
+	else if ( maxPlayers > 128 )
+		maxPlayers = 128;
+
+	int players = server.m_nPlayers;
+	if ( players < 0 )
+		players = 0;
+	else if ( players > 128 )
+		players = 128;
+
+	int botPlayers = server.m_nBotPlayers;
+	if ( botPlayers < 0 )
+		botPlayers = 0;
+	else if ( botPlayers > 128 )
+		botPlayers = 128;
+	if ( botPlayers > players )
+		botPlayers = players;
+
+	const std::string tags( server.m_szGameTags );
+	const std::string gm = ExtractGameTagValue( tags, "gm:" );
+	const std::string gmws = ExtractGameTagValue( tags, "gmws:" );
+	const std::string ver = ExtractGameTagValue( tags, "ver:" );
+	const std::string loc = ExtractGameTagValue( tags, "loc:", 5 );
+	const std::string gmc = ExtractGameTagValue( tags, "gmc:" );
+
+	std::string desc( server.m_szGameDescription );
+	bool bHasListenPrefix = false;
+	if ( desc.size() >= 4 && desc.compare( 0, 4, "[L] " ) == 0 )
+	{
+		desc.erase( 0, 4 );
+		bHasListenPrefix = true;
+	}
+	else if ( desc.size() >= 3 && desc.compare( 0, 3, "[L]" ) == 0 )
+	{
+		desc.erase( 0, 3 );
+		bHasListenPrefix = true;
+	}
+	if ( !gm.empty() )
+	{
+		static const char kBadDescChars[] = ",./*\\#~`\xc2\xac{}=+_[]().\"";
+		if ( desc.size() < 3 || desc.size() > 32 ||
+			 desc.find_first_of( kBadDescChars ) != std::string::npos )
+		{
+			desc = gm;
+		}
+	}
+	if ( bHasListenPrefix || server.m_cServerType == 'l' )
+	{
+		desc.insert( 0, "[L] " );
+	}
+
+	const uint32 accountID = (uint32)( server.m_ulSteamID & 0xFFFFFFFFULL );
+	const uint32 high = (uint32)( server.m_ulSteamID >> 32 );
+	const uint32 accountType = ( high >> 20 ) & 0xFUL;
+	const uint32 universe = ( high >> 24 ) & 0xFFUL;
+	// k_EAccountTypeGameServer (3) = persistent GSLT server; all others are anon
+	const bool isAnon = !( universe >= 1 && universe <= 4 && accountType == 3 && accountID != 0 );
+
+	const std::string addrStr( server.m_NetAdr.ToString() );
+	const char *displayName = server.m_szServerName[0] != '\0' ? server.m_szServerName : addrStr.c_str();
+
 	lua_pushinteger( state, server.m_nPing );
-	lua_pushstring( state, server.m_szServerName );
-	lua_pushstring( state, server.m_szGameDescription );
+	lua_pushstring( state, displayName );
+	lua_pushstring( state, desc.c_str() );
 	lua_pushstring( state, server.m_szMap );
-	lua_pushinteger( state, server.m_nPlayers );
-	lua_pushinteger( state, server.m_nMaxPlayers );
-	lua_pushinteger( state, server.m_nBotPlayers );
+	lua_pushinteger( state, players );
+	lua_pushinteger( state, maxPlayers );
+	lua_pushinteger( state, botPlayers );
+	// control.Servers.js checks `pass == "1"` (and mainmenu.lua formats via tostring)
 	lua_pushinteger( state, server.m_bPassword ? 1 : 0 );
 	lua_pushinteger( state, 0 ); // last played
-	lua_pushstring( state, server.m_NetAdr.ToString() );
-	// The native info reply has no Workshop or GMod build metadata.
-	lua_pushstring( state, server.m_szGameDescription );
-	lua_pushliteral( state, "0" );
-	lua_pushboolean( state, 0 );
-	lua_pushinteger( state, 0 );
-	lua_pushinteger( state, 0 );
-	lua_pushliteral( state, "" );
-	lua_pushliteral( state, "" );
+	lua_pushstring( state, addrStr.c_str() );
+	lua_pushstring( state, gm.empty() ? server.m_szGameDescription : gm.c_str() );
+	lua_pushstring( state, gmws.empty() ? "0" : gmws.c_str() );
+	lua_pushboolean( state, isAnon ? 1 : 0 );
+	lua_pushinteger( state, server.m_nServerVersion );
+	lua_pushstring( state, ver.c_str() );
+	lua_pushstring( state, loc.c_str() );
+	lua_pushstring( state, gmc.c_str() );
 }
 
 struct MenuServerList : IServerListResponse
@@ -623,6 +700,7 @@ struct MenuServerList : IServerListResponse
 	int query = LUA_NOREF;
 	int nextQuery = LUA_NOREF;
 	std::string nextType;
+	std::string nextGameDir = "garrysmod";
 	std::map<std::string, bool> received;
 	bool complete = false;
 	double deadline = 0;
@@ -669,7 +747,7 @@ struct MenuServerList : IServerListResponse
 		else lua_pop( state, 1 );
 	}
 
-	void Start( lua_State *state, const std::string &type, int ref )
+	void Start( lua_State *state, const std::string &type, const std::string &gameDir, int ref )
 	{
 		Finish( state );
 		for ( const auto &ping : pings )
@@ -679,8 +757,8 @@ struct MenuServerList : IServerListResponse
 		deadline = Plat_FloatTime() + 15;
 		IServersInfo *backend = MenuServerBackend();
 		if ( !backend ) complete = true;
-		else if ( type == "internet" ) backend->RequestInternetServerList( "garrysmod", this );
-		else if ( type == "lan" ) backend->RequestLANServerList( "garrysmod", this );
+		else if ( type == "internet" ) backend->RequestInternetServerList( gameDir.c_str(), this );
+		else if ( type == "lan" ) backend->RequestLANServerList( gameDir.c_str(), this );
 		else if ( type == "favorite" || type == "history" )
 		{
 			const bool favorite = type == "favorite";
@@ -738,7 +816,8 @@ struct MenuServerList : IServerListResponse
 			const int ref = nextQuery;
 			nextQuery = LUA_NOREF;
 			const std::string type = nextType;
-			Start( state, type, ref );
+			const std::string gameDir = nextGameDir;
+			Start( state, type, gameDir, ref );
 		}
 		if ( query == LUA_NOREF && pings.empty() )
 		{
@@ -833,10 +912,14 @@ int MenuQuery( lua_State *state )
 	lua_getfield( state, 1, "Type" );
 	const std::string type = luaL_optstring( state, -1, "internet" );
 	lua_pop( state, 1 );
+	lua_getfield( state, 1, "GameDir" );
+	const std::string gameDir = luaL_optstring( state, -1, "garrysmod" );
+	lua_pop( state, 1 );
 	luaL_unref( state, LUA_REGISTRYINDEX, s_MenuServers.nextQuery );
 	lua_pushvalue( state, 1 );
 	s_MenuServers.nextQuery = luaL_ref( state, LUA_REGISTRYINDEX );
 	s_MenuServers.nextType = type;
+	s_MenuServers.nextGameDir = gameDir;
 	return 0;
 }
 
@@ -1800,6 +1883,34 @@ static int lua_HL2SB_MenuConsoleCommand( lua_State *L )
 	return 1;
 }
 
+static int HL2SB_MenuJoinServer( lua_State *L )
+{
+	const char *pszAddress = luaL_checkstring( L, 1 );
+	if ( pszAddress == NULL )
+		return 0;
+
+	char szClean[256];
+	int nOut = 0;
+	for ( const char *p = pszAddress; *p != '\0' && nOut < ( int )sizeof( szClean ) - 1; ++p )
+	{
+		char c = *p;
+		bool bAllowed = ( c >= 'a' && c <= 'z' ) || ( c >= 'A' && c <= 'Z' ) ||
+						( c >= '0' && c <= '9' ) || c == '.' || c == ':' ||
+						c == '-' || c == '_' || c == '[' || c == ']';
+		if ( bAllowed )
+			szClean[nOut++] = c;
+	}
+	szClean[nOut] = '\0';
+
+	if ( nOut == 0 )
+		return 0;
+
+	char szCmd[300];
+	Q_snprintf( szCmd, sizeof( szCmd ), "connect %s serverbrowser\n", szClean );
+	engine->ClientCmd_Unrestricted( szCmd );
+	return 0;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: the menu realm's own library table.
 //-----------------------------------------------------------------------------
@@ -1808,6 +1919,7 @@ static const luaL_Reg gameui_menu_funcs[] =
 	{ "IsInGame", HL2SB_MenuIsInGame },
 	{ "IsInLoading", HL2SB_MenuIsInLoading },
 	{ "CanAddServerToFavorites", HL2SB_MenuCanAddServerToFavorites },
+	{ "JoinServer", HL2SB_MenuJoinServer },
 	{ "OpenFolder", HL2SB_MenuOpenFolder },
 	{ "RunGameUICommand", HL2SB_RunGameUICommand },
 	{ "GetAPIManifest", HL2SB_GetAPIManifest },
@@ -1866,9 +1978,8 @@ static const luaL_Reg gameui_menu_funcs[] =
 	lua_setfield( L, -2, "IsAvailable" );
 	lua_setglobal( L, "motionsensor" );
 	HL2SB_RegisterVersionGlobals( L );
-	char protocol[32];
-	Q_snprintf( protocol, sizeof(protocol), "%u", engine->GetProtocolVersion() );
-	lua_pushstring( L, protocol );
+	const char *pszNetVersion = engine->GetProductVersionString();
+	lua_pushstring( L, ( pszNetVersion && pszNetVersion[0] ) ? pszNetVersion : "2026.04.29" );
 	lua_setglobal( L, "NETVERSIONSTR" );
 	// Publish as plain globals: the menu scripts are plain Lua files, not modules, and
 	// GMod's own menu helpers are globals too.  luaL_register( L, NULL, ... )
