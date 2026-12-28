@@ -186,6 +186,20 @@ void InitParamsVertexLitGeneric_DX9( CBaseVSShader *pShader, IMaterialVar** para
 		CLEAR_FLAGS( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK );
 	}
 
+	// BlendTintByBaseAlpha is incompatible with other interpretations of base alpha.
+	// Matches vanilla GMod stdshader_dx9.dll InitParamsVertexLitGeneric_DX9 (0x180060df0..0x180060e55).
+	if ( info.m_nBlendTintByBaseAlpha != -1 && params[info.m_nBlendTintByBaseAlpha]->GetIntValue() )
+	{
+		if ( IS_FLAG_SET( MATERIAL_VAR_BASEALPHAENVMAPMASK ) )
+		{
+			CLEAR_FLAGS( MATERIAL_VAR_BASEALPHAENVMAPMASK );
+		}
+		if ( IS_FLAG_SET( MATERIAL_VAR_SELFILLUM ) )
+		{
+			CLEAR_FLAGS( MATERIAL_VAR_SELFILLUM );
+		}
+	}
+
 	bool hasNormalMapAlphaEnvmapMask = IS_FLAG_SET( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK );
 	if ( hasNormalMapAlphaEnvmapMask )
 	{
@@ -214,6 +228,21 @@ void InitParamsVertexLitGeneric_DX9( CBaseVSShader *pShader, IMaterialVar** para
 	if ( !g_pConfig->UseSpecular() && info.m_nEnvmap != -1 && params[info.m_nEnvmap]->IsDefined() && params[info.m_nBaseTexture]->IsDefined() )
 	{
 		params[info.m_nEnvmap]->SetUndefined();
+	}
+
+	// CS:GO compatibility: VertexLitGeneric does not implement $envmaplightscale or $envmapfresnelminmaxexp
+	// in DX9 shaders. Vanilla GMod clears $envmap whenever either is defined so unattenuated CS:GO envmaps
+	// do not blow out in dark rooms (stdshader_dx9.dll 0x180060f8d..0x180060fe9).
+	if ( info.m_nEnvmap != -1 )
+	{
+		if ( info.m_nEnvmapLightScale != -1 && params[info.m_nEnvmapLightScale]->IsDefined() )
+		{
+			params[info.m_nEnvmap]->SetUndefined();
+		}
+		if ( info.m_nEnvmapFresnelMinMaxExp != -1 && params[info.m_nEnvmapFresnelMinMaxExp]->IsDefined() )
+		{
+			params[info.m_nEnvmap]->SetUndefined();
+		}
 	}
 
 	InitFloatParam( info.m_nHDRColorScale, params, 1.0f );
@@ -466,6 +495,23 @@ static void DrawVertexLitGeneric_DX9_Internal( CBaseVSShader *pShader, IMaterial
 			{
 				CLEAR_FLAGS( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK );
 				hasNormalMapAlphaEnvmapMask = false;
+			}
+
+			// Enforce BLENDTINTBYBASEALPHA skips if flags were changed dynamically after InitParams.
+			if ( bBlendTintByBaseAlpha )
+			{
+				if ( hasBaseAlphaEnvmapMask )
+				{
+					CLEAR_FLAGS( MATERIAL_VAR_BASEALPHAENVMAPMASK );
+					hasBaseAlphaEnvmapMask = false;
+				}
+				if ( bHasSelfIllum )
+				{
+					CLEAR_FLAGS( MATERIAL_VAR_SELFILLUM );
+					bHasSelfIllum = false;
+					bHasSelfIllumFresnel = false;
+					bHasSelfIllumMask = false;
+				}
 			}
 
 			bool bHasEnvmap = (!bHasFlashlight || IsX360() ) && ( info.m_nEnvmap != -1 ) && params[info.m_nEnvmap]->IsTexture();
@@ -800,7 +846,7 @@ static void DrawVertexLitGeneric_DX9_Internal( CBaseVSShader *pShader, IMaterial
 						SET_STATIC_PIXEL_SHADER_COMBO( FLASHLIGHTDEPTHFILTERMODE, nShadowFilterMode );
 						SET_STATIC_PIXEL_SHADER_COMBO( DEPTHBLEND, bDoDepthBlend );
 						SET_STATIC_PIXEL_SHADER_COMBO( SRGB_INPUT_ADAPTER, bSRGBInputAdapter ? 1 : 0 );
-						SET_STATIC_PIXEL_SHADER_COMBO( BLENDTINTBYBASEALPHA, bBlendTintByBaseAlpha );
+						SET_STATIC_PIXEL_SHADER_COMBO( BLENDTINTBYBASEALPHA, bBlendTintByBaseAlpha && !bSeamlessBase );
 						SET_STATIC_PIXEL_SHADER( vertexlit_and_unlit_generic_ps20b );
 					}
 					else // ps_2_0
@@ -824,7 +870,7 @@ static void DrawVertexLitGeneric_DX9_Internal( CBaseVSShader *pShader, IMaterial
 						SET_STATIC_PIXEL_SHADER_COMBO( SOFT_MASK, bSoftMask );
 						SET_STATIC_PIXEL_SHADER_COMBO( OUTLINE, bOutline );
 						SET_STATIC_PIXEL_SHADER_COMBO( OUTER_GLOW, bGlow );
-						SET_STATIC_PIXEL_SHADER_COMBO( BLENDTINTBYBASEALPHA, bBlendTintByBaseAlpha );
+						SET_STATIC_PIXEL_SHADER_COMBO( BLENDTINTBYBASEALPHA, bBlendTintByBaseAlpha && !bSeamlessBase );
 						SET_STATIC_PIXEL_SHADER( vertexlit_and_unlit_generic_ps20 );
 					}
 				}
@@ -867,7 +913,7 @@ static void DrawVertexLitGeneric_DX9_Internal( CBaseVSShader *pShader, IMaterial
 					SET_STATIC_PIXEL_SHADER_COMBO( OUTER_GLOW, bGlow );
 					SET_STATIC_PIXEL_SHADER_COMBO( FLASHLIGHTDEPTHFILTERMODE, nShadowFilterMode );
 					SET_STATIC_PIXEL_SHADER_COMBO( DEPTHBLEND, bDoDepthBlend );
-					SET_STATIC_PIXEL_SHADER_COMBO( BLENDTINTBYBASEALPHA, bBlendTintByBaseAlpha );
+					SET_STATIC_PIXEL_SHADER_COMBO( BLENDTINTBYBASEALPHA, bBlendTintByBaseAlpha && !bSeamlessBase );
 					SET_STATIC_PIXEL_SHADER( vertexlit_and_unlit_generic_ps30 );
 				}
 #endif

@@ -131,6 +131,9 @@ struct VertexLitGeneric_DX9_Vars_t
 
 	int m_nTintReplacesBaseColor;
 
+	int m_nEnvmapLightScale;
+	int m_nEnvmapFresnelMinMaxExp;
+
 };
 
 void InitParamsVertexLitGeneric_DX9( CBaseVSShader *pShader, IMaterialVar** params, const char *pMaterialName, bool bVertexLitGeneric, VertexLitGeneric_DX9_Vars_t &info );
