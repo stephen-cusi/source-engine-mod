@@ -16,6 +16,7 @@
 #include <ctype.h>
 #include "cl_main.h"
 #include "net.h"
+#include "net_chan.h"
 #include "dt_recv_eng.h"
 #include "ents_shared.h"
 #include "net_synctags.h"
@@ -190,6 +191,7 @@ ConVar	password	( "password", "", FCVAR_ARCHIVE | FCVAR_SERVER_CANNOT_QUERY | FC
 ConVar  cl_interpolate( "cl_interpolate", "1.0", FCVAR_USERINFO | FCVAR_DEVELOPMENTONLY | FCVAR_NOT_CONNECTED, "Interpolate entities on the client." );
 ConVar  cl_clanid( "cl_clanid", "0", FCVAR_ARCHIVE | FCVAR_USERINFO | FCVAR_HIDDEN, "Current clan ID for name decoration", CL_ClanIdChanged );
 ConVar  cl_show_connectionless_packet_warnings( "cl_show_connectionless_packet_warnings", "0", FCVAR_NONE, "Show console messages about ignored connectionless packets on the client." );
+static ConVar cl_connect_protocol( "cl_connect_protocol", "0", 0, "Override outgoing client connect protocol version (0 = auto, 24 = vanilla GMod)." );
 
 // ---------------------------------------------------------------------------------------- //
 // C_ServerClassInfo implementation.
@@ -322,6 +324,8 @@ CBaseClientState::CBaseClientState()
 	m_NetChannel = NULL;
 	m_nSignonState = SIGNONSTATE_NONE;
 	m_nChallengeNr = 0;
+	m_nConnectProtocol = PROTOCOL_VERSION;
+	m_bRetriedLegacyProtocol = false;
 	m_flConnectTime = 0;
 	m_nRetryNumber = 0;
 	m_szRetryAddress[0] = 0;
@@ -391,6 +395,8 @@ void CBaseClientState::Clear( void )
 	m_flPausedExpireTime = -1.f;
 	m_nViewEntity = 0;
 	m_nChallengeNr = 0;
+	m_nConnectProtocol = PROTOCOL_VERSION;
+	m_bRetriedLegacyProtocol = false;
 	m_flConnectTime = 0.0f;
 }
 
@@ -458,7 +464,9 @@ void CBaseClientState::ConnectionStart(INetChannel *chan)
 	REGISTER_SVC_MSG( GetCvarValue );
 	REGISTER_SVC_MSG( CmdKeyValues );
 #ifndef SWDS
-	if ( demoplayer && demoplayer->IsPlayingBack() && demoplayer->GetProtocolVersion() < PROTOCOL_VERSION_LUA_DATAPACK )
+	if ( ( demoplayer && demoplayer->IsPlayingBack() && demoplayer->GetProtocolVersion() < PROTOCOL_VERSION_LUA_DATAPACK ) ||
+		 ( chan && chan->GetProtocolVersion() < PROTOCOL_VERSION_LUA_DATAPACK ) ||
+		 m_nConnectProtocol < PROTOCOL_VERSION_LUA_DATAPACK )
 	{
 		SVC_LegacyTimedPause *legacyPause = new SVC_LegacyTimedPause();
 		legacyPause->m_pMessageHandler = this;
@@ -566,10 +574,30 @@ void CBaseClientState::SendConnectPacket (int challengeNr, int authProtocol, uin
 
 	msg.WriteLong( CONNECTIONLESS_HEADER );
 	msg.WriteByte( C2S_CONNECT );
-	msg.WriteLong( PROTOCOL_VERSION );
+	msg.WriteLong( m_nConnectProtocol );
 	msg.WriteLong( authProtocol );
 	msg.WriteLong( challengeNr );
 	msg.WriteLong( m_retryChallenge );
+	// Vanilla GMod (protocol 24) writes a 32-bit rolling checksum computed over
+	// the preceding packet bytes (always sampling byte 0, i.e. 0xFF).
+	// Verified in engine.dll 0x1800795b0 (SendConnectPacket) and 0x18017c75d (server check).
+	if ( m_nConnectProtocol == PROTOCOL_VERSION_24 )
+	{
+		int nBytes = msg.GetNumBytesWritten();
+		uint32 nCheck = 0x1532c78u;
+		if ( nBytes > 0 )
+		{
+			uint32 b0 = static_cast<uint8>( msg.GetData()[0] );
+			uint32 r9 = b0 * 2u;
+			uint32 r10 = b0 * 0x44u;
+			for ( int i = 0; i < nBytes; ++i )
+			{
+				uint32 eax = ( ( nCheck + r9 * 8u ) << 2 ) ^ 0x1532c60u;
+				nCheck = eax * 3u - r10 - 0x11u;
+			}
+		}
+		msg.WriteLong( static_cast<int>( nCheck ) );
+	}
 	msg.WriteString( GetClientName() );	// Name
 	msg.WriteString( password.GetString() );		// password
 	msg.WriteString( GetSteamInfIDVersionInfo().szVersionString );	// product version
@@ -632,23 +660,25 @@ bool CBaseClientState::PrepareSteamConnectResponse( uint64 unGSSteamID, bool bGS
 		checkAdr.SetIP( net_local_adr.GetIPHostByteOrder() );
 	}
 
-#if 0 // #ifndef SWDS
-	// now append the steam3 cookie
-	char steam3Cookie[ STEAM_KEYSIZE ];
-	uint32 steam3CookieLen = 0;
-
-	Steam3Client().GetAuthSessionTicket( steam3Cookie, sizeof(steam3Cookie), &steam3CookieLen, checkAdr.GetIPHostByteOrder(), checkAdr.GetPort(), unGSSteamID, bGSSecure );
-
-	if ( steam3CookieLen == 0 )
+#if !defined( NO_STEAM ) && !defined( SWDS )
+	if ( Steam3Client().SteamUser() )
 	{
-		COM_ExplainDisconnection( true, "#GameUI_ServerRequireSteam" );
-		Disconnect( "#GameUI_ServerRequireSteam", true );
-		return false;
-	}
+		// now append the steam3 cookie
+		char steam3Cookie[ STEAM_KEYSIZE ];
+		uint32 steam3CookieLen = 0;
 
-	msg.WriteShort( steam3CookieLen );
-	if ( steam3CookieLen > 0 )
-		msg.WriteBytes( steam3Cookie, steam3CookieLen );
+		Steam3Client().GetAuthSessionTicket( steam3Cookie, sizeof(steam3Cookie), &steam3CookieLen, checkAdr.GetIPHostByteOrder(), checkAdr.GetPort(), unGSSteamID, bGSSecure );
+
+		msg.WriteShort( steam3CookieLen );
+		if ( steam3CookieLen > 0 )
+			msg.WriteBytes( steam3Cookie, steam3CookieLen );
+	}
+	else
+	{
+		msg.WriteShort( 0 );
+	}
+#else
+	msg.WriteShort( 0 );
 #endif
 
 	return true;
@@ -690,6 +720,8 @@ void CBaseClientState::Connect(const char* adr, const char *pszSourceTag)
 
 
 	Q_strncpy( m_szRetryAddress, adr, sizeof(m_szRetryAddress) );
+	m_nConnectProtocol = ( cl_connect_protocol.GetInt() > 0 ) ? cl_connect_protocol.GetInt() : PROTOCOL_VERSION;
+	m_bRetriedLegacyProtocol = false;
 	m_retryChallenge = (RandomInt(0,0x0FFF) << 16) | RandomInt(0,0xFFFF);
 	m_ulGameServerSteamID = 0;
 	m_sRetrySourceTag = pszSourceTag;
@@ -731,7 +763,10 @@ void CBaseClientState::FullConnect( netadr_t &adr )
 	
 	COM_TimestampedLog( "CBaseClientState::FullConnect" );
 
-	m_NetChannel = NET_CreateNetChannel( m_Socket, &adr, "CLIENT", this );
+	m_NetChannel = NET_CreateNetChannel( m_Socket, &adr, "CLIENT", this, false, m_nConnectProtocol );
+#ifndef SWDS
+	g_ClientGlobalVariables.network_protocol = m_nConnectProtocol;
+#endif
 
 	Assert( m_NetChannel );
 	
@@ -985,35 +1020,36 @@ bool CBaseClientState::ProcessConnectionlessPacket( netpacket_t *packet )
 								int authprotocol = msg.ReadLong();
 								uint64 unGSSteamID = 0;
 								bool bGSSecure = false;
-#if 0
 								if ( authprotocol == PROTOCOL_STEAM )
 								{
-									if ( msg.ReadShort() != 0 )
+									if ( msg.GetNumBytesLeft() >= 2 )
 									{
-										Msg( "Invalid Steam key size.\n" );
-										Disconnect( "Invalid Steam key size", true );
-										return false;
+										short nKeySize = msg.ReadShort();
+										if ( nKeySize < 0 || nKeySize > msg.GetNumBytesLeft() )
+										{
+											Msg( "Invalid Steam key size.\n" );
+											Disconnect( "Invalid Steam key size", true );
+											return false;
+										}
+										if ( nKeySize > 0 )
+										{
+											msg.SeekRelative( nKeySize * 8 );
+										}
 									}
-									if ( msg.GetNumBytesLeft() > sizeof(unGSSteamID) ) 
+									if ( msg.GetNumBytesLeft() >= (int)sizeof( unGSSteamID ) )
 									{
-										if ( !msg.ReadBytes( &unGSSteamID, sizeof(unGSSteamID) ) )
+										if ( !msg.ReadBytes( &unGSSteamID, sizeof( unGSSteamID ) ) )
 										{
 											Msg( "Invalid GS Steam ID.\n" );
 											Disconnect( "Invalid GS Steam ID", true );
 											return false;
 										}
-
-										bGSSecure = ( msg.ReadByte() == 1 );
-									}
-									// The host can disable access to secure servers if you load unsigned code (mods, plugins, hacks)
-									if ( bGSSecure && !Host_IsSecureServerAllowed() )
-									{
-										COM_ExplainDisconnection( true, "#GameUI_ServerInsecure" );
-										Disconnect( "#GameUI_ServerInsecure", true );
-										return false;
+										if ( msg.GetNumBytesLeft() >= 1 )
+										{
+											bGSSecure = ( msg.ReadByte() == 1 );
+										}
 									}
 								}
-#endif
 								SendConnectPacket( challenge, authprotocol, unGSSteamID, bGSSecure );
 							}
 							break;
@@ -1028,6 +1064,22 @@ bool CBaseClientState::ProcessConnectionlessPacket( netpacket_t *packet )
 								}
 
 								msg.ReadString( string, sizeof(string) );
+								if ( !m_bRetriedLegacyProtocol &&
+									 m_nConnectProtocol > PROTOCOL_VERSION_24 &&
+									 ( Q_stristr( string, "ServerRejectOldVersion" ) != NULL ||
+									   Q_stristr( string, "older version" ) != NULL ||
+									   Q_stristr( string, "ServerRejectOldProtocol" ) != NULL ||
+									   Q_stristr( string, "older protocol" ) != NULL ) )
+								{
+									ConMsg( "Server rejected protocol %d (%s); retrying with protocol %d...\n",
+											m_nConnectProtocol, string, PROTOCOL_VERSION_24 );
+									m_bRetriedLegacyProtocol = true;
+									m_nConnectProtocol = PROTOCOL_VERSION_24;
+									m_flConnectTime = -99999.0;
+									m_nRetryNumber = 0;
+									m_retryChallenge = ( (unsigned int)RandomInt( 0, 0x0FFF ) << 16 ) | (unsigned int)RandomInt( 0, 0xFFFF );
+									return true;
+								}
 								// Force failure dialog to come up now.
 								COM_ExplainDisconnection( true, "%s", string );
 								Disconnect( string, true );
@@ -1178,14 +1230,23 @@ bool CBaseClientState::ProcessServerInfo( SVC_ServerInfo *msg )
 
 	COM_TimestampedLog( " CBaseClient::ProcessServerInfo" );
 	
-	if (  msg->m_nProtocol != PROTOCOL_VERSION 
+	if ( msg->m_nProtocol != PROTOCOL_VERSION &&
+		 msg->m_nProtocol != m_nConnectProtocol
 #if  defined( DEMO_BACKWARDCOMPATABILITY ) && (! defined( SWDS ) )
 		&& !( demoplayer->IsPlayingBack() && msg->m_nProtocol >= PROTOCOL_VERSION_12 )
 #endif
 		)
 	{
-		ConMsg ( "Server returned version %i, expected %i.\n", msg->m_nProtocol, PROTOCOL_VERSION );
+		ConMsg ( "Server returned version %i, expected %i.\n", msg->m_nProtocol, m_nConnectProtocol );
 		return false; 
+	}
+
+#ifndef SWDS
+	g_ClientGlobalVariables.network_protocol = msg->m_nProtocol;
+#endif
+	if ( m_NetChannel )
+	{
+		static_cast<CNetChan *>( m_NetChannel )->SetProtocolVersion( msg->m_nProtocol );
 	}
 
 	// Parse servercount (i.e., # of servers spawned since server .exe started)

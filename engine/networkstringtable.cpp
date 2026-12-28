@@ -19,6 +19,7 @@
 #include <tier0/etwprof.h>
 #ifndef SWDS
 #include "demo.h"
+#include "client.h"
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -712,7 +713,8 @@ void CNetworkStringTable::ParseUpdate( bf_read &buf, int entries )
 			{
 				int lengthBits = CNetworkStringTableItem::MAX_USERDATA_BITS;
 #ifndef SWDS
-				if ( demoplayer && demoplayer->IsPlayingBack() && demoplayer->GetProtocolVersion() < PROTOCOL_VERSION_LUA_DATAPACK )
+				if ( ( demoplayer && demoplayer->IsPlayingBack() && demoplayer->GetProtocolVersion() < PROTOCOL_VERSION_LUA_DATAPACK ) ||
+					 ( cl.m_NetChannel && cl.m_NetChannel->GetProtocolVersion() < PROTOCOL_VERSION_LUA_DATAPACK ) )
 					lengthBits = 14;
 #endif
 				nBytes = buf.ReadUBitLong( lengthBits );

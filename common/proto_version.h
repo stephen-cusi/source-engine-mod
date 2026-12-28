@@ -17,6 +17,9 @@
 
 #define DEMO_BACKWARDCOMPATABILITY
 
+// For backward compatibility with vanilla Garry's Mod servers (Protocol 24)
+#define PROTOCOL_VERSION_24		24
+
 // For backward compatibility of demo files (NET_MAX_PAYLOAD_BITS went away)
 #define PROTOCOL_VERSION_23		23
 

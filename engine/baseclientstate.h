@@ -175,6 +175,8 @@ public:
 	int				m_Socket;		// network socket 
 	INetChannel		*m_NetChannel;		// Our sequenced channel to the remote server.
 	unsigned int	m_nChallengeNr;	// connection challenge number
+	int				m_nConnectProtocol;	// protocol version used for outgoing connect/handshake
+	bool			m_bRetriedLegacyProtocol;	// true once we fell back to PROTOCOL_VERSION_24
 	double			m_flConnectTime;	// If gap of connect_time to net_time > 3000, then resend connect packet
 	int				m_nRetryNumber;	// number of retry connection attemps
 	char			m_szRetryAddress[ MAX_OSPATH ];
