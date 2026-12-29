@@ -16,5 +16,5 @@ case "$(uname -m)" in
 esac
 export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$NDK_PREBUILT/bin:$PATH"
 
-python3 ./waf configure -T release --prefix=../android_build --android=armeabi-v7a,host,21 --target=../android_build/armeabi-v7a --disable-warns --togles
+python3 ./waf configure -T release --prefix=../android_build --android=armeabi-v7a,host,29 --target=../android_build/armeabi-v7a --disable-warns --togles
 python3 ./waf install --strip

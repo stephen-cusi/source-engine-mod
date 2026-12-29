@@ -69,7 +69,7 @@ def android_args(target, cache, root, jobs):
     openssl = fetch_source(cache, OPENSSL)
     build_dir = cache / ("build-openssl-" + target)
     build_dir.mkdir(exist_ok=True)
-    run("perl", openssl / "Configure", openssl_target, "-D__ANDROID_API__=21",
+    run("perl", openssl / "Configure", openssl_target, "-D__ANDROID_API__=29",
         "--prefix=" + str(root), "--libdir=lib", "no-shared", "no-module", "no-tests",
         "no-apps", cwd=build_dir, env=env)
     run("make", "-j", jobs, "install_dev", cwd=build_dir, env=env)
@@ -80,9 +80,9 @@ def android_args(target, cache, root, jobs):
         # The native Linux ARM64 NDK package can contain the wrappers and sysroot
         # without the CMake adapter that ships in Google's full SDK archive.
         bin_dir = toolchains[0]
-        clang = bin_dir / (clang_prefix + "21-clang")
+        clang = bin_dir / (clang_prefix + "29-clang")
         if not clang.is_file():
-            raise RuntimeError("Missing Android API 21 compiler wrapper: " + str(clang))
+            raise RuntimeError("Missing Android API 29 compiler wrapper: " + str(clang))
         toolchain = cache / (target + "-toolchain.cmake")
         toolchain.write_text(f'''set(CMAKE_SYSTEM_NAME Linux)
 set(ANDROID TRUE)
@@ -99,7 +99,7 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
     return [
         "-DCMAKE_TOOLCHAIN_FILE=" + str(toolchain),
         "-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON",
-        "-DANDROID_ABI=" + abi, "-DANDROID_PLATFORM=android-21",
+        "-DANDROID_ABI=" + abi, "-DANDROID_PLATFORM=android-29",
         "-DOPENSSL_ROOT_DIR=" + str(root), "-DOPENSSL_USE_STATIC_LIBS=ON",
         "-DOPENSSL_INCLUDE_DIR=" + str(root / "include"),
         "-DOPENSSL_SSL_LIBRARY=" + str(root / "lib/libssl.a"),
