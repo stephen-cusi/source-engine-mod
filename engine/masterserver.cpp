@@ -29,7 +29,13 @@
 #endif
 #pragma comment( lib, "iphlpapi.lib" )
 #else
+#if !defined( __ANDROID__ ) || ( defined( __ANDROID_API__ ) && __ANDROID_API__ >= 24 )
 #include <ifaddrs.h>
+#else
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <net/if.h>
 #include <netinet/in.h>
 #endif
@@ -137,7 +143,7 @@ static void CollectLANBroadcastAddresses( CUtlVector<netadr_t> &out, uint16 port
 			}
 		}
 	}
-#else
+#elif !defined( __ANDROID__ ) || ( defined( __ANDROID_API__ ) && __ANDROID_API__ >= 24 )
 	struct ifaddrs *ifap = NULL;
 	if ( getifaddrs( &ifap ) == 0 && ifap )
 	{
@@ -164,6 +170,54 @@ static void CollectLANBroadcastAddresses( CUtlVector<netadr_t> &out, uint16 port
 			AddUniqueBroadcastAdr( out, directed );
 		}
 		freeifaddrs( ifap );
+	}
+#else
+	int fd = socket( AF_INET, SOCK_DGRAM, 0 );
+	if ( fd >= 0 )
+	{
+		struct ifreq ifrBuf[32];
+		struct ifconf ifc;
+		memset( &ifc, 0, sizeof( ifc ) );
+		ifc.ifc_len = sizeof( ifrBuf );
+		ifc.ifc_buf = reinterpret_cast<char *>( ifrBuf );
+		if ( ioctl( fd, SIOCGIFCONF, &ifc ) == 0 && ifc.ifc_len > 0 )
+		{
+			const int nEntries = ifc.ifc_len / static_cast<int>( sizeof( struct ifreq ) );
+			for ( int i = 0; i < nEntries; ++i )
+			{
+				const struct ifreq &entry = ifrBuf[i];
+				if ( entry.ifr_addr.sa_family != AF_INET )
+					continue;
+				uint32 addrNet = reinterpret_cast<const struct sockaddr_in *>( &entry.ifr_addr )->sin_addr.s_addr;
+				if ( addrNet == 0 )
+					continue;
+
+				struct ifreq req;
+				memset( &req, 0, sizeof( req ) );
+				V_strncpy( req.ifr_name, entry.ifr_name, sizeof( req.ifr_name ) );
+				if ( ioctl( fd, SIOCGIFFLAGS, &req ) != 0 )
+					continue;
+				if ( !( req.ifr_flags & IFF_UP ) || ( req.ifr_flags & IFF_LOOPBACK ) )
+					continue;
+
+				if ( ioctl( fd, SIOCGIFNETMASK, &req ) != 0 )
+					continue;
+				uint32 maskNet = reinterpret_cast<const struct sockaddr_in *>( &req.ifr_netmask )->sin_addr.s_addr;
+				if ( maskNet == 0 || maskNet == 0xFFFFFFFF )
+					continue;
+
+				uint32 bcastHost = ntohl( ( addrNet & maskNet ) | ~maskNet );
+				if ( bcastHost == 0 || bcastHost == 0xFFFFFFFF )
+					continue;
+
+				netadr_t directed;
+				directed.SetType( NA_IP );
+				directed.SetIP( bcastHost );
+				directed.SetPort( port );
+				AddUniqueBroadcastAdr( out, directed );
+			}
+		}
+		close( fd );
 	}
 #endif
 }
