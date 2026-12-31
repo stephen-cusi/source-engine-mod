@@ -45,6 +45,8 @@ jobs:
 
   tests-macos-amd64:
     name: macOS (x86_64) tests
+    # Temporarily paused due to GitHub macOS runner queuing issues
+    if: false
     runs-on: macos-15-intel
     timeout-minutes: 60
 
@@ -59,6 +61,8 @@ jobs:
 
   tests-macos-arm64:
     name: macOS (arm64) tests
+    # Temporarily paused due to GitHub macOS runner queuing issues
+    if: false
     runs-on: macos-latest
     timeout-minutes: 60
 
